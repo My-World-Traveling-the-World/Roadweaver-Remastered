@@ -91,6 +91,18 @@ public final class ProfileSlopeLimits {
         neighbors.get(to).add(new Edge(from, rise));
     }
 
+    /** 平台内高程一致，只需检查跨出平台的相邻、隔站和长坡边。 */
+    public boolean allowsPlateau(int[] profile, int start, int end, int height) {
+        for (int i = start; i < end; i++) {
+            for (var edge : neighbors.get(i)) {
+                int other = edge.station();
+                if (other >= start && other < end) continue;
+                if (Math.abs((long) height - profile[other]) > edge.rise()) return false;
+            }
+        }
+        return true;
+    }
+
     /** 各站上界作为多源初值；不能用两趟线性夹逼近似带长坡边的最短路。 */
     public int[] upperEnvelope(int[] upper) {
         TaskFailures.throwIfInterrupted();

@@ -124,7 +124,7 @@ planning -> map 2
 planning -> metric 3
 planning -> network 1
 planning -> pathfinding 56
-planning -> pathlogic 37
+planning -> pathlogic 38
 planning -> persistence 17
 planning -> pipeline 2
 planning -> route 1

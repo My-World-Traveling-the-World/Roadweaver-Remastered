@@ -382,8 +382,8 @@ final class TargetProfileRepair {
                 return Optional.empty();
             }
             // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
-            if (!optimize && wholeStepPairs == null && tunnelStations == 0) {
-                return feasible.map(profile -> levelShortBumps(profile, slopes, lower, upper));
+            if (!optimize && wholeStepPairs == null) {
+                return feasible.map(profile -> levelShortBumps(profile, slopes, lower, upper, excavation));
             }
             if (wholeStepPairs != null || !optimize) return feasible;
             var problem = new ProfileDpSolver.Problem(lower, upper,
@@ -405,34 +405,36 @@ final class TargetProfileRepair {
             return optimized.isPresent() ? optimized : feasible;
         }
 
-        /** 只消掉短于一段正常坡长的单格峰谷。中心列总挖填量不增加，固定站和过水段保留原高。 */
-        private int[] levelShortBumps(int[] profile, ProfileSlopeLimits slopes, int[] lower, int[] upper) {
+        /** 短于一段正常坡长的单格峰谷按各自的施工窗口消除，洞身和过水段保留原高。 */
+        private int[] levelShortBumps(int[] profile, ProfileSlopeLimits slopes, int[] lower, int[] upper,
+                                     boolean[] excavation) {
             int run = GradeCap.riseStations(GradeCap.current());
             int[] candidate = profile;
             for (int start = 1; start + 1 < profile.length;) {
                 int end = start + 1;
                 while (end < profile.length && profile[end] == profile[start]) end++;
                 int target = profile[start - 1];
+                // 连两侧接点都贴地时沿用天然坡形。其他短反坡允许在本段预算内多挖填一层。
                 if (end < profile.length && end - start < run && target == profile[end]
                         && Math.abs(target - profile[start]) == 1 && candidate[start - 1] == target
-                        && canLevel(profile, start, end, target, lower, upper)) {
+                        && !Arrays.equals(profile, start - 1, end + 1, terrain, start - 1, end + 1)
+                        && canLevel(start, end, target, lower, upper, excavation)
+                        && slopes.allowsPlateau(candidate, start, end, target)) {
                     if (candidate == profile) candidate = profile.clone();
                     Arrays.fill(candidate, start, end, target);
                 }
                 start = end;
             }
-            // 除相邻高差外，改动还会影响从平台内起算的长坡窗口。
-            return candidate == profile || Arrays.equals(candidate, slopes.upperEnvelope(candidate)) ? candidate : profile;
+            return candidate;
         }
 
-        private boolean canLevel(int[] profile, int start, int end, int target, int[] lower, int[] upper) {
-            long extra = 0;
+        private boolean canLevel(int start, int end, int target, int[] lower, int[] upper, boolean[] excavation) {
             for (int i = start; i < end; i++) {
-                if (target < lower[i] || target > upper[i] || constraints.covered(i)
+                if (target < lower[i] || target > upper[i] || excavation[i] || constraints.covered(i)
+                        || crossing != null && crossing[i]
                         || options.gradeCrossing() != null && options.gradeCrossing()[i]) return false;
-                extra += Math.abs(target - terrain[i]) - Math.abs(profile[i] - terrain[i]);
             }
-            return extra <= 0;
+            return true;
         }
     }
 

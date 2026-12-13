@@ -319,6 +319,16 @@ class ProfileFeasibilityTest {
         assertTrue(new ProfileGradeWindow(ends, rises, null).extraEdges().isEmpty());
     }
 
+    @Test void plateauChecksLongEdgesAtBothEndsWithoutBlockingDistantRepairs() {
+        int[] ends = {4, -1, -1, -1, -1, -1, -1, -1};
+        var window = new ProfileGradeWindow(ends, new int[]{1, 0, 0, 0, 0, 0, 0, 0});
+        var slopes = new ProfileSlopeLimits(8, 1, 1, null, window);
+        int[] profile = {70, 71, 71, 72, 71, 72, 71, 72};
+        assertFalse(slopes.allowsPlateau(profile, 4, 5, 72));
+        assertFalse(slopes.allowsPlateau(profile, 0, 2, 69));
+        assertTrue(slopes.allowsPlateau(profile, 6, 7, 72));
+    }
+
     @Test void sparseLongEdgesKeepTheirActualDistanceAllowance() {
         var mode = net.shiroha233.roadweaver.core.constants.GradeCap.Mode.LOOSE;
         var window = ProfileGradeWindow.fromDistances(new double[]{0, 100, 200}, null, null, mode);

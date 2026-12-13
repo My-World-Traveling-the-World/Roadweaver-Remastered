@@ -49,15 +49,24 @@ public final class SavedTerrainWeightReplay {
             new Sample("oblique", "lake-29", -14752, 8272, -14496, 8368));
 
     public static void main(String[] args) throws Exception {
+        boolean both = args.length == 7 && args[2].equals("--both-directions");
         boolean extra = args.length == 3 && args[2].equals("--extra-terrain");
         boolean check = args.length == 3 && args[2].equals("--check-defaults");
         boolean repair = check || args.length == 3 && args[2].equals("--repair");
         boolean compareFill = args.length == 3 && args[2].equals("--compare-fill");
-        if (args.length != 2 && !repair && !compareFill && !extra) throw new IllegalArgumentException(
-                "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill。--extra-terrain 首参数为主世界 region 目录");
+        if (args.length != 2 && !repair && !compareFill && !extra && !both) throw new IllegalArgumentException(
+                "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill。"
+                        + "--extra-terrain 首参数为主世界 region 目录。单份 CSV 可用 --both-directions x z endX endZ");
         SavedRouteProfileReplay.prepareOutput(Path.of(args[1]), args);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        if (both) {
+            var terrain = RealTerrain.load(args[0]);
+            var start = point(terrain, Integer.parseInt(args[3]), Integer.parseInt(args[4]));
+            var end = point(terrain, Integer.parseInt(args[5]), Integer.parseInt(args[6]));
+            compareDirections(Path.of(args[0]), terrain, Path.of(args[1]), start, end);
+            return;
+        }
         var failed = new ArrayList<String>();
         var samples = new ArrayList<Sample>();
         if (extra) {
@@ -100,6 +109,33 @@ public final class SavedTerrainWeightReplay {
             if (!completeScan(results, 24)) failed.add(sample.name());
         }
         if (!failed.isEmpty()) throw new IllegalStateException("搜索、默认定稿或质量回归失败：" + failed);
+    }
+
+    /** 对调锁高端点后重新寻路，保留每个方向和路宽各自的首轮、局修和定稿证据。 */
+    private static void compareDirections(Path csv, RealTerrain terrain, Path output,
+                                          BlockPos a, BlockPos b) throws Exception {
+        var failures = new ArrayList<String>();
+        for (var endpoints : List.of(new ProfileReplayMetrics.Endpoints(a, b), new ProfileReplayMetrics.Endpoints(b, a))) {
+            String direction = endpoints.start().equals(a) ? "forward" : "reverse";
+            var group = Files.createDirectories(output.resolve(direction));
+            var raw = search(new RealTerrainField(terrain, 8), endpoints.start(), endpoints.end(), 1, 36, group);
+            for (int width : new int[]{3, 5, 7}) {
+                var result = replayDefault(csv, terrain, group.resolve("width-" + width), endpoints, raw, width);
+                if (!"offline-candidate-valid".equals(result.get("result"))) {
+                    failures.add(direction + "/" + width + " " + result.get("result"));
+                    continue;
+                }
+                var road = SharedRouteObjectiveReplay.readRoad(Path.of(result.get("roadFile").toString()));
+                var path = ProfileReplayMetrics.profile(road);
+                var pavement = (Map<?, ?>) result.get("pavement");
+                if (!path.getFirst().equals(endpoints.start()) || !path.getLast().equals(endpoints.end())
+                        || !Integer.valueOf(0).equals(pavement.get("centerColumnsMissing"))
+                        || (double) pavement.get("maxCenterStep") > 1.0) {
+                    failures.add(direction + "/" + width + " 接坡或铺面不连续");
+                }
+            }
+        }
+        if (!failures.isEmpty()) throw new IllegalStateException("双向回放失败：" + failures);
     }
 
     /** 探索不同权重允许求坡拒绝，但每个参数键必须有且只有一个搜索结果。 */

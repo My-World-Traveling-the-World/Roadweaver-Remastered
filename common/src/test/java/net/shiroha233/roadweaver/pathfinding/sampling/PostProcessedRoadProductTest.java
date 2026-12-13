@@ -13,9 +13,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -29,6 +31,57 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PostProcessedRoadProductTest {
     private static final int Y = 64;
+
+    @Test
+    void 短斜路双向穿过镜像窄口且三格铺面避开村界() {
+        var solver = new BandPathfinder();
+        var terrain = new Terrain(false);
+        var start = pos(-17, -13);
+        var closed = CorridorBan.villageBoxes(new BoundingBox(-13, 0, -256, -13, 128, 256), null);
+        for (int sign : new int[]{-1, 1}) {
+            var end = start.offset(9, 0, sign * 4);
+            // x=-13 的八格网格边只经过整步和半步处，三格宽开口落在两者之间。
+            int gap = start.getZ() + sign * 2;
+            var open = CorridorBan.villageBoxes(new BoundingBox(-13, 0, -256, -13, 128, gap - 2),
+                    new BoundingBox(-13, 0, gap + 2, -13, 128, 256));
+            for (int step : new int[]{1, 2, 4, 8}) {
+                var config = new PathfindingCostConfig().withPathGridStep(step);
+                for (boolean reverse : new boolean[]{false, true}) {
+                    var a = reverse ? end : start;
+                    var b = reverse ? start : end;
+                    config.setCorridorBan(open);
+                    var result = solver.findPath(a, b, 3, null, null, terrain, config);
+                    assertTrue(result.success(), "步长 " + step + "，" + a + " 到 " + b);
+                    assertFalse(open.intersectsPath(result.rawPath()));
+                    var road = process(result.rawPath(), 3, terrain);
+                    assertContinuous(List.of(a, b), road);
+                    assertEquals(Set.of(gap - 1, gap, gap + 1), section(road, -13),
+                            () -> "步长 " + step + "，控制点 " + result.rawPath());
+                    config.setCorridorBan(closed);
+                    assertFalse(solver.findPath(a, b, 3, null, null, terrain, config).success());
+                }
+            }
+        }
+    }
+
+    @Test
+    void 短斜路异高终点保留接坡且反向仍连续() {
+        var terrain = new Terrain(false) {
+            @Override public int height(int x, int z) { return x >= -8 ? Y + 1 : Y; }
+        };
+        var solver = new BandPathfinder();
+        var config = new PathfindingCostConfig().withPathGridStep(8);
+        var start = pos(-17, -13);
+        for (int sign : new int[]{-1, 1}) {
+            var end = start.offset(9, 1, sign * 4);
+            for (var ends : List.of(List.of(start, end), List.of(end, start))) {
+                var route = solver.findPath(ends.getFirst(), ends.getLast(), 3, null, null, terrain, config);
+                assertTrue(route.success());
+                assertTrue(route.rawPath().size() > 2, "异高接坡不能被平地短接覆盖");
+                assertContinuous(ends, process(route.rawPath(), 3, terrain));
+            }
+        }
+    }
 
     @Test
     void 中段有高差时两端平地接线也不应先向身后吸附() {

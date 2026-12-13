@@ -8,7 +8,12 @@ import net.shiroha233.roadweaver.band.BandResult.Point;
 public final class FlatRouteFit {
     private FlatRouteFit() {}
 
-    /** 细网格仍逐列验线。平地控制点至少隔四格，避免每格取整后又只能走八个方向。 */
+    /** 细网格的拟合点至少相隔四格，避免逐格取整后又只能走八个方向。 */
+    public static int intervals(long span, int step) {
+        return (int) (span / Math.max(4, step));
+    }
+
+    /** 生成控制点后逐列验线。 */
     public static List<Point> fit(Point start, Point end, int step, ElasticBandSolver.BlockedCheck excluded) {
         if (start.x() > end.x() || start.x() == end.x() && start.z() > end.z()) {
             return fit(end, start, step, excluded).reversed();
@@ -16,7 +21,7 @@ public final class FlatRouteFit {
         long dx = (long) end.x() - start.x();
         long dz = (long) end.z() - start.z();
         long span = Math.max(Math.abs(dx), Math.abs(dz));
-        int intervals = (int) (span / Math.max(4, step));
+        int intervals = intervals(span, step);
         if (intervals < 2) return List.of();
 
         var points = new ArrayList<Point>(intervals + 1);

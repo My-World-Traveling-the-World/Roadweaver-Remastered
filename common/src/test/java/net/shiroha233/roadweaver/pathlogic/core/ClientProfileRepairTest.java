@@ -58,6 +58,21 @@ class ClientProfileRepairTest {
                 fixed, options).orElseThrow(), "过水与接入固定点都保留原高");
     }
 
+    @Test void tunnelOnlyProtectsItsOwnStationsWhenLevelingAnApproach() {
+        int[] terrain = {78, 78, 78, 78, 78, 78, 90, 90, 78, 78, 78};
+        int[] seed = {78, 79, 79, 78, 78, 78, 77, 77, 78, 78, 78};
+        var centers = java.util.stream.IntStream.range(0, seed.length)
+                .mapToObj(i -> new BlockPos(i, seed[i], 0)).toList();
+        var tunnel = new boolean[seed.length];
+        tunnel[6] = tunnel[7] = true;
+        var crossing = new boolean[seed.length];
+        var options = new TargetProfileRepair.Options(null, null, false, null, crossing, null,
+                ignored -> tunnel, centers, seed);
+        var result = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 2, 1, 1,
+                new ProfileDpSource.Constraints(null, tunnel, 8, null, null), options).orElseThrow();
+        assertArrayEquals(new int[]{78, 78, 78, 78, 78, 78, 77, 77, 78, 78, 78}, result);
+    }
+
     @Test void finalSolverKeepsTheSearchedGradeOfAnAlreadySelectedClimbingTunnel() {
         // 地面在洞身上方还有余量。只按地表土方算会提前抬高洞内台阶。
         int[] planned = {64, 64, 64, 64, 65, 65, 66, 66, 67, 67, 68, 68, 68};

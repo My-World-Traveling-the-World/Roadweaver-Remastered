@@ -156,6 +156,39 @@ class AbRunnerTest {
     }
 
     @Test
+    void 短斜路保留独立禁边和借道优惠() {
+        var terrain = new GridTerrainField(-16, -16, 5, 5, 8, new int[25]);
+        var start = new RoadNode("a", -8, -8);
+        var end = new RoadNode("b", 1, -4);
+        var edge = new FinslerMetric(terrain, ObstacleField.NONE, 1, 4, null,
+                (x, z, tx, tz) -> Math.abs(tx - x) == 9 && Math.abs(tz - z) == 4);
+        var discount = new FinslerMetric(terrain, ObstacleField.NONE, 1, 4,
+                (x, z) -> x == 0 && z == 0 ? 0.9 : 1, null);
+        for (var metric : List.of(edge, discount)) {
+            var solver = new BandRouteSolver(metric, null, (x, z) -> false);
+            for (var route : List.of(solver.solve(start, end, (x, z) -> false),
+                    solver.solve(end, start, (x, z) -> false))) {
+                assertTrue(route.reachable());
+                assertTrue(route.points().size() > 2);
+            }
+        }
+    }
+
+    @Test
+    void 短斜路补查真实列时仍须遵守网格硬禁() {
+        var wall = new ObstacleField() {
+            @Override public double potential(int x, int z) { return 0; }
+            @Override public boolean impassable(int x, int z) { return x == 0; }
+        };
+        var terrain = new GridTerrainField(-16, -16, 5, 5, 8, new int[25]);
+        var solver = new BandRouteSolver(FinslerMetric.of(terrain, wall), null, (x, z) -> false);
+        var start = new RoadNode("a", -8, -8);
+        var end = new RoadNode("b", 8, 8);
+        assertFalse(solver.solve(start, end, (x, z) -> false).reachable());
+        assertFalse(solver.solve(end, start, (x, z) -> false).reachable());
+    }
+
+    @Test
     void 硬挡死时新链必须报不可达() {
         ObstacleField wall = new ObstacleField() {
             @Override public double potential(int x, int z) { return x == 30 ? 1.0 : 0.0; }

@@ -33,13 +33,14 @@ public final class PlannedSectionBuilder {
         if (heights.length != segment.positions().size()) return null;
         List<BlockPos> road = new ArrayList<>();
         for (int i = 0; i < heights.length; i++) road.add(new BlockPos(segment.positions().get(i).getX(), heights[i], segment.positions().get(i).getZ()));
-        Map<Long, BlockPos> interior = unique(road);
+        Map<Long, BlockPos> shell = unique(road);
         Map<Long, BlockPos> walls = new LinkedHashMap<>();
         if (!TunnelShellGeometry.expand(segment, index, centers, road,
-                (source, position, wall) -> add(wall ? walls : interior, position))) return null;
-        Map<Long, BlockPos> shell = unique(interior.values());
+                (source, position, wall) -> add(wall ? walls : shell, position))) return null;
+        // 先固定洞内列，再沿用原有顺序并入衬墙，避免每个断面重新索引洞内列。
+        List<BlockPos> interior = List.copyOf(shell.values());
         shell.putAll(walls);
-        return new PlannedSection(List.copyOf(road), List.copyOf(interior.values()), List.copyOf(walls.values()),
+        return new PlannedSection(List.copyOf(road), interior, List.copyOf(walls.values()),
                 List.copyOf(shell.values()), road.get(road.size() / 2));
     }
 

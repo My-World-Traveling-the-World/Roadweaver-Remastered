@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -21,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -102,17 +104,12 @@ public final class AccurateGradeRepairPlanner {
         int repaired = 0;
         while (repaired < MAX_LOCAL_REPAIRS) {
             List<GradeWindow> batch = new ArrayList<>();
-            int cursor = 0;
+            int cursor = 1;
             Violation unrepaired = null;
             while (batch.size() < MAX_LOCAL_REPAIRS - repaired) {
-                List<BlockPos> tail = working.subList(cursor, working.size());
-                Violation tailViolation = findFirstViolation(tail);
-                if (tailViolation == null) break;
-                Violation absolute = new Violation(
-                        cursor + tailViolation.start(),
-                        cursor + tailViolation.end(),
-                        tailViolation.rise(),
-                        tailViolation.length());
+                // 只跳过末站已覆盖的冲突，跨接缝的陡阶和长坡仍要给后窗一次机会。
+                Violation absolute = findFirstViolation(working, cursor);
+                if (absolute == null) break;
                 int windowStart = ConflictDetector.walkContextStart(working, absolute.start(), context);
                 int windowEnd = ConflictDetector.walkContextEnd(working, absolute.end(), context);
                 if (windowEnd - windowStart < 2) {
@@ -177,8 +174,9 @@ public final class AccurateGradeRepairPlanner {
                     LOGGER.warn("【纵坡修复任务失败，跳过当前窗口】", failure);
                     continue;
                 }
-                if (candidate == null) continue;
                 GradeWindow window = batch.get(i);
+                candidate = joinWindow(window.original(), candidate);
+                if (candidate == null) continue;
                 int start = window.startIndex() + offset;
                 working.subList(start, window.endIndex() + offset + 1).clear();
                 working.addAll(start, candidate);
@@ -191,6 +189,29 @@ public final class AccurateGradeRepairPlanner {
         }
     }
 
+    /** 精采地面可能远高于既定洞口。两端固定为原路高程，沿候选实际站序分摊高差。 */
+    private static List<BlockPos> joinWindow(List<BlockPos> original, List<BlockPos> candidate) {
+        if (candidate == null || candidate.size() < 2) return null;
+        var start = original.getFirst();
+        var end = original.getLast();
+        if (start.equals(candidate.getFirst()) && end.equals(candidate.getLast())) return candidate;
+        if (!start.atY(candidate.getFirst().getY()).equals(candidate.getFirst())
+                || !end.atY(candidate.getLast().getY()).equals(candidate.getLast())) return null;
+        int[] target = candidate.stream().mapToInt(BlockPos::getY).toArray();
+        int[] lower = new int[target.length], upper = new int[target.length];
+        Arrays.fill(lower, -Integer.MAX_VALUE);
+        Arrays.fill(upper, Integer.MAX_VALUE);
+        lower[0] = upper[0] = start.getY();
+        lower[target.length - 1] = upper[target.length - 1] = end.getY();
+        var profile = ProfileFeasibility.project(target, lower, upper,
+                RoadConstants.MAX_HEIGHT_STEP, CoarseHeightAwarePlanner.ordinaryGradePerTwo());
+        if (profile.isEmpty()) return null;
+        int[] heights = profile.get();
+        var result = new ArrayList<BlockPos>(heights.length);
+        for (int i = 0; i < heights.length; i++) result.add(candidate.get(i).atY(heights[i]));
+        return RepairAcceptance.isAccepted(result) ? result : null;
+    }
+
     /** 先逐站精采并求纵断面，未通过时才按两格网格依次尝试地表改线和允许隧道的改线。 */
     private static List<BlockPos> computeGradePlan(ServerLevel level, AccurateHeightSampler sampler,
                                                   PathfindingCostConfig fine, StructureConnection connection,
@@ -201,7 +222,8 @@ public final class AccurateGradeRepairPlanner {
         Violation violation = window.violation();
         try {
             // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
-            List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
+            // 原线接不回两端时，继续尝试能补足坡长的绕行。
+            List<BlockPos> candidate = joinWindow(original, solveGradeProfileWindow(original, sampler));
             if (!RepairAcceptance.isAccepted(candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
@@ -212,7 +234,7 @@ public final class AccurateGradeRepairPlanner {
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }
-                candidate = keepCandidateOnNull(candidate, searched,
+                candidate = keepCandidateOnNull(candidate, joinWindow(original, searched),
                         windowLabel(startIndex, endIndex), "surface");
             }
             if (!RepairAcceptance.isAccepted(candidate)) {
@@ -225,11 +247,11 @@ public final class AccurateGradeRepairPlanner {
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                             null);
                 }
-                candidate = keepCandidateOnNull(candidate, searched,
+                candidate = keepCandidateOnNull(candidate, joinWindow(original, searched),
                         windowLabel(startIndex, endIndex), "tunnel");
             }
             if (!RepairAcceptance.isAccepted(candidate)) {
-                candidate = StructureRepair.forceSmoothHeightWindow(original);
+                candidate = joinWindow(original, StructureRepair.forceSmoothHeightWindow(original));
             }
             if (!RepairAcceptance.isAccepted(candidate)) {
                 SearchBudgetPolicy.logLocalSearchDiag("grade-rejected");
@@ -532,10 +554,14 @@ public final class AccurateGradeRepairPlanner {
     }
 
     static Violation findFirstViolation(List<BlockPos> path) {
-        if (path == null || path.size() < 2) return null;
+        return findFirstViolation(path, 1);
+    }
+
+    private static Violation findFirstViolation(List<BlockPos> path, int firstEnd) {
+        if (path == null || path.size() < 2 || firstEnd >= path.size()) return null;
         int size = path.size();
         int windowRise = localWindowRise();
-        for (int i = 1; i < size; i++) {
+        for (int i = firstEnd; i < size; i++) {
             BlockPos previous = path.get(i - 1);
             BlockPos current = path.get(i);
             double length = horizontalDistance(previous, current);
@@ -547,22 +573,22 @@ public final class AccurateGradeRepairPlanner {
             }
         }
         // 每个起站只比较累计水平距离首次达到窗口长度的末站。前缀里程单调，末站可复用。
-        int[] y = new int[size];
-        for (int i = 0; i < size; i++) y[i] = path.get(i).getY();
-        double[] prefix = new double[size];
-        for (int i = 1; i < size; i++) {
-            prefix[i] = prefix[i - 1] + horizontalDistance(path.get(i - 1), path.get(i));
+        int base = ConflictDetector.walkContextStart(path, firstEnd - 1, LOCAL_WINDOW_BLOCKS);
+        double[] prefix = new double[size - base];
+        for (int i = 1; i < prefix.length; i++) {
+            prefix[i] = prefix[i - 1] + horizontalDistance(path.get(base + i - 1), path.get(base + i));
         }
         int end = 1;
-        for (int start = 0; start < size - 2; start++) {
+        for (int start = 0; start < prefix.length - 2; start++) {
             if (end < start + 1) end = start + 1;
-            while (end < size && prefix[end] - prefix[start] + 0.001D < LOCAL_WINDOW_BLOCKS) {
+            while (end < prefix.length && prefix[end] - prefix[start] + 0.001D < LOCAL_WINDOW_BLOCKS) {
                 end++;
             }
-            if (end >= size) break;
-            int rise = Math.abs(y[end] - y[start]);
+            if (end >= prefix.length) break;
+            if (base + end < firstEnd) continue;
+            int rise = Math.abs(path.get(base + end).getY() - path.get(base + start).getY());
             if (rise > windowRise) {
-                return new Violation(start, end, rise, prefix[end] - prefix[start]);
+                return new Violation(base + start, base + end, rise, prefix[end] - prefix[start]);
             }
         }
         return null;

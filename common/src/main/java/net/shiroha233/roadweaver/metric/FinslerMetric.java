@@ -135,7 +135,18 @@ public final class FinslerMetric {
 
     /** 平地直连只适用于无坡罚、无障碍势、无水域加价或借道优惠的列。各项分开判断以免相互抵消。 */
     public boolean isNeutralGround(int x, int z, int height) {
-        if (!terrain.contains(x, z) || !isPassable(x, z) || terrain.height(x, z) != height
+        return terrain.contains(x, z) && isPassable(x, z) && hasNeutralCost(x, z, height);
+    }
+
+    /** 接线已查真实占用。只在采样点本身沿用格点硬禁，避免把格间窄口吸附到墙上。 */
+    public boolean isNeutralConnectorGround(int x, int z, int height) {
+        int step = terrain.step();
+        boolean onGrid = ((long) x - terrain.minX()) % step == 0 && ((long) z - terrain.minZ()) % step == 0;
+        return terrain.contains(x, z) && (!onGrid || isPassable(x, z)) && hasNeutralCost(x, z, height);
+    }
+
+    private boolean hasNeutralCost(int x, int z, int height) {
+        if (terrain.height(x, z) != height
                 || obstacles.potential(x, z) > 0 || scaleAt(x, z) != 1.0) return false;
         double[] gradient = terrain.gradient(x, z);
         return gradient[0] == 0 && gradient[1] == 0;

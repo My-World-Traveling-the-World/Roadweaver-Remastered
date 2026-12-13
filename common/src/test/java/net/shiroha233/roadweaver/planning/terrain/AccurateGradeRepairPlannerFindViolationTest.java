@@ -78,6 +78,59 @@ final class AccurateGradeRepairPlannerFindViolationTest {
     }
 
     @Test
+    void failedWindowStillAllowsRepairOfAStepOrRampAcrossItsLastStation() {
+        // 前窗到第 36 站截止。后坡可能是 36→37 的陡阶，也可能仅在跨界的十二格内超限。
+        for (boolean ramp : new boolean[]{false, true}) {
+            var input = roadWithCliffs(20);
+            for (int i = 37; i < input.size(); i++) {
+                input.set(i, input.get(i).atY(ramp && i == 37 ? 70 : 76));
+            }
+            var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {
+                if (window.violation().end() == 20) return CompletableFuture.completedFuture(null);
+                assertEquals(ramp ? 26 : 36, window.violation().start());
+                assertEquals(ramp ? 38 : 37, window.violation().end());
+                return CompletableFuture.completedFuture(StructureRepair.forceSmoothHeightWindow(window.original()));
+            });
+            // 长坡窗口从第 10 站开始，能顺带修好首个尖峰。单阶的窗口从第 20 站开始。
+            if (ramp) assertNull(AccurateGradeRepairPlanner.findFirstViolation(repaired));
+            else assertEquals(input.get(20), repaired.get(20));
+            assertNull(AccurateGradeRepairPlanner.findFirstViolation(repaired.subList(21, repaired.size())));
+        }
+    }
+
+    @Test
+    void resampledHeightsKeepTheOriginalJoinsAfterADetourChangesStationCount() {
+        var input = roadWithCliffs(12, 60, 100, 150);
+        var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {
+            var route = new ArrayList<>(window.original().stream().map(pos -> pos.atY(80)).toList());
+            if (window.startIndex() == 0) {
+                route.addAll(10, List.of(new BlockPos(9, 80, 1), new BlockPos(10, 80, 1)));
+            }
+            return CompletableFuture.completedFuture(route);
+        });
+        assertEquals(input.size() + 2, repaired.size());
+        for (int x : new int[]{0, 28, 43, 76, 83, 116, 133, 160}) {
+            assertEquals(input.get(x), repaired.get(x == 0 ? 0 : x + 2), "接点 " + x);
+        }
+        for (int i = 1; i < repaired.size(); i++) {
+            assertTrue(Math.abs(repaired.get(i).getY() - repaired.get(i - 1).getY()) <= 1, "接坡 " + i);
+        }
+        assertNull(AccurateGradeRepairPlanner.findFirstViolation(repaired));
+    }
+
+    @Test
+    void shorteningTheFirstDetourDoesNotMoveTheNextWindowOntoItsNeighbour() {
+        var input = roadWithCliffs(20, 64, 105);
+        input.addAll(12, List.of(new BlockPos(11, 64, 1), new BlockPos(12, 64, 1)));
+        var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {
+            var candidate = window.original().stream().filter(p -> p.getZ() == 0)
+                    .map(p -> p.atY(64)).toList();
+            return CompletableFuture.completedFuture(candidate);
+        });
+        assertEquals(roadWithCliffs(), repaired);
+    }
+
+    @Test
     void longerFirstWindowShiftsLaterWindowsAndLeavesFifthCliffForNextPass() {
         var input = roadWithCliffs(12, 47, 82, 117, 152);
         var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {

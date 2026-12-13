@@ -80,6 +80,10 @@ public final class BandRouteSolver implements RouteSolver {
                 && (!start.equals(startGrid) || !end.equals(endGrid))) {
             points = traceThroughNearbyConnectors(from, to, start, end, marcher, exactBlock);
         }
+        if (!sameGrid && exactBlock != null && excludeFromFit != null
+                && canJoinShortDiagonal(start, end, points, exactBlock)) {
+            points = List.of(start, end);
+        }
         if (points.isEmpty()) return RouteSolution.unreachable();
         int n = points.size();
         int[] xs = new int[n];
@@ -92,6 +96,21 @@ public final class BandRouteSolver implements RouteSolver {
         return new RouteSolution(points.stream()
                 .map(p -> new int[]{p.x(), p.z()})
                 .toList(), metrics, true);
+    }
+
+    private boolean canJoinShortDiagonal(BandResult.Point start, BandResult.Point end,
+            List<BandResult.Point> route, ElasticBandSolver.BlockedCheck exactBlock) {
+        long dx = Math.abs((long) end.x() - start.x()), dz = Math.abs((long) end.z() - start.z());
+        // 至多一个拟合内点时，取整可能把铺面挤向村界，粗格边也可能全部错过窄口。
+        if (dx == 0 || dz == 0 || FlatRouteFit.intervals(Math.max(dx, dz), metric.terrain().step()) > 2) return false;
+        int height = metric.terrain().height(start.x(), start.z());
+        // 已选路线上的接坡和借道优先。硬禁列按真实坐标查，避免把村外窄口吸附进村内。
+        ElasticBandSolver.BlockedCheck excluded = (x, z) -> exactBlock.blocked(x, z)
+                || !metric.isNeutralConnectorGround(x, z, height) || excludeFromFit.blocked(x, z);
+        for (var point : route) {
+            if (excluded.blocked(point.x(), point.z())) return false;
+        }
+        return clearConnector(start, end, metric, excluded);
     }
 
     private List<BandResult.Point> traceThroughNearbyConnectors(RoadNode from, RoadNode to,
