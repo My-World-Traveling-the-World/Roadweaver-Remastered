@@ -31,6 +31,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.validation.DryRoadCutStampSafety;
@@ -326,11 +327,14 @@ final class EarlyTunnelProfileRecovery {
                 if (!sample.available()) return new DryRoadCutFinalizer.Rejection("undersea-missing-column", column);
                 samples.put(column, sample);
             }
-            boolean portal = i == 0 || i + 1 == centers.size() || !selected.tunnelAt(i - 1) || !selected.tunnelAt(i + 1)
-                    || candidate.roadSegmentList().get(i).openTunnelSide() == 0 && TunnelStationRoles.isPortal(section, ground);
+            // 全路起终点需要可接入的干地，内部跨度端点则可能仍在山体内。
+            boolean routeEnd = i == 0 || i + 1 == centers.size();
+            boolean endpoint = routeEnd || !selected.tunnelAt(i - 1) || !selected.tunnelAt(i + 1);
+            boolean portal = candidate.roadSegmentList().get(i).openTunnelSide() == 0
+                    && TunnelStationRoles.isPortal(section, ground, RoadTunnelBuilder.roofOffset(), endpoint);
             for (var column : section.shell()) {
                 var sample = samples.get(column);
-                if (sample.water() && (portal || column.getY() > UnderseaTunnelPlanner.underseaRoadY(sample.bedY())))
+                if (sample.water() && (routeEnd || portal || column.getY() > UnderseaTunnelPlanner.underseaRoadY(sample.bedY())))
                     return new DryRoadCutFinalizer.Rejection("undersea-insufficient-rock", column);
             }
         }

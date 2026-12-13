@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.core.constants;
 
 public final class RoadConstants {
+    /** 超过此深度的路堑改走隧道，洞口也受明挖上限约束。 */
+    public static final int MAX_OPEN_CUT_DEPTH = 10;
 
     private RoadConstants() {}
 

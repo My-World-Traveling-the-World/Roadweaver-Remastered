@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 
 import net.shiroha233.roadweaver.band.BandEdgeClearance;
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
@@ -22,6 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 
 import net.shiroha233.roadweaver.pipeline.ab.BandRouteSolver;
@@ -157,19 +159,18 @@ public final class BandPathfinder implements Pathfinder {
         int blockDepth = maxZ - minZ + 1;
         int columns = (blockWidth - 1) / step + 1;
         int rows = (blockDepth - 1) / step + 1;
-        int clearance = ObstacleJudge.planningRoadRadius();
-        // findRawPath 传 1；实际道路半径取施工配置，显式传入更宽时也不能漏掉路缘。
-        var trees = treeMasks.snapshot(level, minX, minZ, maxX, maxZ,
-                Math.max(clearance, (int) Math.ceil(width / 2.0)));
+        // findRawPath 传 1。建筑和巨树共用一次向上取整的半径，地形按实际铺面半宽取列。
+        var footprint = new Footprint(Math.max(width, ConfigService.routeSettings().roadAppearance().roadWidth()));
+        var trees = treeMasks.snapshot(level, minX, minZ, maxX, maxZ, footprint.clearance());
         var waterCost = WaterCost.from(config);
         var search = new Search(start, end, terrain, config,
-                new Grid(minX, minZ, columns, rows, step), clearance, trees, waterCost);
+                new Grid(minX, minZ, columns, rows, step), footprint, trees, waterCost);
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
         if (reuse != null && !hasBan && !hasAttract && !config.pinnedGradeRetry() && terrain == reuse.activeTerrain()) {
             return reuse.solve(new InitialBandSolveReuse.Key(start, end, ObstacleJudge.buildingObstacleMode()),
-                    new InitialBandSolveReuse.Parameters(width, clearance, step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
+                    new InitialBandSolveReuse.Parameters(footprint.width(), footprint.clearance(), step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
                             config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
                     routingSnapshot.get(), trees,
                     search::solve);
@@ -180,13 +181,24 @@ public final class BandPathfinder implements Pathfinder {
     /** 同次求解的网格原点、维度与采样步长。 */
     private record Grid(int minX, int minZ, int columns, int rows, int step) {}
 
+    private record Footprint(int width) {
+        int clearance() { return (int) Math.ceil(width / 2.0); }
+        boolean includesShoulder(int dx, int dz) {
+            int distanceSq = dx * dx + dz * dz;
+            return distanceSq != 0 && 4 * distanceSq <= width * width;
+        }
+    }
+
     /** 同一份列高及标记传入障碍补样和度量，避免阶段之间重复采地形。 */
-    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, boolean[] wet) {}
+    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface) {}
 
     /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
     private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
-                          Grid grid, int clearance, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
+                          Grid grid, Footprint footprint, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
+        private static final byte DRY = 0, WATER = 1, DEEP_FILL = 2;
+
         private PathResult solve() {
+            int clearance = footprint.clearance();
             int minX = grid.minX();
             int minZ = grid.minZ();
             int step = grid.step();
@@ -201,7 +213,7 @@ public final class BandPathfinder implements Pathfinder {
             var samples = sampleTerrain();
             int[] heights = samples.heights();
             boolean[] outOfTerrain = samples.outOfTerrain();
-            boolean[] wet = samples.wet();
+            byte[] surface = samples.surface();
             StridedTerrainField terrainField = StridedTerrainField.of(
                     minX, minZ, columns, rows, step, heights);
 
@@ -244,10 +256,14 @@ public final class BandPathfinder implements Pathfinder {
                         x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
             };
             FinslerMetric.CostScale costScale = hasAttract ? attract::factorAt : null;
-            if (wet != null) {
+            if (surface != null) {
                 // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
-                costScale = (x, z) -> waterCost.scale(wet[terrainField.indexAt(x, z)])
-                        * (hasAttract ? attract.factorAt(x, z) : 1.0);
+                costScale = (x, z) -> {
+                    byte kind = surface[terrainField.indexAt(x, z)];
+                    // 深填与最大过水代价同量级，同一列不重复叠加临水费用。
+                    double scale = kind == DEEP_FILL ? 2.0 * waterCost.dry() : waterCost.scale(kind == WATER);
+                    return scale * (hasAttract ? attract.factorAt(x, z) : 1.0);
+                };
             }
             if (config.pinnedGradeRetry()) {
                 // 从较高端按坡限估计接坡标高。浅挖两格留给削坡，填方按五倍代价引导路线绕开陡坎。
@@ -274,7 +290,8 @@ public final class BandPathfinder implements Pathfinder {
             var metric = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, edgeBlock);
             // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
-                    || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z);
+                    || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z)
+                    || shoulderRisk(x, z, start.getY()) != DRY;
             var solution = new BandRouteSolver(metric, smoother, excludeFromFit).solve(from, to, exactBlock);
             // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
             if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
@@ -313,8 +330,7 @@ public final class BandPathfinder implements Pathfinder {
             int minZ = grid.minZ();
             int[] heights = new int[columns * rows];
             boolean[] outOfTerrain = new boolean[columns * rows];
-            // 沿用当前粗/精地形标记；关权重时不分配数组、不查水域。
-            boolean[] wet = waterCost.active() ? new boolean[heights.length] : null;
+            byte[] surface = waterCost.active() ? new byte[heights.length] : null;
             for (int iz = 0; iz < rows; iz++) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 for (int ix = 0; ix < columns; ix++) {
@@ -323,13 +339,36 @@ public final class BandPathfinder implements Pathfinder {
                     int index = ix + iz * columns;
                     if (terrain.contains(x, z)) {
                         heights[index] = terrain.height(x, z);
-                        if (wet != null) wet[index] = terrain.isRoutingWater(x, z);
+                        byte kind = waterCost.active() && terrain.isRoutingWater(x, z)
+                                ? WATER : shoulderRisk(x, z, heights[index]);
+                        if (kind != DRY) {
+                            if (surface == null) surface = new byte[heights.length];
+                            surface[index] = kind;
+                        }
                     } else {
                         outOfTerrain[index] = true;
                     }
                 }
             }
-            return new TerrainSamples(heights, outOfTerrain, wet);
+            return new TerrainSamples(heights, outOfTerrain, surface);
+        }
+
+        /** 只按精采铺面列提示绕行。侧挖允许更深，缺采、临水和深填均不封死通路。 */
+        private byte shoulderRisk(int x, int z, int y) {
+            if (footprint.width() < 2 || !terrain.hasAccurateSample(x, z)) return DRY;
+            int radius = footprint.width() / 2;
+            int lower = y - RoadConstructionSafety.crossSectionFillLimit(0, 0);
+            byte risk = DRY;
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int dx = -radius; dx <= radius; dx++) {
+                    if (!footprint.includesShoulder(dx, dz)) continue;
+                    int sx = x + dx, sz = z + dz;
+                    if (!terrain.hasAccurateSample(sx, sz)) continue;
+                    if (terrain.height(sx, sz) < lower) return DEEP_FILL;
+                    if (waterCost.wet() > waterCost.dry() && terrain.isColumnWater(sx, sz)) risk = WATER;
+                }
+            }
+            return risk;
         }
 
         /** 正向正交边只为邻接软势补样，硬禁行仍由实际移动边独立判断。 */

@@ -249,6 +249,58 @@ final class BandPathfinderCorridorTest {
     }
 
     @Test
+    void explicitWidthProtectsBuildingsOnceEvenBetweenGridNodes() {
+        var solver = new BandPathfinder();
+        var wall = FootprintStructureFixture.buildings(List.of(new BlockPos(4, 64, 6)));
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS)) {
+            assertTrue(FootprintStructureFixture.withSnapshot(wall,
+                    () -> solver.findPath(START, END, 9, null, null, new FlatTerrain(0), config())).success(),
+                    "建筑在道路净空之外一格，不能叠加默认半径封路");
+            assertFalse(FootprintStructureFixture.withSnapshot(wall,
+                    () -> solver.findPath(START, END, 13, null, null, new FlatTerrain(0), config())).success());
+            var around = FootprintStructureFixture.withSnapshot(wall,
+                    () -> solver.findPath(START, END, 13, null, null, new FlatTerrain(32), config()));
+            assertTrue(around.success());
+            assertTrue(around.rawPath().stream().anyMatch(p -> p.getZ() < 0));
+        }
+    }
+
+    @Test
+    void accurateShoulderRiskEncouragesDetoursWithoutClosingTheOnlyLane() {
+        var solver = new BandPathfinder();
+        for (int height : new int[]{52, 64, 78}) {
+            var terrain = new ShoulderTerrain(height, 16);
+            var route = solver.findPath(START, END, 5, null, null, terrain, config());
+            assertTrue(route.success());
+            if (height == 78) {
+                assertTrue(route.rawPath().stream().allMatch(p -> p.getZ() == 0), "可侧挖的上坡不按深填处罚");
+            } else {
+                assertTrue(route.rawPath().stream().filter(p -> Math.abs(p.getX()) <= 16)
+                        .allMatch(p -> Math.abs(p.getZ() - 2) > 2),
+                        () -> "路肩深坎或积水应向干地绕行，侧列高 " + height + "，路径 " + route.rawPath());
+            }
+            var narrow = solver.findPath(START, END, 3, null, null, terrain, config());
+            assertTrue(narrow.success());
+            assertTrue(narrow.rawPath().stream().allMatch(p -> p.getZ() == 0), "三格路幅不触及第二列");
+            var only = solver.findPath(START, END, 5, null, null, new ShoulderTerrain(height, 2), config());
+            assertTrue(only.success(), "路肩风险不封闭唯一通路");
+        }
+    }
+
+    private record ShoulderTerrain(int shoulderY, int zBound) implements PathTerrainField {
+        private boolean shoulder(int x, int z) { return Math.abs(x) <= 24 && z == 2; }
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) { return shoulder(x, z) ? shoulderY : 64; }
+        public int oceanFloor(int x, int z) { return height(x, z); }
+        public boolean isColumnWater(int x, int z) { return shoulderY == 64 && shoulder(x, z); }
+        public boolean isNearWater(int x, int z, int distance) { return false; }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return Math.abs(x) <= 80 && Math.abs(z) <= zBound; }
+        public boolean hasAccurateSample(int x, int z) { return contains(x, z); }
+        public int step() { return 1; }
+    }
+
+    @Test
     void roadWidthAndSmoothingClearTheLiveReservationFootprint() {
         var config = config();
         var tree = new BlockPos(0, 64, 6);

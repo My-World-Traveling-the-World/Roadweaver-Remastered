@@ -602,11 +602,14 @@ public final class RoadGradePlanner {
                 continue;
             }
             int start = i;
+            // 短山脊在收坡前就要保住设计高度，否则先抬成地表路，后续跨度提取看不到深挖。
+            int deepest = overburden(planned, terrain, i);
             while (i + 1 < length && isTunnelCore(planned, terrain, bridge, i + 1, tunnelCoreOverburden)) {
                 i++;
+                deepest = Math.max(deepest, overburden(planned, terrain, i));
             }
             int end = i;
-            if (end - start + 1 >= TUNNEL_MIN_RUN) {
+            if (end - start + 1 >= TUNNEL_MIN_RUN || deepest > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
                 int mouthStart = start;
                 while (mouthStart > 0 && !isBridge(bridge, mouthStart - 1)
                         && overburden(planned, terrain, mouthStart - 1) > TUNNEL_MOUTH_OVERBURDEN) {
@@ -629,7 +632,8 @@ public final class RoadGradePlanner {
     static boolean isTunnelCore(int[] planned, int[] terrain, boolean[] bridge, int index,
                                         int tunnelCoreOverburden) {
         return !isBridge(bridge, index)
-                && overburden(planned, terrain, index) >= tunnelCoreOverburden;
+                && overburden(planned, terrain, index) >= Math.min(tunnelCoreOverburden,
+                        RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH + 1);
     }
 
     static int overburden(int[] planned, int[] terrain, int index) {

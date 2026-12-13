@@ -21,7 +21,6 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
@@ -385,64 +384,11 @@ public final class PathMetricsOps {
         }
     }
 
-    public static List<BlockPos> lowerProfileToSafeFill(List<BlockPos> profile, int[] minimumTerrain, boolean[] bypass) {
-        if (profile == null || profile.size() < 3 || minimumTerrain == null
-                || minimumTerrain.length != profile.size()) return profile;
-        int[] heights = new int[profile.size()];
-        for (int i = 0; i < profile.size(); i++) heights[i] = profile.get(i).getY();
-        for (int i = 1; i < heights.length - 1; i++) {
-            if (bypass == null || !bypass[i]) {
-                if (minimumTerrain[i] != Integer.MAX_VALUE) {
-                    heights[i] = Math.min(heights[i], minimumTerrain[i]);
-                }
-            }
-        }
-        for (int pass = 0; pass < 4; pass++) {
-            for (int i = 1; i < heights.length - 1; i++) {
-                int limit = (int) Math.floor(horizontalDistance(profile.get(i - 1), profile.get(i)));
-                heights[i] = clamp(heights[i], heights[i - 1] - Math.max(0, limit),
-                        heights[i - 1] + Math.max(0, limit));
-            }
-            for (int i = heights.length - 2; i >= 1; i--) {
-                int limit = (int) Math.floor(horizontalDistance(profile.get(i), profile.get(i + 1)));
-                heights[i] = clamp(heights[i], heights[i + 1] - Math.max(0, limit),
-                        heights[i + 1] + Math.max(0, limit));
-            }
-        }
-        List<BlockPos> result = new ArrayList<>(profile.size());
-        for (int i = 0; i < profile.size(); i++) {
-            BlockPos source = profile.get(i);
-            result.add(new BlockPos(source.getX(), heights[i], source.getZ()));
-        }
-        return result;
-    }
-
-    /** 只把普通深挖站抬至地表挖方限值，已有物理跨度保持原剖面。 */
-    public static List<BlockPos> raiseProfileToSafeCut(List<BlockPos> profile, int[] minimumTerrain, boolean[] bypass) {
-        if (profile == null || profile.size() < 3 || minimumTerrain == null
-                || minimumTerrain.length != profile.size()) return profile;
-        List<BlockPos> result = new ArrayList<>(profile.size());
-        for (int i = 0; i < profile.size(); i++) {
-            BlockPos source = profile.get(i);
-            int y = source.getY();
-            if (i > 0 && i < profile.size() - 1 && minimumTerrain[i] != Integer.MAX_VALUE
-                    && (bypass == null || !bypass[i])) {
-                y = Math.max(y, minimumTerrain[i] - RoadConstructionSafety.MAX_CUT_DEPTH);
-            }
-            result.add(new BlockPos(source.getX(), y, source.getZ()));
-        }
-        return result;
-    }
-
     public static double horizontalDistance(BlockPos a, BlockPos b) {
         if (a == null || b == null) return 0.0D;
         long dx = (long) b.getX() - a.getX();
         long dz = (long) b.getZ() - a.getZ();
         return Math.sqrt((double) dx * dx + (double) dz * dz);
-    }
-
-    public static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
     }
 
     public static long xzKey(BlockPos pos) {

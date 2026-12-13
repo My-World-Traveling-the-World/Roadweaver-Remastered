@@ -484,8 +484,9 @@ public final class RoadConstructionVolumePlanner {
         var settings = TunnelBuildSettings.from(context.config());
         int roof = settings.roofOffset();
         boolean portal = !junction && (context.level() == null
-                ? index == spanStart || index == masks.tunnelEnd[index]
-                    || !halfOpen && TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY, roof)
+                ? !halfOpen && TunnelStationRoles.isPortal(section,
+                    (x, z, roofY) -> context.terrain().sample(x, z) <= roofY, roof,
+                    index == spanStart || index == masks.tunnelEnd[index])
                 : TunnelStationRoles.isPortal(context.level(), road, section, index,
                     spanStart, masks.tunnelEnd[index], context.originalTunnelGround(), roof));
         boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);

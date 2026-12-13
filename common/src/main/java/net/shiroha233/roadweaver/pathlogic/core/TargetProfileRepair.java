@@ -305,7 +305,15 @@ final class TargetProfileRepair {
             var initial = preview(slopes, rejected);
             if (initial == null) return Optional.empty();
             var preview = initial.roof();
-            int[] tunnelPreview = seed == null ? preview : seed;
+            int[] tunnelPreview = seed == null ? preview : seed.clone();
+            // 接坡可能把原本浅挖的站压低到山体内，按实际所需挖深补选洞身。
+            if (seed != null) {
+                for (int i = 0; i < terrain.length; i++) {
+                    if ((long) terrain[i] - preview[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
+                        tunnelPreview[i] = Math.min(seed[i], preview[i]);
+                    }
+                }
+            }
             var excavation = tunnels.apply(Arrays.stream(tunnelPreview).boxed().toList());
             if (excavation.length != terrain.length) throw new IllegalArgumentException("隧道权限与站数不一致");
             var covered = new boolean[terrain.length];

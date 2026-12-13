@@ -42,9 +42,9 @@ public record SurfaceGradeLimits(int plainCut,
                 || mode == PlanningConfig.TerrainProfileMode.LIGHT_CUT;
         boolean reducedFill = mode == PlanningConfig.TerrainProfileMode.BRIDGE_FIRST
                 || mode == PlanningConfig.TerrainProfileMode.LIGHT_CUT;
-        int plainCut = Math.max(0, Math.min(16, terrain.plainSurfaceCutMaxBlocks()));
+        int plainCut = Math.max(0, Math.min(RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH, terrain.plainSurfaceCutMaxBlocks()));
         int plainFill = Math.max(0, Math.min(16, terrain.plainSurfaceFillMaxBlocks()));
-        int mountainCut = Math.max(0, Math.min(16, terrain.mountainSurfaceCutMaxBlocks()));
+        int mountainCut = Math.max(0, Math.min(RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH, terrain.mountainSurfaceCutMaxBlocks()));
         int mountainFill = Math.max(0, Math.min(16, terrain.mountainSurfaceFillMaxBlocks()));
         // 偏隧道与轻挖填将切方限制在三格以内，偏桥与轻挖填将正填方预算减一格。
         // 零填方配置保留零值，正填方至少保留一格。

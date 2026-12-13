@@ -12,12 +12,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RoadCutFillAsymmetryTest {
 
     @Test
-    void deepCutIsNowAnExtendedCentreGrade() {
-        // 真机那两个值必须被接受，否则那两条路还是建不出来
-        assertTrue(RoadConstructionSafety.isExtendedCenterGrade(19, 3),
-                "cut=19（真机 seg=816）必须被视为可建造路堑");
-        assertTrue(RoadConstructionSafety.isExtendedCenterGrade(25, 3),
-                "cut=25（真机 seg=2200）必须被视为可建造路堑");
+    void openCutStopsAtTenEvenWithFillOnTheOppositeShoulder() {
+        assertTrue(RoadConstructionSafety.isExtendedCenterGrade(10, 0));
+        for (int depth : new int[]{11, 19, 25}) {
+            assertFalse(RoadConstructionSafety.isExtendedCenterGrade(depth, 0));
+            assertFalse(RoadConstructionSafety.isExtendedCenterGrade(depth, 3));
+        }
     }
 
     @Test
@@ -27,6 +27,16 @@ class RoadCutFillAsymmetryTest {
                 "恰好到上限应当接受");
         assertFalse(RoadConstructionSafety.isExtendedCenterGrade(limit + 1, 0),
                 "超过上限仍要拒绝 —— 那才是真的把山挖穿");
+    }
+
+    @Test
+    void preserveThePlannedGradeThroughAShortDeepRidgeBeforeSpanExtraction() {
+        var limits = new SurfaceGradeLimits(5, 2, 8, 1, 16, 3);
+        int[] planned = {70, 70, 70, 70, 70};
+        int[] terrain = {70, 70, 81, 70, 70};
+        assertEquals(70, RoadGradePlanner.constrainProfile(planned, terrain, null, limits)[2]);
+        terrain[2] = 80;
+        assertTrue(RoadGradePlanner.constrainProfile(planned, terrain, null, limits)[2] > 70);
     }
 
     @Test

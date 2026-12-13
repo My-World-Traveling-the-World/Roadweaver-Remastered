@@ -169,10 +169,16 @@ public final class SavedVillageAccessReplay {
                 try {
                     repaveShoulder(road, 231, false);
                     repaveShoulder(road, 465, true);
+                    repaveShoulder(road, 279, false);
+                    repaveShoulder(road, 280, false);
                     var forward = walkingDistances(start, area);
                     var reverse = walkingDistances(floor, area);
                     assertTrue(forward.containsKey(road.roadSegmentList().get(425).middlePos().atY(404)));
-                    assertTrue(reverse.containsKey(road.roadSegmentList().get(280).middlePos().atY(364)));
+                    assertTrue(reverse.containsKey(road.roadSegmentList().get(280).middlePos().atY(365)));
+                    assertTrue(reverse.containsKey(road.roadSegmentList().get(281).middlePos().atY(366)));
+                    assertTrue(reverse.containsKey(road.roadSegmentList().get(412).middlePos().atY(405)));
+                    assertFalse(repaved.keySet().stream().anyMatch(pos -> pos.getX() == 1141 && pos.getZ() == 315),
+                            "第 279 站的岩浆列不能动");
                     System.out.printf("VILLAGE overlay steps=%s fromVillage=%s fromFar=%s%n",
                             forward.get(floor), lastReached(road, forward, index), lastReached(road, reverse, startIndex));
                 } finally {
@@ -184,12 +190,12 @@ public final class SavedVillageAccessReplay {
         return true;
     }
 
-    /** 在旧档实物上只重铺两处已知拒绝站，按定稿标高模拟路基，写入只供第二轮步行检查。 */
+    /** 高度图和路幅来自同一存档，补铺只供第二轮步行检查。 */
     private void repaveShoulder(RoadData road, int index, boolean portal) {
         var segment = road.roadSegmentList().get(index);
         int y = road.targetY().get(index);
         var biome = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME)
-                .getOrThrow(portal ? Biomes.STONY_PEAKS : Biomes.FROZEN_PEAKS);
+                .getOrThrow(index == 231 ? Biomes.FROZEN_PEAKS : Biomes.STONY_PEAKS);
         var worldView = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
                 new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "getLevel" -> null;
@@ -197,14 +203,18 @@ public final class SavedVillageAccessReplay {
                     case "getMinBuildHeight" -> -64;
                     case "getMaxBuildHeight" -> 2048;
                     case "getSeaLevel" -> 63;
-                    case "getHeight" -> y;
+                    case "getHeight" -> {
+                        int x = (int) args[1], z = (int) args[2];
+                        String type = args[0].toString().replace("_WG", "");
+                        yield chunk(x, z).height(type, (x & 15) + 16 * (z & 15)) + 1;
+                    }
                     case "hasChunk" -> true;
                     case "getBlockState", "getFluidState", "isEmptyBlock" -> {
                         var pos = (BlockPos) args[0];
                         var block = state(chunk(pos.getX(), pos.getZ()), pos);
                         if (block == null) {
                             var tag = chunk(pos.getX(), pos.getZ()).blockState(pos.getX(), pos.getY(), pos.getZ());
-                            // 唯一缺失的模组草芽位于保留路肩，按实心障碍处理，不能借它证明净空。
+                            // 模组草芽缺少离线注册表，按实心障碍处理，只有实际清理后才算净空。
                             assertEquals("regions_unexplored:grass_sprouts", tag.getString("Name"));
                             block = Blocks.BARRIER.defaultBlockState();
                         }
@@ -218,18 +228,25 @@ public final class SavedVillageAccessReplay {
                     }
                     default -> throw new AssertionError(method.getName());
                 });
-        var heights = new int[segment.positions().size()];
-        java.util.Arrays.fill(heights, y);
-        var grade = new SegmentPaver.SegmentGrade(heights, heights.clone(), portal, false, false);
         var refusals = new HashMap<Integer, String>();
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var grade = SegmentPaver.planGrade(worldView, segment, index, centers, profile, portal);
         SegmentPaver.paveSegment(worldView, new SegmentPaver.PaveRequest(road, segment, index, centers,
-                profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
                 RandomSource.create(8), new ModConfig(), refusals, portal, portal, null));
+        System.out.printf("VILLAGE repave=%d terrain=%s heights=%s result=%s center=%s%n", index,
+                java.util.Arrays.toString(grade.terrain()), java.util.Arrays.toString(grade.heights()), refusals,
+                repaved.get(segment.middlePos().atY(y - 1)));
         assertEquals("non_water_fluid_in_clearance", refusals.get(index));
         assertTrue(repaved.containsKey(segment.middlePos().atY(y - 1)), "未写入中线 " + index);
-        var shoulder = portal ? new BlockPos(1325, 416, 322) : new BlockPos(1096, 366, 312);
+        var shoulder = switch (index) {
+            case 231 -> new BlockPos(1096, 366, 312);
+            case 279 -> new BlockPos(1141, 365, 316);
+            case 280 -> new BlockPos(1142, 366, 315);
+            case 465 -> new BlockPos(1325, 416, 322);
+            default -> throw new AssertionError(index);
+        };
         assertFalse(repaved.keySet().stream().anyMatch(pos -> pos.atY(y).equals(shoulder)), "破坏岩浆隔挡");
     }
 

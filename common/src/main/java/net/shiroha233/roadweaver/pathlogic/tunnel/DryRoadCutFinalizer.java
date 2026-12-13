@@ -297,8 +297,9 @@ public final class DryRoadCutFinalizer {
                             start, end, offset, columns.size());
                     continue;
                 }
-                // 端部和未敞开的站也必须能挖填。不能仅靠加隧道标签绕过普通路的侧填预算。
-                boolean widthFits = fitsDryRoad(candidate.roadSegmentList(), moved, heights, new Span(start, end), dryGround);
+                // 挂壁路保留隧道顶板。深埋站只需核对支承，浅站仍可能成为明挖洞口。
+                boolean widthFits = fitsSection(candidate.roadSegmentList(), moved, heights,
+                        new Span(start, end), dryGround, true);
                 var geometry = RoadDataValidator.validateFinalRoad(candidate);
                 boolean accepted = widthFits && geometry.valid() && accept.test(candidate);
                 if (!accepted) {
@@ -493,6 +494,11 @@ public final class DryRoadCutFinalizer {
 
     private static boolean fitsDryRoad(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
                                        int[] profile, Span span, ToIntFunction<BlockPos> terrain) {
+        return fitsSection(segments, centers, profile, span, terrain, false);
+    }
+
+    private static boolean fitsSection(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
+                                       int[] profile, Span span, ToIntFunction<BlockPos> terrain, boolean keepTunnel) {
         for (int index = span.start(); index <= span.end(); index++) {
             var segment = segments.get(index);
             var columns = segment.positions();
@@ -510,7 +516,9 @@ public final class DryRoadCutFinalizer {
                 minY = Math.min(minY, y);
                 maxY = Math.max(maxY, y);
             }
-            if (!RoadConstructionSafety.openRoadGradeFits(target, centerY, minY, maxY)) return false;
+            if (keepTunnel && maxY - target > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
+                if (target - minY > RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH) return false;
+            } else if (!RoadConstructionSafety.openRoadGradeFits(target, centerY, minY, maxY)) return false;
         }
         return true;
     }

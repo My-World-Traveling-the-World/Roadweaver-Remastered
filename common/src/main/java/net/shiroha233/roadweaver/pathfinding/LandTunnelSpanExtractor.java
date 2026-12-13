@@ -61,7 +61,7 @@ final class LandTunnelSpanExtractor {
         if (ConfigService.routeSettings().roadAppearance().landTunnelEnabled()) {
             appendEnvelopeTunnels(result, footprint, crossing, sealed, terrainHeight, prominence);
             // 实服低位洞身必须使用全幅采样，离线夹具才可直接提供中心列地形。
-            if (accurate != null || offlineFixture) footprint.appendLowProfileTunnels(result, crossing);
+            if (accurate != null || offlineFixture) footprint.appendLowProfileTunnels(result, crossing, terrainHeight);
         }
         if (BUMP_DIAG) {
             boolean[] oldBuried = new boolean[centers.size()];
@@ -95,7 +95,7 @@ final class LandTunnelSpanExtractor {
             }
             if (!candidate.elected()) continue;
             if (preferSurface && SurfaceTunnelPreference.canUseSurface(
-                    centers, footprint.targetY(), Math.max(0, candidate.start() - 1),
+                    distance, footprint.targetY(), Math.max(0, candidate.start() - 1),
                     Math.min(centers.size() - 1, candidate.end() + 1), tunnelCosts.softGradeLimit(),
                     i -> !crossing[i] && !footprint.isWetStation(i) && footprint.fullWidthSurfaceConnected(i))) {
                 LOGGER.info("【已有缓坡地表可满足挖填预算，取消隧道候选】 [ROAD-TUNNEL-SURFACE] seg={}..{}",

@@ -1,6 +1,7 @@
 /* 文件职责：以全路幅样本计算洞身覆土，沿可施工的引道寻找地表洞口。 */
 package net.shiroha233.roadweaver.pathfinding;
 
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -24,7 +25,10 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
     public void appendTunnelWithSurfaceMouths(List<RoadSpan> result, boolean[] blocked,
                                               int buriedStart, int buriedEnd) {
         if (buriedEnd - buriedStart + 1 < PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) return;
+        extendToMouths(result, blocked, buriedStart, buriedEnd);
+    }
 
+    private void extendToMouths(List<RoadSpan> result, boolean[] blocked, int buriedStart, int buriedEnd) {
         int leftMouth = buriedStart - 1;
         while (leftMouth >= 0 && !blocked[leftMouth] && !fullWidthSurfaceConnected(leftMouth)) leftMouth--;
         int rightMouth = buriedEnd + 1;
@@ -88,52 +92,72 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
     }
 
     /** 固定走廊的低位剖面可以形成宽山洞身，独立包络没有突起时仍按已有列验证候选。 */
-    void appendLowProfileTunnels(List<RoadSpan> result, boolean[] crossing) {
+    void appendLowProfileTunnels(List<RoadSpan> result, boolean[] crossing, int[] terrainHeight) {
         int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
         int cover = Math.max(limits.tunnelCoreOverburden(), RoadTunnelBuilder.minOverburden());
-        long[] minimum = new long[segments.size()];
+        Cover[] sections = new Cover[segments.size()];
         boolean[] blocked = crossing.clone();
-        for (int i = 0; i < minimum.length; i++) {
-            minimum[i] = minimumSealedOverburden(profile, i);
+        for (int i = 0; i < sections.length; i++) {
+            if (blocked[i]) continue;
+            sections[i] = sectionCover(profile, i, (long) terrainHeight[i] - profile[i]);
             // 缺样和湿列不能被洞口外扩吞入；浅覆土仍可由原规则选择开放洞口。
-            blocked[i] |= minimum[i] == Long.MIN_VALUE;
+            blocked[i] = sections[i] == null;
         }
         int start = -1;
         long runCover = Long.MAX_VALUE;
-        for (int i = 0; i <= minimum.length; i++) {
-            boolean core = i < minimum.length && !blocked[i] && minimum[i] >= cover;
-            if (core) {
+        boolean mandatory = false;
+        for (int i = 0; i <= sections.length; i++) {
+            var section = i < sections.length ? sections[i] : null;
+            // 一两站的深切方也要保留原缓坡，并向两侧补洞口。侧壁浅覆土交给定稿判断半洞。
+            if (section != null && (section.deepCut() || section.minimum() >= cover)) {
                 if (start < 0) start = i;
-                runCover = Math.min(runCover, minimum[i]);
+                mandatory |= section.deepCut();
+                runCover = Math.min(runCover, section.minimum());
             } else if (start >= 0) {
-                if (i - start >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
-                    PathSpanExtractor.LOGGER.info("【低位剖面形成全幅采样覆土洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={}",
-                            start, i - 1, i - start, runCover, cover);
-                    appendTunnelWithSurfaceMouths(result, blocked, start, i - 1);
+                if (mandatory || i - start >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
+                    PathSpanExtractor.LOGGER.info("【低位剖面形成洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={} deepCut={}",
+                            start, i - 1, i - start, runCover, cover, mandatory);
+                    extendToMouths(result, blocked, start, i - 1);
                 }
                 start = -1;
                 runCover = Long.MAX_VALUE;
+                mandatory = false;
             }
         }
     }
 
-    private long minimumSealedOverburden(int[] profile, int index) {
+    /** 洞顶覆土检查整个外壳，普通路面明挖只检查中心和实际铺面，不计洞身外侧墙。 */
+    private record Cover(long minimum, boolean deepCut) {}
+
+    private Cover sectionCover(int[] profile, int index, long centerCut) {
+        boolean deepCut = centerCut > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
         if (accurate == null && (samples == null || samples.isEmpty())) {
             // 离线旧用例用中心Y提供地形夹具；实服缺任一断面列时不允许退回这个分支。
-            return (long) centers.get(index).getY() - profile[index];
+            return new Cover(centerCut, deepCut);
         }
-        if (accurate == null || samples == null) return Long.MIN_VALUE;
+        if (accurate == null || samples == null) return null;
         var section = PlannedSectionBuilder.plannedSection(segments.get(index), index, centers, profile, index);
-        if (section == null || section.shell().isEmpty()) return Long.MIN_VALUE;
+        if (section == null || section.shell().isEmpty()) return null;
         long minimum = Long.MAX_VALUE;
         for (var column : section.shell()) {
             var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
-            if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return Long.MIN_VALUE;
+            if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return null;
             // 采样地表与海床共同提供保守覆土证据，逐列使用施工插值高度，不把水面算作岩顶。
             int surface = Math.min(accurate.surfaceHeight(sample), sample.oceanFloorWg());
             minimum = Math.min(minimum, (long) surface - column.getY());
         }
-        return minimum;
+        // 弯道和斜坡的路肩高度按施工插值，与中心站高可能相差一格。
+        if (!deepCut) {
+            for (var column : section.road()) {
+                var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                long cut = (long) accurate.surfaceHeight(sample) - column.getY();
+                if (cut > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
+                    deepCut = true;
+                    break;
+                }
+            }
+        }
+        return new Cover(minimum, deepCut);
     }
 
     /** 合法明挖路堑也能接入洞口，整幅各列均须满足求坡时的挖填限制。 */

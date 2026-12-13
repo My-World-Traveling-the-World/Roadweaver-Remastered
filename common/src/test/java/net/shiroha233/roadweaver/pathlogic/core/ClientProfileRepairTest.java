@@ -179,17 +179,26 @@ class ClientProfileRepairTest {
                 new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> { throw new AssertionError("覆土冲突应先于洞身重分类"); }, null))).conflict());
         var cut = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(new int[]{64, 200, 64}, null, 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
                 new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> new boolean[3], null))).conflict();
-        assertEquals(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 1, 0, 168, 69), cut);
+        assertEquals(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 1, 0, 190, 69), cut);
     }
 
     @Test void disablingCutCannotBeOverriddenByTheLocalConstructionBudget() {
-        int[] terrain = {64, 80, 64};
+        int[] terrain = {64, 79, 64};
         assertTrue(TargetProfileRepair.solve(terrain, null, 0, 4, 1, 1,
                 ProfileDpSource.Constraints.none(), preview -> new boolean[3]).isEmpty());
         var legal = TargetProfileRepair.solve(terrain, null, 5, 4, 1, 1,
                 ProfileDpSource.Constraints.none(), preview -> new boolean[3]).orElseThrow();
         assertEquals(0, ProfileFallback.violations(legal, 1, 1));
-        assertTrue(80 - legal[1] > 5 && 80 - legal[1] <= 32, "必须真实触发既有施工端接纳的局部路堑");
+        assertTrue(79 - legal[1] == 10, "必须真实触发既有施工端接纳的局部路堑");
+    }
+
+    @Test void deepApproachUsesTheReachableProfileForTunnelSelection() {
+        var result = TargetProfileRepair.solveForRoad(new int[]{64, 80, 64}, null, 5, 4, 1, 1,
+                ProfileDpSource.Constraints.none(), new TargetProfileRepair.Options(null, null, false,
+                        null, null, null, preview -> new boolean[]{false, 80 - preview.get(1) > 10, false},
+                        null, new int[]{64, 80, 64})).orElseThrow();
+        assertTrue(80 - result[1] > 10);
+        assertEquals(0, ProfileFallback.violations(result, 1, 1));
     }
 
     @Test void tunnelMouthsAndShallowStationsNeverReceiveASealedCoreHeightCap() {

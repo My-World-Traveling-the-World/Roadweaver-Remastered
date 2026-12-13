@@ -166,6 +166,28 @@ class WallPavementProtectionTest {
         assertTrue(site.writes.isEmpty());
     }
 
+    @Test void lavaOnWestShoulderNeedsAnIntactSeparatorBeforePavingTheDrySide() {
+        // 第 279 站：岩浆在外缘列内，紧贴中线的黑石是隔挡。两列均不能清理或填挖。
+        var separator = OPEN.north();
+        var lava = separator.north().above();
+        var segment = new RoadSegmentPlacement(OPEN, List.of(OPEN, lava.below(), separator, OPEN.south()));
+        for (boolean sealed : List.of(true, false)) {
+            var site = new Site(false);
+            site.initial.put(lava, Blocks.LAVA.defaultBlockState());
+            if (sealed) site.initial.put(separator.above(), Blocks.BLACKSTONE.defaultBlockState());
+            var refusals = new HashMap<Integer, String>();
+            var heights = new int[]{64, 64, 64, 64};
+            var grade = new SegmentPaver.SegmentGrade(heights, new int[]{64, 66, 66, 64}, false, false, false);
+            assertFalse(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(null, segment, 0,
+                    List.of(OPEN), new int[]{64}, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                    List.of(), RandomSource.create(8), new ModConfig(), refusals, false, false, null), ignored -> false));
+            assertEquals(Map.of(0, RoadFluidClearance.REFUSAL), refusals);
+            assertEquals(sealed, site.writes.containsKey(OPEN.below()));
+            assertEquals(sealed, site.writes.containsKey(OPEN.south().below()));
+            assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, separator) || sameColumn(p, lava)));
+        }
+    }
+
     private static boolean paveBesideLava(Site site, BlockPos shoulder, boolean portal, Map<Integer, String> refusals) {
         var segment = new RoadSegmentPlacement(OPEN, List.of(shoulder, OPEN, OPEN.west()));
         var heights = new int[]{64, 64, 64};

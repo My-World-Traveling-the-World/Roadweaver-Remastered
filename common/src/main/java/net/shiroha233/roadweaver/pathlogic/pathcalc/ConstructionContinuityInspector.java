@@ -142,13 +142,24 @@ final class ConstructionContinuityInspector {
             }
             if (canInterpolate && segment.positions() != null && segment.positions().size() > 1
                     && segment.positions().stream().noneMatch(Objects::isNull)) {
-                inspectSideFill(index, segment, targetY);
+                inspectPavingColumns(index, segment, targetY);
             }
         }
 
-        private void inspectSideFill(int index, RoadSegmentPlacement segment, int targetY) {
+        private void inspectPavingColumns(int index, RoadSegmentPlacement segment, int targetY) {
             var heights = RoadConstructionVolumePlanner.ordinaryRoadHeights(
                     centers, profile, masks, segment, index);
+            // 侧列按施工插值的路面高度算挖深，不能用中心高度代替弯道内外侧。
+            for (int i = 0; i < heights.length; i++) {
+                BlockPos column = segment.positions().get(i);
+                var ground = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                if (ground == null || ground.worldSurfaceWg() > ground.oceanFloorWg()) continue;
+                int depth = accurate.surfaceHeight(ground) - heights[i];
+                if (depth > maxCut) {
+                    maxCut = depth;
+                    if (depth > maxFill) conflictSegment = index;
+                }
+            }
             var unsafe = OrdinaryFillPreflight.deepestConflict(segment.middlePos(), segment.positions(), heights, column -> {
                 AccurateHeightSample ground = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
                 return ground == null || ground.worldSurfaceWg() > ground.oceanFloorWg()

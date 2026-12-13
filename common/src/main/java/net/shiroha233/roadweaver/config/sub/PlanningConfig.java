@@ -49,8 +49,9 @@ public final class PlanningConfig implements SubConfig {
     /** 控制是否启用成本较高的三维高度候选，避免所有路都无条件扩大状态空间。 */
     private boolean coarseHeightAwareEnabled = true;
     private TerrainProfileMode terrainProfileMode = TerrainProfileMode.AUTO;
-    /** 普通地表道路挖方上限；物理跨度有独立约束。 */
-    private int surfaceCutMaxBlocks = 5;
+    /** 默认允许切穿八格高的小山脊，局部修坡另按施工能力核对。 */
+    public static final int DEFAULT_SURFACE_CUT = 8;
+    private int surfaceCutMaxBlocks = DEFAULT_SURFACE_CUT;
     /** 普通地表道路填方上限，避免把深谷当普通路填平。 */
     private int surfaceFillMaxBlocks = 2;
     /** 干凹地达到桥接深度时交给桥/跨越分类，与普通填方预算分开。 */
@@ -182,7 +183,7 @@ public final class PlanningConfig implements SubConfig {
         heightAnomalyDetourMaxBlocks = Math.max(16, Math.min(512, heightAnomalyDetourMaxBlocks));
         tunnelDepthBlocks = Math.max(4, Math.min(64, tunnelDepthBlocks));
         if (terrainProfileMode == null) terrainProfileMode = TerrainProfileMode.AUTO;
-        surfaceCutMaxBlocks = Math.max(0, Math.min(16, surfaceCutMaxBlocks));
+        surfaceCutMaxBlocks = Math.max(0, Math.min(RoadConstants.MAX_OPEN_CUT_DEPTH, surfaceCutMaxBlocks));
         surfaceFillMaxBlocks = Math.max(0, Math.min(16, surfaceFillMaxBlocks));
         dryDepressionBridgeDepth = Math.max(2, Math.min(16, dryDepressionBridgeDepth));
         setShortCrossingMaxWidthBlocks(shortCrossingMaxWidthBlocks);
@@ -324,7 +325,7 @@ public final class PlanningConfig implements SubConfig {
     public TerrainProfileMode terrainProfileMode() { return terrainProfileMode; }
     public void setTerrainProfileMode(TerrainProfileMode v) { this.terrainProfileMode = v; }
     public int surfaceCutMaxBlocks() { return surfaceCutMaxBlocks; }
-    public void setSurfaceCutMaxBlocks(int v) { this.surfaceCutMaxBlocks = v; }
+    public void setSurfaceCutMaxBlocks(int v) { this.surfaceCutMaxBlocks = Math.clamp(v, 0, RoadConstants.MAX_OPEN_CUT_DEPTH); }
     public int surfaceFillMaxBlocks() { return surfaceFillMaxBlocks; }
     public void setSurfaceFillMaxBlocks(int v) { this.surfaceFillMaxBlocks = v; }
     public int dryDepressionBridgeDepth() { return dryDepressionBridgeDepth; }

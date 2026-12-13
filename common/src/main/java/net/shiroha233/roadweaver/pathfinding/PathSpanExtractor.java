@@ -493,9 +493,9 @@ public final class PathSpanExtractor {
         boolean[] result = new boolean[centers.size()];
         RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : spans) {
-            // 涵洞下方留空通水，该站不能又被识别成地表下的隧道。
+            // 涵洞下方留空通水，保护缺口禁止施工，洞身和洞口都不能覆盖这些站。
             if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING
-                    && span.type() != SpanType.CULVERT) continue;
+                    && span.type() != SpanType.CULVERT && span.type() != SpanType.PROTECTED_GAP) continue;
             // 一轮掩码共用同一站序索引，不能为每个跨度端点重新分配整路映射。
             if (centerIndex == null) centerIndex = RoadSpanStationIndex.firstMatch(centers);
             Integer start = centerIndex.find(span.start());

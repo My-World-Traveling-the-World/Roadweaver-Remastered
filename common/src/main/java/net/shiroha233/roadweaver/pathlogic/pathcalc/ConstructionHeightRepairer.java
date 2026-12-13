@@ -14,13 +14,15 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 
-import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.lowerProfileToSafeFill;
-import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.raiseProfileToSafeCut;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 
 /** 复用每个候选已经计算的施工连续性，避免末次出口重复采样整路。 */
 final class ConstructionHeightRepairer {
@@ -32,6 +34,14 @@ final class ConstructionHeightRepairer {
                 || road.roadSegmentList() == null || road.targetY() == null
                 || road.targetY().size() != road.roadSegmentList().size()) return null;
         ConstructionContinuity continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache);
+        // 合路和接坡可能把已选路面压入山体。先用定稿路幅补齐洞身，保留可通的缓坡。
+        if (continuity.maxCutDepth() > RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH) {
+            RoadData tunneled = PathSpanExtractor.refineRoadTunnels(road, level, cache);
+            if (tunneled != road && RoadDataValidator.validateFinalRoad(tunneled).valid()) {
+                road = tunneled;
+                continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache);
+            }
+        }
         // 三格填方等软阈值仍在施工硬限内；重跑普通坡求解会改坏已定稿的整格坡、洞口和端高。
         if (acceptable(road, continuity)) {
             RoadPathCalculator.CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
@@ -144,18 +154,41 @@ final class ConstructionHeightRepairer {
         return null;
     }
 
+    /** 只修超出施工能力的挖填，保留可施工的深路堑。路肩低于中心时一起求坡，避免两次修改相互覆盖。 */
+    static List<BlockPos> fitEarthwork(List<BlockPos> profile, ConstructionContinuity scan, boolean[] fixed) {
+        int size = profile.size();
+        int[] preferred = new int[size], lower = new int[size], upper = new int[size];
+        for (int i = 0; i < size; i++) {
+            preferred[i] = profile.get(i).getY();
+            int ground = scan.minimumTerrainBySegment()[i];
+            if (i == 0 || i == size - 1 || fixed[i] || ground == Integer.MAX_VALUE) {
+                lower[i] = upper[i] = preferred[i];
+                continue;
+            }
+            lower[i] = ground - RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH;
+            upper[i] = ground + RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH;
+            if (scan.unsafeSideFill() && scan.sideCaps()[i] < preferred[i]) {
+                upper[i] = Math.min(upper[i], scan.sideCaps()[i]);
+            }
+        }
+        var cfg = ConfigService.routeSettings().roadAppearance();
+        int perTwo = cfg.slopeLimitEnabled() ? Math.max(1, cfg.maxSlopeStepPerTwoSegments()) : -1;
+        var window = cfg.slopeLimitEnabled() ? ProfileGradeWindow.from(profile, fixed, null, GradeCap.current()) : null;
+        var heights = new ProfileSlopeLimits(size, 1, perTwo, null, window).project(preferred, lower, upper);
+        if (heights.isEmpty()) return profile;
+        var result = new ArrayList<BlockPos>(size);
+        for (int i = 0; i < size; i++) result.add(profile.get(i).atY(heights.get()[i]));
+        return result;
+    }
+
     /** 在既定几何上调整高程，重建后核对最终结构与真实挖填。 */
     private static RoadData repairProfile(RoadData road, RoadPathCalculator.ConstructionContinuity continuity,
             List<BlockPos> originalProfile, ServerLevel level, TerrainSamplingCache cache,
             StructureConnection connection, PathfindingCostConfig fine) {
         List<BlockPos> continuityProfile = originalProfile;
         if (continuity.requiresRepair()) {
-            boolean[] repairBypass = RoadPathCalculator.physicalBypassMask(road);
-            continuityProfile = !continuity.unsafeSideFill() && continuity.maxCutDepth() > continuity.maxFillDepth()
-                    ? raiseProfileToSafeCut(originalProfile, continuity.minimumTerrainBySegment(), repairBypass)
-                    : lowerProfileToSafeFill(originalProfile, continuity.minimumTerrainBySegment(), repairBypass);
-        }
-        if (continuity.requiresRepair()) {
+            boolean[] fixed = RoadPathCalculator.fixedHeightMask(road, RoadPathCalculator.physicalBypassMask(road));
+            continuityProfile = fitEarthwork(originalProfile, continuity, fixed);
             BlockPos conflict = RoadPathCalculator.conflictPosition(road, continuity.conflictSegment());
             int target = conflict == null || continuity.conflictSegment() < 0
                     || continuity.conflictSegment() >= road.targetY().size()

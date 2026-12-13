@@ -1,6 +1,8 @@
 /* 文件职责：在当前生成区域采样地形、检查施工保护并实施路基整坡，缺少邻列交回施工调度。 */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
+
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 
@@ -32,9 +34,9 @@ public final class RoadConstructionSafety {
      * 普通路堤单站填方上限，允许短程山坡填筑；挖方另用MAX_LOCAL_CENTER_CUT_DEPTH。
      */
     public static final int MAX_LOCAL_CENTER_GRADE_DEPTH = 8;
-    /** 普通路堑中心列最多下挖32格，侧列另受MAX_OPEN_CROSS_SECTION_CUT_DEPTH约束。 */
-    public static final int MAX_LOCAL_CENTER_CUT_DEPTH = 32;
-    public static final int MAX_OPEN_CROSS_SECTION_CUT_DEPTH = 64;
+    /** 中心和两侧铺装列共用明挖上限，避免路肩削穿山体。 */
+    public static final int MAX_LOCAL_CENTER_CUT_DEPTH = RoadConstants.MAX_OPEN_CUT_DEPTH;
+    public static final int MAX_OPEN_CROSS_SECTION_CUT_DEPTH = RoadConstants.MAX_OPEN_CUT_DEPTH;
     public static final int MAX_FILL_DEPTH = 2;
     /** 横坡侧列可使用独立短挖填预算，避免中心可建却整站被侧坡否决。 */
     private static final int MAX_CROSS_SECTION_FILL_DEPTH = 5;
@@ -254,7 +256,7 @@ public final class RoadConstructionSafety {
 
         private GradePreparation validateCenterGrade() {
             if (!skipEarthwork[centerIndex]
-                    && centerCutDepth > MAX_CUT_DEPTH && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
+                    && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("cut-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
@@ -364,8 +366,8 @@ public final class RoadConstructionSafety {
 
 
     static boolean isExtendedCenterGrade(int centerCutDepth, int centerFillDepth) {
-        return (centerCutDepth > MAX_CUT_DEPTH && centerCutDepth <= MAX_LOCAL_CENTER_CUT_DEPTH)
-                || (centerFillDepth > MAX_FILL_DEPTH && centerFillDepth <= MAX_LOCAL_CENTER_GRADE_DEPTH);
+        return centerCutDepth <= MAX_LOCAL_CENTER_CUT_DEPTH && centerFillDepth <= MAX_LOCAL_CENTER_GRADE_DEPTH
+                && (centerCutDepth > MAX_CUT_DEPTH || centerFillDepth > MAX_FILL_DEPTH);
     }
 
     static boolean isCrossSectionFillAllowed(int centerCutDepth, int centerFillDepth, int columnFillDepth) {

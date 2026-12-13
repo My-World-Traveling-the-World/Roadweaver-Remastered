@@ -411,20 +411,7 @@ public final class RoadPathCalculator {
 
     static RoadData repairSideFillProfile(RoadData road, ConstructionContinuity initial, boolean[] physicalSpans, int perTwo,
             Function<RoadData, ConstructionContinuity> inspect) {
-        boolean[] fixed = physicalSpans.clone();
-        fixed[0] = fixed[fixed.length - 1] = true;
-        var anchors = new HashSet<Long>();
-        for (var span : road.spans()) {
-            if (span.type() == SpanType.JUNCTION_ANCHOR) {
-                anchors.add(PathMetricsOps.xzKey(span.start()));
-                anchors.add(PathMetricsOps.xzKey(span.end()));
-            }
-        }
-        // 路口锚点对应既有道路的高度，降低它会把侧填问题变成接驳台阶。
-        for (int i = 0; !anchors.isEmpty() && i < fixed.length; i++) {
-            if (anchors.contains(PathMetricsOps.xzKey(road.roadSegmentList().get(i).middlePos()))) fixed[i] = true;
-        }
-
+        boolean[] fixed = fixedHeightMask(road, physicalSpans);
         int[] previous = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var continuity = initial;
         for (int pass = 1; pass <= 4; pass++) {
@@ -456,6 +443,24 @@ public final class RoadPathCalculator {
     static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
             TerrainSamplingCache cache, boolean recordConflict) {
         return ConstructionContinuityInspector.inspect(road, level, cache, recordConflict);
+    }
+
+    /** 调整普通站挖填时锁住首尾、桥隧、借道以及既有路口。 */
+    static boolean[] fixedHeightMask(RoadData road, boolean[] physicalSpans) {
+        boolean[] fixed = physicalSpans.clone();
+        fixed[0] = fixed[fixed.length - 1] = true;
+        var anchors = new HashSet<Long>();
+        for (var span : road.spans()) {
+            if (span.type() == SpanType.JUNCTION_ANCHOR) {
+                anchors.add(PathMetricsOps.xzKey(span.start()));
+                anchors.add(PathMetricsOps.xzKey(span.end()));
+            }
+        }
+        // 路口锚点对应既有道路的高度，降低它会把侧填问题变成接驳台阶。
+        for (int i = 0; !anchors.isEmpty() && i < fixed.length; i++) {
+            if (anchors.contains(PathMetricsOps.xzKey(road.roadSegmentList().get(i).middlePos()))) fixed[i] = true;
+        }
+        return fixed;
     }
 
     static boolean[] physicalBypassMask(RoadData road) {

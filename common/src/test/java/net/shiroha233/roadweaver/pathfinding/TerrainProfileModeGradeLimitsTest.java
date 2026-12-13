@@ -30,7 +30,7 @@ final class TerrainProfileModeGradeLimitsTest {
         SurfaceGradeLimits limits = capture(PlanningConfig.TerrainProfileMode.AUTO);
         assertEquals(5, limits.cut(false));
         assertEquals(2, limits.fill(false));
-        assertEquals(3, limits.cut(true));
+        assertEquals(8, limits.cut(true));
         assertEquals(1, limits.fill(true));
         assertEquals(8, limits.tunnelCoreOverburden());
         assertEquals(3, limits.tunnelMinRun());
@@ -49,7 +49,7 @@ final class TerrainProfileModeGradeLimitsTest {
     void bridgeFirstTightensFillOnly() {
         SurfaceGradeLimits limits = capture(PlanningConfig.TerrainProfileMode.BRIDGE_FIRST);
         assertEquals(5, limits.cut(false));
-        assertEquals(3, limits.cut(true));
+        assertEquals(8, limits.cut(true));
         assertEquals(1, limits.fill(false));
         assertEquals(1, limits.fill(true));
     }

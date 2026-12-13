@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.config.meta;
 
 import java.util.List;
+import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 
@@ -109,7 +110,7 @@ public final class PlanningKeys {
                     "AUTO按地形选择倾向。少切方时切方最多3；少填方时正填方值减1且至少1，0仍为0。",
                     ""),
 
-            ConfigKey.integer("surfaceCutMaxBlocks", 5, 0, 16,
+            ConfigKey.integer("surfaceCutMaxBlocks", PlanningConfig.DEFAULT_SURFACE_CUT, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     ConfigCategory.PROFILE, ConfigTier.BASIC, ConfigStatus.ACTIVE,
                     "粗规划最大下挖",
                     "Coarse planning maximum cut",
@@ -154,7 +155,7 @@ public final class PlanningKeys {
             ConfigKey.integer("tunnelMinRun", 3, 2, 16,
                     ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
                     "隧道最短段长", "Tunnel minimum run",
-                    "短于此值的隧道改回明挖。太短挖隧道既费工又难看",
+                    "常规隧道候选的最短连续站数。铺面任一列需下挖超过 10 格时，短段也按隧道规划。",
                     "站", ""),
 
             ConfigKey.integer("switchbackStrength", 40, 0, 100,

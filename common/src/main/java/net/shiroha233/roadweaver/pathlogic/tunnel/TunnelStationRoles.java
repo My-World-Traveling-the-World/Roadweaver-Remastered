@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import java.util.List;
@@ -308,7 +309,7 @@ public final class TunnelStationRoles {
         return portals;
     }
 
-    /** 按需生成断面，已缓存的站和固定洞口无需再插值。 */
+    /** 按需生成断面，已缓存的站无需再插值。 */
     private static IntFunction<PlannedSection> sections(RoadData road, List<BlockPos> centers, int[] profile, int first) {
         return index -> PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(index), index, centers, profile, first);
     }
@@ -316,11 +317,10 @@ public final class TunnelStationRoles {
     private static boolean computePortal(RoadData road, RoleKey key, int index, Ground ground,
                                          IntFunction<PlannedSection> sections) {
         var span = key.span();
-        if (index == span.start() || index == span.end()) return true;
+        if (road.roadSegmentList().get(index).openTunnelSide() != 0) return false;
         var section = sections.apply(index);
-        // 有完整覆土的内部站保留洞顶，洞口长度不能只按两端坡度外推到洞身里面。
-        return section == null || road.roadSegmentList().get(index).openTunnelSide() == 0
-                && isPortal(section, ground, key.roofOffset());
+        return section != null && isPortal(section, ground, key.roofOffset(),
+                index == span.start() || index == span.end());
     }
 
     public static boolean isPortal(PlannedSection section, Ground ground) {
@@ -328,9 +328,24 @@ public final class TunnelStationRoles {
     }
 
     public static boolean isPortal(PlannedSection section, Ground ground, int roof) {
-        for (BlockPos column : section.road()) {
-            if (ground.open(column.getX(), column.getZ(), column.getY() + roof)) return true;
+        return isPortal(section, ground, roof, false);
+    }
+
+    /** 两端和缺覆土的路肩都可形成洞口，但任一铺面列超过明挖上限时必须保留洞顶。 */
+    public static boolean isPortal(PlannedSection section, Ground ground, int roof, boolean endpoint) {
+        int limit = RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
+        boolean exposed = endpoint || roof >= limit;
+        for (int i = 0; i < section.road().size(); i++) {
+            var column = section.road().get(i);
+            int x = column.getX(), z = column.getZ(), y = column.getY();
+            if (!exposed) {
+                exposed = ground.open(x, z, y + roof);
+                if (exposed) continue;
+                // 最后一列仍有覆土，整站就是洞身，省去该列第二次原始地形查询。
+                if (i == section.road().size() - 1) return false;
+            }
+            if (!ground.open(x, z, y + limit)) return false;
         }
-        return false;
+        return exposed && !section.road().isEmpty();
     }
 }

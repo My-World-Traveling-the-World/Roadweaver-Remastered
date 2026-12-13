@@ -90,8 +90,12 @@ final class FinalTunnelConstructionVolumesTest {
             assertFalse(contains(collect(road, context(Map.of(SEAL, Blocks.WATER.defaultBlockState()), true)), SEAL));
         }
         var mouth = new BlockPos(9, 65, -1);
-        assertFalse(contains(collect(road(SpanType.TUNNEL, 0, null),
-                context(Map.of(mouth, Blocks.WATER.defaultBlockState()), true)), mouth));
+        var tunnel = road(SpanType.TUNNEL, 0, null);
+        var water = Map.of(mouth, Blocks.WATER.defaultBlockState());
+        assertTrue(contains(collect(tunnel, context(water, true)), mouth), "深埋端点仍要封水");
+        var shallow = new RoadConstructionVolumePlanner.Context(new ModConfig(), (x, z) -> 74, (x, z) -> 74,
+                (x, z) -> false, null, null, null, pos -> water.getOrDefault(pos, Blocks.STONE.defaultBlockState()));
+        assertFalse(contains(collect(tunnel, shallow), mouth));
     }
 
     @Test

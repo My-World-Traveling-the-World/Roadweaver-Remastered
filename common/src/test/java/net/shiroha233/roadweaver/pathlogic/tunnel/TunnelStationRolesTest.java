@@ -52,6 +52,18 @@ class TunnelStationRolesTest {
     }
 
     @Test
+    void supportedDeepShelfRetainsItsRoofAndStillNeedsSideSupport() {
+        var road = cliffRoad();
+        var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> p -> p.getX() == 30 && p.getZ() <= -3 ? 75 : cliffGround(p), candidate -> true);
+        assertTrue(selected.spans().stream().anyMatch(s -> s.type() == SpanType.TUNNEL));
+        assertEquals(1, selected.roadSegmentList().get(30).openTunnelSide());
+        assertSame(road, DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> p -> p.getX() == 30 ? (p.getZ() <= -3 ? 75 : 55) : cliffGround(p),
+                candidate -> true));
+    }
+
+    @Test
     void rejectedOrUnsampledCliffCandidatesDoNotReplaceTheOriginalRoute() {
         var road = cliffRoad();
         assertSame(road, DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
@@ -132,21 +144,24 @@ class TunnelStationRolesTest {
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
                 java.util.Collections.nCopies(centers.size(), 64), 2311, 2312);
         var reads = new ArrayList<Integer>();
-        TunnelStationRoles.Ground ground = (x, z, roof) -> { reads.add(x); return false; };
+        TunnelStationRoles.Ground ground = (x, z, roof) -> {
+            reads.add(x);
+            return (x == 0 || x == 319 ? 74 : 84) <= roof;
+        };
         assertTrue(TunnelStationRoles.isPortal(null, road, centers, profile, 0, 0, 319, ground));
-        assertEquals(List.of(), reads, "已知端点不应在施工线程计算整条隧道的原始噪声地形");
+        assertEquals(List.of(0), reads, "端点只核对本站铺面列的挖深");
         assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319, ground));
         assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319, ground));
         assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319));
-        assertEquals(List.of(160), reads, "施工只需判断当前站，重复查询必须复用");
+        assertEquals(List.of(0, 160), reads, "施工只需判断当前站，重复查询必须复用");
         TunnelStationRoles.prepare(null, road, ground);
-        assertEquals(318, reads.size(), "规划预备仍需补齐其余未解析站");
-        assertEquals(318, new java.util.HashSet<>(reads).size(), "补齐时不得重算已有站");
+        assertEquals(320, reads.size(), "规划预备仍需补齐其余未解析站");
+        assertEquals(320, new java.util.HashSet<>(reads).size(), "补齐时不得重算已有站");
         for (int i = 0; i < centers.size(); i++) {
             assertEquals(i == 0 || i == centers.size() - 1,
                     TunnelStationRoles.isPortal(null, road, centers, profile, i, 0, 319, ground));
         }
-        assertEquals(318, reads.size());
+        assertEquals(320, reads.size());
     }
 
     @Test
@@ -157,7 +172,7 @@ class TunnelStationRolesTest {
         int roof = 64 + RoadTunnelBuilder.roofOffset();
         var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
                 java.util.Collections.nCopies(5, 64), 1, 2);
-        var samples = Map.of(1, roof + 1, 2, roof);
+        var samples = Map.of(0, 64, 1, roof + 1, 2, roof, 4, 64);
         var fallbackCalls = new ArrayList<Integer>();
         var ground = TunnelStationRoles.withCachedSurface((x, z) -> samples.get(x), (x, z, roofY) -> {
             fallbackCalls.add(x);
@@ -184,6 +199,37 @@ class TunnelStationRolesTest {
         // 完全露天时必须报告每站是洞口，不能为了保比例凭空加洞顶。
         assertArrayEquals(new boolean[]{true, true, true, true, true, true, true, true, true, true, true, true},
                 TunnelStationRoles.computePortals(road, centers, profile, span, (x, z, roof) -> true));
+    }
+
+    @Test
+    void deepCenterKeepsItsRoofAtBothEndsAndBesideAnExposedShoulder() {
+        var road = cutCandidate(64);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        for (int depth : new int[]{10, 11}) {
+            TunnelStationRoles.Ground ground = (x, z, roof) -> (z == 0 ? 64 + depth : 64) <= roof;
+            for (int i : new int[]{1, 8, 16}) {
+                var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(i), i, centers, profile, 1);
+                assertEquals(depth == 10, TunnelStationRoles.isPortal(section, ground));
+                assertEquals(depth == 10, TunnelStationRoles.isPortal(null, road, section, i, 1, 16, ground, depth),
+                        "高洞顶和路肩缺覆土都不能授权深挖，站号 " + i);
+            }
+            var result = DryRoadCutFinalizer.prefer(road, (c, y, span) -> true,
+                    columns -> p -> p.getZ() == 0 ? 64 + depth : 64, candidate -> null);
+            assertEquals(depth == 10, result.spans().isEmpty());
+        }
+    }
+
+    @Test
+    void aDeepLastShoulderCannotBeHiddenByAnExposedFirstColumn() {
+        var road = cutCandidate(64);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(8), 8, centers, profile, 1);
+        for (boolean endpoint : new boolean[]{false, true}) {
+            assertTrue(TunnelStationRoles.isPortal(section, (x, z, roof) -> z != 1 || roof >= 74, 6, endpoint));
+            assertFalse(TunnelStationRoles.isPortal(section, (x, z, roof) -> z != 1 || roof >= 75, 6, endpoint));
+        }
     }
 
     @Test

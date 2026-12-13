@@ -1,6 +1,10 @@
 /* 文件职责：TerrainProfileKeys当前配置的元数据。 */
 package net.shiroha233.roadweaver.config.meta;
 
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
+
+import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+
 
 /** 当前生产读取项的元数据；删除未接线控件，避免把显示或日志读取误判为生效。 */
 public final class TerrainProfileKeys {
@@ -9,7 +13,7 @@ public final class TerrainProfileKeys {
 
     /** 字段与元数据的双向一致性由回归强制检查。 */
     public static final java.util.List<ConfigKey> ALL = java.util.List.of(
-            ConfigKey.integer("mountainSurfaceCutMaxBlocks", 3, 0, 16,
+            ConfigKey.integer("mountainSurfaceCutMaxBlocks", PlanningConfig.DEFAULT_SURFACE_CUT, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     ConfigCategory.PROFILE, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,
                     "山地最大下挖", "Mountain max surface cut",
                     "山区单站最多向下挖多少格",
@@ -21,7 +25,7 @@ public final class TerrainProfileKeys {
                     "山区单站最多向上填多少格",
                     "格", ""),
 
-            ConfigKey.integer("plainSurfaceCutMaxBlocks", 5, 0, 16,
+            ConfigKey.integer("plainSurfaceCutMaxBlocks", 5, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     ConfigCategory.PROFILE, ConfigTier.BASIC, ConfigStatus.ACTIVE,
                     "平原最大下挖", "Plain max surface cut",
                     "平原单站最多向下挖多少格",

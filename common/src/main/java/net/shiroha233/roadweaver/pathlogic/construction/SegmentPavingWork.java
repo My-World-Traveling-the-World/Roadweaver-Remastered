@@ -148,17 +148,18 @@ final class SegmentPavingWork {
         /** 流体预检与实际清理共用净空高度，明挖洞口仍按隧道剖面检查。 */
         private boolean checkFluids() {
             boolean dryCenter = false;
+            BlockPos center = segment.middlePos();
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos surface = positions.get(i).atY(heights[i]);
                 if (wallProtection.test(surface)) continue;
                 BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, clearance.height());
                 if (fluid != null) {
                     if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
-                    // 侧方岩浆只影响外缘时，保留原岩隔挡。中线及其正交邻列、洞身和跨越仍需完整断面。
-                    BlockPos center = segment.middlePos();
-                    int distance = Math.abs(surface.getX() - center.getX()) + Math.abs(surface.getZ() - center.getZ());
-                    if (distance <= 1 || clearance.tunnelBody() || directCrossing
-                            || (fluid.getX() == surface.getX() && fluid.getZ() == surface.getZ())) {
+                    // 岩浆及其相邻隔挡列一起保留。贴着中线的隔挡必须实心，不能让流体沿空腔灌入。
+                    int distance = Math.abs(center.getX() - surface.getX()) + Math.abs(center.getZ() - surface.getZ());
+                    BlockPos barrier = surface.atY(fluid.getY());
+                    if (distance == 0 || clearance.tunnelBody() || directCrossing
+                            || distance == 1 && !world.getBlockState(barrier).isCollisionShapeFullBlock(world, barrier)) {
                         logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
                         return false;
                     }
@@ -166,7 +167,7 @@ final class SegmentPavingWork {
                     unsafeShoulders.set(i);
                     continue;
                 }
-                if (surface.getX() == segment.middlePos().getX() && surface.getZ() == segment.middlePos().getZ()) dryCenter = true;
+                if (surface.getX() == center.getX() && surface.getZ() == center.getZ()) dryCenter = true;
                 if (grade.preserveTunnelGrade()) continue;
                 var water = RoadFluidClearance.firstSurfaceWater(world, surface, clearance.height());
                 if (water != null) {
