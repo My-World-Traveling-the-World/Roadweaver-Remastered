@@ -34,8 +34,9 @@ public final class MapState {
     @Nullable
     private BlockPos selectedA;
 
-    // 网络请求序列号
-    private final AtomicInteger requestSeq = new AtomicInteger(0);
+    // 关闭后重新打开地图也不能重用上个窗口仍在途的请求号。
+    private static final AtomicInteger NEXT_REQUEST = new AtomicInteger();
+    private int requestSeq;
 
     public void startDrag(int button, double mouseX, double mouseY) {
         this.dragging = true;
@@ -144,11 +145,12 @@ public final class MapState {
     public boolean hasSelection() { return selectedA != null; }
 
     public int incrementAndGetRequestSeq() {
-        return requestSeq.incrementAndGet();
+        requestSeq = NEXT_REQUEST.incrementAndGet();
+        return requestSeq;
     }
 
     public int getCurrentRequestSeq() {
-        return requestSeq.get();
+        return requestSeq;
     }
 
     public void reset() {

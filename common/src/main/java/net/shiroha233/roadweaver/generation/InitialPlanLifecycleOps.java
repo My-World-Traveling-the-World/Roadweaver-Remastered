@@ -65,29 +65,8 @@ public final class InitialPlanLifecycleOps {
             PlannedPathKey k = PlannedPathKey.of(original);
             GenResult result = results == null ? null : results.get(k);
             if (result == null) continue;
-            StructureConnection effective = result.effectiveConnection() != null ? result.effectiveConnection() : original;
-            PlannedPathKey effectiveKey = InitialNetworkAttachment.flatKey(effective);
-            var attachment = attachments.get(k);
-            if (attachment != null && persisted.edges().contains(InitialNetworkAttachment.flatKey(attachment.branch()))) {
-                effective = attachment.branch();
-                effectiveKey = InitialNetworkAttachment.flatKey(effective);
-            }
-            if (attachments.containsKey(k) && !persisted.edges().contains(effectiveKey)
-                    && persisted.edges().contains(InitialNetworkAttachment.flatKey(original))) {
-                // 借道终验失败时，已通过终验并落盘的直达线应继续作为实际连接。
-                effective = original;
-                effectiveKey = InitialNetworkAttachment.flatKey(original);
-                InitialGenManager.LOGGER.info("【借道未通过终验，已交付直达路线】 [ROAD-ATTACH-DIRECT] from={} to={}",
-                        original.from(), original.to());
-            }
-            ConnectionStatus newStatus = terminalStatus(
-                    result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
-                            || attachment != null && persisted.edges().contains(effectiveKey), effectiveKey, persisted);
-            boolean completed = newStatus != ConnectionStatus.FAILED;
-            StructureConnection changedConnection = new StructureConnection(
-                    completed ? effective.from() : original.from(),
-                    completed ? effective.to() : original.to(),
-                    newStatus);
+            var changedConnection = settledConnection(original, result, attachments.get(k), persisted);
+            ConnectionStatus newStatus = changedConnection.status();
             updated.set(i, changedConnection);
             changedConnections.add(new ConnectionChange(original, changedConnection));
             changed = true;
@@ -125,6 +104,24 @@ public final class InitialPlanLifecycleOps {
                 }
             }
         }
+    }
+
+    /** 原线和暂选支路分别终验。恢复原线时取回请求中的完整端点，保留原来的高度与方向。 */
+    static StructureConnection settledConnection(StructureConnection original, GenResult result,
+            InitialNetworkAttachment.Candidate attachment, PersistedBatch persisted) {
+        var effective = result.effectiveConnection() == null ? original : result.effectiveConnection();
+        if (attachment != null) {
+            var branchKey = InitialNetworkAttachment.flatKey(attachment.branch());
+            if (persisted.edges().contains(branchKey) && !persisted.protectedEdges().contains(branchKey)) {
+                effective = attachment.branch();
+            } else {
+                effective = original;
+            }
+        }
+        var status = terminalStatus(result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
+                || attachment != null, InitialNetworkAttachment.flatKey(effective), persisted);
+        if (status == ConnectionStatus.FAILED) effective = original;
+        return new StructureConnection(effective.from(), effective.to(), status);
     }
 
     /** 计算成功只是一票；后处理拒绝、或终态新增保护缺口，必须反映在最终路网状态。 */

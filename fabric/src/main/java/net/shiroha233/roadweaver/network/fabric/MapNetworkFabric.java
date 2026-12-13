@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.network.fabric;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -60,6 +61,7 @@ public final class MapNetworkFabric {
 
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.SNAP, MapNetworkPayloads.MapSnapshotPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.PATCH, MapNetworkPayloads.MapPatchPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.PART, MapNetworkPayloads.MapPartPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ROADS_CHANGED, MapNetworkPayloads.MapRoadsChangedPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.TP_ACK, MapNetworkPayloads.MapTeleportAckPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ACCESS_SYNC, MapNetworkPayloads.MapAccessSyncPayload.CODEC);
@@ -100,22 +102,25 @@ public final class MapNetworkFabric {
             return;
         }
         long epoch = ThreadPoolManager.currentEpoch();
+        boolean multipart = ServerPlayNetworking.canSend(player, MapNetworkPayloads.PART);
         try {
             // 退出世界会取消读取任务，完成回调仍须释放本次占用的名额。
-            ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ,
-                            () -> ThreadPoolManager.isEpoch(epoch) ? buildSnapshot(level, payload) : null)
-                    .whenComplete((snapshot, failure) -> {
+            ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ, () -> {
+                        if (!ThreadPoolManager.isEpoch(epoch)) return null;
+                        var response = new MapNetworkPayloads.MapSnapshotPayload(payload.requestSeq(), payload.dimension(),
+                                payload.phase(), payload.responseIndex(), buildSnapshot(level, payload));
+                        return MapNetworkPayloads.snapshotPackets(response, multipart);
+                    }).whenComplete((packets, failure) -> {
                         finishMapRequest(request);
                         if (!ThreadPoolManager.isEpoch(epoch)) return;
                         if (failure != null) {
                             LOGGER.warn("【地图道路快照请求失败】 RoadWeaver map snapshot request failed", failure);
                             return;
                         }
-                        if (snapshot == null) return;
-                        var reply = new MapNetworkPayloads.MapSnapshotPayload(payload.requestSeq(), payload.dimension(),
-                                payload.phase(), payload.responseIndex(), snapshot);
+                        if (packets == null) return;
                         server.execute(() -> {
-                            if (canReply(player, level, epoch)) ServerPlayNetworking.send(player, reply);
+                            if (!canReply(player, level, epoch) || player.hasDisconnected()) return;
+                            for (var packet : packets) ServerPlayNetworking.send(player, packet);
                         });
                     });
         } catch (RuntimeException submissionFailure) {
@@ -292,8 +297,19 @@ public final class MapNetworkFabric {
     }
 
     public static void broadcastPatch(ServerPlayer player, ResourceLocation dimensionId, MapSnapshotPatch patch) {
-        if (player == null || dimensionId == null || patch == null || patch.isEmpty()) return;
-        ServerPlayNetworking.send(player, new MapNetworkPayloads.MapPatchPayload(dimensionId, patch));
+        if (player != null) broadcastPatch(List.of(player), dimensionId, patch);
+    }
+
+    /** 同一维度按新旧通道各拆一次，复用不可变载荷，避免在服务端线程为每位玩家重扫整批道路。 */
+    static void broadcastPatch(List<ServerPlayer> players, ResourceLocation dimensionId, MapSnapshotPatch patch) {
+        if (players.isEmpty() || dimensionId == null || patch == null || patch.isEmpty()) return;
+        var byChannel = new HashMap<Boolean, List<CustomPacketPayload>>();
+        for (var player : players) {
+            boolean multipart = ServerPlayNetworking.canSend(player, MapNetworkPayloads.PART);
+            var packets = byChannel.computeIfAbsent(multipart,
+                    supported -> MapNetworkPayloads.patchPackets(dimensionId, patch, supported));
+            for (var packet : packets) ServerPlayNetworking.send(player, packet);
+        }
     }
 
     public static void syncMapWorld(ServerPlayer player) {

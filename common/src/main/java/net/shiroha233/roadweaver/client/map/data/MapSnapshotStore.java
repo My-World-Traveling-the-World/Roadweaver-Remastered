@@ -33,6 +33,7 @@ public final class MapSnapshotStore {
     private final LinkedHashMap<ConnectionKey, StructureConnection> connectionsByKey = new LinkedHashMap<>();
     private final LinkedHashMap<Long, List<BlockPos>> roadsByKey = new LinkedHashMap<>();
     private final EnumMap<MapLoadPhase, List<MapRequestRect>> loadedRects = new EnumMap<>(MapLoadPhase.class);
+    private final MapSnapshotPatch.Assembly patchAssembly = new MapSnapshotPatch.Assembly();
 
     public MapSnapshotStore() {
         for (MapLoadPhase phase : MapLoadPhase.values()) {
@@ -56,8 +57,21 @@ public final class MapSnapshotStore {
         markLoaded(phase, loadedRect);
     }
 
+    /** 随存档和维度隔离，关掉地图后仍可接收同一批增量。 */
+    public synchronized MapSnapshotPatch assemblePatch(MapSnapshotPatch.Part part) {
+        return patchAssembly.accept(part);
+    }
+
+    /** 丢失的分包可能含任何图层；保留旧图显示，下一次视口查询重新确认覆盖范围。 */
+    public synchronized boolean retryIncompletePatch(long nowMs) {
+        if (!patchAssembly.takeRefreshRequest(nowMs)) return false;
+        invalidateAllLoadedRects();
+        return true;
+    }
+
     public synchronized void apply(MapSnapshotPatch patch) {
         if (patch == null) return;
+        patchAssembly.discard();
         mergeStructureInfos(patch.structures(), patch.structureSources());
         removeConnections(patch.removedConnections());
         removeRoadPatches(patch.removedRoadKeys());
@@ -72,6 +86,7 @@ public final class MapSnapshotStore {
 
     /** 道路按请求区域重新生成。结构点和规划连线不受施工缺口影响。 */
     public synchronized void clearRoadLayer() {
+        patchAssembly.discard();
         roadsByKey.clear();
         loadedRects.get(MapLoadPhase.ROADS).clear();
     }
@@ -154,7 +169,7 @@ public final class MapSnapshotStore {
     private void markLoaded(MapLoadPhase phase, MapRequestRect loadedRect) {
         if (phase == null || loadedRect == null) return;
         List<MapRequestRect> rects = loadedRects.computeIfAbsent(phase, ignored -> new ArrayList<>());
-        rects.add(loadedRect);
+        if (!rects.contains(loadedRect)) rects.add(loadedRect);
     }
 
     private void mergeStructures(MapSnapshot snapshot) {

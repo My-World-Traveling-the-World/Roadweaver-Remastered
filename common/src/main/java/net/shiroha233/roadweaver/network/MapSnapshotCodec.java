@@ -1,12 +1,14 @@
 /* 文件职责：地图快照的网络编解码。 */
 package net.shiroha233.roadweaver.network;
 
-import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
-
+import io.netty.buffer.ByteBufUtil;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.VarInt;
+import net.minecraft.resources.ResourceLocation;
 import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -18,12 +20,157 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 
 /**
  * 地图快照编解码器
  */
 public final class MapSnapshotCodec {
     private MapSnapshotCodec() {}
+
+    // 兼顾旧客户端的自定义载荷上限，随机点压缩后略大也仍能装入 21 位帧。
+    static final int MAX_PACKET_BYTES = 1 << 20;
+
+    /** 包号、通道、请求、批号、分片号和六个集合长度均按最宽的合法头部留足空间。 */
+    static int dataBudget(ResourceLocation dimension) {
+        int header = 5 + utfBytes(MapNetworkPayloads.PART.id().toString()) + utfBytes(dimension.toString())
+                + 1 + 5 + utfBytes(MapLoadPhase.CONNECTIONS.name()) + 5 + Long.BYTES + 5 + 5 + 1 + 6 * 5;
+        return MAX_PACKET_BYTES - header;
+    }
+
+    private static int utfBytes(String text) {
+        int bytes = ByteBufUtil.utf8Bytes(text);
+        return VarInt.getByteSize(bytes) + bytes;
+    }
+
+    private static int structureBytes(StructureInfo info, MapSnapshotPatch patch) {
+        int source = patch.structureSources().getOrDefault(info.pos(), MapStructureSource.UNKNOWN.id());
+        return Long.BYTES + 1 + (info.structureId() == null ? 0 : utfBytes(info.structureId()))
+                + VarInt.getByteSize(source + 1);
+    }
+
+    private static int rectBytes(MapSnapshotPatch.LoadedRect loaded) {
+        MapRequestRect rect = loaded.rect();
+        return utfBytes(loaded.phase().name()) + VarInt.getByteSize(rect.minX()) + VarInt.getByteSize(rect.minZ())
+                + VarInt.getByteSize(rect.maxX()) + VarInt.getByteSize(rect.maxZ());
+    }
+
+    private static int roadBytes(int count) {
+        return Long.BYTES + VarInt.getByteSize(count) + Long.BYTES * count;
+    }
+
+    /** 小包只检查长度，直接使用既有载荷。大包按删除、替换、覆盖范围的顺序发给旧客户端。 */
+    static List<Slice> split(ResourceLocation dimension, MapSnapshotPatch patch, boolean multipart) {
+        int budget = dataBudget(dimension);
+        if (fits(patch, budget)) return List.of(new Slice(false, patch));
+        var slices = new ArrayList<Slice>();
+        int removedEdges = 0, removedRoads = 0, structures = 0, edges = 0, roads = 0, rects = 0;
+        int offset = 0;
+        do {
+            var space = new Space(budget);
+            var oldEdges = space.take(patch.removedConnections(), removedEdges, MapSnapshotPatch.MAX_CONNECTIONS,
+                    ignored -> 2 * Long.BYTES);
+            removedEdges += oldEdges.size();
+            var oldKeys = space.take(patch.removedRoadKeys(), removedRoads, MapSnapshotPatch.MAX_REMOVED_ROADS,
+                    ignored -> Long.BYTES);
+            removedRoads += oldKeys.size();
+            var infos = space.take(patch.structures(), structures, MapSnapshotPatch.MAX_STRUCTURES,
+                    info -> structureBytes(info, patch));
+            structures += infos.size();
+            var sources = new HashMap<BlockPos, Integer>();
+            for (StructureInfo info : infos) {
+                Integer source = patch.structureSources().get(info.pos());
+                if (source != null) sources.put(info.pos(), source);
+            }
+            boolean deleted = removedEdges == patch.removedConnections().size() && removedRoads == patch.removedRoadKeys().size();
+            var connections = space.take(patch.connections(), edges, deleted ? MapSnapshotPatch.MAX_CONNECTIONS : 0,
+                    edge -> 2 * Long.BYTES + VarInt.getByteSize(edge.status().ordinal()));
+            edges += connections.size();
+            boolean continuation = offset > 0;
+            var lines = new ArrayList<MapSnapshotPatch.RoadPolylinePatch>();
+            int pointsLeft = MapSnapshotPatch.MAX_ROAD_POINTS;
+            while (deleted && roads < patch.roads().size() && lines.size() < MapSnapshotPatch.MAX_ROADS) {
+                var road = patch.roads().get(roads);
+                int remaining = road.points().size() - offset;
+                int limit = Math.min(pointsLeft, (space.bytes - Long.BYTES - 5) / Long.BYTES);
+                // 能整条放入下一包的折线不在包尾切开。
+                if (remaining > limit && space.bytes != budget) break;
+                int count = Math.min(remaining, limit);
+                if (remaining > count && !multipart) {
+                    // 旧端同键直接覆盖，单路超长时等距取点，保留两端和原键。
+                    var sampled = new ArrayList<BlockPos>(count);
+                    for (int i = 0; i < count; i++) {
+                        sampled.add(road.points().get((int) ((long) i * (remaining - 1) / (count - 1))));
+                    }
+                    lines.add(new MapSnapshotPatch.RoadPolylinePatch(road.key(), sampled));
+                    roads++;
+                } else {
+                    lines.add(count == road.points().size() ? road : new MapSnapshotPatch.RoadPolylinePatch(
+                            road.key(), road.points().subList(offset, offset + count)));
+                    offset += count;
+                    if (offset == road.points().size()) {
+                        roads++;
+                        offset = 0;
+                    }
+                }
+                space.bytes -= roadBytes(count);
+                pointsLeft -= count;
+                if (offset > 0) break;
+            }
+            boolean finished = deleted && structures == patch.structures().size()
+                    && edges == patch.connections().size() && roads == patch.roads().size();
+            var loaded = space.take(patch.loadedRects(), rects, finished ? MapSnapshotPatch.MAX_RECTS : 0,
+                    MapSnapshotCodec::rectBytes);
+            rects += loaded.size();
+            var data = new MapSnapshotPatch(infos, sources, connections, lines, loaded, oldEdges, oldKeys);
+            if (data.isEmpty()) throw new IllegalArgumentException("地图条目超过单包预算");
+            slices.add(new Slice(continuation, data));
+            if (finished && rects == patch.loadedRects().size()) return slices;
+        } while (slices.size() < MapSnapshotPatch.Part.MAX_PARTS);
+        throw new IllegalArgumentException("地图更新超过单批分包上限");
+    }
+
+    record Slice(boolean continuesRoad, MapSnapshotPatch data) {}
+
+    private static boolean fits(MapSnapshotPatch patch, int budget) {
+        if (patch.structures().size() > MapSnapshotPatch.MAX_STRUCTURES
+                || patch.connections().size() > MapSnapshotPatch.MAX_CONNECTIONS
+                || patch.roads().size() > MapSnapshotPatch.MAX_ROADS
+                || patch.loadedRects().size() > MapSnapshotPatch.MAX_RECTS
+                || patch.removedConnections().size() > MapSnapshotPatch.MAX_CONNECTIONS
+                || patch.removedRoadKeys().size() > MapSnapshotPatch.MAX_REMOVED_ROADS) return false;
+        budget -= 2 * Long.BYTES * patch.removedConnections().size() + Long.BYTES * patch.removedRoadKeys().size();
+        for (StructureInfo info : patch.structures()) budget -= structureBytes(info, patch);
+        for (var edge : patch.connections()) budget -= 2 * Long.BYTES + VarInt.getByteSize(edge.status().ordinal());
+        for (var rect : patch.loadedRects()) budget -= rectBytes(rect);
+        int pointsLeft = MapSnapshotPatch.MAX_ROAD_POINTS;
+        for (var road : patch.roads()) {
+            int count = road.points().size();
+            if (count > pointsLeft) return false;
+            pointsLeft -= count;
+            budget -= roadBytes(count);
+        }
+        return budget >= 0;
+    }
+
+    private static final class Space {
+        private int bytes;
+
+        private Space(int bytes) {
+            this.bytes = bytes;
+        }
+
+        private <T> List<T> take(List<T> entries, int start, int maxCount, ToIntFunction<T> size) {
+            int end = start;
+            while (end < entries.size() && end - start < maxCount) {
+                int next = size.applyAsInt(entries.get(end));
+                if (next > bytes) break;
+                bytes -= next;
+                end++;
+            }
+            return entries.subList(start, end);
+        }
+    }
 
     public static void write(FriendlyByteBuf buf, MapSnapshot s) {
         List<BlockPos> structures = s.structures();
@@ -64,7 +211,7 @@ public final class MapSnapshotCodec {
     }
 
     public static MapSnapshot read(FriendlyByteBuf buf) {
-        int sc = readCount(buf, 2048, "structures");
+        int sc = readCount(buf, MapSnapshotPatch.MAX_STRUCTURES, "structures");
         List<BlockPos> structures = new ArrayList<>(sc);
         for (int i = 0; i < sc; i++) {
             structures.add(buf.readBlockPos());
@@ -81,7 +228,7 @@ public final class MapSnapshotCodec {
             sourceBuilder.put(structures.get(i), buf.readVarInt() - 1);
         }
         
-        int cc = readCount(buf, 4096, "connections");
+        int cc = readCount(buf, MapSnapshotPatch.MAX_CONNECTIONS, "connections");
         List<StructureConnection> conns = new ArrayList<>(cc);
         for (int i = 0; i < cc; i++) {
             BlockPos a = buf.readBlockPos();
@@ -92,9 +239,9 @@ public final class MapSnapshotCodec {
             conns.add(new StructureConnection(a, b, st));
         }
         
-        int rp = readCount(buf, 4096, "road polylines");
+        int rp = readCount(buf, MapSnapshotPatch.MAX_ROADS, "road polylines");
         List<MapSnapshotPatch.RoadPolylinePatch> roads = new ArrayList<>(rp);
-        int remainingRoadPoints = 262144;
+        int remainingRoadPoints = MapSnapshotPatch.MAX_ROAD_POINTS;
         for (int i = 0; i < rp; i++) {
             long key = buf.readLong();
             int pc = readCount(buf, remainingRoadPoints, "road points");
@@ -158,18 +305,22 @@ public final class MapSnapshotCodec {
     }
 
     public static MapSnapshotPatch readPatch(FriendlyByteBuf buf) {
-        int sc = readCount(buf, 2048, "patch structures");
+        return readPatch(buf, false);
+    }
+
+    static MapSnapshotPatch readPatch(FriendlyByteBuf buf, boolean snapshot) {
+        int sc = readCount(buf, MapSnapshotPatch.MAX_STRUCTURES, "patch structures");
         List<StructureInfo> structures = new ArrayList<>(sc);
         Map<BlockPos, Integer> structureSources = new HashMap<>();
         for (int i = 0; i < sc; i++) {
             BlockPos pos = buf.readBlockPos();
             boolean hasId = buf.readBoolean();
-            String id = hasId ? buf.readUtf(256) : "unknown";
+            String id = hasId ? buf.readUtf(256) : (snapshot ? null : "unknown");
             structures.add(new StructureInfo(pos, id));
             structureSources.put(pos, buf.readVarInt() - 1);
         }
 
-        int cc = readCount(buf, 4096, "patch connections");
+        int cc = readCount(buf, MapSnapshotPatch.MAX_CONNECTIONS, "patch connections");
         List<StructureConnection> connections = new ArrayList<>(cc);
         for (int i = 0; i < cc; i++) {
             BlockPos from = buf.readBlockPos();
@@ -181,9 +332,9 @@ public final class MapSnapshotCodec {
             connections.add(new StructureConnection(from, to, status));
         }
 
-        int rc = readCount(buf, 4096, "patch roads");
+        int rc = readCount(buf, MapSnapshotPatch.MAX_ROADS, "patch roads");
         List<MapSnapshotPatch.RoadPolylinePatch> roads = new ArrayList<>(rc);
-        int remainingRoadPoints = 262144;
+        int remainingRoadPoints = MapSnapshotPatch.MAX_ROAD_POINTS;
         for (int i = 0; i < rc; i++) {
             long key = buf.readLong();
             int pc = readCount(buf, remainingRoadPoints, "patch road points");
@@ -195,7 +346,7 @@ public final class MapSnapshotCodec {
             roads.add(new MapSnapshotPatch.RoadPolylinePatch(key, points));
         }
 
-        int lc = readCount(buf, 1024, "loaded rects");
+        int lc = readCount(buf, MapSnapshotPatch.MAX_RECTS, "loaded rects");
         List<MapSnapshotPatch.LoadedRect> loadedRects = new ArrayList<>(lc);
         for (int i = 0; i < lc; i++) {
             MapLoadPhase phase = MapLoadPhase.valueOf(buf.readUtf());
@@ -208,14 +359,14 @@ public final class MapSnapshotCodec {
                     new MapRequestRect(minX, minZ, maxX, maxZ)));
         }
 
-        int removedCount = readCount(buf, 4096, "removed patch connections");
+        int removedCount = readCount(buf, MapSnapshotPatch.MAX_CONNECTIONS, "removed patch connections");
         List<StructureConnection> removedConnections = new ArrayList<>(removedCount);
         for (int i = 0; i < removedCount; i++) {
             removedConnections.add(new StructureConnection(
                     buf.readBlockPos(), buf.readBlockPos(), ConnectionStatus.FAILED));
         }
 
-        int removedRoadCount = readCount(buf, 8192, "removed patch roads");
+        int removedRoadCount = readCount(buf, MapSnapshotPatch.MAX_REMOVED_ROADS, "removed patch roads");
         List<Long> removedRoadKeys = new ArrayList<>(removedRoadCount);
         for (int i = 0; i < removedRoadCount; i++) removedRoadKeys.add(buf.readLong());
 

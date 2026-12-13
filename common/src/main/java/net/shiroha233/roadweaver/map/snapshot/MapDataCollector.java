@@ -16,10 +16,10 @@ import java.util.List;
 public final class MapDataCollector {
     private MapDataCollector() {}
 
-    public static final int MAX_SNAPSHOT_STRUCTURES = 2048;
-    public static final int MAX_SNAPSHOT_CONNECTIONS = 4096;
-    public static final int MAX_SNAPSHOT_ROAD_POLYLINES = 4096;
-    public static final int MAX_SNAPSHOT_ROAD_POINTS = 262144;
+    public static final int MAX_SNAPSHOT_STRUCTURES = MapSnapshotPatch.MAX_STRUCTURES;
+    public static final int MAX_SNAPSHOT_CONNECTIONS = MapSnapshotPatch.MAX_CONNECTIONS;
+    public static final int MAX_SNAPSHOT_ROAD_POLYLINES = MapSnapshotPatch.MAX_ROADS;
+    public static final int MAX_SNAPSHOT_ROAD_POINTS = MapSnapshotPatch.MAX_ROAD_POINTS;
     public static final int INCREMENTAL_RESPONSE_COUNT = 3;
 
     public static MapSnapshot build(ServerLevel level, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ) {
@@ -52,8 +52,8 @@ public final class MapDataCollector {
                                                   int maxBlockZ) {
         List<MapSnapshotPatch.RoadPolylinePatch> roads = MapRoadCollector.collectPatches(
                 level, minBlockX, minBlockZ, maxBlockX, maxBlockZ);
-        return MapSnapshot.withRoadPatches(
-                List.of(), List.of(), List.of(), limitRoadPatches(roads), java.util.Map.of());
+        // 请求矩形只在收齐后标为已加载；按包限制截断会使后面的整路或尾段永久丢失。
+        return MapSnapshot.withRoadPatches(List.of(), List.of(), List.of(), roads, java.util.Map.of());
     }
 
     public static MapSnapshot buildConnectionsSnapshot(ServerLevel level,
@@ -73,7 +73,7 @@ public final class MapDataCollector {
                 structures,
                 limitList(connections, MAX_SNAPSHOT_CONNECTIONS),
                 matchingStructureInfos(structures, structureResult.infos()),
-                limitRoadPatches(roads),
+                roads,
                 structureResult.sources());
     }
 
@@ -102,39 +102,4 @@ public final class MapDataCollector {
         return new ArrayList<>(input.subList(0, limit));
     }
 
-    private static List<List<BlockPos>> limitRoadPolylines(List<List<BlockPos>> roads) {
-        if (roads == null || roads.isEmpty()) return List.of();
-        ArrayList<List<BlockPos>> out = new ArrayList<>();
-        int remainingPoints = MAX_SNAPSHOT_ROAD_POINTS;
-        for (List<BlockPos> road : roads) {
-            if (out.size() >= MAX_SNAPSHOT_ROAD_POLYLINES || remainingPoints <= 1) break;
-            if (road == null || road.size() < 2) continue;
-            int take = Math.min(road.size(), remainingPoints);
-            if (take >= 2) {
-                out.add(take == road.size() ? road : new ArrayList<>(road.subList(0, take)));
-                remainingPoints -= take;
-            }
-        }
-        return out;
-    }
-
-    private static List<MapSnapshotPatch.RoadPolylinePatch> limitRoadPatches(
-            List<MapSnapshotPatch.RoadPolylinePatch> roads) {
-        if (roads == null || roads.isEmpty()) return List.of();
-        ArrayList<MapSnapshotPatch.RoadPolylinePatch> out = new ArrayList<>();
-        int remainingPoints = MAX_SNAPSHOT_ROAD_POINTS;
-        for (MapSnapshotPatch.RoadPolylinePatch road : roads) {
-            if (out.size() >= MAX_SNAPSHOT_ROAD_POLYLINES || remainingPoints <= 1) break;
-            if (road == null || road.points().size() < 2) continue;
-            int take = Math.min(road.points().size(), remainingPoints);
-            if (take >= 2) {
-                List<BlockPos> points = take == road.points().size()
-                        ? road.points()
-                        : new ArrayList<>(road.points().subList(0, take));
-                out.add(new MapSnapshotPatch.RoadPolylinePatch(road.key(), points));
-                remainingPoints -= take;
-            }
-        }
-        return out;
-    }
 }

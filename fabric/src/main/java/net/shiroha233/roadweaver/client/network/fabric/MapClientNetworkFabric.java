@@ -27,15 +27,28 @@ public final class MapClientNetworkFabric {
                 })
         );
 
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.PATCH, (payload, context) ->
-                context.client().execute(() -> {
+        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.PATCH, (payload, context) -> {
+            var player = context.player();
+            context.client().execute(() -> {
+                if (context.client().player == player) applyPatch(context, payload);
+            });
+        });
+
+        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.PART, (payload, context) -> {
+            var player = context.player();
+            context.client().execute(() -> {
+                if (context.client().player != player) return;
+                if (payload.phase() != null) {
                     if (context.client().screen instanceof RoadMapScreen screen) {
-                        screen.acceptPatch(payload.dimension(), payload.patch());
-                    } else {
-                        MapSnapshotCache.applyPatch(payload.dimension(), payload.patch());
+                        screen.acceptSnapshotFragment(payload.requestSeq(), payload.dimension(), payload.phase(),
+                                payload.responseIndex(), payload.part());
                     }
-                })
-        );
+                    return;
+                }
+                var patch = MapSnapshotCache.store(payload.dimension()).assemblePatch(payload.part());
+                if (patch != null) applyPatch(context, new MapNetworkPayloads.MapPatchPayload(payload.dimension(), patch));
+            });
+        });
 
         ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.ROADS_CHANGED,
                 (payload, context) -> context.client().execute(() -> {
@@ -80,6 +93,14 @@ public final class MapClientNetworkFabric {
                     }
                 })
         );
+    }
+
+    private static void applyPatch(ClientPlayNetworking.Context context, MapNetworkPayloads.MapPatchPayload payload) {
+        if (context.client().screen instanceof RoadMapScreen screen) {
+            screen.acceptPatch(payload.dimension(), payload.patch());
+        } else {
+            MapSnapshotCache.applyPatch(payload.dimension(), payload.patch());
+        }
     }
 
     public static void requestSnapshot(int requestSeq,

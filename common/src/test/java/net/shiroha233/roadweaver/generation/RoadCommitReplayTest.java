@@ -939,7 +939,7 @@ class RoadCommitReplayTest {
                 cfg.effectivePathGridStep() == 2 ? 1 : 2)).orElseThrow();
     }
 
-    private static void inTemporaryWorld(Path root, WorldCheck check) throws Exception {
+    static void inTemporaryWorld(Path root, WorldCheck check) throws Exception {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         // 只提供真实存档目录和维度；测试直接选施工队列，不以启动整台游戏代替验证。
@@ -947,7 +947,7 @@ class RoadCommitReplayTest {
         f.setAccessible(true);
         var unsafe = (sun.misc.Unsafe) f.get(null);
         var server = (DedicatedServer) unsafe.allocateInstance(DedicatedServer.class);
-        var level = (ServerLevel) unsafe.allocateInstance(ServerLevel.class);
+        var level = (ServerLevel) unsafe.allocateInstance(ReplayLevel.class);
         try (var access = LevelStorageSource.createDefault(root).createAccess("round114")) {
             set(MinecraftServer.class,server,"storageSource",access);
             set(ServerLevel.class,level,"server",server);
@@ -964,13 +964,23 @@ class RoadCommitReplayTest {
                 DeferredInitialRoadConstructionService.clear(level);
                 RoadWorldgenPlanCache.clear(level);
                 RoadShardStorage.closeConnection(level);
+                StructureFileStorage.clearForLevel(level);
             }
         }
     }
 
     /** 复用已有真存储夹具，重开时只换世界实例并沿用同一个存档路径。 */
-    private interface WorldCheck {
+    interface WorldCheck {
         void run(ServerLevel level) throws Exception;
+    }
+
+    private static final class ReplayLevel extends ServerLevel {
+        private ReplayLevel() {
+            super(null, null, null, null, null, null, null, false, 0, List.of(), false, null);
+        }
+
+        @Override public long getSeed() { return 4012810801942395573L; }
+        @Override public BlockPos getSharedSpawnPos() { return new BlockPos(-32, 68, -208); }
     }
 
     private static void set(Class<?> type,Object obj,String name,Object value) throws Exception {

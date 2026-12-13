@@ -114,6 +114,27 @@ final class PlanningBlockReadsTest {
     }
 
     @Test
+    void missingNeighbourDoesNotHideKnownLavaOrChangeAnEarlierSnapshot() throws Exception {
+        var level = level();
+        level.server = allocate(FakeServer.class);
+        var blocks = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        var known = POSITION.atY(80);
+        var neighbour = known.east();
+        blocks.set(15, 0, 0, Blocks.LAVA.defaultBlockState());
+        blocks.set(0, 0, 0, Blocks.LAVA.defaultBlockState());
+        level.chunks.chunk.sections = new LevelChunkSection[]{new LevelChunkSection(blocks, null)};
+        level.chunks.onlyHome = true;
+        var first = LoadedRoadFluids.capture(level, List.of(known), List.of(80), 3, false);
+        assertEquals(known, first.firstHazard(known, 80, 80));
+        assertNull(first.firstHazard(neighbour, 80, 80));
+        level.chunks.onlyHome = false;
+        var second = LoadedRoadFluids.capture(level, List.of(known), List.of(80), 3, false);
+        assertEquals(neighbour, second.firstHazard(neighbour, 80, 80));
+        assertNull(first.firstHazard(neighbour, 80, 80));
+    }
+
+    @Test
     void capturesLavaInTheRoofWhenItCrossesASectionBoundary() throws Exception {
         var level = level();
         level.server = allocate(FakeServer.class);
@@ -165,7 +186,11 @@ final class PlanningBlockReadsTest {
         ChunkGeneratorStructureState state;
         int reads;
         private FakeChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
-        @Override public LevelChunk getChunkNow(int x, int z) { reads++; return chunk; }
+        boolean onlyHome;
+        @Override public LevelChunk getChunkNow(int x, int z) {
+            reads++;
+            return onlyHome && (x != -1 || z != 1) ? null : chunk;
+        }
         @Override public ChunkGenerator getGenerator() { return null; }
         @Override public ChunkGeneratorStructureState getGeneratorState() { return state; }
         @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {

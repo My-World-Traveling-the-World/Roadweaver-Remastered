@@ -542,7 +542,8 @@ public final class RoadConstructionSafety {
         for (int y = fromY; y < targetY; y++) {
             BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
             BlockState present = world.getBlockState(pos);
-            if (!present.isAir() && present.getFluidState().isEmpty()) continue;
+            // 路面已抬过流体时，只补空隙，保留路基下方的流体源。
+            if (!present.isAir()) continue;
             world.setBlock(pos, fill, 3);
         }
     }

@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.LoadedFluidRoadRepair;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.SavedDetourProfile;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.ValidationResult;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
@@ -28,7 +29,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.Co
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 原档两条隧道夹着七站露天路，读取实际断面和方块重算接坡。 */
+/** 全线从同一份原始方块重算接坡、绕行和下穿，禁止预先补铺。 */
 final class SavedWestTunnelReplay {
     private SavedWestTunnelReplay() {}
 
@@ -49,28 +50,43 @@ final class SavedWestTunnelReplay {
     }
 
     private static void rebuildUnderpass(RoadData original, WorldGenLevel world) {
-        var centers = original.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
-        var hits = collisions(original, centers, world);
+        var hits = collisions(original, world);
         System.out.printf("VILLAGE westHits=%s%n", hits.stream()
                 .map(hit -> hit.segmentIndex() + "@" + hit.position().toShortString()).toList());
-        assertFalse(hits.isEmpty());
+        assertEquals(29, hits.size());
         // 历史存档只提供实际方块；本轮不推断生成时的结构快照。改高后逐站执行真实施工预检。
-        var road = LoadedFluidRoadRepair.tryUnderpass(original, hits, world.getMinBuildHeight(), candidate -> {
-            var conflicts = collisions(candidate, centers, world);
+        var road = LoadedFluidRoadRepair.planBypass(original, hits, world.getMinBuildHeight(), candidate -> {
+            var conflicts = collisions(candidate, world);
             return conflicts.isEmpty() ? ValidationResult.success()
                     : new ValidationResult(false, RoadFluidClearance.REFUSAL, conflicts.getFirst());
-        }, candidate -> collisions(candidate, centers, world), candidate -> true);
+        }, candidate -> collisions(candidate, world), (base, shifted) -> SavedDetourProfile.fit(base, shifted, world),
+                candidate -> ConstructionSpanMasks.of(candidate, 4).protectedGapCount() == 0);
         assertNotSame(original, road, "西线未得到可施工下穿候选");
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var masks = ConstructionSpanMasks.of(road, 4);
+        assertTrue(collisions(road, world).isEmpty());
+        assertEquals(original.targetY().subList(295, 305), road.targetY().subList(295, 305));
+        assertEquals(original.roadSegmentList().subList(295, 305), road.roadSegmentList().subList(295, 305));
+        for (int station : List.of(413, 424, 465)) {
+            assertTrue(masks.tunnelAt(station));
+            assertTrue(road.targetY().get(station) < original.targetY().get(station));
+        }
         int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         reportGrade(original.targetY(), road.targetY());
         TunnelStationRoles.prepare(null, road,
                 (x, z, roof) -> world.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) <= roof);
+        int paved = 0;
         for (int i = 0; i < heights.length; i++) {
-            if (heights[i] != original.targetY().get(i)) construct(road, centers, heights, world, i);
+            if (heights[i] == original.targetY().get(i)
+                    && road.roadSegmentList().get(i).equals(original.roadSegmentList().get(i))) continue;
+            if (masks.tunnelAt(i)) construct(road, centers, heights, world, i);
+            else pave(road, centers, heights, world, i, false, false);
+            paved++;
         }
         // 走廊步行允许绕行；另验下穿段的每一列实际路面，避免从洞外绕过断口而通过。
         int checked = 0;
-        for (int i = 413; i <= 424; i++) {
+        for (int i = 413; i <= 466; i++) {
+            if (i > 424 && i < 464) continue;
             var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(i), i, centers, heights, i);
             for (var pos : section.road()) {
                 var floor = pos.below();
@@ -82,7 +98,7 @@ final class SavedWestTunnelReplay {
                 checked++;
             }
         }
-        System.out.printf("VILLAGE westDryColumns=%d%n", checked);
+        System.out.printf("VILLAGE westDryColumns=%d paved=%d hazards=%d remaining=0%n", checked, paved, hits.size());
     }
 
     /** 变化窗口连同两端未改高的接点一起统计，避免漏掉接坡产生的反向起伏。 */
@@ -94,7 +110,7 @@ final class SavedWestTunnelReplay {
             last = i;
             changed++;
         }
-        assertTrue(first >= 390 && last <= 450 && changed > 0, "改高范围不能超出本次实测断面");
+        assertTrue(first > 0 && last < after.size() - 1 && changed > 0, "联合规划应保持两端接点");
         int oldRise = 0, newRise = 0;
         for (int i = first; i <= last + 1; i++) {
             oldRise += Math.abs(before.get(i) - before.get(i - 1));
@@ -102,18 +118,19 @@ final class SavedWestTunnelReplay {
             assertTrue(step <= 1, "接坡跳阶 " + i);
             newRise += step;
         }
-        System.out.printf("VILLAGE westGrade range=%d..%d changed=%d oldRise=%d newRise=%d heights=%s%n",
-                first, last, changed, oldRise, newRise, after.subList(first - 1, last + 2));
+        System.out.printf("VILLAGE westGrade range=%d..%d changed=%d oldRise=%d newRise=%d%n",
+                first, last, changed, oldRise, newRise);
         assertTrue(newRise <= oldRise, "下穿不应增加累计起伏");
     }
 
     /** 全幅洞身含两侧衬墙，每站取与施工体积相交的最低岩浆。 */
-    private static List<Collision> collisions(RoadData road, List<BlockPos> centers, WorldGenLevel world) {
+    private static List<Collision> collisions(RoadData road, WorldGenLevel world) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var masks = ConstructionSpanMasks.of(road, 0);
         var hits = new ArrayList<Collision>();
         var config = new ModConfig();
-        for (int i = 390; i <= 450; i++) {
+        for (int i = 0; i < profile.length; i++) {
             var segment = road.roadSegmentList().get(i);
             var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
             boolean tunnel = masks.tunnelAt(i);
@@ -142,13 +159,19 @@ final class SavedWestTunnelReplay {
         var segment = road.roadSegmentList().get(i);
         RoadTunnelBuilder.processSegment(world, road, segment, i, centers, profile, plan -> {
             assertTrue(plan.active(), "隧道第 " + i + " 站拒建 " + plan.refusalReason());
-            var grade = SegmentPaver.planGrade(world, segment, i, centers, profile, true);
-            var refusals = new HashMap<Integer, String>();
-            boolean paved = SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, segment, i, centers,
-                    profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                    RandomSource.create(8), new ModConfig(), refusals, plan.portal(), true, null));
-            assertTrue(paved && refusals.isEmpty(), "铺路第 " + i + " 站拒建 " + refusals);
+            pave(road, centers, profile, world, i, plan.portal(), true);
             RoadTunnelBuilder.apply(world, plan);
         });
+    }
+
+    private static void pave(RoadData road, List<BlockPos> centers, int[] profile, WorldGenLevel world,
+                             int i, boolean portal, boolean tunnel) {
+        var segment = road.roadSegmentList().get(i);
+        var grade = SegmentPaver.planGrade(world, segment, i, centers, profile, tunnel);
+        var refusals = new HashMap<Integer, String>();
+        boolean paved = SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, segment, i, centers,
+                profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                RandomSource.create(8), new ModConfig(), refusals, portal, tunnel, null));
+        assertTrue(paved && refusals.isEmpty(), "铺路第 " + i + " 站拒建 " + refusals);
     }
 }

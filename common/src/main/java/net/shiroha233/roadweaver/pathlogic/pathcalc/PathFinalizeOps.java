@@ -32,6 +32,8 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.BitSet;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -51,7 +53,8 @@ public final class PathFinalizeOps {
     }
 
     static boolean[] detourFixedStations(RoadData original, RoadData detour) {
-        boolean[] fixed = RoadPathCalculator.physicalBypassMask(detour);
+        var masks = ConstructionSpanMasks.of(detour, ConfigService.routeSettings().bridgeRampSegments());
+        boolean[] fixed = new boolean[masks.size()];
         var editable = new BitSet(fixed.length);
         // 下降的旁路需要留坡长接回定稿。物理跨度和窗口外的原路保持锁高。
         for (int station = 1; station < fixed.length - 1; station++) {
@@ -59,7 +62,9 @@ public final class PathFinalizeOps {
             editable.set(Math.max(1, station - DETOUR_APPROACH_STATIONS),
                     Math.min(fixed.length - 1, station + DETOUR_APPROACH_STATIONS + 1));
         }
-        for (int station = 0; station < fixed.length; station++) fixed[station] |= !editable.get(station);
+        for (int station = 0; station < fixed.length; station++) {
+            fixed[station] = masks.fixedGradeAt(station) || !editable.get(station);
+        }
         return fixed;
     }
 

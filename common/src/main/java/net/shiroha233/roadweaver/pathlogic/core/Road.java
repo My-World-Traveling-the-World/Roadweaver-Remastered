@@ -102,6 +102,11 @@ public final class Road {
     }
 
     public RoadData generateRoad(boolean persistImmediately) {
+        return generateRoad(persistImmediately, road -> true);
+    }
+
+    /** 端点改接以最终几何核对原请求。拒绝的候选继续尝试其它走廊，不进入分片和施工队列。 */
+    public RoadData generateRoad(boolean persistImmediately, java.util.function.Predicate<RoadData> accept) {
         if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
         // 运行期禁令必须重搜，缓存草图无法兑现本轮新增的结构避让。
         long lookupStarted = System.nanoTime();
@@ -142,7 +147,7 @@ public final class Road {
                         connection.from(), connection.to(), choice.size());
             }
             try {
-                RoadData result = generateRoadCandidate(persistImmediately, choice, candidateStarted);
+                RoadData result = generateRoadCandidate(persistImmediately, choice, candidateStarted, accept);
                 if (result != null) return result;
             } catch (ProfileConflict.Rejected failure) {
                 lastConflict = failure;
@@ -161,11 +166,11 @@ public final class Road {
         return choices;
     }
 
-    private RoadData generateRoadCandidate(boolean persistImmediately,
-                                           List<BlockPos> planned, long roadStartedAt) {
+    private RoadData generateRoadCandidate(boolean persistImmediately, List<BlockPos> planned,
+            long roadStartedAt, java.util.function.Predicate<RoadData> accept) {
         var junction = new RuntimeRoadJunction();
         try {
-            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, roadStartedAt, junction);
+            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, roadStartedAt, junction, accept);
             if (result != null || !junction.changed()) return result;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -174,11 +179,12 @@ public final class Road {
         }
         if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
         PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
-        return tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null);
+        return tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null, accept);
     }
 
     private RoadData tryGenerateRoadCandidate(boolean persistImmediately,
-            List<BlockPos> planned, long roadStartedAt, RuntimeRoadJunction junction) {
+            List<BlockPos> planned, long roadStartedAt, RuntimeRoadJunction junction,
+            java.util.function.Predicate<RoadData> accept) {
         boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
         // 每次候选生成先清除线程内的跨度暂存，避免消费上一候选的求解结果。
         ModeDpBridge.clearStash();
@@ -295,7 +301,7 @@ public final class Road {
                         }, FinalRoadWaterValidator.probe(level, cache, streams),
                         candidate -> publishable(connection, candidate, cache, streams));
             }
-            if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            if (!accept.test(rd) || !RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->

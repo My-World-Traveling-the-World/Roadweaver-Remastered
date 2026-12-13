@@ -35,7 +35,6 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.map.search.MapSearchResult;
 import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
-import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;
@@ -155,6 +154,14 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     @Override
     public boolean isPauseScreen() {
         return false;
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (minecraft == null || minecraft.getSingleplayerServer() != null) return;
+        long now = System.currentTimeMillis();
+        if (snapshotStore.retryIncompletePatch(now) || (loadSession != null && loadSession.needsRetry(now))) onRequestView();
     }
 
     // ========== 渲染 ==========
@@ -548,7 +555,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     private void refreshCurrentView() {
-        MapRequestRect rect = MapViewportController.currentRequestRect(view);
+        var rect = MapViewportController.currentRequestRect(view);
         for (MapLoadPhase phase : MapLoadPhase.values()) {
             snapshotStore.clearRect(phase, rect);
         }
@@ -610,7 +617,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         Minecraft mc = this.minecraft;
         if (mc == null) return;
 
-        MapRequestRect requestRect = MapViewportController.currentRequestRect(view);
+        var requestRect = MapViewportController.currentRequestRect(view);
         currentDimensionId = MapViewportController.syncDimensionAndRestoreCache(mc, currentDimensionId, cached -> {
             snapshotStore = MapSnapshotCache.store(mc.level.dimension().location());
             this.snapshot = snapshotStore.snapshot();
@@ -626,11 +633,11 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         }
         currentDimensionId = did;
 
-        List<MapRequestRect> structureRects = MapViewportController.prioritizeMissingRects(
+        var structureRects = MapViewportController.prioritizeMissingRects(
                 requestRect, snapshotStore.loadedRects(MapLoadPhase.STRUCTURES));
-        List<MapRequestRect> roadRects = MapViewportController.prioritizeMissingRects(
+        var roadRects = MapViewportController.prioritizeMissingRects(
                 requestRect, snapshotStore.loadedRects(MapLoadPhase.ROADS));
-        List<MapRequestRect> connectionRects = MapViewportController.prioritizeMissingRects(
+        var connectionRects = MapViewportController.prioritizeMissingRects(
                 requestRect, snapshotStore.loadedRects(MapLoadPhase.CONNECTIONS));
         List<MapLoadSession.ResponseRequest> requests;
         if (!structureRects.isEmpty()) {
@@ -718,6 +725,13 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         search.acceptResults(requestSeq, dimensionId, currentDimensionId, success, serverResults);
     }
 
+    public void acceptSnapshotFragment(int requestSeq, ResourceLocation dimensionId, MapLoadPhase phase,
+                                       int responseIndex, MapSnapshotPatch.Part part) {
+        if (loadSession == null) return;
+        var complete = loadSession.assemble(requestSeq, dimensionId, phase, responseIndex, part);
+        if (complete != null) acceptSnapshotPart(requestSeq, dimensionId, phase, responseIndex, complete);
+    }
+
     public void acceptSnapshotPart(int requestSeq,
                                    ResourceLocation dimensionId,
                                    MapLoadPhase phase,
@@ -728,12 +742,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         if (currentDimensionId != null && !dimensionId.equals(currentDimensionId)) return;
         if (loadSession == null || !loadSession.accepts(requestSeq, dimensionId)) return;
 
-        MapLoadSession.ResponseRequest request = loadSession.requestAt(responseIndex);
-        MapRequestRect loadedRect = request != null ? request.rect() : null;
-        MapLoadPhase loadedPhase = request != null ? request.phase() : phase;
-
-        snapshotStore.merge(loadedPhase, loadedRect, snapshot);
-        loadSession.markReceived(loadedPhase, responseIndex, snapshot);
+        if (!loadSession.markReceived(phase, responseIndex, snapshot)) return;
+        snapshotStore.merge(phase, loadSession.requestAt(responseIndex).rect(), snapshot);
         this.snapshot = snapshotStore.snapshot();
         MapSnapshotCache.put(dimensionId, this.snapshot);
         if (loadSession.isComplete()) {

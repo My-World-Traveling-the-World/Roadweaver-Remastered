@@ -6,6 +6,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
@@ -17,13 +18,18 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAttempt;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationOutcome;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.RunningTask;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
 import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -146,8 +152,7 @@ public final class RoadTaskExecutor {
     public static GenerationAttempt tryAttachAndRegenerate(ServerLevel level, StructureConnection conn,
                                                             boolean persistImmediately) {
         if (level == null || conn == null || conn.from() == null || conn.to() == null) return null;
-        if (ConnectionDeletionService.shouldAbort(level, conn)
-                || net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, conn)) return null;
+        if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, conn)) return null;
         int radius = ConfigService.routeSettings().planning().attachToExistingRoadRadiusBlocks();
         if (radius <= 0) return null;
         StructureConnection attached;
@@ -158,8 +163,9 @@ public final class RoadTaskExecutor {
             RoadGenerationService.LOGGER.debug("【既有道路挂接查询失败】 " + "RoadWeaver attachment lookup failed", couldNotAttach);
             return null;
         }
-        if (attached == null) return null;
-        GenerationAttempt retry = generateConfiguredAttempt(level, attached, persistImmediately);
+        if (attached == null || !InitialNetworkAttachment.allowsAutomaticReplacement(level, attached)) return null;
+        // 接点已经选定，再做一次端点复用可能把唯一保留的原端点也换掉。
+        GenerationAttempt retry = new GenerationAttempt(attached, generateReplacement(level, conn, attached, persistImmediately));
         if (!retry.outcome().success()) {
             RoadGenerationService.LOGGER.info("【挂接既有道路后的重试仍失败】 " + "RoadWeaver attachment retry also failed: {} -> {} (original {} -> {})",
                     attached.from(), attached.to(), conn.from(), conn.to());
@@ -181,14 +187,14 @@ public final class RoadTaskExecutor {
             int configuredStep = ConfigService.routeSettings().pathfindingCost().effectivePathGridStep();
             boolean playerRoute = net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection);
             // 手绘沿玩家预置路径施工，只有自动道路查询可替代端点。
-            StructureConnection endpointReuse = playerRoute ? null : ExistingRoadEndpointReuse.findCandidate(level, connection);
+            StructureConnection endpointReuse = !InitialNetworkAttachment.allowsAutomaticReplacement(level, connection)
+                    ? null : ExistingRoadEndpointReuse.findCandidate(level, connection);
 
-            if (endpointReuse != null) {
+            if (endpointReuse != null && InitialNetworkAttachment.allowsAutomaticReplacement(level, endpointReuse)) {
                 RoadGenerationService.LOGGER.info("【生成前尝试复用既有道路端点】 " + "RoadWeaver trying existing-road endpoint reuse before original generation: "
                                 + "{} -> {} replaced by {} -> {}",
                         connection.from(), connection.to(), endpointReuse.from(), endpointReuse.to());
-                GenerationOutcome reused = generateTaskInternal(
-                        level, endpointReuse, persistImmediately, configuredStep);
+                GenerationOutcome reused = generateReplacement(level, connection, endpointReuse, persistImmediately);
                 if (reused.success()) {
                     PlannedPathCache.discard(level, connection);
                     RoadGenerationService.LOGGER.info("【已接受既有道路端点复用】 " + "RoadWeaver accepted existing-road endpoint reuse: {} -> {} replaced by {} -> {}",
@@ -219,6 +225,64 @@ public final class RoadTaskExecutor {
                     connection.from(), connection.to(), configuredStep);
             return new GenerationAttempt(connection, primary);
         }
+    }
+
+    /** 端点复用与失败挂接都须兑现原请求；尚未落盘的相邻草稿不能替代被换掉的一端。 */
+    private static GenerationOutcome generateReplacement(ServerLevel level, StructureConnection original,
+            StructureConnection replacement, boolean persistImmediately) {
+        int step = ConfigService.routeSettings().pathfindingCost().effectivePathGridStep();
+        return generateTaskInternal(level, replacement, persistImmediately, step,
+                road -> InitialNetworkAttachment.allowsAutomaticReplacement(level, original)
+                        && InitialNetworkAttachment.allowsAutomaticReplacement(level, replacement)
+                        && reachesOriginalEndpoints(level, original, road));
+    }
+
+    static boolean reachesOriginalEndpoints(ServerLevel level, StructureConnection original, RoadData candidate) {
+        if (candidate == null || candidate.hasProtectedGap()) return false;
+        var from = original.from();
+        var to = original.to();
+        int radius = ConfigService.routeSettings().planning().attachToExistingRoadRadiusBlocks();
+        var nearby = RoadShardStorage.queryRect(level,
+                Math.min(from.getX(), to.getX()) - radius, Math.min(from.getZ(), to.getZ()) - radius,
+                Math.max(from.getX(), to.getX()) + radius, Math.max(from.getZ(), to.getZ()) + radius)
+                .stream().filter(road -> !InitialNetworkAttachment.suppressed(level, road)).toList();
+        return reachesOriginalEndpoints(level, original, candidate, nearby);
+    }
+
+    /** 开局终验只使用已选主路，防止本批稍后撤销的直达稿替支路证明可达。 */
+    static boolean reachesOriginalEndpoints(ServerLevel level, StructureConnection original,
+            RoadData candidate, List<RoadData> nearby) {
+        var spawn = level.getSharedSpawnPos();
+        var pavement = new RoadPavementConnectivity();
+        pavement.add(candidate);
+        for (var road : nearby) pavement.add(road);
+        var starts = entrances(level, original.from(), spawn, candidate, nearby);
+        var ends = entrances(level, original.to(), spawn, candidate, nearby);
+        for (var start : starts) {
+            for (var end : ends) if (pavement.connects(start, end)) return true;
+        }
+        return false;
+    }
+
+    /** 出生点核对实际标高。村庄按村界裁线，只有归属该村的实际入口可代替中心坐标。 */
+    private static List<BlockPos> entrances(ServerLevel level, BlockPos endpoint, BlockPos spawn,
+            RoadData candidate, List<RoadData> nearby) {
+        if (spawn != null && endpoint.atY(0).equals(spawn.atY(0))) return List.of(spawn);
+        int x = endpoint.getX(), z = endpoint.getZ();
+        if (StructureFileStorage.queryRect(level, x, z, x, z).stream()
+                .noneMatch(info -> StructureInfo.isVillageId(info.structureId()))) return List.of(endpoint);
+        var entries = new java.util.ArrayList<BlockPos>();
+        entries.add(endpoint);
+        for (var road : candidate.containsOwner(PlanningUtils.pos2dKey(endpoint)) ? List.of(candidate) : nearby) {
+            if (!road.containsOwner(PlanningUtils.pos2dKey(endpoint)) || road.hasProtectedGap()) continue;
+            var stations = road.roadSegmentList();
+            if (stations.size() < 2 || road.targetY().size() != stations.size()) continue;
+            var first = stations.getFirst().middlePos().atY(0);
+            var last = stations.getLast().middlePos().atY(0);
+            int i = first.distSqr(endpoint) <= last.distSqr(endpoint) ? 0 : stations.size() - 1;
+            entries.add(stations.get(i).middlePos().atY(road.targetY().get(i)));
+        }
+        return entries;
     }
 
     public static GenerationOutcome generateTaskInternal(
@@ -276,6 +340,11 @@ public final class RoadTaskExecutor {
 
     public static GenerationOutcome generateTaskInternal(
             ServerLevel level, StructureConnection conn, boolean persistImmediately, Integer precisionStep) {
+        return generateTaskInternal(level, conn, persistImmediately, precisionStep, road -> true);
+    }
+
+    private static GenerationOutcome generateTaskInternal(ServerLevel level, StructureConnection conn,
+            boolean persistImmediately, Integer precisionStep, java.util.function.Predicate<RoadData> accept) {
         ModConfig modCfg = ConfigService.captureRouteSettings();
         int effectiveSamplingStep = precisionStep == null
                 ? modCfg.pathfindingCost().effectivePathGridStep()
@@ -306,7 +375,7 @@ public final class RoadTaskExecutor {
             RoadData generated = new Road(level, conn, cfg, genCfg,
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))
-                    .generateRoad(persistImmediately);
+                    .generateRoad(persistImmediately, accept);
 
             return generated == null ? GenerationOutcome.failed() : GenerationOutcome.completed(generated);
         } catch (Throwable t) {

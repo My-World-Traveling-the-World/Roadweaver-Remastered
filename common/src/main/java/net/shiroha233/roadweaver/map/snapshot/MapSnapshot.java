@@ -159,6 +159,23 @@ public class MapSnapshot {
         return new MapSnapshot(List.of(), List.of(), List.of(), List.of());
     }
 
+    /** 分包复用补丁的条目格式，未命名的结构也保留坐标和来源。 */
+    public MapSnapshotPatch asPatch() {
+        var infos = new ArrayList<StructureInfo>(structures.size());
+        var sources = new HashMap<BlockPos, Integer>();
+        for (BlockPos pos : structures) {
+            infos.add(new StructureInfo(pos, structureName(pos)));
+            sources.put(pos, structureSource(pos));
+        }
+        return new MapSnapshotPatch(infos, sources, connections, roadPatches, List.of());
+    }
+
+    /** 快照收齐后一次恢复矩形中的全部图层数据。 */
+    public static MapSnapshot fromPatch(MapSnapshotPatch patch) {
+        return withRoadPatches(patch.structures().stream().map(StructureInfo::pos).toList(), patch.connections(),
+                patch.structures(), patch.roads(), patch.structureSources());
+    }
+
     public static MapSnapshot withRoadPatches(List<BlockPos> structures,
                                               List<StructureConnection> connections,
                                               List<StructureInfo> structureInfos,

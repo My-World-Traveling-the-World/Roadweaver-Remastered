@@ -2,10 +2,11 @@
 package net.shiroha233.roadweaver.map.snapshot;
 
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -21,6 +22,14 @@ public record MapSnapshotPatch(
         List<StructureConnection> removedConnections,
         List<Long> removedRoadKeys
 ) {
+    // 这些限制针对单包。服务端拆包与客户端读取使用同一组边界。
+    public static final int MAX_STRUCTURES = 2048;
+    public static final int MAX_CONNECTIONS = 4096;
+    public static final int MAX_ROADS = 4096;
+    public static final int MAX_ROAD_POINTS = 262144;
+    public static final int MAX_RECTS = 1024;
+    public static final int MAX_REMOVED_ROADS = 8192;
+
     public MapSnapshotPatch {
         structures = structures != null ? List.copyOf(structures) : List.of();
         structureSources = structureSources != null ? Map.copyOf(structureSources) : Map.of();
@@ -64,4 +73,107 @@ public record MapSnapshotPatch(
     }
 
     public record LoadedRect(MapLoadPhase phase, MapRequestRect rect) {}
+
+    /** 仅首条折线可以接续上一包尾线，同键的独立更新仍按原顺序覆盖。 */
+    public record Part(long batch, int index, int count, boolean continuesRoad, MapSnapshotPatch data) {
+        public static final int MAX_PARTS = 256;
+
+        public Part {
+            if (batch <= 0 || count < 2 || count > MAX_PARTS || index < 0 || index >= count
+                    || data == null || data.isEmpty() || (continuesRoad && (index == 0 || data.roads().isEmpty()))) {
+                throw new IllegalArgumentException("地图分包编号或内容无效");
+            }
+        }
+    }
+
+    /** 一个请求矩形或一个维度的增量各自收包。新批次替换未收齐的旧批次，重放不会重复提交。 */
+    public static final class Assembly {
+        public static final long RETRY_AFTER_MS = 15_000;
+        private long batch;
+        private Part[] parts;
+        private int received;
+        private long lastProgressMs;
+        private boolean missedBatch;
+
+        public MapSnapshotPatch accept(Part part) {
+            if (part.batch > batch) {
+                if (parts != null) missedBatch = true;
+                batch = part.batch;
+                parts = new Part[part.count];
+                received = 0;
+            }
+            if (part.batch != batch || parts == null || part.count != parts.length || parts[part.index] != null) {
+                return null;
+            }
+            parts[part.index] = part;
+            lastProgressMs = System.currentTimeMillis();
+            if (++received < parts.length) return null;
+            Part[] complete = parts;
+            parts = null;
+            var data = join(complete);
+            if (data == null) missedBatch = true;
+            return data;
+        }
+
+        /** 作废在途的分片并记住批号，避免晚到的尾包重新开启这批更新。 */
+        public void discard() {
+            if (parts != null) missedBatch = true;
+            parts = null;
+        }
+
+        /** 无请求号的增量一旦缺包，由可见矩形重取现值，不能只重放后续的更新。 */
+        public boolean takeRefreshRequest(long nowMs) {
+            if (parts != null && nowMs - lastProgressMs >= RETRY_AFTER_MS) discard();
+            boolean refresh = missedBatch;
+            missedBatch = false;
+            return refresh;
+        }
+
+        /** 过期和重复分片不推迟下一次重试。 */
+        public long lastProgressMs() {
+            return lastProgressMs;
+        }
+
+        private static MapSnapshotPatch join(Part[] parts) {
+            var structures = new ArrayList<StructureInfo>();
+            var sources = new HashMap<BlockPos, Integer>();
+            var connections = new ArrayList<StructureConnection>();
+            var roads = new ArrayList<RoadPolylinePatch>();
+            var rects = new ArrayList<LoadedRect>();
+            var removedConnections = new ArrayList<StructureConnection>();
+            var removedKeys = new ArrayList<Long>();
+            ArrayList<BlockPos> continued = null;
+            long continuedKey = 0;
+            for (int i = 0; i < parts.length; i++) {
+                Part part = parts[i];
+                MapSnapshotPatch data = part.data;
+                structures.addAll(data.structures);
+                sources.putAll(data.structureSources);
+                connections.addAll(data.connections);
+                rects.addAll(data.loadedRects);
+                removedConnections.addAll(data.removedConnections);
+                removedKeys.addAll(data.removedRoadKeys);
+                boolean continuesNext = i + 1 < parts.length && parts[i + 1].continuesRoad;
+                if (continuesNext && data.roads.isEmpty()) return null;
+                for (int j = 0; j < data.roads.size(); j++) {
+                    RoadPolylinePatch road = data.roads.get(j);
+                    boolean more = continuesNext && j == data.roads.size() - 1;
+                    if (j == 0 && part.continuesRoad) {
+                        if (continued == null || continuedKey != road.key) return null;
+                        continued.addAll(road.points);
+                        if (!more) {
+                            roads.add(new RoadPolylinePatch(continuedKey, continued));
+                            continued = null;
+                        }
+                    } else if (more) {
+                        continuedKey = road.key;
+                        continued = new ArrayList<>(road.points);
+                    } else {
+                        roads.add(road);
+                    }
+                }
+            }
+            return new MapSnapshotPatch(structures, sources, connections, roads, rects, removedConnections, removedKeys);
+        }
+    }
 }

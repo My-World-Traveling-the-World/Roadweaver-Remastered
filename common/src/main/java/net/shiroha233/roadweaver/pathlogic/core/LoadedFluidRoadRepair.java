@@ -3,13 +3,16 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -23,6 +26,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
+import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.Collision;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
@@ -54,40 +58,113 @@ public final class LoadedFluidRoadRepair {
             return false;
         };
         var collisions = FinalRoadWaterValidator.loadedHazardCollisions(level, road, cache);
-        var bypass = tryUnderpass(road, collisions, level.getMinBuildHeight(), validate,
+        if (collisions.isEmpty() && failure.collision() != null) collisions = List.of(failure.collision());
+        var bypass = planBypass(road, collisions, level.getMinBuildHeight(), validate,
                 candidate -> FinalRoadWaterValidator.loadedHazardCollisions(level, candidate, cache),
+                (base, candidate) -> PathFinalizeOps.fitDetourProfile(base, candidate, level, cache),
                 candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
                         && accept.test(candidate));
         if (bypass != road) return bypass;
-        var detour = tryRepair(road, failure, ConfigService.routeSettings().bridgeRampSegments(), validate,
-                (base, candidate) -> PathFinalizeOps.fitDetourProfile(base, candidate, level, cache), accept);
-        return detour != road ? detour : retainHazardGaps(road, collisions, validate);
+        return retainHazardGaps(road, collisions, validate);
     }
 
-    /** 一次收齐多站岩浆的下穿约束。下降后若露出更低一层岩浆，按新净空重采。 */
-    public static RoadData tryUnderpass(RoadData road, List<FinalRoadWaterValidator.Collision> collisions, int minY,
-            FinalRoadWaterValidator.WaterValidation validate,
-            java.util.function.Function<RoadData, List<FinalRoadWaterValidator.Collision>> rescan,
-            Predicate<RoadData> accept) {
+    /** 先让各处可接坡的隧道独立下穿，再从已经降坡的路线上绕过余下的岩浆。整路复验后才发布。 */
+    public static RoadData planBypass(RoadData road, List<Collision> collisions, int minY,
+            FinalRoadWaterValidator.WaterValidation validate, Function<RoadData, List<Collision>> rescan,
+            BinaryOperator<RoadData> fit, Predicate<RoadData> accept) {
+        if (collisions.isEmpty()) return road;
+        var budget = new DetourBudget(ConfigService.routeSettings().bridgeRampSegments(), validate, fit, accept);
+        var remaining = collisions;
         RoadData current = road;
         for (int pass = 0; pass < MAX_WINDOW_EXTENSIONS; pass++) {
-            var candidate = FluidTunnelBypass.lower(current, collisions, minY);
-            if (candidate == current || !RoadDataValidator.validateFinalRoad(candidate).valid()) return road;
+            var candidate = FluidTunnelBypass.lower(current, remaining, minY);
+            if (candidate == current || !validGrade(road, candidate)) break;
             var validation = validate.validate(candidate);
             if (validation.safe()) {
-                var profile = RoadProfileRecovery.Profile.fromRoad(candidate);
-                if (RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, candidate.width(),
-                        i -> !road.targetY().get(i).equals(candidate.targetY().get(i))) != null
-                        || !accept.test(candidate)) return road;
+                if (!accept.test(candidate)) break;
                 Road.LOGGER.info("【定稿已从有害流体下方穿过】 owners={}->{} 轮次={} 冲突数={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), pass + 1, collisions.size());
                 return candidate;
             }
-            if (!RoadFluidClearance.REFUSAL.equals(validation.reason()) || pass + 1 == MAX_WINDOW_EXTENSIONS) break;
+            if (!RoadFluidClearance.REFUSAL.equals(validation.reason())) break;
             current = candidate;
-            collisions = rescan.apply(current);
+            remaining = rescan.apply(current);
         }
-        return road;
+        var raised = liftRoadbed(current, remaining, budget.bridgeRamp);
+        if (raised != current && validGrade(road, raised)) {
+            var result = validate.validate(raised);
+            if (result.safe() && accept.test(raised)) return raised;
+            if (RoadFluidClearance.REFUSAL.equals(result.reason())) {
+                var mixed = tryKnownWindows(raised, rescan.apply(raised), budget);
+                if (mixed != null) return mixed;
+            }
+        }
+        if (current != road && !remaining.isEmpty()) {
+            var mixed = tryKnownWindows(current, remaining, budget);
+            if (mixed != null) return mixed;
+        }
+        var lateral = tryKnownWindows(road, collisions, budget);
+        return lateral == null ? road : lateral;
+    }
+
+    private static boolean validGrade(RoadData base, RoadData candidate) {
+        if (!RoadDataValidator.validateFinalRoad(candidate).valid()) return false;
+        var profile = RoadProfileRecovery.Profile.fromRoad(candidate);
+        return RoadProfileRecovery.clashAtNewFootprint(base.roadSegmentList(), profile, candidate.width(),
+                i -> !base.targetY().get(i).equals(candidate.targetY().get(i))) == null;
+    }
+
+    /** 岩浆刚好占用铺面基底时，抬高一格即可保留流体源。只传播到接回原坡的位置。 */
+    private static RoadData liftRoadbed(RoadData road, List<Collision> hits, int bridgeRamp) {
+        var masks = ConstructionSpanMasks.of(road, bridgeRamp);
+        var profile = new ArrayList<>(road.targetY());
+        var grade = GradeCap.current();
+        for (var hit : hits) {
+            int at = hit.segmentIndex();
+            if (hit.position() == null || at <= 0 || at >= profile.size() - 1 || masks.fixedGradeAt(at)) continue;
+            int floor = hit.position().getY() + 2;
+            if (floor != road.targetY().get(at) + 1) continue;
+            int left = joinRaisedGrade(road, masks, grade, at, floor, -1);
+            if (left < 0) continue;
+            int right = joinRaisedGrade(road, masks, grade, at, floor, 1);
+            if (right < 0) continue;
+            for (int i = left + 1; i < right; i++) {
+                int y = floor - GradeCap.maxRise(Math.abs(i - at), grade);
+                profile.set(i, Math.max(profile.get(i), y));
+            }
+        }
+        if (profile.equals(road.targetY())) return road;
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), road.spans(), profile, road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    /** 两边都能接回原高再合入剖面，受锁高阻挡的低点留给横向绕行。 */
+    private static int joinRaisedGrade(RoadData road, ConstructionSpanMasks.Masks masks, GradeCap.Mode grade,
+                                       int at, int floor, int direction) {
+        for (int i = at + direction; i >= 0 && i < masks.size(); i += direction) {
+            int y = floor - GradeCap.maxRise(Math.abs(i - at), grade);
+            if (y <= road.targetY().get(i)) return i;
+            if (masks.fixedGradeAt(i)) break;
+        }
+        return -1;
+    }
+
+    /** 首次终验先检查洞壳，返回的站号可能晚于路面冲突。按里程合并接坡会相交的绕行段。 */
+    private static RoadData tryKnownWindows(RoadData road, List<Collision> collisions, DetourBudget budget) {
+        if (collisions.isEmpty()) return null;
+        var sorted = collisions.stream().sorted(Comparator.comparingInt(Collision::segmentIndex)).toList();
+        var first = sorted.getFirst();
+        int last = first.segmentIndex();
+        int reach = 2 * (road.width() / 2 + 3 + 5);
+        for (var hit : sorted) {
+            if (hit.segmentIndex() - last > reach) break;
+            last = hit.segmentIndex();
+        }
+        if (last > first.segmentIndex()) {
+            var combined = tryWindow(road, road, first, last, budget, MAX_DETOUR_WINDOWS);
+            if (combined != null) return combined;
+        }
+        return tryWindow(road, road, first, first.segmentIndex(), budget, MAX_DETOUR_WINDOWS);
     }
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
@@ -99,7 +176,8 @@ public final class LoadedFluidRoadRepair {
             int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid,
             BinaryOperator<RoadData> fit, Predicate<RoadData> accept) {
         var budget = new DetourBudget(bridgeRamp, validateFluid, fit, accept);
-        var repaired = tryWindow(road, failure, budget, MAX_DETOUR_WINDOWS);
+        if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return road;
+        var repaired = tryWindow(road, road, failure.collision(), failure.collision().segmentIndex(), budget, MAX_DETOUR_WINDOWS);
         return repaired == null ? road : repaired;
     }
 
@@ -167,10 +245,9 @@ public final class LoadedFluidRoadRepair {
         return road;
     }
 
-    private static RoadData tryWindow(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
+    private static RoadData tryWindow(RoadData base, RoadData road, Collision hit, int last,
             DetourBudget budget, int windowsLeft) {
-        if (windowsLeft == 0 || !RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return null;
-        var hit = failure.collision();
+        if (windowsLeft == 0 || hit.position() == null) return null;
         int station = hit.segmentIndex();
         if (station <= 0 || station >= road.roadSegmentList().size() - 1) return null;
         var centers = centers(road);
@@ -180,25 +257,36 @@ public final class LoadedFluidRoadRepair {
         if (dx == 0 && dz == 0) return null;
         boolean shiftZ = Math.abs(dx) >= Math.abs(dz);
         int clearance = road.width() / 2 + 3;
-        // 按实际冲突列决定先往哪边走。横移保留原逐站高度，近岸或近村口也不必重锁高度。
+        // 边列碰撞先试小幅横移，避免整幅推到坡外。居中的障碍要让出整个半幅。
         var center = centers.get(station);
-        int side = (shiftZ ? hit.position().getZ() > center.getZ() : hit.position().getX() > center.getX()) ? -1 : 1;
-        for (int distance : new int[]{clearance, clearance + 4}) {
+        int offsetFromCenter = shiftZ ? hit.position().getZ() - center.getZ() : hit.position().getX() - center.getX();
+        int side = offsetFromCenter > 0 ? -1 : 1;
+        int[] distances = offsetFromCenter == 0 ? new int[]{clearance, clearance + 4}
+                : new int[]{Math.max(2, road.width() / 2), clearance, clearance + 4};
+        var window = new DetourWindow(centers, station, last, shiftZ);
+        for (int distance : distances) {
             for (int direction : new int[]{side, -side}) {
                 int offset = direction * distance;
                 if (budget.remaining == 0) return null;
-                var candidate = tryOffset(road, centers, station, shiftZ, offset, budget, windowsLeft);
+                var candidate = tryOffset(base, road, window, offset, budget, windowsLeft);
                 if (candidate != null) return candidate;
             }
         }
         return null;
     }
 
-    private static RoadData tryOffset(RoadData road, List<BlockPos> centers, int station, boolean shiftZ, int offset,
+    private record DetourWindow(List<BlockPos> centers, int first, int last, boolean shiftZ) {}
+
+    private static RoadData tryOffset(RoadData base, RoadData road, DetourWindow window, int offset,
             DetourBudget budget, int windowsLeft) {
-        int first = station, last = station;
+        int first = window.first(), last = window.last();
         for (int extension = 0; extension <= MAX_WINDOW_EXTENSIONS && budget.remaining > 0; extension++) {
-            var shifted = shift(road, centers, first, last, shiftZ, offset, budget.bridgeRamp);
+            var shifted = shift(road, window.centers(), first, last, window.shiftZ(), offset, budget.bridgeRamp);
+            // 回接斜向小弯时横移与原步进可能恰好抵消。把回接点顺延到弯后再试一次。
+            if (shifted == null && last > first) {
+                last += road.width() / 2 + 2;
+                shifted = shift(road, window.centers(), first, last, window.shiftZ(), offset, budget.bridgeRamp);
+            }
             if (shifted == null) {
                 Road.LOGGER.info("【有害流体绕行候选几何或锁定跨度不符】 owners={}->{} 站={}..{} 侧移={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
@@ -208,16 +296,13 @@ public final class LoadedFluidRoadRepair {
             budget.remaining--;
             var validation = budget.validateFluid.validate(shifted);
             if (validation.safe()) {
-                var fitted = budget.fit.apply(road, shifted);
+                var fitted = budget.fit.apply(base, shifted);
                 if (fitted == null) {
                     Road.LOGGER.info("【绕行路幅无法在坡限内贴合地形】 站={}..{} 侧移={}", first, last, offset);
                     return null;
                 }
                 if (fitted != shifted) {
-                    var profile = RoadProfileRecovery.Profile.fromRoad(fitted);
-                    if (RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, fitted.width(),
-                            i -> !shifted.targetY().get(i).equals(fitted.targetY().get(i))) != null
-                            || budget.remaining == 0) return null;
+                    if (!validGrade(shifted, fitted) || budget.remaining == 0) return null;
                     budget.remaining--;
                     validation = budget.validateFluid.validate(fitted);
                 }
@@ -238,10 +323,10 @@ public final class LoadedFluidRoadRepair {
             if (next >= first && next <= last) return null;
             int expandedFirst = Math.min(first, next), expandedLast = Math.max(last, next);
             if (expandedLast - expandedFirst > MAX_HAZARD_SPREAD) {
-                // 重拟合可能在引道暴露新的岩浆。远处另开窗口时带上已经修好的路幅和标高。
+                // 上一段只横移、尚未求坡时，保留最早的基线，末段就能一次重算所有改过的路幅。
                 int shoulder = Math.abs(offset) + 5;
                 if (next >= first - shoulder && next <= last + shoulder) return null;
-                return tryWindow(candidate, validation, budget, windowsLeft - 1);
+                return tryWindow(candidate == shifted ? base : candidate, candidate, hit, next, budget, windowsLeft - 1);
             }
             first = expandedFirst;
             last = expandedLast;

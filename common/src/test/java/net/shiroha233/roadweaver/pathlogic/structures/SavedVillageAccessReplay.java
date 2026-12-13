@@ -181,6 +181,8 @@ public final class SavedVillageAccessReplay {
                             "第 279 站的岩浆列不能动");
                     System.out.printf("VILLAGE overlay steps=%s fromVillage=%s fromFar=%s%n",
                             forward.get(floor), lastReached(road, forward, index), lastReached(road, reverse, startIndex));
+                    // 联合规划直接从原档开始，不能借用上一组手动补铺的四个断面。
+                    repaved.clear();
                     var worldView = replayWorld(413);
                     SavedWestTunnelReplay.rebuild(road, worldView);
                     var after = walkingDistances(start, area);
@@ -243,12 +245,8 @@ public final class SavedVillageAccessReplay {
                     case "getBlockState", "getFluidState", "isEmptyBlock" -> {
                         var pos = (BlockPos) args[0];
                         var block = state(chunk(pos.getX(), pos.getZ()), pos);
-                        if (block == null) {
-                            var tag = chunk(pos.getX(), pos.getZ()).blockState(pos.getX(), pos.getY(), pos.getZ());
-                            // 模组草芽缺少离线注册表，按实心障碍处理，只有实际清理后才算净空。
-                            assertEquals("regions_unexplored:grass_sprouts", tag.getString("Name"));
-                            block = Blocks.BARRIER.defaultBlockState();
-                        }
+                        // 全线扫描还会遇到模组草木和传送石。离线注册表缺失的方块按实心障碍处理。
+                        if (block == null) block = Blocks.BARRIER.defaultBlockState();
                         if (method.getName().equals("getFluidState")) yield block.getFluidState();
                         if (method.getName().equals("isEmptyBlock")) yield block.isAir();
                         yield block;

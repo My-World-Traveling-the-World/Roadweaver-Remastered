@@ -21,7 +21,7 @@ generation -> core 2
 generation -> pathfinding 4
 generation -> pathlogic 7
 generation -> planning 2
-generation -> route 11
+generation -> route 10
 generation -> runtime 1
 generation -> search 1
 generation -> structures 1

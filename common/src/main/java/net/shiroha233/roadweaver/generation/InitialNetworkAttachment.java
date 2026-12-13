@@ -27,6 +27,8 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
+import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
@@ -52,7 +54,16 @@ final class InitialNetworkAttachment {
 
     /** 借道和补边都要尊重玩家手绘与主动删除的连接。 */
     static boolean allowsAutomaticReplacement(ServerLevel level, StructureConnection edge) {
-        return !ConnectionDeletionService.shouldAbort(level, edge) && !RouteBuildRegistry.isPlayerRoute(level, edge);
+        return level != null && edge != null && net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())
+                && !ConnectionDeletionService.shouldAbort(level, edge) && !RouteBuildRegistry.isPlayerRoute(level, edge)
+                && !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to())
+                && !StructureFileStorage.submittedPlayerEdges(level).contains(StructureFileStorage.playerEdge(edge));
+    }
+
+    /** 删除标记先于分片清理生效。回读旧主路时也要查询同一份标记。 */
+    static boolean suppressed(ServerLevel level, RoadData road) {
+        return road != null && road.hasOwnerPair() && StructureFileStorage.isConnectionSuppressed(level,
+                PlanningUtils.posFrom2dKey(road.ownerA2dKey()), PlanningUtils.posFrom2dKey(road.ownerB2dKey()));
     }
 
     /** 先处理直达失败的边，再试能明显减少新建工程的成路。两类候选共用同一预算。 */
@@ -62,7 +73,7 @@ final class InitialNetworkAttachment {
             int step, int radius) throws InterruptedException, ExecutionException {
         if (radius <= 0) return Map.of();
         var occupied = new HashSet<PlannedPathKey>();
-        for (var edge : current) occupied.add(PlannedPathKey.of(edge));
+        for (var edge : current) occupied.add(flatKey(edge));
         var comparisons = new LinkedHashSet<>(pending);
         comparisons.addAll(requested);
         var proposed = new ArrayList<Candidate>();
@@ -88,7 +99,9 @@ final class InitialNetworkAttachment {
                 if (proposed.size() >= MAX_PER_BATCH) break;
                 double lowerBound = distance(candidate.branch().from(), candidate.anchor());
                 if (compareDirect && !worthReplacing(directLength, lowerBound, candidate.donorLength())) continue;
-                if (occupied.add(PlannedPathKey.of(candidate.branch()))) proposed.add(candidate);
+                if (occupied.add(flatKey(candidate.branch())) && allowsAutomaticReplacement(level, candidate.branch())) {
+                    proposed.add(candidate);
+                }
             }
             LOGGER.info("【开局规划借道筛选】 [ROAD-ATTACH-OPTIONS] from={} to={} donors={} eligible={} submitted={} directAvailable={} economicFilter={}",
                     edge.from(), edge.to(), donors.size(), options.size(), proposed.size() - before, compareDirect,
@@ -238,7 +251,7 @@ final class InitialNetworkAttachment {
                     || road.roadSegmentList().size() < RoadConstants.MIN_ROAD_STATIONS
                     || road.targetY().size() != road.roadSegmentList().size()) continue;
             var key = ownerKey(road);
-            if (key.equals(PlannedPathKey.of(original))) continue;
+            if (key.equals(flatKey(original))) continue;
             long fingerprint = saved.isEmpty() ? 0 : RoadShardStorage.computeFingerprint(road);
             collect(found, original, original.from(), original.to(), road, key, saved.contains(fingerprint) ? fingerprint : 0, radius);
             collect(found, original, original.to(), original.from(), road, key, saved.contains(fingerprint) ? fingerprint : 0, radius);
@@ -318,6 +331,11 @@ final class InitialNetworkAttachment {
 
     static Set<PlannedPathKey> rejectUnconnected(List<RoadData> finalRoads, Iterable<Candidate> attachments,
                                                  LongFunction<RoadData> saved) {
+        return rejectUnconnected(null, finalRoads, attachments, saved);
+    }
+
+    private static Set<PlannedPathKey> rejectUnconnected(ServerLevel level, List<RoadData> finalRoads,
+            Iterable<Candidate> attachments, LongFunction<RoadData> saved) {
         var indexed = new HashMap<PlannedPathKey, RoadData>();
         for (var road : finalRoads) if (road.hasOwnerPair()) indexed.put(ownerKey(road), road);
         var rejected = new HashSet<PlannedPathKey>();
@@ -326,9 +344,24 @@ final class InitialNetworkAttachment {
             var branch = indexed.get(branchKey);
             var donor = indexed.get(candidate.donor());
             if (donor == null && candidate.savedDonor() != 0) donor = saved.apply(candidate.savedDonor());
+            var independent = indexed.get(flatKey(candidate.original()));
             String reason = branch == null ? "branch_not_finalized"
                     : !matchesBranch(branch, candidate) ? "branch_anchor_changed"
                     : seamRejection(branch, donor, candidate);
+            // 同高接缝只证明局部接上。供路远端被再次裁短时仍需保住原路的两个实际入口。
+            if (reason == null && !RoadPavementConnectivity.retainsAccess(independent, branch, donor)) {
+                reason = "original_endpoints_disconnected";
+            }
+            // 直达失败或原路存在保护缺口时，同样按世界出生点和村界入口验收实际通路。
+            if (reason == null && level != null && !RoadTaskExecutor.reachesOriginalEndpoints(
+                    level, candidate.original(), branch, List.of(donor))) {
+                reason = "requested_entrances_disconnected";
+            }
+            // 没有独立原稿可比时，也不能用后来被裁短的主路冒充候选选中时的完整供路。
+            if (reason == null && donor != candidate.donorDraft()
+                    && !RoadPavementConnectivity.retainsAccess(candidate.donorDraft(), donor, branch)) {
+                reason = "donor_endpoints_disconnected";
+            }
             if (reason != null) rejected.add(branchKey);
             LOGGER.info("【开局借道路口终验】 [ROAD-ATTACH-FINAL] from={} to={} anchor={} reason={}",
                     candidate.original().from(), candidate.original().to(), candidate.anchor(),
@@ -339,7 +372,12 @@ final class InitialNetworkAttachment {
 
     static Set<PlannedPathKey> discardAlternatives(List<RoadData> finalRoads, Iterable<Candidate> attachments,
                                                    LongFunction<RoadData> saved) {
-        var discarded = rejectUnconnected(finalRoads, attachments, saved);
+        return discardAlternatives(null, finalRoads, attachments, saved);
+    }
+
+    static Set<PlannedPathKey> discardAlternatives(ServerLevel level, List<RoadData> finalRoads,
+            Iterable<Candidate> attachments, LongFunction<RoadData> saved) {
+        var discarded = rejectUnconnected(level, finalRoads, attachments, saved);
         for (var candidate : attachments) {
             // 借道最终通过才删除原直达线；备选没通过时仍可下发已经终验的原线。
             if (!discarded.contains(flatKey(candidate.branch()))) discarded.add(flatKey(candidate.original()));
@@ -372,7 +410,7 @@ final class InitialNetworkAttachment {
     }
 
     static PlannedPathKey flatKey(StructureConnection edge) {
-        return PlannedPathKey.of(edge.from().atY(0), edge.to().atY(0));
+        return PlanningUtils.topologyKey(edge);
     }
 
     private static boolean matchesStation(RoadData road, int station, BlockPos anchor) {

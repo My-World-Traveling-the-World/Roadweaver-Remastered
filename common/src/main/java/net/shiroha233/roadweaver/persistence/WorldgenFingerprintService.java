@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.persistence;
 
 import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
+import com.mojang.serialization.JsonOps;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -11,18 +12,23 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.GsonHelper;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
-import net.minecraft.core.Holder;
-import net.minecraft.core.HolderLookup;
+import org.slf4j.LoggerFactory;
 
 /**
  * 世界生成指纹计算服务。
@@ -32,31 +38,59 @@ public final class WorldgenFingerprintService {
     private static final String DOMAIN = "roadweaver:worldgen_fingerprint";
 
     /**
-     * 世界生成指纹对同一 ServerLevel 而言是严格不变量(seed/generator/
-     * dimension/dataVersion 全程不变),但每次计算都要用 CODEC 完整编码噪声
-     * 设置并递归序列化成 NBT,再 SHA-256——这是 CPU 密集 + 深度递归的重活。
-     *
-     * 历史上它被主线程(onEndTick 的 RoadGenerationService.refreshQueue →
-     * PlannedPathCache.find)反复调用,且 PlannedPathCache.find 在查内存缓存
-     * 之前就无条件重算指纹,导致主线程每个 tick 都背一次全量序列化,tick
-     * 债务单调累积、生物冻结(jstack 栈顶直指 Codec.encode 递归)。这里按
-     * (level, schemaVersion) 缓存结果;key 用 ServerLevel 的 IdentityHashMap
-     * 避免 equals/hashCode 开销与误合并,值按 schema 区分(同 level 不同
-     * schema 结果不同)。指纹算法与 schemaVersion 保持不变,存量 planned_paths
-     * 磁盘缓存全部继续有效。
+     * 一个世界会话内的生成器、种子和维度固定。按世界实例缓存，避免每刻查询草稿或每块瓦片
+     * 读写时递归编码整份噪声设置。不同世界的首次计算独立进行，卸载后释放对应会话。
      */
-    private static final Map<ServerLevel, ConcurrentHashMap<Integer, WorldgenFingerprint>> CACHE =
+    private static final Map<ServerLevel, LevelFingerprints> CACHE =
             Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private static final class LevelFingerprints {
+        final ConcurrentHashMap<Integer, WorldgenFingerprint> bySchema = new ConcurrentHashMap<>();
+        Optional<WorldgenFingerprint> coarseTerrain;
+    }
 
     private WorldgenFingerprintService() {}
 
+    private static LevelFingerprints cache(ServerLevel level) {
+        return CACHE.computeIfAbsent(Objects.requireNonNull(level, "level"), ignored -> new LevelFingerprints());
+    }
+
     public static WorldgenFingerprint forLevel(ServerLevel level, int schemaVersion) {
-        Objects.requireNonNull(level, "level");
-        ConcurrentHashMap<Integer, WorldgenFingerprint> bySchema;
-        synchronized (CACHE) {
-            bySchema = CACHE.computeIfAbsent(level, ignored -> new ConcurrentHashMap<>());
+        return cache(level).bySchema.computeIfAbsent(schemaVersion, v -> doCompute(level, v));
+    }
+
+    /** 粗采样还消费群系源、超平坦分层等生成器参数，独立缓存其指纹，沿用世界卸载清理。 */
+    public static Optional<WorldgenFingerprint> forCoarseTerrain(ServerLevel level) {
+        var fingerprints = cache(level);
+        synchronized (fingerprints) {
+            if (fingerprints.coarseTerrain != null) return fingerprints.coarseTerrain;
+            try {
+                fingerprints.coarseTerrain = Optional.of(coarseTerrainFingerprint(level));
+            } catch (CancellationException | CompletionException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException failure) {
+                if (Thread.currentThread().isInterrupted()) throw failure;
+                // 模组生成器缺少有效编码时只用内存，避免逐瓦片重复编码或共享错误的磁盘目录。
+                LoggerFactory.getLogger("roadweaver").warn("生成器指纹计算失败，粗地形瓦片仅使用内存缓存", failure);
+                fingerprints.coarseTerrain = Optional.empty();
+            }
+            return fingerprints.coarseTerrain;
         }
-        return bySchema.computeIfAbsent(schemaVersion, v -> doCompute(level, v));
+    }
+
+    private static WorldgenFingerprint coarseTerrainFingerprint(ServerLevel level) {
+        ChunkGenerator generator = level.getChunkSource().getGenerator();
+        var ops = level.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+        var parameters = ChunkGenerator.CODEC.encodeStart(ops, generator).getOrThrow();
+        // 生成器编码可只包含噪声设置的注册名，同名数据包覆盖还需要比较实际设置。对象键排序，数组保留原序。
+        byte[] settings = new byte[0];
+        if (generator instanceof NoiseBasedChunkGenerator noise) {
+            var payload = NoiseGeneratorSettings.DIRECT_CODEC.encodeStart(ops, noise.generatorSettings().value()).getOrThrow();
+            settings = GsonHelper.toStableString(payload).getBytes(StandardCharsets.UTF_8);
+        }
+        return fingerprint(level.dimension().location(), level.getSeed(), generatorIdentity(generator),
+                GsonHelper.toStableString(parameters).getBytes(StandardCharsets.UTF_8), settings,
+                SharedConstants.getCurrentVersion().getDataVersion().getVersion(), CURRENT_SCHEMA_VERSION);
     }
 
     private static WorldgenFingerprint doCompute(ServerLevel level, int schemaVersion) {
@@ -74,20 +108,14 @@ public final class WorldgenFingerprintService {
                 schemaVersion);
     }
 
-    /** 维度卸载时清掉该 level 的缓存,避免残留。 */
+    /** 维度卸载时清掉对应会话。 */
     public static void clear(ServerLevel level) {
-        if (level != null) {
-            synchronized (CACHE) {
-                CACHE.remove(level);
-            }
-        }
+        if (level != null) CACHE.remove(level);
     }
 
     /** 服务端停止时清空全部缓存。 */
     public static void clearAll() {
-        synchronized (CACHE) {
-            CACHE.clear();
-        }
+        CACHE.clear();
     }
 
     public static WorldgenFingerprint forLevel(ServerLevel level) {
@@ -117,6 +145,13 @@ public final class WorldgenFingerprintService {
                 .result()
                 .orElseThrow(() -> new IllegalStateException("failed to encode noise settings payload")));
 
+        return fingerprint(dimension, seed, generatorIdentity, settingsIdentityBytes, settingsPayloadBytes,
+                dataVersion, schemaVersion);
+    }
+
+    private static WorldgenFingerprint fingerprint(ResourceLocation dimension, long seed, String generatorIdentity,
+                                                    byte[] settingsIdentityBytes, byte[] settingsPayloadBytes,
+                                                    int dataVersion, int schemaVersion) {
         Hasher hasher = Hashing.sha256().newHasher();
         putString(hasher, DOMAIN);
         hasher.putInt(schemaVersion);

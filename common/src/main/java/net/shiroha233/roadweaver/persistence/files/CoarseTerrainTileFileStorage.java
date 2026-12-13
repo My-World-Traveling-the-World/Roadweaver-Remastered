@@ -1,4 +1,4 @@
-/* 文件职责：持久化粗采样地形瓦片，并保留既有瓦片路径读取能力。 */
+/* 文件职责：按版本和世界生成指纹持久化粗采样地形瓦片。 */
 package net.shiroha233.roadweaver.persistence.files;
 
 import net.shiroha233.roadweaver.util.FileStorageIO;
@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.util.FileStorageIO;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
+import net.shiroha233.roadweaver.persistence.WorldgenFingerprintService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,6 +16,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -32,40 +34,10 @@ public final class CoarseTerrainTileFileStorage {
 
     public static CoarseTerrainTile loadTile(ServerLevel level, CoarseTerrainTileKey key) {
         if (level == null || key == null) return null;
-        CoarseTerrainTile tile = readFile(level, key);
-        if (tile != null) return tile;
-        return null;
-    }
-
-    public static void saveTile(ServerLevel level, CoarseTerrainTile tile) {
-        if (level == null || tile == null) return;
-        try {
-            byte[] data = encode(tile);
-            FileStorageIO.writeBytesAtomic(tilePath(level, tile.key()), data);
-        } catch (IOException e) {
-            throw new IllegalStateException("failed to save terrain tile", e);
-        }
-    }
-
-    public static void deleteBySchemaVersion(ServerLevel level, int currentSchemaVersion) {
-        if (level == null) return;
-        FileStorageIO.deleteTree(FileStoragePathResolver.categoryRoot(level, CATEGORY), null, "清理旧版粗采样地形文件失败");
-    }
-
-    public static void pruneOldTiles(ServerLevel level, long olderThanEpochSeconds) {
-        if (level == null) return;
-        // 文件型存储采用按需覆盖，这里保留接口，未来可接入 TTL 清理。
-    }
-
-    private static CoarseTerrainTile readFile(ServerLevel level, CoarseTerrainTileKey key) {
         Path file = tilePath(level, key);
-        if (!Files.exists(file)) {
-            file = legacyTilePath(level, key);
-            if (!Files.exists(file)) return null;
-        }
+        if (file == null || !Files.isRegularFile(file)) return null;
         try {
-            byte[] data = Files.readAllBytes(file);
-            CoarseTerrainTile tile = decode(key, data);
+            CoarseTerrainTile tile = decode(key, Files.readAllBytes(file));
             if (tile == null) {
                 FileStorageIO.quarantineCorrupt(file, LOGGER, "粗采样地形瓦片损坏，已隔离");
             }
@@ -75,17 +47,48 @@ public final class CoarseTerrainTileFileStorage {
         }
     }
 
-    private static Path tilePath(ServerLevel level, CoarseTerrainTileKey key) {
-        return FileStoragePathResolver.categoryRoot(level, CATEGORY)
-                .resolve(Integer.toString(key.schemaVersion()))
-                .resolve(Integer.toString(key.tileSizeChunks()))
-                .resolve(Integer.toString(key.step()))
-                .resolve(Integer.toString(key.tileX()))
-                .resolve(key.tileZ() + ".bin");
+    public static void saveTile(ServerLevel level, CoarseTerrainTile tile) {
+        if (level == null || tile == null) return;
+        Path file = tilePath(level, tile.key());
+        if (file == null) return;
+        try {
+            FileStorageIO.writeBytesAtomic(file, encode(tile));
+        } catch (IOException e) {
+            throw new IllegalStateException("failed to save terrain tile", e);
+        }
     }
 
-    private static Path legacyTilePath(ServerLevel level, CoarseTerrainTileKey key) {
+    /** 旧布局首段可能是版本或瓦片尺寸。只淘汰明确标记的较早版本，降级运行时保留高版本。 */
+    public static void deleteBySchemaVersion(ServerLevel level, int currentSchemaVersion) {
+        if (level == null || currentSchemaVersion <= 1) return;
+        Path root = FileStoragePathResolver.categoryRoot(level, CATEGORY);
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return;
+        try (var versions = Files.newDirectoryStream(root, "v*")) {
+            for (Path directory : versions) {
+                String name = directory.getFileName().toString();
+                if (name.matches("v[1-9][0-9]{0,9}") && Long.parseLong(name.substring(1)) < currentSchemaVersion
+                        && Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                    FileStorageIO.deleteTree(directory, LOGGER, "清理旧版粗采样地形文件失败");
+                }
+            }
+        } catch (IOException | java.nio.file.DirectoryIteratorException failure) {
+            LOGGER.warn("枚举粗采样地形版本目录失败 {}", root, failure);
+        }
+    }
+
+    public static void pruneOldTiles(ServerLevel level, long olderThanEpochSeconds) {
+        if (level == null) return;
+        // 文件型存储采用按需覆盖，这里保留接口，未来可接入 TTL 清理。
+    }
+
+    /** 两种旧目录均缺少世界生成信息，首次访问由调用方重新采样。 */
+    private static Path tilePath(ServerLevel level, CoarseTerrainTileKey key) {
+        if (!key.dimensionId().equals(level.dimension().location())) return null;
+        var fingerprint = WorldgenFingerprintService.forCoarseTerrain(level);
+        if (fingerprint.isEmpty()) return null;
         return FileStoragePathResolver.categoryRoot(level, CATEGORY)
+                .resolve("v" + key.schemaVersion())
+                .resolve(fingerprint.get().namespace())
                 .resolve(Integer.toString(key.tileSizeChunks()))
                 .resolve(Integer.toString(key.step()))
                 .resolve(Integer.toString(key.tileX()))

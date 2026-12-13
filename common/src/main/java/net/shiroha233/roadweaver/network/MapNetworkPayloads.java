@@ -16,12 +16,16 @@ import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class MapNetworkPayloads {
 
     public static final CustomPacketPayload.Type<MapRequestRectPayload> REQ_RECT = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_request_rect"));
     public static final CustomPacketPayload.Type<MapSnapshotPayload> SNAP = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot"));
     public static final CustomPacketPayload.Type<MapPatchPayload> PATCH = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_patch"));
+    public static final CustomPacketPayload.Type<MapPartPayload> PART = new CustomPacketPayload.Type<>(
+            ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot_part"));
+    private static final AtomicLong NEXT_BATCH = new AtomicLong();
     public static final CustomPacketPayload.Type<MapTeleportPayload> TP_REQ = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_teleport"));
     public static final CustomPacketPayload.Type<MapTeleportAckPayload> TP_ACK = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_teleport_ack"));
     public static final CustomPacketPayload.Type<MapManualConnectPayload> MAN_REQ = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_manual_connect"));
@@ -107,6 +111,80 @@ public class MapNetworkPayloads {
             buf -> new MapPatchPayload(buf.readResourceLocation(), MapSnapshotCodec.readPatch(buf))
         );
         @Override public Type<MapPatchPayload> type() { return PATCH; }
+    }
+
+    /** 仅在对端声明分包通道且响应超过单包预算时发送。增量没有请求头。 */
+    public record MapPartPayload(ResourceLocation dimension, int requestSeq, MapLoadPhase phase,
+                                 int responseIndex, MapSnapshotPatch.Part part) implements CustomPacketPayload {
+        public static final StreamCodec<FriendlyByteBuf, MapPartPayload> CODEC = StreamCodec.of(
+                (buf, value) -> {
+                    buf.writeResourceLocation(value.dimension);
+                    buf.writeBoolean(value.phase != null);
+                    if (value.phase != null) {
+                        buf.writeVarInt(value.requestSeq);
+                        buf.writeUtf(value.phase.name());
+                        buf.writeVarInt(value.responseIndex);
+                    }
+                    buf.writeLong(value.part.batch());
+                    buf.writeVarInt(value.part.index());
+                    buf.writeVarInt(value.part.count());
+                    buf.writeBoolean(value.part.continuesRoad());
+                    MapSnapshotCodec.writePatch(buf, value.part.data());
+                },
+                buf -> {
+                    if (buf.readableBytes() > MapSnapshotCodec.MAX_PACKET_BYTES) {
+                        throw new DecoderException("地图分包超过字节上限");
+                    }
+                    ResourceLocation dimension = buf.readResourceLocation();
+                    boolean snapshot = buf.readBoolean();
+                    int seq = snapshot ? buf.readVarInt() : 0;
+                    MapLoadPhase phase = snapshot ? MapLoadPhase.valueOf(buf.readUtf(32)) : null;
+                    int responseIndex = snapshot ? buf.readVarInt() : 0;
+                    try {
+                        var part = new MapSnapshotPatch.Part(buf.readLong(), buf.readVarInt(), buf.readVarInt(),
+                                buf.readBoolean(), MapSnapshotCodec.readPatch(buf, snapshot));
+                        return new MapPartPayload(dimension, seq, phase, responseIndex, part);
+                    } catch (IllegalArgumentException invalid) {
+                        throw new DecoderException("无效地图分包", invalid);
+                    }
+                });
+
+        @Override public Type<MapPartPayload> type() { return PART; }
+    }
+
+    /** 旧端只用第一包清理矩形和结束请求，其余内容沿用可叠加的增量通道。 */
+    public static List<CustomPacketPayload> snapshotPackets(MapSnapshotPayload response, boolean multipart) {
+        MapSnapshotPatch data = response.snapshot.asPatch();
+        var slices = MapSnapshotCodec.split(response.dimension, data, multipart);
+        if (slices.size() == 1 && slices.getFirst().data() == data) return List.of(response);
+        if (multipart) {
+            return parts(response.dimension, response.requestSeq, response.phase, response.responseIndex, slices);
+        }
+        var result = new ArrayList<CustomPacketPayload>(slices.size());
+        result.add(new MapSnapshotPayload(response.requestSeq, response.dimension, response.phase,
+                response.responseIndex, MapSnapshot.fromPatch(slices.getFirst().data())));
+        for (int i = 1; i < slices.size(); i++) result.add(new MapPatchPayload(response.dimension, slices.get(i).data()));
+        return result;
+    }
+
+    /** 删除键可以跨包，所有删除必须早于同键的新折线到达旧端。 */
+    public static List<CustomPacketPayload> patchPackets(ResourceLocation dimension, MapSnapshotPatch patch,
+                                                         boolean multipart) {
+        var slices = MapSnapshotCodec.split(dimension, patch, multipart);
+        if (multipart && slices.size() > 1) return parts(dimension, 0, null, 0, slices);
+        return slices.stream().<CustomPacketPayload>map(slice -> new MapPatchPayload(dimension, slice.data())).toList();
+    }
+
+    private static List<CustomPacketPayload> parts(ResourceLocation dimension, int seq, MapLoadPhase phase,
+                                                   int responseIndex, List<MapSnapshotCodec.Slice> slices) {
+        long batch = NEXT_BATCH.incrementAndGet();
+        var result = new ArrayList<CustomPacketPayload>(slices.size());
+        for (int i = 0; i < slices.size(); i++) {
+            var slice = slices.get(i);
+            var part = new MapSnapshotPatch.Part(batch, i, slices.size(), slice.continuesRoad(), slice.data());
+            result.add(new MapPartPayload(dimension, seq, phase, responseIndex, part));
+        }
+        return result;
     }
 
     public record MapTeleportPayload(int x, int y, int z) implements CustomPacketPayload {

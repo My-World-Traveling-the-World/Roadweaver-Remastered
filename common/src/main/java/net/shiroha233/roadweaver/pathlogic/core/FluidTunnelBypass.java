@@ -40,28 +40,42 @@ public final class FluidTunnelBypass {
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var grade = GradeCap.current();
-        joinApproach(centers, road.targetY(), ceilings, heights, grade, 1);
-        joinApproach(centers, road.targetY(), ceilings, heights, grade, -1);
+        joinApproach(centers, road.targetY(), ceilings, heights, masks, grade, 1);
+        joinApproach(centers, road.targetY(), ceilings, heights, masks, grade, -1);
         var profile = new ArrayList<>(road.targetY());
         var segments = new ArrayList<>(road.roadSegmentList());
         var spans = new ArrayList<>(road.spans());
-        int start = -1;
-        for (int i = 0; i < size; i++) {
-            if (heights[i] < profile.get(i)) {
-                if (i == 0 || i == size - 1 || heights[i] <= minY || fixed(masks, i)) return road;
-                if (start < 0) start = i;
+        // 两侧接回原高才算独立的下穿段。桥头锁高只影响与它相连的坡道，其余低点仍能成洞。
+        for (int start = 0; start < size; ) {
+            if (heights[start] >= profile.get(start)) {
+                start++;
+                continue;
+            }
+            int end = start;
+            boolean blocked = start == 0;
+            while (end < size && heights[end] < profile.get(end)) {
+                if (heights[end] <= minY || fixed(masks, end)) blocked = true;
+                end++;
+            }
+            if (blocked || end == size) {
+                start = end;
+                continue;
+            }
+            int first = fixed(masks, start - 1) ? start : start - 1;
+            int last = fixed(masks, end) ? end - 1 : end;
+            if (first == last) {
+                start = end;
+                continue;
+            }
+            spans.add(new RoadSpan(centers.get(first), centers.get(last), SpanType.TUNNEL));
+            for (int i = start; i < end; i++) {
                 profile.set(i, heights[i]);
                 var segment = segments.get(i);
                 if (segment.openTunnelSide() != 0) {
                     segments.set(i, new RoadSegmentPlacement(segment.middlePos(), segment.positions(), segment.steepGrade()));
                 }
-            } else if (start >= 0) {
-                int first = fixed(masks, start - 1) ? start : start - 1;
-                int last = fixed(masks, i) ? i - 1 : i;
-                if (first == last) return road;
-                spans.add(new RoadSpan(centers.get(first), centers.get(last), SpanType.TUNNEL));
-                start = -1;
             }
+            start = end;
         }
         if (spans.size() == road.spans().size()) return road;
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(), segments,
@@ -70,7 +84,7 @@ public final class FluidTunnelBypass {
 
     /** 从受阻列往外按水平里程放坡。接回原路就停止，越过谷底继续压低下一座山会引入新的碰撞。 */
     private static void joinApproach(List<BlockPos> centers, List<Integer> original, int[] ceilings,
-            int[] heights, GradeCap.Mode grade, int direction) {
+            int[] heights, ConstructionSpanMasks.Masks masks, GradeCap.Mode grade, int direction) {
         int anchor = Integer.MAX_VALUE;
         double distance = 0;
         for (int i = direction > 0 ? 0 : heights.length - 1; i >= 0 && i < heights.length; i += direction) {
@@ -85,7 +99,7 @@ public final class FluidTunnelBypass {
                 anchor = limit = ceilings[i];
                 distance = 0;
             }
-            if (limit >= original.get(i)) anchor = Integer.MAX_VALUE;
+            if (limit >= original.get(i) || fixed(masks, i)) anchor = Integer.MAX_VALUE;
             heights[i] = Math.min(heights[i], limit);
         }
     }

@@ -33,7 +33,8 @@ public final class NetworkJunctionDependencies {
                 if (branch == null || branch == dependency.original()) { iterator.remove(); continue; }
                 RoadData donor = find(roads, dependency.donor());
                 if (donor == null) donor = savedDonor.apply(dependency.donor());
-                if (supports(donor, branch)) continue;
+                if (supports(donor, branch)
+                        && RoadPavementConnectivity.retainsAccess(dependency.original(), branch, donor)) continue;
                 RoadData original = restore.apply(dependency.original());
                 int index = roads.indexOf(branch);
                 if (original == null) roads.remove(index);

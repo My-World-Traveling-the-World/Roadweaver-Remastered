@@ -6,6 +6,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
+import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
@@ -247,14 +248,23 @@ public final class RoadChunkStore implements AutoCloseable {
             if (expectedSecondary != null) {
                 var currentSecondary = snapshot.get().entries().get(previousSecondaryKey);
                 if (currentSecondary == null || !currentSecondary.road().equals(expectedSecondary)) return RoadChunkChanges.EMPTY;
+                // 存量次路可能是出生点唯一出口。接点合格后还要沿新铺面走回原来的两端。
+                if (!RoadPavementConnectivity.retainsAccess(expectedSecondary, secondary, donor))
+                    return RoadChunkChanges.EMPTY;
             }
             var replacements = new ArrayList<RoadReplacement>(2);
-            if (!current.road().equals(donor)) {
+            if (!current.road().equals(donor) || expectedSecondary != null) {
                 var otherRoads = snapshot.get().entries().values().stream().map(RoadSnapshot.Entry::road)
-                        .filter(road -> expectedSecondary == null || !road.equals(expectedSecondary)).toList();
-                if (!NetworkJunctionDependencies.dependentsLosingSupport(current.road(), donor, otherRoads).isEmpty())
+                        .filter(road -> road != current.road() && (expectedSecondary == null || !road.equals(expectedSecondary)))
+                        .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+                otherRoads.add(donor);
+                otherRoads.add(secondary);
+                if (expectedSecondary != null && !NetworkJunctionDependencies.dependentsLosingSupport(
+                        expectedSecondary, secondary, otherRoads).isEmpty()) return RoadChunkChanges.EMPTY;
+                if (!current.road().equals(donor) && !NetworkJunctionDependencies.dependentsLosingSupport(
+                        current.road(), donor, otherRoads).isEmpty())
                     return RoadChunkChanges.EMPTY;
-                replacements.add(new RoadReplacement(donorKey, donor));
+                if (!current.road().equals(donor)) replacements.add(new RoadReplacement(donorKey, donor));
             }
             replacements.add(new RoadReplacement(previousSecondaryKey, secondary));
             var changes = replaceValidatedRoads(replacements, false);

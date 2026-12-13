@@ -17,9 +17,15 @@
 
 8. 从 `5ffe3fc0` 继续。第 407～429 站下穿岩浆，内存补铺四站后西路贯通。生产定稿按已加载流体先试缓坡下穿，失败再绕行。邻水和群系缓存已限容，草稿指纹升至 `v24`，旧草稿需重算。地图帧及删除键计数已复现超限，见清单 A09。
 
+9. 从 `e60ed6af` 继续。改接时按铺面列和高度核对出生点、村界入口及原路两端，供路裁短或失主时恢复可用原边。西路联合规划保留独立下穿段，浅层岩浆可抬坡，横移后统一求坡并锁住桥头引道。地图快照和增量按字节及计数拆包，粗地形瓦片按生成器和版本隔离。下一步核对高山反向接坡、多窗口接边及全流程开销。
+
 ## 验证与产物
 
-`build/verification-join6-suite.log` 记录离线回归 3099 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8035081 字节，SHA-256 为 `4937D649B2AADB92EB052FDAE99670487801347954CDE0722DA4124589EEEFA6`。
+`build/verification-join7-final.log` 记录离线回归 3127 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。兼容契约 25 份 API、82 份资源通过，新增地图 `PART` 接收器。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8064170 字节，SHA-256 为 `D2C626322CA7B897629ED9732202206EBFF0B24DA9CB3049F122B837574D19E4`。
+
+`build/verification-join7-*.log` 中 `check-defaults`、`compare-fill`、`extra-terrain` 和 `village` 通过。默认三种宽度共 15 组完成定稿，额外填方试验 20 组通过、10 组首轮拒绝，独立地形 2 组通过。西路从原档扫描出 29 个岩浆冲突站，内存改铺 113 站后走通 1068 步。`strict` 对原档西线退出 1。隔离服和 R7 保持暂停。
+
+前批 `build/verification-join6-suite.log` 记录离线回归 3099 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8035081 字节，SHA-256 为 `4937D649B2AADB92EB052FDAE99670487801347954CDE0722DA4124589EEEFA6`。
 
 `build/verification-join6-*.log` 中 `check-defaults`、`compare-fill`、`extra-terrain`、`village` 通过。默认 15 组完成定稿，额外 30 组填方试验通过 20 组、首轮拒绝 10 组。`strict` 对原档西路退出 1。内存施工后西路 1062 步，隔离服保持暂停。
 

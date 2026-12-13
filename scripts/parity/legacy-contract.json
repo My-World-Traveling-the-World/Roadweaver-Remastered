@@ -304,10 +304,14 @@
         ],
         [
           "ClientPlayNetworking",
+          "PART"
+        ],
+        [
+          "ClientPlayNetworking",
           "ROADS_CHANGED"
         ]
       ],
-      "changeReason": "接收器从混合平台类迁入客户端包，保留所有仍使用的客户端入口。"
+      "changeReason": "接收器从混合平台类迁入客户端包。新增 PART 接收分包地图，保留原 SNAP 和 PATCH 入口。"
     }
   },
   "languages": {

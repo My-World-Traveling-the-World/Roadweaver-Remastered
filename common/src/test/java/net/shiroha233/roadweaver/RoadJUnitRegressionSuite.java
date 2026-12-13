@@ -27,6 +27,7 @@ public final class RoadJUnitRegressionSuite {
                                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.chunk.RoadDependencyTransactionTest"),
                                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.RoadDependencyReplannerTest"),
                                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileCodecTest"),
+                                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileFileStorageTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.search.StructureVerificationServiceTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.CorridorSnapshotQueueTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.PlanningCancellationTest"),
@@ -50,6 +51,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.SpanExtractionCacheTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLKernelAssemblyTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapSnapshotBoundaryTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapPacketSplitTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPrewarmWaitTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.CoarseProfileCancellationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.config.localization.ChineseNamesTest"),
@@ -366,6 +368,7 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.generation.DeferredChunkQueueTest"),
                         org.junit.platform.engine.discovery.DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.generation.RoadCommitReplayTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.SpawnRoadReplayTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.runtime.progress.SamplingTelemetryTest"),
                         DiscoverySelectors.selectClass(

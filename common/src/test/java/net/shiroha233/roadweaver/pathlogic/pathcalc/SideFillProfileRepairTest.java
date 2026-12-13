@@ -89,14 +89,19 @@ class SideFillProfileRepairTest {
         var center = shifted.get(42).middlePos().south();
         shifted.set(42, new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
         var tunnel = new RoadSpan(before.get(49).middlePos(), before.get(51).middlePos(), SpanType.TUNNEL);
+        var bridge = new RoadSpan(before.get(58).middlePos(), before.get(61).middlePos(), SpanType.BRIDGE);
         var detour = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                shifted, List.of(tunnel), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+                shifted, List.of(tunnel, bridge), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
         var fixed = PathFinalizeOps.detourFixedStations(road, detour);
         assertTrue(fixed[0]);
         assertTrue(fixed[9]);
         assertFalse(fixed[10]);
         assertFalse(fixed[42]);
         assertTrue(fixed[50]);
+        assertFalse(fixed[53]);
+        assertTrue(fixed[54]);
+        assertTrue(fixed[65]);
+        assertFalse(fixed[66]);
         assertFalse(fixed[74]);
         assertTrue(fixed[75]);
         assertTrue(fixed[84]);

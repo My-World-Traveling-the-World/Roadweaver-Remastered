@@ -1,15 +1,15 @@
 /* 文件职责：地图加载会话。 */
 package net.shiroha233.roadweaver.client.map;
 
-import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
-
-import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
-
 import net.minecraft.resources.ResourceLocation;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -23,10 +23,11 @@ public final class MapLoadSession {
     private final int totalResponses;
     private final long startedAtMs;
     private final List<ResponseRequest> requests;
-    private final HashSet<ResponseMarker> receivedResponses = new HashSet<>();
+    private final HashSet<Integer> receivedResponses = new HashSet<>();
+    private final HashMap<Integer, MapSnapshotPatch.Assembly> pending = new HashMap<>();
     private final EnumSet<MapLoadPhase> receivedPhases = EnumSet.noneOf(MapLoadPhase.class);
 
-    private int completedResponses;
+    private long lastProgressMs;
     private boolean hasData;
     private MapLoadPhase lastPhase;
 
@@ -36,6 +37,7 @@ public final class MapLoadSession {
         this.requests = List.copyOf(requests != null ? requests : List.of());
         this.totalResponses = Math.max(1, this.requests.size());
         this.startedAtMs = System.currentTimeMillis();
+        this.lastProgressMs = startedAtMs;
     }
 
     public boolean accepts(int requestSeq, ResourceLocation dimensionId) {
@@ -47,18 +49,38 @@ public final class MapLoadSession {
         return requests.get(responseIndex);
     }
 
-    public void markReceived(MapLoadPhase phase, int responseIndex, MapSnapshot snapshot) {
-        ResponseMarker marker = new ResponseMarker(phase, responseIndex);
-        if (receivedResponses.add(marker)) {
-            completedResponses = Math.min(totalResponses, completedResponses + 1);
-            if (phase != null) {
-                receivedPhases.add(phase);
-                lastPhase = phase;
-            }
-        }
-        if (snapshot != null && (!snapshot.structures().isEmpty() || !snapshot.connections().isEmpty() || !snapshot.roadPolylines().isEmpty())) {
+    private boolean awaiting(MapLoadPhase phase, int responseIndex) {
+        ResponseRequest request = requestAt(responseIndex);
+        return request != null && request.phase == phase && !receivedResponses.contains(responseIndex);
+    }
+
+    /** 每个矩形独立收包，过期、重复及错阶段的分片不能清空缓存或推进进度。 */
+    public MapSnapshot assemble(int seq, ResourceLocation dimension, MapLoadPhase phase, int index,
+                                MapSnapshotPatch.Part part) {
+        if (!accepts(seq, dimension) || !awaiting(phase, index)) return null;
+        var assembly = pending.computeIfAbsent(index, ignored -> new MapSnapshotPatch.Assembly());
+        var data = assembly.accept(part);
+        lastProgressMs = Math.max(lastProgressMs, assembly.lastProgressMs());
+        return data == null ? null : MapSnapshot.fromPatch(data);
+    }
+
+    /** 必须在覆盖旧矩形之前去重，防止重发把刚应用的增量覆盖回去。 */
+    public boolean markReceived(MapLoadPhase phase, int responseIndex, MapSnapshot snapshot) {
+        if (snapshot == null || !awaiting(phase, responseIndex)) return false;
+        pending.remove(responseIndex);
+        receivedResponses.add(responseIndex);
+        receivedPhases.add(phase);
+        lastPhase = phase;
+        lastProgressMs = System.currentTimeMillis();
+        if (!snapshot.structures().isEmpty() || !snapshot.connections().isEmpty() || !snapshot.roadPolylines().isEmpty()) {
             hasData = true;
         }
+        return true;
+    }
+
+    /** 超时后按已覆盖的矩形重新发起请求，新序号使旧批次失效。 */
+    boolean needsRetry(long nowMs) {
+        return !isComplete() && nowMs - lastProgressMs >= MapSnapshotPatch.Assembly.RETRY_AFTER_MS;
     }
 
     public boolean hasData() {
@@ -66,7 +88,7 @@ public final class MapLoadSession {
     }
 
     public boolean isComplete() {
-        return completedResponses >= totalResponses;
+        return completedResponses() >= totalResponses;
     }
 
     public boolean hasPhase(MapLoadPhase phase) {
@@ -82,7 +104,7 @@ public final class MapLoadSession {
     }
 
     public int completedResponses() {
-        return completedResponses;
+        return receivedResponses.size();
     }
 
     public int totalResponses() {
@@ -92,8 +114,6 @@ public final class MapLoadSession {
     public long elapsedMs() {
         return Math.max(0L, System.currentTimeMillis() - startedAtMs);
     }
-
-    private record ResponseMarker(MapLoadPhase phase, int responseIndex) {}
 
     public record ResponseRequest(MapLoadPhase phase, MapRequestRect rect) {
         public static List<ResponseRequest> fromRects(List<MapRequestRect> structures,
