@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.tuning;
 
 import com.google.gson.GsonBuilder;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,7 +26,6 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
@@ -44,6 +44,20 @@ import static net.shiroha233.roadweaver.tuning.ProfileReplayMetrics.*;
 /** 仅输出列高模型下的离线候选，世界发布、真实建筑保护和实际施工仍由实机验证。 */
 public final class SavedRouteProfileReplay {
     private SavedRouteProfileReplay() {}
+
+    /** 搜索未产出路线也保留参数键。外部传入的缺失文件仍按输入异常处理。 */
+    record Input(Path file, boolean searchFailed) {}
+
+    static void prepareOutput(Path output, String[] args) throws IOException {
+        Files.createDirectories(output);
+        try (var entries = Files.list(output)) {
+            if (entries.findAny().isPresent()) throw new java.nio.file.FileAlreadyExistsException(
+                    output.toString(), null, "回放需要空目录，避免混入旧路线及局修结果");
+        }
+        // 即使两次启动同时看到空目录，也只有一次能创建清单。
+        Files.writeString(output.resolve("run.json"), new GsonBuilder().create().toJson(args),
+                java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
 
     /** 恢复失败仍保留原候选供诊断，完成标记与失败终态一起返回。 */
     record FootprintRecovery(RoadData road, String failureResult) {
@@ -68,21 +82,22 @@ public final class SavedRouteProfileReplay {
             }
             firstPath += 2;
         }
+        var output = Path.of(args[1]);
+        prepareOutput(output, args);
         memory("start");
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         memory("bootstrap");
         var terrainFile = Path.of(args[0]);
-        var output = Path.of(args[1]);
         var terrain = RealTerrain.load(terrainFile.toString());
-        var paths = new ArrayList<Path>();
-        for (int i = firstPath; i < args.length; i++) paths.add(Path.of(args[i]));
+        var paths = new ArrayList<Input>();
+        for (int i = firstPath; i < args.length; i++) paths.add(new Input(Path.of(args[i]), false));
         run(terrainFile, terrain, output, endpoints, width, paths);
     }
 
     /** 参数扫描与命令行回放共用同一批定稿阶段，每条候选仍独占地形缓存和端点注册。 */
     static List<Map<String, Object>> run(Path terrainFile, RealTerrain terrain, Path output,
-                                         Endpoints endpoints, int width, List<Path> paths) throws Exception {
+                                         Endpoints endpoints, int width, List<Input> paths) throws Exception {
         Files.createDirectories(output);
         String terrainHash = digest(terrainFile);
         var buildRange = SavedTerrainExport.BuildRange.read(terrainFile, terrainHash);
@@ -94,11 +109,20 @@ public final class SavedRouteProfileReplay {
         prediction.setStructureAvoidanceEnabled(false);
         try {
             for (var input : paths) {
+                if (input.searchFailed()) {
+                    results.add(Map.of("input", input.file().toString(), "terrainSha256", terrainHash,
+                            "result", "search-failed"));
+                    continue;
+                }
                 memory("route-start");
                 try (var access = new SavedTerrainAccess(terrain, buildRange);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
                     memory("access");
-                    results.add(replay(input, output, terrainHash, access, endpoints, width));
+                    results.add(replay(input.file(), output, terrainHash, access, endpoints, width));
+                } catch (Exception failure) {
+                    results.add(Map.of("input", input.file().toString(), "result", "replay-error",
+                            "error", failure.toString()));
+                    throw failure;
                 }
                 memory("route-end");
             }
@@ -179,17 +203,12 @@ public final class SavedRouteProfileReplay {
         RoadData road = new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
                 segments, List.of(), segments.stream().map(station -> station.middlePos().getY()).toList(),
                 PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast()));
-        var owner = new Road(access.level, connection, null, config);
+        var owner = new Road(access.level, endpoints == null ? null : connection, null, config);
+        report.put("bridgeMinWaterDepth", SavedRoadProfileStages.bridgeDepth(owner));
         try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
             if (endpoints == null) {
                 // 自由端点对照保留原来的中值漂移，物理选洞仍由同一个道路求高入口提供。
-                var spans = PathSpanExtractor.extractSpans(segments, access.level, access.cache, field, streams, 2);
-                road = new RoadData(width, road.roadType(), road.materials(), road.slabMaterials(), segments,
-                        spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
-                var heights = SavedRoadProfileStages.physicalProfile(new Road(access.level, null, null, config),
-                        road, access.cache, field, streams);
-                road = new RoadData(width, road.roadType(), road.materials(), road.slabMaterials(), segments,
-                        spans, heights, road.ownerA2dKey(), road.ownerB2dKey());
+                road = SavedRoadProfileStages.unbound(owner, road, access.level, access.cache, field, streams);
             } else {
                 road = SavedRoadProfileStages.initial(owner, road, access.cache, field, streams);
             }
@@ -205,7 +224,7 @@ public final class SavedRouteProfileReplay {
             return report;
         }
         stage(stages, "target-profile", road, endpoints);
-        road = RoadPlanConsistencyService.reconcile(access.level, road, access.cache, field, streams, 2);
+        road = SavedRoadProfileStages.reconcile(owner, road, access.cache, field, streams);
         if (road == null) {
             report.put("result", "span-reconciliation-rejected");
             return report;
@@ -257,7 +276,9 @@ public final class SavedRouteProfileReplay {
         memory("validation");
         var root = new CompoundTag();
         root.put("road", RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road).getOrThrow());
-        try (var stream = new DataOutputStream(Files.newOutputStream(file))) { NbtIo.write(root, stream); }
+        try (var stream = new DataOutputStream(Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW))) {
+            NbtIo.write(root, stream);
+        }
         report.put("roadFile", file.toString());
         report.put("roadSha256", digest(file));
         System.out.println(new GsonBuilder().create().toJson(report));

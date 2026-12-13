@@ -3,6 +3,8 @@ package net.shiroha233.roadweaver.compat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import net.shiroha233.roadweaver.api.incoming.GreatWallReadinessApi;
@@ -13,6 +15,20 @@ import org.junit.jupiter.api.Test;
 
 /** 覆盖长城就绪API的成功、故障和等待状态。 */
 class GreatWallReadinessApiTest {
+
+    @Test
+    void wallQueryFailureProtectsTheSiteButPreservesCancellationAndFatalErrors() {
+        try {
+            assertTrue(GreatWallRoadGuard.protectOnFailure(new IllegalStateException("占地暂不可读")));
+            var cancelled = new java.util.concurrent.CancellationException();
+            assertSame(cancelled, assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> GreatWallRoadGuard.protectOnFailure(new java.util.concurrent.CompletionException(cancelled))));
+            var fatal = new AssertionError("查询失败");
+            assertSame(fatal, assertThrows(AssertionError.class, () -> GreatWallRoadGuard.protectOnFailure(fatal)));
+        } finally {
+            GreatWallRoadGuard.resetDiagnostics();
+        }
+    }
 
     @AfterEach
     void clearRegistry() {

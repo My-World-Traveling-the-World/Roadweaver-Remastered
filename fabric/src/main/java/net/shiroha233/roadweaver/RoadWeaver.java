@@ -5,6 +5,7 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.shiroha233.roadweaver.command.MapAccessCommand;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -38,6 +39,11 @@ public class RoadWeaver implements ModInitializer {
         net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.setChangeListener(
                 net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService::onRoadStorageChanged);
         net.shiroha233.roadweaver.worldgen.road.RoadPreviewProvider.register();
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % 5 == 0) {
+                net.shiroha233.roadweaver.worldgen.road.RoadStepAdvancements.tick(server.overworld());
+            }
+        });
         net.shiroha233.roadweaver.map.RoadOverlayProvider.register();
         LOGGER.info("【道路公共接口状态】 " + "RoadWeaver api: {}", RoadWeaverApi.describe());
 

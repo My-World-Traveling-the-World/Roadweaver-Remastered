@@ -461,7 +461,12 @@ class RoadUnitStationsTest {
             var finalization = calls(methods.stream().filter(m -> m.getName().contentEquals("prepareRoadForStructureFinalization"))
                     .findFirst().orElseThrow());
             int constructionRepair = callIndex(finalization, "RoadPathCalculator.repairFinalHeightConflict");
-            int reconcile = callIndex(finalization, "RoadPlanConsistencyService.reconcile");
+            int reconcile = callIndex(finalization, "reconcileSpans");
+            var reconciliation = calls(methods.stream().filter(m -> m.getName().contentEquals("reconcileSpans"))
+                    .findFirst().orElseThrow());
+            var reconcileCall = reconciliation.get(callIndex(reconciliation, "RoadPlanConsistencyService.reconcile"));
+            assertEquals("routeBridgeMinWaterDepth()", reconcileCall.getArguments().get(5).toString());
+            assertEquals("spanExtractionCache", reconcileCall.getArguments().get(6).toString());
             int finalHeightRepair = callIndex(finalization, "RoadDataValidator.repairFinalHeightSteps");
             int finalValidation = callIndex(finalization, "RoadDataValidator.validateFinalRoad");
             int waterFinalizer = callIndex(finalization, "RoadWaterFinalizer.finish");

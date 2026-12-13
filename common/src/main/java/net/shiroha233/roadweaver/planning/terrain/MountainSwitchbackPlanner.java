@@ -84,13 +84,12 @@ final class MountainSwitchbackPlanner {
         // 粗盘山与地表候选共用坡限，不能把 4 格跨 2 层的合法粗边提前拒掉。
         double maxBuildableGrade = coarsePlanning ? CoarseHeightAwarePlanner.surfaceGradeLimit() : MAX_BUILDABLE_SURFACE_GRADE;
         double acceptedImprovement = coarsePlanning ? 0.03D : ACCEPTED_MAX_GRADE_IMPROVEMENT;
-        if (candidate.length() > primary.length() * maxLengthMultiplier
-                || (primary.maxGrade() > maxBuildableGrade
-                && candidate.maxGrade() > maxBuildableGrade)
-                || (candidate.maxGrade() > primary.maxGrade() - acceptedImprovement
-                && candidate.steepSteps() + 1 > primary.steepSteps())) {
-            return workingPath;
-        }
+        // 主线超坡时优先保住能爬上去的走廊。两线都可用时再按配置比较绕行代价与坡度收益。
+        if (candidate.maxGrade() > maxBuildableGrade) return workingPath;
+        if (primary.maxGrade() <= maxBuildableGrade
+                && (candidate.length() > primary.length() * maxLengthMultiplier
+                || candidate.maxGrade() > primary.maxGrade() - acceptedImprovement
+                && candidate.steepSteps() >= primary.steepSteps())) return workingPath;
         LOGGER.info("【山地盘山折返已接受】 " + "Accepted RoadWeaver {} mountain switchback: maxGrade={} -> {}, steepSteps={} -> {}, length={} -> {}, expanded={}",
                 coarsePlanning ? "coarse" : "runtime",
                 format(primary.maxGrade()), format(candidate.maxGrade()), primary.steepSteps(), candidate.steepSteps(),
@@ -120,9 +119,9 @@ final class MountainSwitchbackPlanner {
             List<BlockPos> originalSlice = new ArrayList<>(working.subList(startIndex, endIndex + 1));
             GradeStats originalGrade = measureGrade(originalSlice, terrain);
             GradeStats candidateGrade = measureGrade(local.path(), terrain);
-            if (candidateGrade.length() > originalGrade.length() * 2.8D
-                    || candidateGrade.maxGrade() > MAX_BUILDABLE_SURFACE_GRADE
-                    || candidateGrade.maxGrade() > originalGrade.maxGrade() - ACCEPTED_MAX_GRADE_IMPROVEMENT) {
+            if (candidateGrade.maxGrade() > MAX_BUILDABLE_SURFACE_GRADE
+                    || originalGrade.maxGrade() <= MAX_BUILDABLE_SURFACE_GRADE
+                    && candidateGrade.maxGrade() > originalGrade.maxGrade() - ACCEPTED_MAX_GRADE_IMPROVEMENT) {
                 break;
             }
             ArrayList<BlockPos> replaced = new ArrayList<>(

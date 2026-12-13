@@ -187,12 +187,11 @@ class ModeDpBridgeTest {
     void 观测遇到空输入不抛异常() {
         System.setProperty("roadweaver.modeDp", "ab");
         ModeDpBridge.resetForTest();
-        // 生产里 terrainY 理论上不会空，但观测层绝不能成为新的崩溃点
-        ModeDpBridge.observe(null, null, null, null, null, null, null, "t");
-        ModeDpBridge.observe(new int[0], null, null, null, null, null, null, "t");
-        ModeDpBridge.observe(new int[]{64}, null, null, null, null, null, null, "t");
-        // 走到这里没抛异常即通过
-        assertFalse(false);
+        assertEquals(ModeDpBridge.Mode.AB, ModeDpBridge.mode());
+        for (int[] terrain : new int[][]{null, new int[0], new int[]{64}}) {
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(() ->
+                    ModeDpBridge.observe(terrain, null, null, null, null, null, null, "t"));
+        }
     }
 
     @Test

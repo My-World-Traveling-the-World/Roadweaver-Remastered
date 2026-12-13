@@ -73,6 +73,28 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
+    void singleWetStationSurvivesExtractionAndClippingOnEitherSideOfABridge() {
+        var centers = java.util.stream.IntStream.range(0, 7).mapToObj(i -> new BlockPos(i, 64, i)).toList();
+        var isolated = new ArrayList<RoadSpan>();
+        PathSpanExtractor.appendNormalizedWaterSpan(isolated, centers, 2, 2, SpanType.ROAD_CROSSING);
+        assertEquals(List.of(new RoadSpan(centers.get(2), centers.get(2), SpanType.ROAD_CROSSING)), isolated);
+        for (boolean bridgeFirst : List.of(false, true)) {
+            var spans = new ArrayList<RoadSpan>();
+            if (bridgeFirst) PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, 2, 4, SpanType.BRIDGE);
+            PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, 1, 5, SpanType.ROAD_CROSSING);
+            if (!bridgeFirst) PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, 2, 4, SpanType.BRIDGE);
+            assertEquals(3, spans.size());
+            assertArrayEquals(new boolean[]{false, true, true, true, true, true, false},
+                    PathSpanExtractor.crossingMask(spans, centers));
+            var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.build(centers,
+                    new net.shiroha233.roadweaver.core.model.RoadData(3, 0, List.of(), List.of(),
+                            centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(),
+                            spans, centers.stream().map(BlockPos::getY).toList(), 0, 1), 0);
+            assertArrayEquals(new boolean[]{false, true, false, false, false, true, false}, masks.directCrossing());
+        }
+    }
+
+    @Test
     void waterSpanAppendBuildsAnIndexOnlyWhenOldOppositeSpansNeedResolution() {
         var centers = java.util.stream.IntStream.range(0, 20).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
         for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING)) {

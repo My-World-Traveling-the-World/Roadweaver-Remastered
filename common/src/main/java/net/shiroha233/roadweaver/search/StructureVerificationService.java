@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 public final class StructureVerificationService {
     private StructureVerificationService() {}
@@ -84,23 +85,28 @@ public final class StructureVerificationService {
             return Optional.of(new PlacementRules(structure, placements));
         }
 
-        /** 任一放置已确认起点或仍需加载区块就保留。单条规则检查失败时继续尝试下一条。 */
         boolean keep(StructureCheck checker, BlockPos locate) {
-            for (var placement : placements) {
-                var chunk = startChunk(placement, locate);
-                StructureCheckResult checkResult;
-                try {
-                    checkResult = checker.checkStart(chunk, structure, placement, false);
-                } catch (Throwable t) {
-                    net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
-                    continue;
-                }
-
-                if (checkResult == StructureCheckResult.START_PRESENT
-                        || checkResult == StructureCheckResult.CHUNK_LOAD_NEEDED) return true;
-            }
-            return false;
+            return hasPossibleStart(placements, placement ->
+                    checker.checkStart(startChunk(placement, locate), structure, placement, false));
         }
+    }
+
+    /** 只有每条规则均明确排除才能丢弃预测。仍有未知结果时由索引服务释放窗口，下轮重试。 */
+    static boolean hasPossibleStart(List<StructurePlacement> placements,
+            Function<StructurePlacement, StructureCheckResult> check) {
+        RuntimeException failure = null;
+        for (var placement : placements) {
+            try {
+                var result = check.apply(placement);
+                if (result == StructureCheckResult.START_PRESENT
+                        || result == StructureCheckResult.CHUNK_LOAD_NEEDED) return true;
+            } catch (RuntimeException e) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(e);
+                if (failure == null) failure = e;
+            }
+        }
+        if (failure != null) throw failure;
+        return false;
     }
 
     /** 核对村庄归属时沿用结构验证的定位偏移换算，支持自定义放置规则。 */

@@ -18,10 +18,9 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -125,7 +124,8 @@ public final class PathSpanExtractor {
             ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
             StreamsReflowingCompat.SamplingSession streams) {
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        Set<Long> sampledKeys = new HashSet<>();
+        // 仅判断是否首次遇到该列，预取顺序仍按站序。避免对角线路的装箱长键集中到少量桶。
+        var sampledKeys = new LongOpenHashSet(to - from + 1);
         List<BlockPos> missing = new ArrayList<>();
         for (int i = from; i <= to; i++) {
             RoadSegmentPlacement segment = segments.get(i);
@@ -443,11 +443,11 @@ public final class PathSpanExtractor {
                     retained.add(existing);
                     continue;
                 }
-                if (left + 1 < start) {
+                if (left < start) {
                     retained.add(new RoadSpan(centers.get(left), centers.get(start - 1),
                             SpanType.ROAD_CROSSING));
                 }
-                if (right > end + 1) {
+                if (right > end) {
                     retained.add(new RoadSpan(centers.get(end + 1), centers.get(right),
                             SpanType.ROAD_CROSSING));
                 }
@@ -482,11 +482,10 @@ public final class PathSpanExtractor {
             remaining = next;
             if (remaining.isEmpty()) break;
         }
+        // 斜路可能只有一站覆盖深水。短跨允许同点端点，裁掉桥身后仍要保住这一站的路面高度。
         for (int[] interval : remaining) {
-            if (interval[0] < interval[1]) {
-                spans.add(new RoadSpan(centers.get(interval[0]), centers.get(interval[1]),
-                        SpanType.ROAD_CROSSING));
-            }
+            spans.add(new RoadSpan(centers.get(interval[0]), centers.get(interval[1]),
+                    SpanType.ROAD_CROSSING));
         }
     }
 

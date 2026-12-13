@@ -9,24 +9,13 @@ import java.util.List;
 final class PathControlSimplifier {
     private PathControlSimplifier() {}
 
-    /**
-     * Douglas-Peucker 垂直距离容差（格）。
-     *
-     * <p>取 4 = {@code RoadConstants.DEFAULT_PATH_GRID_STEP / 2}，即 A* 网格量化误差的上限：
-     * 被删掉的点偏离保留折线不超过半步长，与「网格离散化本身的不确定度」不可区分，
-     * 因此不会削掉真实的地形弯曲（沿山谷/绕山脊的弯曲振幅是几十格量级）。</p>
-     *
-     * <p>0.9.016 之前这里用的是叉积阈值 16，与步长强耦合：步长 8 时 45° 转弯叉积约 45、
-     * 90° 为 128，全部大于阈值 ⇒ 几乎不删点 ⇒ A* 的 8 格锯齿原样留在控制点里，
-     * 而下游 Catmull-Rom 样条「穿过」每个控制点，锯齿就被画成波浪。步长 1~2 时
-     * 反而会全删只剩起终点。换 DP 后阈值与步长解耦。</p>
-     */
+    /** 水平偏离容差上限，单位为格。 */
     static final double SIMPLIFY_TOLERANCE = 4.0D;
 
-    /** 控制点密度下限：每这么多格路径长度至少保留一个控制点，防止把真实弯道拉成直线。 */
+    /** 按原折线总长折算最低控制点数，局部相邻点间距仍可超过此值。 */
     static final double SIMPLIFY_MIN_POINTS_PER_BLOCK = 64.0D;
 
-    /** 容差跟步长走：{@code clamp(0.5×step, 2, SIMPLIFY_TOLERANCE)}（O-13）。 */
+    /** 取推导步长的一半，限制在二至四格之间。 */
     static double toleranceForStep(int gridStep) {
         double half = Math.max(1, gridStep) * 0.5D;
         return Math.max(2.0D, Math.min(SIMPLIFY_TOLERANCE, half));
@@ -36,14 +25,7 @@ final class PathControlSimplifier {
         return simplifyPath(nodes, 8);
     }
 
-    /**
-     * 步距感知版本（O-13）：容差跟步长走，{@code clamp(0.5×step, 2, 4)}。
-     *
-     * <p>写死 4 时，一旦有人把 {@code pathGridStep} 调到 2（局部修复档就是 2），容差 4
-     * 会把 2 格网格上的**所有转角**一起抹平 —— 因为 DP 只看「偏离保留折线多远」。
-     * 而默认档 {@code step=8} 时 {@code 0.5×8 = 4} 与原常量完全相同，所以
-     * <b>默认档逐位不变</b>。</p>
-     */
+    /** 先按水平距离简化。控制点过少时依偏离量补回原点，保留原始站序和高程。 */
     static List<BlockPos> simplifyPath(List<BlockPos> nodes, int gridStep) {
         if (nodes == null || nodes.size() < 3) return nodes == null ? new ArrayList<>() : new ArrayList<>(nodes);
         double totalLength = 0.0D;
@@ -55,23 +37,9 @@ final class PathControlSimplifier {
         double tolerance = toleranceForStep(gridStep);
         List<BlockPos> result = simplifyPath(nodes, tolerance);
         if (result.size() >= minPoints) return result;
-        // 密度下限不满足时，**不再把容差对半砍**。
-        //
-        // 0.9.016 的写法是「收紧容差重试」，后果是把整个修复自我否决掉：一条
-        // 22.5° 锯齿路在容差 4 下只剩 2 个控制点（< minPoints），重试到容差 2 又
-        // 退回 61 个点 —— **等于零简化**，锯齿原样进 Catmull-Rom 被画成波浪。
-        // 现在改成「带密度约束的 DP」：保持容差 4，按「偏离当前折线最大」的次序
-        // 把被删掉的原始点**逐点放回来**，直到达到密度下限。这样既保住容差与步长
-        // 解耦的设计，又不会因为一次极端判断把整条路的简化全部作废。
         return reinstateUntilDense(nodes, result, minPoints);
     }
 
-    /**
-     * 把偏离当前折线最大的原始点逐点放回，直到点数达到 {@code minPoints}（O-02）。
-     *
-     * <p>只放回**原始点本身**（XZ 与 Y 都是原值），不移动、不新建任何坐标，所以
-     * 结果始终是原始点列的一个子序列 —— 与 DP 的语义一致，几何变化仍有严格上界。</p>
-     */
     static List<BlockPos> reinstateUntilDense(List<BlockPos> nodes, List<BlockPos> kept, int minPoints) {
         if (nodes == null || kept == null || kept.size() >= minPoints) return kept;
         int n = nodes.size();

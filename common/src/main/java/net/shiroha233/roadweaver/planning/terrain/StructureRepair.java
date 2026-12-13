@@ -231,12 +231,6 @@ public final class StructureRepair {
             return "structure edge=" + structure.start() + ".." + structure.end() + " "
                     + describePlanningCollision(from, to);
         }
-        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
-        double candidateLength = AccurateGradeRepairPlanner.routeLength(candidate);
-        if (candidateLength > RepairAcceptance.lengthLimit(originalLength, 64)) {
-            return "detour_too_long candidate=" + AccurateGradeRepairPlanner.format(candidateLength)
-                    + " original=" + AccurateGradeRepairPlanner.format(originalLength);
-        }
         return "rejected_by_acceptance_policy";
     }
 

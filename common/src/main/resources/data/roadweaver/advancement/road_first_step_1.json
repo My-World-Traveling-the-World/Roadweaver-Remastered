@@ -1,7 +1,7 @@
 {
   "parent": "minecraft:adventure/root",
   "display": {
-    "icon": { "item": "minecraft:stone_bricks" },
+    "icon": { "id": "minecraft:stone_bricks" },
     "title": { "translate": "adv.roadweaver.road_first_step_1.title" },
     "description": { "translate": "adv.roadweaver.road_first_step_1.desc" },
     "frame": "task",

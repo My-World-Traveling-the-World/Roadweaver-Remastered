@@ -57,6 +57,14 @@ public final class RoadConstructionLedger {
         return state(level).completed().isComplete(chunkPos, roadFingerprint);
     }
 
+    /** 玩家踩踏查询只查已载入的完工记录，避免在空白区块读取或编译道路计划。 */
+    public static boolean hasCompletedRoad(ServerLevel level, ChunkPos chunk) {
+        var world = STATES.get(level);
+        if (world == null) return false;
+        var state = world.completed();
+        return !state.readFailure && state.completed.containsKey(chunk.toLong());
+    }
+
     /** 施工调度只需要知道该版本是否还可重试，完工统计仍只看实建记录。 */
     public static boolean isSettled(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
         return isOverworld(level) && chunkPos != null && state(level).isSettled(chunkPos, roadFingerprint);

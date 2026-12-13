@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory;
  * 道路侧访问长城只读守卫的唯一入口。
  *
  * <p>通过编译期只读API查询长城占地，未安装时由 {@link WallRoadAdapter} 的可用性检测跳过。
- * 普通写块查询失败时保留保护，密度粗筛失败时返回未命中，由写块阶段继续确认。
+ * 模板粗筛和精确写块查询遇到普通故障时均保留保护，避免在未知占地上施工。
  */
 public final class GreatWallRoadGuard {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/GreatWallRoadGuard");
@@ -78,15 +78,18 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            if (!failureLogged) {
-                failureLogged = true;
-                LOGGER.warn("【长城保护调用失败，本次拒绝施工以保护墙体】 " + "Great Wall road guard call failed ({}); failing closed to protect the wall",
-                        failure.toString());
-            }
-            // 长城模组已安装但保护查询故障时，将目标视为受保护，避免查询失败后拆掉长城。
-
-            return true;
+            return protectOnFailure(failure);
         }
+    }
+
+    /** 粗筛也直接决定模板能否放置。查询故障时保留墙体，取消及致命错误交还调用方。 */
+    static boolean protectOnFailure(Throwable failure) {
+        net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+        if (!failureLogged) {
+            failureLogged = true;
+            LOGGER.warn("【长城保护查询失败，本次保留墙体】 {}", failure.toString());
+        }
+        return true;
     }
 
     /** 同上，余量自定义（灯柱/路牌这类横向有伸展的道具用 3）。 */
@@ -97,8 +100,7 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            // 保留调用方要求的查询半径。
-            return true;
+            return protectOnFailure(failure);
         }
     }
 
@@ -119,7 +121,7 @@ public final class GreatWallRoadGuard {
         return stopped;
     }
 
-    /** 高热点用的粗筛（密度通道），不计数、不打日志。 */
+    /** 模板占地按水平列粗筛，命中时累计诊断计数。 */
     public static boolean coarseBlocks(int x, int z) {
         if (!active()) return false;
         try {
@@ -127,14 +129,11 @@ public final class GreatWallRoadGuard {
             if (hit) noteCoarseHit();
             return hit;
         } catch (Throwable failure) {
-            return false;
+            return protectOnFailure(failure);
         }
     }
 
-    /**
-     * 粗筛命中计数（诊断用）。密度通道是每方块调用一次的热点，所以这里故意用非原子 long：
-     * 只用来量"影响面有多大"，丢几次更新无所谓。每 2^20 次打一行。
-     */
+    /** 只作命中量级诊断，并发更新允许少计。 */
     private static long coarseHits;
 
     private static void noteCoarseHit() {

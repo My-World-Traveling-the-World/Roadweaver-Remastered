@@ -26,6 +26,30 @@ final class CurrentConfigContractTest {
     private static final Gson GSON = new Gson();
 
     @Test
+    void reloadOnlyCreatesMissingSamplesAndPreservesUnreadablePresets(
+            @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        Path empty = root.resolve("empty");
+        assertTrue(PresetService.loadPresets(empty).containsKey("stone_street"));
+        assertTrue(Files.exists(empty.resolve("stone_street.json")));
+
+        var files = Map.of("stone_street.json", "{",
+                "mud_road.json", "{\"id\":\"custom\",\"dimensions\":[\"minecraft:the_end\"]}",
+                "mixed.json", "{\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\"],"
+                        + "\"materials\":[\"minecraft:stone\"]}");
+        for (var entry : files.entrySet()) Files.writeString(root.resolve(entry.getKey()), entry.getValue());
+        for (int pass = 0; pass < 2; pass++) {
+            var loaded = PresetService.loadPresets(root);
+            assertTrue(loaded.containsKey("aged_stone"));
+            assertFalse(loaded.containsKey("mixed"));
+            for (var entry : files.entrySet()) {
+                assertEquals(entry.getValue(), Files.readString(root.resolve(entry.getKey())));
+            }
+        }
+    }
+
+    @Test
     void rawSavedConfigUsesTheSameCulvertAndPlanningBoundsAsTheSetters() {
         var loaded = GSON.fromJson("""
                 {"roadAppearance":{"roadWidth":1,"culvertMaxStations":999,"culvertMaxWaterDepth":999},

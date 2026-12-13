@@ -190,7 +190,7 @@ public final class BandRouteSolver implements RouteSolver {
             double rawCurvature = ElasticBandSolver.discreteCurvature(grid);
             band = new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature);
         }
-        return attach(band, start, end);
+        return attach(band, start, end, exactBlock);
     }
 
     private List<BandResult.Point> fitFlatRoute(List<BandResult.Point> grid, BandResult.Point start,
@@ -217,7 +217,8 @@ public final class BandRouteSolver implements RouteSolver {
         return crossesBlockedEdge(points, metric, null) ? List.of() : points;
     }
 
-    private static BandResult attach(BandResult band, BandResult.Point start, BandResult.Point end) {
+    private BandResult attach(BandResult band, BandResult.Point start, BandResult.Point end,
+                              ElasticBandSolver.BlockedCheck exactBlock) {
         boolean addStart = !start.equals(band.points().getFirst());
         boolean addEnd = !end.equals(band.points().getLast());
         if (!addStart && !addEnd) return band;
@@ -225,25 +226,34 @@ public final class BandRouteSolver implements RouteSolver {
         if (addStart) points.add(start);
         points.addAll(band.points());
         if (addEnd) points.add(end);
-        // 实际端点已在线段上时，截去越过端点又原路折返的部分。非共线的绕障接点必须保留。
-        if (addStart) trimOvershoot(points, 0, 1);
-        if (addEnd) trimOvershoot(points, points.size() - 1, -1);
+        if (addStart) trimOvershoot(points, 0, 1, exactBlock);
+        if (addEnd) trimOvershoot(points, points.size() - 1, -1, exactBlock);
         // 曲率诊断仍属于弹性带；短边与主线的步长口径不同，不能拿两者的能量直接比较。
         return new BandResult(points, band.iterations(), band.residual(),
                 band.curvatureBefore(), band.curvatureAfter(), band.projectedPoints());
     }
 
-    private static void trimOvershoot(List<BandResult.Point> points, int index, int direction) {
+    private void trimOvershoot(List<BandResult.Point> points, int index, int direction,
+                               ElasticBandSolver.BlockedCheck exactBlock) {
         if (points.size() < 3) return;
         var endpoint = points.get(index);
         var grid = points.get(index + direction);
         var neighbor = points.get(index + 2 * direction);
         long gx = (long) grid.x() - endpoint.x(), gz = (long) grid.z() - endpoint.z();
         long nx = (long) neighbor.x() - endpoint.x(), nz = (long) neighbor.z() - endpoint.z();
-        if (gx * nz == gz * nx && gx * nx + gz * nz <= 0) {
-            points.remove(index + direction);
-            if (endpoint.equals(neighbor)) points.remove(direction > 0 ? 0 : points.size() - 1);
+        long dot = gx * nx + gz * nz;
+        if (dot > 0) return;
+        if (gx * nz != gz * nx) {
+            // 只消除吸附到身后半步内平地的短折返。绕障、借道优惠和跨水接坡保留原线。
+            if (dot == 0 || exactBlock == null || excludeFromFit == null
+                    || Math.hypot(gx, gz) >= metric.terrain().step() * 0.5) return;
+            int y = metric.terrain().height(grid.x(), grid.z());
+            if (!metric.isNeutralGround(grid.x(), grid.z(), y) || excludeFromFit.blocked(grid.x(), grid.z())
+                    || !clearConnector(endpoint, neighbor, metric, (x, z) -> exactBlock.blocked(x, z)
+                    || !metric.isNeutralGround(x, z, y) || excludeFromFit.blocked(x, z))) return;
         }
+        points.remove(index + direction);
+        if (endpoint.equals(neighbor)) points.remove(direction > 0 ? 0 : points.size() - 1);
     }
 
     private static boolean crossesBlockedEdge(List<BandResult.Point> points, FinslerMetric metric,

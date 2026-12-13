@@ -39,6 +39,89 @@ class SavedRouteProfileReplayTest {
     @TempDir Path directory;
 
     @Test
+    void longerContinuousRoutePassesButExtraClimbSteepWindowsAndMissingStationsFail() {
+        var bend = new ArrayList<BlockPos>();
+        for (int x = 0; x < 18; x++) bend.add(new BlockPos(x, 64, 0));
+        for (int z = 1; z <= 6; z++) bend.add(new BlockPos(17, 64, z));
+        for (int x = 16; x >= 0; x--) bend.add(new BlockPos(x, 64, 6));
+        assertTrue(SavedTerrainWeightReplay.smoothAndContinuous(bend, 0));
+        bend.set(5, bend.get(5).above());
+        assertFalse(SavedTerrainWeightReplay.smoothAndContinuous(bend, 1));
+        bend.set(5, bend.get(5).above());
+        assertFalse(SavedTerrainWeightReplay.smoothAndContinuous(bend, 4));
+        bend.remove(5);
+        assertFalse(SavedTerrainWeightReplay.smoothAndContinuous(bend, 0));
+    }
+
+    @Test
+    void diagonalAndAxialRoadsRetainADeepWaterColumnThroughFinalPaving() throws Exception {
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = 0; z < 64; z++) {
+            for (int x = 0; x < 80; x++) {
+                boolean wet = x == 36 && z == 24;
+                csv.append(x).append(',').append(z).append(wet ? ",64,52,true,12,minecraft:river\n"
+                        : ",64,64,false,0,minecraft:plains\n");
+            }
+        }
+        var terrain = Files.writeString(directory.resolve("water.csv"), csv);
+        for (boolean diagonal : List.of(true, false)) {
+            var output = directory.resolve(diagonal ? "diagonal" : "axial");
+            var text = new StringBuilder();
+            for (int i = 0; i <= 5; i++) {
+                int z = diagonal ? 16 + (int) Math.round(i * 3.2) : 24;
+                text.append("0 ").append(16 + i * 8).append(' ').append(z).append(" 64\n");
+            }
+            var path = Files.writeString(directory.resolve("road.txt"), text);
+            SavedRouteProfileReplay.main(new String[]{terrain.toString(), output.toString(), "--strict-endpoints",
+                    diagonal ? "16,64,16" : "16,64,24", diagonal ? "56,64,32" : "56,64,24", path.toString()});
+            var result = report(output);
+            assertEquals("offline-candidate-valid", result.get("result").getAsString());
+            var road = SharedRouteObjectiveReplay.readRoad(output.resolve("road.nbt"));
+            var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
+            int wetStations = 0;
+            for (int i = 0; i < road.roadSegmentList().size(); i++) {
+                if (road.roadSegmentList().get(i).positions().stream()
+                        .noneMatch(p -> p.getX() == 36 && p.getZ() == 24)) continue;
+                assertTrue(masks.directCrossingAt(i), road.spans().toString());
+                wetStations++;
+            }
+            assertTrue(wetStations > 0);
+            if (diagonal) assertEquals(1, wetStations);
+            assertEquals(0, result.getAsJsonObject("pavement").get("centerColumnsMissing").getAsInt());
+        }
+    }
+
+    @Test
+    void replayRefusesStaleRoadsAndRepairSummariesBeforeLoadingTerrain() throws Exception {
+        Path old = Files.writeString(directory.resolve("route.nbt"), "旧路线");
+        Path repair = Files.createDirectory(directory.resolve("repair")).resolve("summary.json");
+        Files.writeString(repair, "旧局修");
+        assertThrows(java.nio.file.FileAlreadyExistsException.class, () ->
+                SavedTerrainWeightReplay.main(new String[]{"missing", directory.toString(), "--repair"}));
+        assertThrows(java.nio.file.FileAlreadyExistsException.class, () ->
+                SavedRouteProfileReplay.main(new String[]{"missing", directory.toString(), "route.txt"}));
+        assertEquals("旧路线", Files.readString(old));
+        assertEquals("旧局修", Files.readString(repair));
+    }
+
+    @Test
+    void failedSearchKeepsItsParameterKeyAndFailsTheScan() throws Exception {
+        Path csv = Files.writeString(directory.resolve("terrain.csv"),
+                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n0,0,64,64,false,0,minecraft:plains\n");
+        Path output = directory.resolve("scan");
+        var input = new SavedRouteProfileReplay.Input(output.resolve("s8-g1-w36.txt"), true);
+        var results = SavedRouteProfileReplay.run(csv, RealTerrain.load(csv.toString()), output,
+                null, 5, List.of(input));
+        assertEquals(input.file().toString(), report(output).get("input").getAsString());
+        assertEquals("search-failed", report(output).get("result").getAsString());
+        assertFalse(SavedTerrainWeightReplay.completeScan(results, 1));
+        var rejected = java.util.Map.<String, Object>of("input", "a", "result", "profile-rejected");
+        assertTrue(SavedTerrainWeightReplay.completeScan(List.of(rejected), 1));
+        assertFalse(SavedTerrainWeightReplay.completeScan(List.of(rejected), 2));
+        assertFalse(SavedTerrainWeightReplay.completeScan(List.of(rejected, rejected), 2));
+    }
+
+    @Test
     void automaticLoopUsesTheDrySeamAndKeepsTheOriginalDraftForFallback() throws Exception {
         var path = loopDraft();
         try (var access = loopTerrain(false); var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
@@ -250,6 +333,7 @@ class SavedRouteProfileReplayTest {
         assertTrue(SharedRouteObjectiveReplay.readRoad(output.resolve("high.nbt"))
                 .targetY().stream().allMatch(y -> y == 1273));
         Files.writeString(terrain, csv + "\n");
+        args[1] = directory.resolve("changed-input").toString();
         assertThrows(java.io.IOException.class, () -> SavedRouteProfileReplay.main(args));
     }
 

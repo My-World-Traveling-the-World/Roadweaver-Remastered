@@ -154,6 +154,7 @@ final class RoadRouteQualityImprover {
             if (obstruction >= 0) last = Math.min(last, obstruction - 1);
             if (last - first < 8) continue;
             var window = profile.subList(first, last + 1);
+            // 这里按两格尺度筛选局部摆动，原线网格步长只用于后处理形状日志。
             var quality = SawtoothMetric.measure(window, 2);
             if (!quality.zigzag()) continue;
             int minY = window.stream().mapToInt(BlockPos::getY).min().orElseThrow();

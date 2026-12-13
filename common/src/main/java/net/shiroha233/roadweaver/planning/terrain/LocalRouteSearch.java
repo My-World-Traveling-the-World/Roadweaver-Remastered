@@ -64,7 +64,8 @@ final class LocalRouteSearch {
             Predicate<List<BlockPos>> accept) {
         TaskFailures.throwIfInterrupted();
         var budget = new SearchBudget();
-        // 走廊附近有水时先比较受长度预算约束的陆路，再开放含水候选。
+        var deferred = new ArrayList<List<BlockPos>>();
+        // 绕行倍率决定陆路优先级。含水搜索失败后仍可使用超过优先预算的旱路。
         double gateFactor = Math.max(0.0D, Math.min(10.0D,
                 ConfigService.get().planning().landDetourFactor()));
         if (gateFactor > 0.0D && corridorTouchesWater(original, sampler)) {
@@ -73,9 +74,12 @@ final class LocalRouteSearch {
             double direct = AccurateGradeRepairPlanner.horizontalDistance(original.get(0), original.get(original.size() - 1));
             double landCap = WaterCostModel.landDetourCap(direct, AccurateGradeRepairPlanner.routeLength(original), gateFactor);
             double landCapMetric = landCap + AccurateGradeRepairPlanner.routeClimb(original) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
-            Predicate<List<BlockPos>> landAccept = accept == null ? null
-                    : route -> AccurateGradeRepairPlanner.routeLength(route) + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS <= landCapMetric
-                            && accept.test(route);
+            Predicate<List<BlockPos>> landAccept = accept == null ? null : route -> {
+                if (equivalentLength(route) <= landCapMetric) return accept.test(route);
+                // 验收回调会保存候选的定稿结果，只有选用这条路线时才调用。
+                deferred.add(route);
+                return false;
+            };
             List<BlockPos> land = searchLocalRoute(original, sampler, config, window, constraints, true, landAccept, budget);
             // 绕行上限同时容纳直连倍数和原走廊长度，已绕远的局部窗口仍可修复。
             long gateNanos = System.nanoTime() - gateStartedAt;
@@ -88,16 +92,32 @@ final class LocalRouteSearch {
             } else {
                 landLength = AccurateGradeRepairPlanner.routeLength(land);
                 // 两侧都将爬升折算为等效长度，避免用更陡的陆路交换少量水平距离。
-                double landMetric = landLength + AccurateGradeRepairPlanner.routeClimb(land) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
-                if (landMetric <= landCapMetric) {
+                if (equivalentLength(land) <= landCapMetric) {
                     WaterCostModel.recordWaterGateDiag("land", landLength, direct, gateFactor, gateNanos);
                     return land;
                 }
+                deferred.add(land);
                 verdict = "detour-too-long";
             }
             WaterCostModel.recordWaterGateDiag(verdict, landLength, direct, gateFactor, gateNanos);
         }
-        return searchLocalRoute(original, sampler, config, window, constraints, false, accept, budget);
+        var mixed = searchLocalRoute(original, sampler, config, window, constraints, false, accept, budget);
+        if (mixed != null) return mixed;
+        for (var candidate : deferred) {
+            TaskFailures.throwIfInterrupted();
+            boolean accepted = accept == null || accept.test(candidate);
+            TaskFailures.throwIfInterrupted();
+            if (accepted) {
+                AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static double equivalentLength(List<BlockPos> route) {
+        return AccurateGradeRepairPlanner.routeLength(route)
+                + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
     }
 
     /** 走廊水深大于一格时启用前置陆路比选，无可检查路径时仍尝试。 */
@@ -214,11 +234,10 @@ final class LocalRouteSearch {
                     SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
                     step, allowTunnel, localStructureDetour, wetBlocked, requests.size());
             waterCosts = WaterCostModel.captureLocalCosts();
-            // 长度下界超过可接纳上界时，提前跳过保护查询与障碍代价。
             chord = SearchBudgetPolicy.chordLength(original);
             originalLength = AccurateGradeRepairPlanner.routeLength(original);
-            // 搜索必须容纳纵坡、建筑和水域接纳层允许的最长候选。
-            lengthBound = RepairAcceptance.lengthLimit(originalLength, RepairAcceptance.WATER_DETOUR_EXTRA_BLOCKS);
+            // 仅限制搜索展开范围。已找到的绕行线按坡度和实际冲突决定能否接回。
+            lengthBound = Math.max(originalLength + 200, originalLength * 3);
             // 两端偏差各 <= step*sqrt(2)，取 4*step (> 2.83*step) 做安全余量。
             lengthSlack = 4.0D * step;
             lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();

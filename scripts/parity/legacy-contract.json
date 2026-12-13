@@ -1,6 +1,28 @@
 {
   "legacyCommit": "2c6547a683f6219a5b7c9c4d9f871a77cf3751e0",
+  "approvedResourceMoves": {
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/easter_egg.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/easter_egg.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/fogg05.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/fogg05.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/magic_muggle.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/magic_muggle.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/notch.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/notch.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/technoblade.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/technoblade.nbt",
+    "common/src/main/resources/data/roadweaver/tags/items/advanced_redstone_component.json": "common/src/main/resources/data/roadweaver/tags/item/advanced_redstone_component.json",
+    "common/src/main/resources/data/roadweaver/tags/items/basic_redstone_component.json": "common/src/main/resources/data/roadweaver/tags/item/basic_redstone_component.json",
+    "common/src/main/resources/data/roadweaver/tags/items/dyes.json": "common/src/main/resources/data/roadweaver/tags/item/dyes.json",
+    "common/src/main/resources/data/roadweaver/tags/items/glazed_terracotta.json": "common/src/main/resources/data/roadweaver/tags/item/glazed_terracotta.json",
+    "common/src/main/resources/data/roadweaver/tags/items/stained_glass.json": "common/src/main/resources/data/roadweaver/tags/item/stained_glass.json",
+    "common/src/main/resources/data/roadweaver/advancements/road_first_step_1.json": "common/src/main/resources/data/roadweaver/advancement/road_first_step_1.json",
+    "common/src/main/resources/data/roadweaver/advancements/road_first_step_2.json": "common/src/main/resources/data/roadweaver/advancement/road_first_step_2.json"
+  },
   "approvedResourceChanges": {
+    "common/src/main/resources/data/roadweaver/advancements/road_first_step_1.json": {
+      "sha256": "3e9707e2ab5151e0c11a496e97a6e5cd2c86383969e0124e6f624a38525814b2",
+      "reason": "1.21.1 进度图标以 id 指定物品。"
+    },
+    "common/src/main/resources/data/roadweaver/advancements/road_first_step_2.json": {
+      "sha256": "b116ff70434ee933d8208d2ef3697779c866c77df6d1345c6b2088ed1c71083b",
+      "reason": "1.21.1 进度图标以 id 指定物品。"
+    },
     "api-fabric/src/main/resources/fabric.mod.json": {
       "sha256": "2eb834987d7231e4b0b4a486c5ed1b0d08b3e4cffad89bb798ccde9129470f9a",
       "reason": "独立前置迁仓并改显示名，保留模组 ID、适用版本与依赖契约"

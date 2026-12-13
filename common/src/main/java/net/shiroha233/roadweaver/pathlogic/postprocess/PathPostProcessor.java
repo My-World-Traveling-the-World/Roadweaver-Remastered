@@ -136,6 +136,7 @@ public final class PathPostProcessor {
         if (!shapeDiagEnabled()) return;
         if (produced == null || produced.isEmpty()) return;
         try {
+            // 前后形状日志共用原线推导步长，方便比较。短接候选另按局部尺度筛选。
             SawtoothMetric.Result after = SawtoothMetric.measureStations(produced, gridStep);
             SawtoothMetric.Result before = SawtoothMetric.measure(rawPath, gridStep);
             BlockPos from = produced.get(0).middlePos();

@@ -1,4 +1,8 @@
 {
+  "adv.roadweaver.road_first_step_1.title": "初识道路",
+  "adv.roadweaver.road_first_step_1.desc": "踏上一段由阡陌交通生成的道路。",
+  "adv.roadweaver.road_first_step_2.title": "踏上铺装道路",
+  "adv.roadweaver.road_first_step_2.desc": "发现并走上一段更完整的道路。",
   "category.roadweaver": "RoadWeaver",
   "command.roadweaver.mapaccess.allow.added": "已授权以下玩家打开地图：%s",
   "command.roadweaver.mapaccess.allow.unchanged": "以下玩家已拥有地图权限：%s",

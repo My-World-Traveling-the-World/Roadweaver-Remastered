@@ -183,8 +183,8 @@ public final class ProfileSurfaceRepair {
 
         boolean test(List<BlockPos> route) {
             attempts++;
-            verdict = "length_rejected";
-            if (!candidateLengthAllowed(slice.original(), route)) return false;
+            verdict = "missing_route";
+            if (route == null || route.size() < 2) return false;
             var candidate = slice.replace(route);
             verdict = "corridor_rejected";
             if (RawPathSearch.keepAllowedReplacement(config, slice.path(), candidate) != candidate) return false;
@@ -333,11 +333,6 @@ public final class ProfileSurfaceRepair {
         }
         var approach = new Window(center, limit, exclusion);
         return near.equals(approach) ? List.of(near) : List.of(near, approach);
-    }
-
-    /** 原始地表有陡点仍可挖填；只剔除超长候选，让正式求解器决定是否可铺。 */
-    static boolean candidateLengthAllowed(List<BlockPos> original, List<BlockPos> replacement) {
-        return RepairAcceptance.withinDetourLength(original, replacement);
     }
 
     /** 粗网格边可能跳过低柱；按边到低柱的距离限制，不只检查网格端点。 */

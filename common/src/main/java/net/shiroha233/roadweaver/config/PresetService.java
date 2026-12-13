@@ -15,10 +15,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -47,9 +50,12 @@ public final class PresetService {
     }
 
     public static synchronized void reload() {
-        Path cfgRoot = Platform.getConfigFolder();
-        Path baseDir = cfgRoot.resolve(BASE_DIR);
-        Path presetDir = baseDir.resolve(PRESET_DIR);
+        var presets = loadPresets(Platform.getConfigFolder().resolve(BASE_DIR).resolve(PRESET_DIR));
+        PRESETS.set(presets);
+        LOGGER.info("【材料预设加载完成】 " + "Presets loaded: {} entries", presets.size());
+    }
+
+    static Map<String, PresetDef> loadPresets(Path presetDir) {
         Map<String, PresetDef> map = new LinkedHashMap<>();
         try {
             try {
@@ -60,12 +66,8 @@ public final class PresetService {
             try (DirectoryStream<Path> ds = Files.newDirectoryStream(presetDir, "*.json")) {
                 for (Path p : ds) {
                     PresetFile dto = readPresetFile(p);
-                    if (dto == null)
-                        continue;
-                    if (!isOverworldPreset(dto.dimensions)) {
-                        Files.deleteIfExists(p);
-                        continue;
-                    }
+                    // 只加载适用于主世界的预设，编辑器刷新时保留磁盘上的其他文件。
+                    if (dto == null || !isOverworldPreset(dto.dimensions)) continue;
                     String id = dto.id;
                     if (id == null || id.isBlank())
                         id = stripExt(p.getFileName().toString());
@@ -94,15 +96,10 @@ public final class PresetService {
         }
 
         if (map.isEmpty()) {
-            try {
-                writeSamplePresets(presetDir);
-            } catch (Exception e) {
-                LOGGER.warn("【示例材料预设写入失败】 " + "Failed to write sample presets: {}", e.toString());
-            }
-            map = defaultPresets();
+            writeSamplePresets(presetDir);
+            return defaultPresets();
         }
-        PRESETS.set(map);
-        LOGGER.info("【材料预设加载完成】 " + "Presets loaded: {} entries", map.size());
+        return map;
     }
 
     private static List<String> validateBlockIds(List<String> ids) {
@@ -145,12 +142,15 @@ public final class PresetService {
     }
 
     private static void writeSamplePresets(Path dir) {
-        try {
-            Files.createDirectories(dir);
-        } catch (Exception ignored) {
-        }
         for (SamplePresets.SamplePresetTemplate template : SamplePresets.SAMPLE_PRESETS) {
-            writePreset(dir.resolve(template.id() + ".json"), template.toPresetFile());
+            Path file = dir.resolve(template.id() + ".json");
+            try {
+                Files.writeString(file, GSON.toJson(template.toPresetFile()), StandardOpenOption.CREATE_NEW);
+            } catch (FileAlreadyExistsException ignored) {
+                // 同名预设即使暂时无法解析，也只能由用户主动覆盖。
+            } catch (IOException e) {
+                LOGGER.warn("【示例材料预设写入失败】 {}", file, e);
+            }
         }
     }
 

@@ -77,13 +77,13 @@ def replay(java, version, terrain, reference, output, args):
         *(["-Xmn96m"] if args.fixed_young else []),
         f"-Xlog:gc+heap=debug,gc+heap+exit=info:file={gc_log.as_posix()}:uptimemillis:filecount=0",
         "-cp", cp, "net.shiroha233.roadweaver.tuning." + ENTRY[version],
-        f"build/j8-{TERRAINS[terrain]}.csv", output, "--strict-endpoints",
+        f"build/j8-{TERRAINS[terrain]}.csv", output / "routes", "--strict-endpoints",
         first["requestedStart"].replace(" ", ""), first["requestedEnd"].replace(" ", ""),
         "--width", str(first["replayWidth"]), *paths,
     ]
     peak = run_replay(command, output, args.trace)
 
-    reports = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    reports = json.loads((output / "routes/summary.json").read_text(encoding="utf-8"))
     repo = "roadweaver" if version == "legacy" else "roadweaver-next"
     for expected, actual in zip(reference, reports, strict=True):
         if any(actual[key] != expected[key] for key in PAIR_KEYS):
@@ -106,7 +106,10 @@ def stage_summary(root, rows):
     for row in rows:
         folder = root / f"{row['terrain']}-{row['width']}-{row['repeat']}-{row['version']}"
         marks = json.loads((folder / "stages.json").read_text(encoding="utf-8"))
-        reports = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+        summary = folder / "routes/summary.json"
+        if not summary.exists():  # 历史测量的摘要与日志在同一级。
+            summary = folder / "summary.json"
+        reports = json.loads(summary.read_text(encoding="utf-8"))
         routes = iter(reports)
         start = None
         allocated = marks[0]["allocatedBytes"]

@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.pathfinding.impl;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
@@ -171,16 +170,15 @@ public final class CorridorAttract {
      * 把 {@code road} 上 {@code [from, to]} 这一段站点半径 {@code radius} 内的量化格
      * 设为优惠带（与 {@code CorridorBan.aroundRoadRun} 对称的入口）。
      *
-     * <p>{@code radius <= 0} 时取配置值（{@code corridorAttractRadius}）；折扣系数取配置值
-     * （{@code corridorAttractFactor}）。配置读不到时退回 {@link RoadConstants} 的默认值，
-     * 绝不因为读配置异常而静默退化成「无吸引」或「免费」。</p>
+     * <p>半径未指定时使用配置值。半径与系数取自同一次配置读取。</p>
      */
     public static CorridorAttract aroundRoadRun(RoadData road, int from, int to, int radius) {
         if (road == null) return NONE;
         List<RoadSegmentPlacement> stations = road.roadSegmentList();
         if (stations == null || stations.isEmpty()) return NONE;
-        int reach = radius > 0 ? radius : configuredRadius();
-        double factor = configuredFactor();
+        var config = ConfigService.get().pathfindingCost();
+        int reach = radius > 0 ? radius : config.corridorAttractRadius();
+        double factor = config.corridorAttractFactor();
         if (reach <= 0 || !(factor < 1.0D)) return NONE;
         int start = Math.max(0, Math.min(from, to));
         int end = Math.min(stations.size() - 1, Math.max(from, to));
@@ -224,26 +222,6 @@ public final class CorridorAttract {
         long[] built = cellsAroundPoint(x, z, reach);
         if (built.length == 0) return NONE;
         return new CorridorAttract(built, reach, factor);
-    }
-
-    /** 配置里的优惠半径；读不到配置时退回默认值。 */
-    private static int configuredRadius() {
-        try {
-            PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
-            return cfg == null ? RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS : cfg.corridorAttractRadius();
-        } catch (Throwable ignored) {
-            return RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
-        }
-    }
-
-    /** 配置里的折扣系数；读不到配置时退回默认值。 */
-    private static double configuredFactor() {
-        try {
-            PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
-            return cfg == null ? RoadConstants.DEFAULT_CORRIDOR_ATTRACT_FACTOR : cfg.corridorAttractFactor();
-        } catch (Throwable ignored) {
-            return RoadConstants.DEFAULT_CORRIDOR_ATTRACT_FACTOR;
-        }
     }
 
     /** 把 {@code points} 每条半径 {@code reach} 内的量化格收集成升序去重数组。 */

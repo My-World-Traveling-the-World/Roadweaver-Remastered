@@ -384,8 +384,7 @@ public final class Road {
             }
         }
         RoadData consistencyInput = rd;
-        rd = RoadPlanConsistencyService.reconcile(
-                level, rd, cache, terrain, streams, routeBridgeMinWaterDepth(), spanExtractionCache);
+        rd = reconcileSpans(rd, cache, terrain, streams);
         if (rd == null) {
             LOGGER.warn("【最终计划一致性协调失败，拒绝路线】 " + "RoadWeaver rejected route because final plan consistency reconciliation failed connection={}->{}",
                     rawStart, rawEnd);
@@ -593,6 +592,13 @@ public final class Road {
 
     /** 同一轮定稿的站点、物理跨度和目标高程。 */
     record SettledProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> targetY) {
+    }
+
+    /** 首稿与定稿沿用同一连接的桥深及跨度缓存，具体输入是否仍可复用由提取器判定。 */
+    RoadData reconcileSpans(RoadData road, TerrainSamplingCache cache, PathTerrainField terrain,
+            StreamsReflowingCompat.SamplingSession streams) {
+        return RoadPlanConsistencyService.reconcile(
+                level, road, cache, terrain, streams, routeBridgeMinWaterDepth(), spanExtractionCache);
     }
 
     /** 统一从最终站点和目标剖面提取物理跨度，避免两处不同输入口径。 */

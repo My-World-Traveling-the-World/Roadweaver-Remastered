@@ -295,16 +295,8 @@ final class ConflictDetector {
                 AccurateGradeRepairPlanner.horizontalDistance(path.get(start), path.get(end)));
     }
 
-    static boolean isRiverRepairAccepted(List<BlockPos> original,
-                                                  List<BlockPos> candidate,
-                                                  int roadWidth,
-                                                  RiverLookup channels) {
-        if (candidate == null || candidate.size() < 2
-                || AccurateGradeRepairPlanner.findFirstViolation(candidate) != null
-                || findFirstRiverConflict(candidate, roadWidth, channels) != null) return false;
-        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
-        return AccurateGradeRepairPlanner.routeLength(candidate)
-                <= RepairAcceptance.lengthLimit(originalLength, RepairAcceptance.WATER_DETOUR_EXTRA_BLOCKS);
+    static boolean isRiverRepairAccepted(List<BlockPos> candidate, int roadWidth, RiverLookup channels) {
+        return RepairAcceptance.isAccepted(candidate) && findFirstRiverConflict(candidate, roadWidth, channels) == null;
     }
 
     static boolean edgeIntersectsRiver(BlockPos from,

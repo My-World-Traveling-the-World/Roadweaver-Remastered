@@ -28,6 +28,8 @@ def verify(root, baseline, api_root=None):
                 upgrade = baseline.get("approvedResourceChanges", {}).get(relative)
                 if upgrade is not None:
                     expected = upgrade["sha256"]
+                # 旧版摘要仍按原路径冻结，迁移后只校验游戏实际读取的单数目录。
+                relative = baseline.get("approvedResourceMoves", {}).get(relative, relative)
             # 路径键保持旧快照口径，仅在提供独立契约路径时分流。
             path = (api_root if api_root is not None and relative.startswith(("api/", "api-fabric/"))
                     else root) / relative

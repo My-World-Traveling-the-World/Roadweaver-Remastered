@@ -21,6 +21,25 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 public final class SavedRoadProfileStages {
     private SavedRoadProfileStages() {}
 
+    public static int bridgeDepth(Road owner) {
+        return owner.routeBridgeMinWaterDepth();
+    }
+
+    public static RoadData reconcile(Road owner, RoadData road, TerrainSamplingCache cache,
+            PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        return owner.reconcileSpans(road, cache, terrain, streams);
+    }
+
+    /** 自由端点也沿用同一份道路级跨度提取上下文。 */
+    public static RoadData unbound(Road owner, RoadData road, ServerLevel level, TerrainSamplingCache cache,
+            PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        var segments = road.roadSegmentList();
+        var spans = owner.extractPhysicalSpans(segments, level, cache, terrain, streams);
+        var heights = owner.computeTargetY(segments, new ArrayList<>(spans), cache, terrain, streams);
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                segments, spans, heights, road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
     /** 使用回放已安装的结构快照，与自动道路共用长回环候选。 */
     public static List<BlockPos> shorten(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban) {
         return AutomaticRouteLoops.shorten(path, width, level, ban);

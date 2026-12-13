@@ -31,6 +31,24 @@ class PostProcessedRoadProductTest {
     private static final int Y = 64;
 
     @Test
+    void 中段有高差时两端平地接线也不应先向身后吸附() {
+        var terrain = new Terrain(false) {
+            @Override public int height(int x, int z) { return x == 238 ? Y + 1 : Y; }
+        };
+        var solver = new BandPathfinder();
+        var config = new PathfindingCostConfig().withPathGridStep(8);
+        var start = pos(0, 0);
+        var end = pos(504, 200);
+        for (var path : List.of(solver.findPath(start, end, 5, null, null, terrain, config).rawPath(),
+                solver.findPath(end, start, 5, null, null, terrain, config).rawPath().reversed())) {
+            assertEquals(start, path.getFirst());
+            assertEquals(end, path.getLast());
+            assertTrue(path.get(1).getX() > 0, path.subList(0, 3).toString());
+            assertTrue(process(path, 5, terrain).stream().limit(5).allMatch(s -> s.middlePos().getX() >= 0));
+        }
+    }
+
+    @Test
     void 平地斜路按真实首尾拟合且每个主轴坐标只占一站() {
         var terrain = new Terrain(false);
         var solver = new BandPathfinder();

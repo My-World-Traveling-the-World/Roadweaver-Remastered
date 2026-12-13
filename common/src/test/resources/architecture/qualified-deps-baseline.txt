@@ -2,7 +2,7 @@
 (root) -> generation 1
 (root) -> map 1
 (root) -> persistence 1
-(root) -> worldgen 1
+(root) -> worldgen 2
 apiimpl -> generation 1
 band -> util 1
 client -> config 5
@@ -11,7 +11,7 @@ client -> persistence 1
 client -> route 31
 client -> runtime 2
 client -> util 1
-compat -> util 6
+compat -> util 7
 config -> pathfinding 8
 decoration -> compat 16
 decoration -> core 1

@@ -51,9 +51,9 @@ final class HeightDetourGeometryTest {
         var route = LocalRouteSearch.searchLocalRoute(original, sampledTunnelTerrain((x, z) -> 64),
                 new PathfindingCostConfig(), new LocalRouteSearch.Window(24, 2, null, null),
                 new LocalRouteSearch.Constraints(wall, false, 0, Integer.MIN_VALUE, false, 0, -1),
-                false, candidate -> RepairAcceptance.isAccepted(original, candidate));
+                false, RepairAcceptance::isAccepted);
         assertNotNull(route, "平地绕墙需要超过直连两倍的路程，不能被更窄的搜索长度上限提前排除");
-        assertTrue(RepairAcceptance.isAccepted(original, route));
+        assertTrue(RepairAcceptance.isAccepted(route));
         assertTrue(AccurateGradeRepairPlanner.routeLength(route) > 40.0D);
         for (int i = 1; i < route.size(); i++) assertFalse(wall.blocked(route.get(i - 1), route.get(i)));
         SearchBudgetPolicy.consumeLocalSearchDiag();

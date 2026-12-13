@@ -1,4 +1,4 @@
-/* 文件职责：桥面掩码与拉直 —— 判断哪一段要走桥、并把桥面拉直。 */
+/* 文件职责：标记需要拉直的涉水或高架控制点，供样条和陆地松弛使用。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;
@@ -12,23 +12,8 @@ import java.util.*;
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
 /**
- * 桥面掩码与拉直。
- *
- * <h2>掩码是什么</h2>
- * <p>{@code detectBridgeMask} 逐站打标记：这一站属于桥（要架空）、还是普通路。
- * 后续所有施工都读这张表。</p>
- *
- * <h2>★ 桥面为什么要拉直</h2>
- * <p>桥面上如果保留后处理造出来的抖动，桥看起来就是「扭的」——
- * 而且桥墩位置会跟着抖，施工量翻倍。所以桥段单独做一次拉直
- * （{@code straightenBridgeRuns}），**与普通路段的平滑策略不同**。</p>
- *
- * <h2>★ 与「长桥正弦弯」的关系</h2>
- * <p>弦长 ≥ 96 格的长桥**故意**保留 ±5 格正弦弯（用户已定案保留，见
- * {@code BridgeSegment} 的 {@code BRIDGE_CURVE_MAX_OFFSET_BLOCKS}）。
- * 所以这里的「拉直」只处理短桥与桥头接缝，**不能把长桥的弯也拉掉**。
- * 改动这段前必须先确认它在不在长桥分支上。</p>
- *
+ * 临时掩码与简化后的控制点一一对应。连续命中段按两侧控制点的水平弦线重排，保留各点高度。
+ * 长桥弯曲由后续桥面几何生成。正式跨度在落站后按完整路幅重新提取，施工读取定稿跨度。
  */
 public final class BridgeMaskTool {
     static boolean[] detectBridgeMask(List<BlockPos> nodes, ServerLevel level,
@@ -47,10 +32,7 @@ public final class BridgeMaskTool {
         int dryViaduct = 0;
         for (int i = 0; i < n; i++) {
             BlockPos p = nodes.get(i);
-            // 干峡谷高架也参与桥段掩码，计划高度明显高于地面时沿用干洼地判据，供拉直与分组使用。
-
-            // 辅助桥掩码缺少地表样本时沿用道路提示高度，正式施工地面仍由后续精采确认。
-
+            // 干谷高架也参与拉直。缺少地表样本时沿用道路提示高度。
             int ground;
             try {
                 AccurateHeightSample sampled = samples.get(AccurateHeightSample.key(p.getX(), p.getZ()));

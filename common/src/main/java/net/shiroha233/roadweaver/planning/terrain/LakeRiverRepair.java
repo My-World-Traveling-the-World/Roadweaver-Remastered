@@ -73,7 +73,7 @@ public final class LakeRiverRepair {
                         new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsMask(from, to, lakeClearance), false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                         null);
                 accepted = RepairAcceptance.isLakeRepairAccepted(
-                        original, candidate, width, lakes, terrain, lakeClearance);
+                        candidate, width, lakes, terrain, lakeClearance);
             }
             BlockPos collision = working.get(Math.max(0, Math.min(conflict.start(), working.size() - 1)));
             if (!accepted) {
@@ -151,7 +151,7 @@ public final class LakeRiverRepair {
             if (endIndex - startIndex < 2) break;
             List<BlockPos> original = new ArrayList<>(working.subList(startIndex, endIndex + 1));
             List<BlockPos> candidate = search.apply(original);
-            if (!ConflictDetector.isRiverRepairAccepted(original, candidate, width, channels)) break;
+            if (!ConflictDetector.isRiverRepairAccepted(candidate, width, channels)) break;
 
             ArrayList<BlockPos> replaced = new ArrayList<>(
                     working.size() - original.size() + candidate.size());

@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.StructureCheckResult;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
@@ -17,6 +18,32 @@ class StructureVerificationServiceTest {
     static void bootstrap() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void failedChecksRequireRetryUnlessAnotherPlacementConfirmsTheCandidate() {
+        StructurePlacement a = new RandomSpreadStructurePlacement(32, 8, RandomSpreadType.LINEAR, 1);
+        StructurePlacement b = new RandomSpreadStructurePlacement(32, 8, RandomSpreadType.LINEAR, 2);
+        var rules = List.of(a, b);
+        var failure = new IllegalStateException("区块暂不可读");
+        assertSame(failure, assertThrows(IllegalStateException.class, () ->
+                StructureVerificationService.hasPossibleStart(rules, p -> { throw failure; })));
+        assertSame(failure, assertThrows(IllegalStateException.class, () ->
+                StructureVerificationService.hasPossibleStart(rules, p -> {
+                    if (p == a) throw failure;
+                    return StructureCheckResult.START_NOT_PRESENT;
+                })));
+        assertTrue(StructureVerificationService.hasPossibleStart(rules, p -> {
+            if (p == a) throw failure;
+            return StructureCheckResult.CHUNK_LOAD_NEEDED;
+        }));
+        assertTrue(StructureVerificationService.hasPossibleStart(rules, p -> StructureCheckResult.START_PRESENT));
+        assertFalse(StructureVerificationService.hasPossibleStart(rules, p -> StructureCheckResult.START_NOT_PRESENT));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                StructureVerificationService.hasPossibleStart(rules, p -> {
+                    if (p == a) throw new java.util.concurrent.CancellationException();
+                    return StructureCheckResult.START_PRESENT;
+                }));
     }
 
     @Test

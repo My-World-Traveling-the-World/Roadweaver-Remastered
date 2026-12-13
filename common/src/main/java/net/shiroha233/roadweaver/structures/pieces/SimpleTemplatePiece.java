@@ -129,7 +129,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                            BoundingBox box,
                            ChunkPos chunkPos,
                            BlockPos pivot) {
-        if (overlapsWallGuard(level)) {
+        if (overlapsWallGuard()) {
             LOGGER.warn("【模板占地与长城保护范围重叠，跳过模板】 " + "RoadWeaver template skipped: wall guard overlap template={} at {}",
                     templateId, templatePosition);
             return;
@@ -184,12 +184,11 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
         }
     }
 
-    private boolean overlapsWallGuard(WorldGenLevel level) {
+    private boolean overlapsWallGuard() {
         if (!GreatWallRoadGuard.isAvailable() || this.boundingBox == null) return false;
         for (int x = this.boundingBox.minX(); x <= this.boundingBox.maxX(); x++) {
             for (int z = this.boundingBox.minZ(); z <= this.boundingBox.maxZ(); z++) {
-                // 先查粗长城占位，再查精确边界，减少模板每列重复执行昂贵的精查。
-
+                // 模板整体避让长城，任一占地列命中即跳过本次放置。
                 if (GreatWallRoadGuard.coarseBlocks(x, z)) {
                     return true;
                 }

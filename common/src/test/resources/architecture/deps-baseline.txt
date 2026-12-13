@@ -80,7 +80,7 @@ network -> map 18
 network -> runtime 1
 pathfinding -> compat 3
 pathfinding -> config 17
-pathfinding -> core 41
+pathfinding -> core 40
 pathfinding -> generation 6
 pathfinding -> pathlogic 10
 pathfinding -> persistence 2
@@ -171,9 +171,9 @@ structures -> persistence 4
 topology -> metric 3
 util -> runtime 1
 worldgen -> api 1
-worldgen -> config 7
-worldgen -> core 19
+worldgen -> config 8
+worldgen -> core 20
 worldgen -> decoration 3
-worldgen -> pathlogic 22
-worldgen -> persistence 8
+worldgen -> pathlogic 24
+worldgen -> persistence 9
 worldgen -> util 1

@@ -17,14 +17,12 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 
 /**
- * 完整连接失败后，尝试把远离既有道路的一端接到半径内的有效站点，生成较短接入段。与共享端点复用互补。
+ * 完整连接失败后，尝试把远离既有道路的一端接到半径内的有效站点，生成接入段。与共享端点复用互补。
  */
 public final class ExistingRoadAttachment {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     /** 端点已经落在路上（横向距离不超过这个值）就不需要为它生成接入段。 */
     private static final int ON_ROAD_EPSILON = RoadConstants.ROAD_SNAP_THRESHOLD;
-    /** 接入段短于这个长度时视为「已经连通」，不再生成以免产生碎路。 */
-    private static final int MIN_ATTACH_LENGTH = 32;
 
     private ExistingRoadAttachment() {
     }
@@ -73,11 +71,14 @@ public final class ExistingRoadAttachment {
             if (segments == null) continue;
             var mask = ConstructionSpanMasks.of(road, 0);
             for (int i = 0; i < segments.size(); i++) {
-                if (mask.protectedGapAt(i) || mask.networkReuseAt(i)) continue;
+                // 桥身、洞身与涵洞没有普通路侧向接坡面，继续找岸上或洞口外的可接站。
+                if (mask.protectedGapAt(i) || mask.networkReuseAt(i) || mask.preserveGradeAt(i)
+                        || mask.tunnelAt(i) && !mask.junctionAt(i)) continue;
                 RoadSegmentPlacement segment = segments.get(i);
                 if (segment == null) continue;
                 BlockPos station = segment.middlePos();
                 if (station == null) continue;
+                if (i < road.targetY().size()) station = station.atY(road.targetY().get(i));
                 int distFrom = horizontalDistance(station, from);
                 if (distFrom <= maxRadius && distFrom < bestFromDist) {
                     bestFromDist = distFrom;
@@ -91,14 +92,12 @@ public final class ExistingRoadAttachment {
             }
         }
 
-        int originalLength = horizontalDistance(from, to);
+        // 直连已经失败，只对可接入的候选比远近。避免把原连接原样送回生成器。
         StructureConnection attached = null;
-        if (bestFrom != null && bestFromDist > ON_ROAD_EPSILON
-                && shouldAttach(bestFromDist, bestToDist, bestFromDist, originalLength)) {
+        if (bestFrom != null && bestFromDist > ON_ROAD_EPSILON && horizontalDistance(bestFrom, to) != 0) {
             attached = new StructureConnection(from, bestFrom, ConnectionStatus.PLANNED);
         }
-        if (bestTo != null && bestToDist > ON_ROAD_EPSILON
-                && shouldAttach(bestFromDist, bestToDist, bestToDist, originalLength)
+        if (bestTo != null && bestToDist > ON_ROAD_EPSILON && horizontalDistance(bestTo, from) != 0
                 && (attached == null || bestToDist < bestFromDist)) {
             attached = new StructureConnection(bestTo, to, ConnectionStatus.PLANNED);
         }
@@ -108,28 +107,6 @@ public final class ExistingRoadAttachment {
                         + "(fromDistance={} toDistance={} attachLength={})",
                 from, to, attached.from(), attached.to(), bestFromDist, bestToDist, attachLength);
         return attached;
-    }
-
-    /**
-     * 改接是否值得的纯决策（不碰世界状态，便于逐条钉住边界）。
-     *
-     * @param fromDist     起点到最近道路站点的横向距离；{@code Integer.MAX_VALUE} 表示搜索半径内没有
-     * @param toDist       终点到最近道路站点的横向距离
-     * @param attachLength 改接后两端之间的横向距离
-     * @param originalLength 改接前两端之间的横向距离
-     */
-    static boolean shouldAttach(int fromDist, int toDist, int attachLength, int originalLength) {
-        boolean fromOnRoad = fromDist <= ON_ROAD_EPSILON;
-        boolean toOnRoad = toDist <= ON_ROAD_EPSILON;
-        // 两端都已在路上 = 这条连接本质已连通，生成 0 长度碎路没有意义
-        if (fromOnRoad && toOnRoad) return false;
-        // 一个接入点都没有
-        if (fromDist == Integer.MAX_VALUE && toDist == Integer.MAX_VALUE) return false;
-        // 太短的接入段会变成碎路
-        if (attachLength < MIN_ATTACH_LENGTH) return false;
-        // 改接后反而更长：等于拿两个更远的点去绕，得不偿失
-        if (attachLength >= originalLength) return false;
-        return true;
     }
 
     private static int horizontalDistance(BlockPos a, BlockPos b) {

@@ -64,7 +64,6 @@ public final class AccurateGradeRepairPlanner {
     static final int MAX_EXACT_BUILDING_EXPANDED_STATES = 24_000;
     /** 读取单窗口搜索时限配置失败时使用的纳秒预算，折合二十秒。 */
     static final long DEFAULT_LOCAL_SEARCH_BUDGET_NANOS = 20_000_000_000L;
-    static final double MAX_ROUTE_LENGTH_MULTIPLIER = 3.0D;
     static final int[][] DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
@@ -200,7 +199,7 @@ public final class AccurateGradeRepairPlanner {
         try {
             // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
             List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
-            if (!RepairAcceptance.isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
@@ -213,7 +212,7 @@ public final class AccurateGradeRepairPlanner {
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "surface");
             }
-            if (!RepairAcceptance.isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
@@ -226,10 +225,10 @@ public final class AccurateGradeRepairPlanner {
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "tunnel");
             }
-            if (!RepairAcceptance.isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(candidate)) {
                 candidate = StructureRepair.forceSmoothHeightWindow(original);
             }
-            if (!RepairAcceptance.isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(candidate)) {
                 SearchBudgetPolicy.logLocalSearchDiag("grade-rejected");
                 LOGGER.warn("【精确纵坡修复无法替换陡崖窗口】 " + "RoadWeaver accurate grade repair could not replace cliff window start={} end={} rise={} length={}",
                         violation.start(), violation.end(), violation.rise(), format(violation.length()));
@@ -351,7 +350,7 @@ public final class AccurateGradeRepairPlanner {
                         new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                         null);
             }
-            var replaced = RepairAcceptance.isAccepted(original, candidate)
+            var replaced = RepairAcceptance.isAccepted(candidate)
                     ? HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance) : null;
             if (replaced == null) {
                 try (StructureAvoidanceService.PlanningScope ignored =
@@ -361,7 +360,7 @@ public final class AccurateGradeRepairPlanner {
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }
-                if (RepairAcceptance.isAccepted(original, candidate)) {
+                if (RepairAcceptance.isAccepted(candidate)) {
                     // 也查拼接两端及窗外的既有路，单独检查候选会漏掉这些相交。
                     replaced = HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance);
                 }
@@ -389,11 +388,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     static int heightAnomalyDetourMaxBlocks() {
-        try {
-            return ConfigService.get().planning().heightAnomalyDetourMaxBlocks();
-        } catch (Throwable ignored) {
-            return HEIGHT_ANOMALY_DETOUR_BLOCKS;
-        }
+        return ConfigService.get().planning().heightAnomalyDetourMaxBlocks();
     }
 
     /** 从冲突站段确定局部搜索中心。 */
