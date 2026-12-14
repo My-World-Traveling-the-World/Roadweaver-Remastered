@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.pathlogic.core.RoadProfileRecovery.Search;
 import net.shiroha233.roadweaver.pathlogic.core.RoadProfileRecovery.LandingSearch;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 同一恢复会话复用求坡、搜索和失败回调，递归只交接新候选及剩余轮次。 */
@@ -36,15 +37,20 @@ final class ProfileRecoverySession {
     }
 
     Profile solve(List<RoadSegmentPlacement> segments, int repairsRemaining, Profile prepared,
-            Function<List<RoadSegmentPlacement>, Profile> steepApproach) {
+            Function<List<RoadSegmentPlacement>, Profile> steepApproach, boolean deferInitialFootprint) {
         TaskFailures.throwIfInterrupted();
         Profile initial = null;
         try {
             // 交接已经定高的候选剖面，下一轮仍在当前锁高作用域内处理剩余路幅冲突。
             initial = prepared == null ? profiles.apply(segments) : prepared;
-            return RoadProfileRecovery.checkedProfile(initial, width);
+            return deferInitialFootprint ? initial : RoadProfileRecovery.checkedProfile(initial, width);
         } catch (ProfileConflict.Rejected failure) {
             TaskFailures.throwIfInterrupted();
+            // 保留原始冲突坐标供外层局部拼接。短接坡在这里扩大采样会越过已精采的走廊。
+            if (deferInitialFootprint && !ProfileSurfaceRepair.needsMountainDetour(
+                    segments.stream().map(RoadSegmentPlacement::middlePos).toList(), failure.conflict())) {
+                throw failure;
+            }
             return new RecoveryAttempt(segments, repairsRemaining, initial, steepApproach, failure).run();
         }
     }
@@ -119,7 +125,7 @@ final class ProfileRecoverySession {
                     // 复用同一额度并关闭重复整格回落；随后失败要保留当前全幅见证，不能退回最初锁高原因。
                     Road.LOGGER.info("【高山整格剖面已定高，继续完整路幅恢复】 [ROAD-STEEP-APPROACH] result=profile_ready action=full_width_recovery stations={} remainingRepairs={} budget=shared",
                             steep.segments().size(), repairsRemaining);
-                    return solve(steep.segments(), repairsRemaining, steep, null);
+                    return solve(steep.segments(), repairsRemaining, steep, null, false);
                 }
             }
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
@@ -227,21 +233,20 @@ final class ProfileRecoverySession {
                 var localConflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
                         clash.later(), clash.earlier(), result.heights().get(clash.later()),
                         result.heights().get(clash.earlier()), clash.column());
-                // 新几何已通过正式定高，仍可能只差局部平台，不能直接丢弃其可修的宽路幅。
-                // 无旧稿时整路验收；有旧稿时对照所有新增、改高列，不能只看平台附近。
+                // 首稿没有可用高度时，改线就是第一份可比较的剖面，独立弯道可以保留平台继续修。
+                // 若已有定高原稿，局部改线必须同时消掉它在其他位置新增的争用。
                 Road.LOGGER.info("【局部改线已定高，复用平台额度修复完整路幅】 [ROAD-PROFILE-FOOTPRINT] result=local_profile_ready action=fixed_corridor pos={} stations={}/{} budget=shared",
                         clash.column(), clash.earlier(), clash.later());
                 var repaired = ProfileFootprintHeightRepair.tryCandidates(result, width, localConflict,
                         profiles, next -> {
-                            var remaining = before == null ? RoadProfileRecovery.clashAtNewFootprint(List.of(), next, width)
-                                    : RoadProfileRecovery.localFootprintClash(before, next, width, conflict.repairCenter());
-                            if (remaining != null) {
-                                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
-                                        remaining.later(), remaining.earlier(), next.heights().get(remaining.later()),
-                                        next.heights().get(remaining.earlier()), remaining.column()));
+                            if (before != null) {
+                                var remaining = RoadProfileRecovery.localFootprintClash(before, next, width, conflict.repairCenter());
+                                if (remaining != null) throw new ProfileConflict.Rejected(new ProfileConflict(
+                                        ProfileConflict.Reason.SLOPE_WINDOW, remaining.later(), remaining.earlier(),
+                                        next.heights().get(remaining.later()), next.heights().get(remaining.earlier()), remaining.column()));
                             }
                             return continueFootprintRepairs(next);
-                        }, heightBudget);
+                        }, heightBudget, before == null);
                 if (repaired != null) {
                     candidateVerdict = "accepted_after_footprint_repair";
                     return repaired;
@@ -267,7 +272,7 @@ final class ProfileRecoverySession {
             // 保留当前候选和锁高作用域，下一轮不能重新整路求解而丢掉已有约束。
             Road.LOGGER.info("【保留当前剖面约束，继续联立完整路幅冲突】 [ROAD-PROFILE-FOOTPRINT] remainingPasses={} stations={}",
                     repairsRemaining - 1, next.segments().size());
-            return solve(next.segments(), repairsRemaining - 1, next, steepApproach);
+            return solve(next.segments(), repairsRemaining - 1, next, steepApproach, false);
         }
     }
 

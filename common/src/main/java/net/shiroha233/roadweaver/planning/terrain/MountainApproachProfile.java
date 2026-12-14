@@ -1,0 +1,155 @@
+/* 文件职责：按山路全幅精采、谷底和弯道共享铺面拟定折返接坡的站高。 */
+package net.shiroha233.roadweaver.planning.terrain;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.util.TaskFailures;
+
+final class MountainApproachProfile {
+    private MountainApproachProfile() {}
+
+    private record Bounds(int[] upper, int[] ground, int[] shoulder) {}
+
+    /** 站序由低端通向高端。路面先下谷再上山时，两端分别从谷底接坡。 */
+    static List<BlockPos> solve(List<BlockPos> line, int start, int width, int run, int goal,
+            Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
+            ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {
+        int n = line.size(), half = width / 2;
+        var samples = sample.apply(footprint(line, half));
+        int clearance = Math.max(1, ConfigService.routeSettings().bridgeDeckClearance());
+        int[] from = new int[n], to = new int[n];
+        for (int i = 0; i < n; i++) {
+            from[i] = Math.max(0, i - run);
+            to[i] = Math.min(n - 1, i + run);
+        }
+        limitTurns(line, start, 2 * half, from, to);
+        // 方窗为弯内共享铺面预留余量。若邻站陡坡压低了可达高度，复用同批精采按直线横断面重算。
+        for (boolean orthogonal : new boolean[]{false, true}) {
+            var bounds = bounds(line, start, half, samples, height, limits.mountainFill(), clearance, orthogonal);
+            if (bounds == null) return null;
+            if (!connect(bounds, goal, from, to, limits.tunnelCoreOverburden())) continue;
+            var result = new ArrayList<BlockPos>(n);
+            for (int i = 0; i < n; i++) result.add(line.get(i).atY(bounds.upper[i]));
+            return List.copyOf(result);
+        }
+        return null;
+    }
+
+    private static Bounds bounds(List<BlockPos> line, int start, int half, Map<Long, AccurateHeightSample> samples,
+            ToIntFunction<AccurateHeightSample> height, int fill, int clearance, boolean orthogonal) {
+        int n = line.size();
+        int[] upper = new int[n], ground = new int[n], shoulder = new int[n];
+        for (int i = 0; i < n; i++) {
+            if ((i & 63) == 0) TaskFailures.throwIfInterrupted();
+            var center = line.get(i);
+            var previous = line.get(Math.max(0, i - 1));
+            var next = line.get(Math.min(n - 1, i + 1));
+            boolean alongX = orthogonal && previous.getZ() == center.getZ() && center.getZ() == next.getZ();
+            boolean alongZ = orthogonal && previous.getX() == center.getX() && center.getX() == next.getX();
+            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, water = Integer.MIN_VALUE;
+            for (int x = -half; x <= half; x++) {
+                for (int z = -half; z <= half; z++) {
+                    var column = samples.get(AccurateHeightSample.key(center.getX() + x, center.getZ() + z));
+                    if (column == null) {
+                        // 原线方窗角落可能落在铺面外。其余已采列仍可定高，实际铺面与洞壳由选址器补查。
+                        if (i >= start || x == 0 && z == 0) return null;
+                        continue;
+                    }
+                    if (column.worldSurfaceWg() > column.oceanFloorWg()) {
+                        if (i >= start) return null;
+                        water = Math.max(water, column.worldSurfaceWg());
+                    }
+                    // 过水范围仍按整幅取样，只有直线的挖填和覆土用当前站左右肩。
+                    if (alongX && x != 0 || alongZ && z != 0) continue;
+                    int y = height.applyAsInt(column);
+                    if (x == 0 && z == 0) ground[i] = y;
+                    min = Math.min(min, y);
+                    max = Math.max(max, y);
+                }
+            }
+            // 水面只为既有跨越提供甲板参考。正式桥位、岸高和净空仍由跨度重算决定。
+            if (water != Integer.MIN_VALUE) {
+                upper[i] = ground[i] = water + clearance;
+                shoulder[i] = ground[i];
+            } else {
+                // 铺面插值可能比中心再高一格，给路肩填方留出这一格。
+                upper[i] = Math.min(ground[i] + fill, min + RoadConstructionSafety.crossSectionFillLimit(0, 0) - 1);
+                shoulder[i] = max;
+            }
+        }
+        return new Bounds(upper, ground, shoulder);
+    }
+
+    private static boolean connect(Bounds bounds, int goal, int[] from, int[] to, int cover) {
+        int[] upper = bounds.upper, ground = bounds.ground;
+        int n = upper.length;
+        upper[0] = ground[0];
+        upper[n - 1] = goal;
+        boolean changed;
+        do {
+            TaskFailures.throwIfInterrupted();
+            slopeFromValley(upper, from, to);
+            changed = false;
+            // 路肩深切需要把洞顶压进山体。每站最多新增一次覆土上界。
+            for (int i = 1; i < n - 1; i++) {
+                int roof = ground[i] - cover;
+                if (bounds.shoulder[i] - upper[i] > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH
+                        && upper[i] > roof) {
+                    upper[i] = roof;
+                    changed = true;
+                }
+            }
+        } while (changed);
+        return upper[n - 1] == goal && upper[0] == ground[0];
+    }
+
+    /** 两侧先消除反坡，再从最低支撑站向外推算每个窗口能接到的最高站。 */
+    private static void slopeFromValley(int[] upper, int[] from, int[] to) {
+        int valley = 0;
+        for (int i = 1; i < upper.length; i++) if (upper[i] < upper[valley]) valley = i;
+        for (int i = 1; i < valley; i++) upper[i] = Math.min(upper[i], upper[i - 1]);
+        for (int i = upper.length - 2; i > valley; i--) upper[i] = Math.min(upper[i], upper[i + 1]);
+        for (int i = valley - 1; i >= 0; i--) upper[i] = Math.min(upper[i], upper[Math.min(valley, to[i])] + 1);
+        for (int i = valley + 1; i < upper.length; i++) upper[i] = Math.min(upper[i], upper[Math.max(valley, from[i])] + 1);
+    }
+
+    /** 直角弯内侧共享铺面，新线前后两段合计只允许升一格。 */
+    private static void limitTurns(List<BlockPos> line, int start, int bend, int[] from, int[] to) {
+        for (int i = Math.max(1, start); i < line.size() - 1; i++) {
+            var a = line.get(i - 1);
+            var b = line.get(i);
+            var c = line.get(i + 1);
+            if ((a.getX() - b.getX()) * (c.getX() - b.getX()) + (a.getZ() - b.getZ()) * (c.getZ() - b.getZ()) != 0) continue;
+            int left = Math.max(0, i - bend), right = Math.min(line.size() - 1, i + bend);
+            for (int j = left; j <= right; j++) {
+                from[j] = Math.min(from[j], left);
+                to[j] = Math.max(to[j], right);
+            }
+        }
+    }
+
+    /** 弯道两侧都可能成为内侧路肩，同一列只向精采缓存请求一次。 */
+    private static Collection<BlockPos> footprint(List<BlockPos> line, int half) {
+        var columns = new Long2ObjectOpenHashMap<BlockPos>();
+        for (var p : line) {
+            TaskFailures.throwIfInterrupted();
+            for (int x = p.getX() - half; x <= p.getX() + half; x++) {
+                for (int z = p.getZ() - half; z <= p.getZ() + half; z++) {
+                    long key = AccurateHeightSample.key(x, z);
+                    if (!columns.containsKey(key)) columns.put(key, new BlockPos(x, 0, z));
+                }
+            }
+        }
+        return columns.values();
+    }
+}

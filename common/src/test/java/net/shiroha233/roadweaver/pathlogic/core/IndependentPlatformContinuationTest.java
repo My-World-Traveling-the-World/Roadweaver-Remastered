@@ -5,12 +5,50 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 真实E18路幅片段配足长合成引道，验证不同高平台的整路交接，原服地形另验。 */
 final class IndependentPlatformContinuationTest {
+    @Test
+    void shortLegacyApproachesPreserveTheOriginalConflictForLocalSplicing() throws Exception {
+        var segments = before().segments();
+        var center = segments.get(10).middlePos();
+        for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.SLOPE_WINDOW)) {
+            var rejected = new ProfileConflict.Rejected(new ProfileConflict(reason, 0, 10, 198, 179, center));
+            var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
+                    segments, 5, true, line -> { throw rejected; },
+                    (line, conflict, accept) -> fail("短接坡不应提前换口"),
+                    (line, station, conflict, accept) -> fail("短接坡不应提前扩大采样"),
+                    line -> fail("短接坡应先保留原坡度重试"), (profile, conflict) -> fail("尚未定高")));
+            assertSame(rejected, failure);
+        }
+    }
+
+    @Test
+    void aRerouteAfterAnInitialRejectionCanRepairTwoIndependentPlatforms() throws Exception {
+        var draft = before();
+        var solver = new ProfileFootprintPropagationTest.Projection(draft);
+        var route = draft.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var original = List.of(draft.segments().getFirst(), draft.segments().getLast());
+        var searches = new AtomicInteger();
+        // 初稿尚未定高，唯一一条改线包含两处独立争用。第一个平台通过后仍要继续修第二处。
+        var result = RoadProfileRecovery.solve(original, 5, line -> {
+            if (line == original) throw new ProfileConflict.Rejected(new ProfileConflict(
+                    ProfileConflict.Reason.LOCKED_HEIGHT, 1, 0, 100, 80, route.getFirst()));
+            return solver.apply(line);
+        }, (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {
+            assertEquals(1, searches.incrementAndGet());
+            assertTrue(accept.test(route));
+        }, null, (profile, conflict) -> {});
+        assertEquals(1, searches.get());
+        assertNotEquals(draft.heights(), result.heights());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
+        assertScopeCleared(draft);
+    }
+
     @Test
     void theNormalRecoveryEntryCanCombineDifferentHeightPlatforms() throws Exception {
         var before = before();

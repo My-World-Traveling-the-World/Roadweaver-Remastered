@@ -52,7 +52,7 @@ public final class TargetYComputation {
      * 采样结果和结构锁属于同一轮请求，计算阶段共享数组。
      * 求解请求的isCrossing表示长桥锁直，gradeCrossing包括短跨和涵洞的完整跨越掩码。
      */
-    private record PreparedProfile(TargetProfileSolver.Request request, List<SpanRange> crossingRanges,
+    record PreparedProfile(TargetProfileSolver.Request request, List<SpanRange> crossingRanges,
                                    LegacyTargetProfile.BoundaryLocks boundaryLocks, int[] shortDeckFloors,
                                    int[] waterSurface, Map<Long, AccurateHeightSample> footprintSamples) {}
 
@@ -179,7 +179,7 @@ public final class TargetYComputation {
             var comparisonConstraints = new net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource.Constraints(
                     sharedPins, tunnelMask, Math.max(1, gradeLimits.tunnelCoreOverburden()), floors, pinnedMask);
             ProfileAbObserver.observe(legacySnapshot, terrainY, isCrossing,
-                    gradeLimits.plainCut(), gradeLimits.plainFill(),
+                    gradeLimits.cut(ProfileCandidateScope.isMountainDetour(centers)), gradeLimits.plainFill(),
                     Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2),
                     cfg.maxSlopeStepPerTwoSegments(),
                     connection == null ? "?" : connection.from() + "->" + connection.to(), comparisonConstraints);
@@ -301,9 +301,9 @@ public final class TargetYComputation {
     }
 
     /** 桥涵转换前后均按同一精确站身份重建权限，范围只描述本轮实际跨度。 */
-    private record Crossings(boolean[] all, boolean[] bridges, List<SpanRange> ranges) {}
+    record Crossings(boolean[] all, boolean[] bridges, List<SpanRange> ranges) {}
 
-    private static Crossings crossings(List<BlockPos> centers, List<RoadSpan> spans) {
+    static Crossings crossings(List<BlockPos> centers, List<RoadSpan> spans) {
         int n = centers.size();
         boolean[] all = new boolean[n], bridges = new boolean[n];
         var ranges = new ArrayList<SpanRange>();
@@ -327,7 +327,7 @@ public final class TargetYComputation {
     }
 
     /** 末次世界处理可能改桥为洞，重新组装跨度权限后再联合修坡，避免恢复旧桥水位下界。 */
-    private static int[] closeLegacyProfile(Request request, Options options, PreparedProfile prepared,
+    static int[] closeLegacyProfile(Request request, Options options, PreparedProfile prepared,
             int[] preferred, int[] tunnelCeilings, int[] lockedHeights, boolean[] plannedWholeStepPairs) {
         RoadSpanProfileOps.throwIfInterrupted();
         var profile = prepared.request();

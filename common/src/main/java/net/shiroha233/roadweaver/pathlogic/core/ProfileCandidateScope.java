@@ -95,9 +95,12 @@ public final class ProfileCandidateScope {
     }
 
     static int[] mountainReference(List<BlockPos> centers) {
+        return isMountainDetour(centers) ? REQUEST.get().reference().clone() : null;
+    }
+
+    static boolean isMountainDetour(List<BlockPos> centers) {
         var request = REQUEST.get();
-        if (request == null || !request.source().equals("mountain_detour") || !sameColumns(request.centers(), centers)) return null;
-        return request.reference().clone();
+        return request != null && request.source().equals("mountain_detour") && sameColumns(request.centers(), centers);
     }
 
     private static <T> T requested(Request request, Supplier<T> action) {

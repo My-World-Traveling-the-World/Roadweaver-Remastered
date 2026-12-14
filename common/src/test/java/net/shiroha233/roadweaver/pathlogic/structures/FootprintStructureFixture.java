@@ -1,9 +1,20 @@
+/* 文件职责：用已知建筑方块或历史存档片段重建供寻路和施工共用的保护快照。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.zip.GZIPInputStream;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -35,7 +46,7 @@ public final class FootprintStructureFixture {
 
     /** 城堡村北缘取自09278存档，只留墙脚一格，防止上层墙掩盖净空起算高度错误。 */
     public static PlanningSnapshot fortEntrance() {
-        var owner = new StructureOwnerKey(net.minecraft.world.level.ChunkPos.asLong(115, 29),
+        var owner = new StructureOwnerKey(ChunkPos.asLong(115, 29),
                 "ctov:medium/village_plains_fortified");
         var connection = new StructureConnection(new BlockPos(1840, 0, 464), new BlockPos(1862, 0, 300));
         var wall = new BlockPos(1862, 171, 405);
@@ -43,6 +54,45 @@ public final class FootprintStructureFixture {
                 Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()));
         var bounds = new OwnedStructureBox(owner, new BoundingBox(1757, 127, 404, 1889, 181, 535));
         return PlanningSnapshot.forRoute(connection, List.of(bounds, house));
+    }
+
+    private record Structure(String id, int cx, int cz, int[] box, List<Piece> pieces) {}
+    private record Piece(int[] box, Map<String, int[][]> blocks) {}
+
+    /**
+     * 从 09284 主世界存档截取 1056 两端村道、灯柱、石英井和塔底附近的实物。
+     * 聚合盒保留整村范围，只有片段内按材料记录的方块参与施工碰撞。
+     */
+    public static PlanningSnapshot mountainVillage() {
+        var input = FootprintStructureFixture.class.getResourceAsStream("/construction/1056-structures.json.gz");
+        if (input == null) throw new AssertionError("缺少 1056 村口结构夹具");
+        var boxes = new ArrayList<OwnedStructureBox>();
+        try (input; var reader = new InputStreamReader(new GZIPInputStream(input), StandardCharsets.UTF_8)) {
+            for (var structure : new Gson().fromJson(reader, Structure[].class)) {
+                var owner = new StructureOwnerKey(ChunkPos.asLong(structure.cx(), structure.cz()), structure.id());
+                boxes.add(new OwnedStructureBox(owner, bounds(structure.box())));
+                for (var piece : structure.pieces()) {
+                    var blocks = new HashMap<BlockPos, BlockState>();
+                    piece.blocks().forEach((name, positions) -> {
+                        var state = BuiltInRegistries.BLOCK.getOptional(ResourceLocation.parse(name))
+                                .orElseThrow(() -> new AssertionError("未知村口夹具方块 " + name)).defaultBlockState();
+                        for (var pos : positions) blocks.put(new BlockPos(pos[0], pos[1], pos[2]), state);
+                    });
+                    boxes.add(new OwnedStructureBox(owner, bounds(piece.box()), blocks));
+                }
+            }
+        } catch (IOException failure) {
+            throw new AssertionError("读取 1056 村口结构失败", failure);
+        }
+        return PlanningSnapshot.forRoute(mountainConnection(), boxes);
+    }
+
+    public static StructureConnection mountainConnection() {
+        return new StructureConnection(new BlockPos(1056, 0, -1200), new BlockPos(2016, 0, -816));
+    }
+
+    private static BoundingBox bounds(int[] box) {
+        return new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
     }
 
     private static PlanningSnapshot buildings(List<BlockPos> buildingBlocks, BlockState state) {

@@ -1,18 +1,17 @@
 /* 文件职责：在高端山腰布置有限折返，按已采地形和弯道净空给出连续缓坡提案。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -20,138 +19,219 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 /** 只为远距离锁高缺口提供候选。正式求坡仍按原始地形、结构锁和实际跨度决定能否使用。 */
 public final class PinnedMountainDetour {
     public record Candidate(List<BlockPos> path, int first, int last) {
-        List<BlockPos> changed() { return path.subList(first, last + 1); }
+        public List<BlockPos> changed() { return path.subList(first, last + 1); }
     }
 
-    private PinnedMountainDetour() {}
+    /** 同一轮候选共用精采缓存、路幅和坡度设置。 */
+    public record Terrain(int radius, int width, Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
+                          ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {}
 
-    /** 从山脚向高端统一展开。折返占用半径内的横向空间，行程随缺少的坡长增长。 */
-    public static Candidate propose(List<BlockPos> path, ProfileConflict conflict, int radius, int width,
-            Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
-            ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {
-        boolean reverse = conflict.station() == 0;
-        var uphill = reverse ? path.reversed() : path;
-        var end = uphill.getLast();
-        var low = path.get(conflict.limitingStation());
-        int dx = low.getX() - end.getX(), dz = low.getZ() - end.getZ();
-        boolean alongX = Math.abs(dx) >= Math.abs(dz);
-        int axis = Integer.signum(alongX ? dx : dz);
-        int side = Integer.signum(alongX ? dz : dx);
-        int run = GradeCap.riseStations(GradeCap.current());
-        long missing = ((long) conflict.requiredMinY() - conflict.reachableMaxY()) * run;
-        if (missing <= radius || radius <= 2 * run || axis == 0) return null;
-        int pairs = (int) Math.clamp(Math.ceil((double) missing / (2 * (radius - 2 * run))), 1, 3);
-        // 相邻路腿之间留出完整洞壳与转弯平台，接入端再多留一个间距。
+    private final Terrain terrain;
+    private final List<BlockPos> uphill;
+    private final boolean reverse;
+    private final int run, goal, radius, width;
+    private final long missing;
+    private final Axis axis;
+
+    private PinnedMountainDetour(List<BlockPos> path, ProfileConflict conflict, Terrain terrain) {
+        this.terrain = terrain;
+        radius = terrain.radius();
+        width = terrain.width();
+        run = GradeCap.riseStations(GradeCap.current());
+        goal = conflict.requiredMinY();
+        missing = ((long) goal - conflict.reachableMaxY()) * run;
+        reverse = conflict.station() == 0;
+        uphill = reverse ? path.reversed() : path;
+        axis = Axis.towards(uphill.getLast(), path.get(conflict.limitingStation()));
+    }
+
+    /** 先走紧凑折返。山体支撑不足、村界或实体阻挡时仍可在另一侧接回原路。 */
+    public static boolean search(List<BlockPos> path, ProfileConflict conflict, Terrain terrain,
+                                 Predicate<Candidate> accept) {
+        var planner = new PinnedMountainDetour(path, conflict, terrain);
+        if (planner.missing <= terrain.radius() || terrain.radius() <= 2 * planner.run
+                || planner.axis.sign() == 0) return false;
+        int limiter = planner.reverse ? path.size() - 1 - conflict.limitingStation() : conflict.limitingStation();
+        return planner.search(limiter, accept);
+    }
+
+    private boolean search(int limiter, Predicate<Candidate> accept) {
+        int usable = radius - 2 * run;
+        int pairs = (int) Math.clamp(Math.ceil((double) missing / (2 * usable)), 1, 3);
+        var original = new MountainCrossing.Approach(uphill, uphill.size());
+        if (missing <= 6L * usable) {
+            if (attempt(original, compact(pairs), accept)) return true;
+            for (int side : axis.sides()) {
+                if (attempt(original, outside(2 * pairs + 2, side), accept)) return true;
+            }
+        }
+        var crossings = MountainCrossing.approaches(uphill, limiter, terrain);
+        // 平行路腿之间留出双侧洞壁和隔离带，弯心前后各留一个缓坡窗口。
+        int pitch = Math.max(width + 5, 2 * (run - 1));
+        int maxLegs = 2 * (3 * radius / (4 * pitch));
+        if (maxLegs < 2) return false;
+        int legs = (int) Math.clamp(2 * Math.ceil((double) missing / (2 * usable)), 2, maxLegs);
+        for (int side : axis.sides()) {
+            if (tryApproaches(longFold(legs, pitch, side), crossings, accept)) return true;
+        }
+        if (!crossings.isEmpty()) {
+            for (int side : axis.sides()) {
+                if (tryApproaches(turnAtEntrance(legs, side), crossings, accept)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryApproaches(Fold fold, List<MountainCrossing.Approach> approaches, Predicate<Candidate> accept) {
+        if (fold == null) return false;
+        for (var approach : approaches) if (attempt(approach, fold, accept)) return true;
+        return attempt(new MountainCrossing.Approach(uphill, uphill.size()), fold, accept);
+    }
+
+    /** 控制点从山脚一侧的接缝排列到高端。桥头变动只会改变接缝之前的站数。 */
+    private record Fold(int join, List<BlockPos> controls) {}
+
+    private boolean attempt(MountainCrossing.Approach approach, Fold fold, Predicate<Candidate> accept) {
+        if (fold == null) return false;
+        TaskFailures.throwIfInterrupted();
+        int start = fold.join() + approach.line().size() - uphill.size();
+        if (start < 1 || !approach.line().get(start).equals(uphill.get(fold.join()))) return false;
+        var line = new ArrayList<>(approach.line().subList(0, start));
+        line.addAll(PathPostProcessor.densifyStationGaps(fold.controls(), 1));
+        var proposal = MountainApproachProfile.solve(line, start, width, run, goal,
+                terrain.sample(), terrain.height(), terrain.limits());
+        if (proposal == null) return false;
+        int first = Math.min(approach.first(), start), last = proposal.size() - 1;
+        var candidate = reverse ? new Candidate(proposal.reversed(), 0, last - first)
+                : new Candidate(proposal, first, last);
+        return accept.test(candidate);
+    }
+
+    private int join(int distance) {
+        int start = uphill.size() - 1;
+        while (start > 0 && axis.forward(uphill.get(start)) < distance) start--;
+        return start;
+    }
+
+    /** 近端有横向空间时沿用短折返，在最后一个弯后正对端点。 */
+    private Fold compact(int pairs) {
         int halfPitch = radius / (2 * pairs + 3);
         if (halfPitch < width + 2) return null;
-        int start = uphill.size() - 1;
-        int setback = (2 * pairs + 1) * halfPitch;
-        while (start > 0 && axis * offset(uphill.get(start), end, alongX) < setback) start--;
-        if (start == 0) return null;
+        int start = join((2 * pairs + 1) * halfPitch);
         var join = uphill.get(start);
-        int entry = offset(join, end, !alongX);
-        if (side == 0) side = entry < 0 ? -1 : 1;
-        if (Math.abs(entry) >= radius || Math.abs(offset(join, end, alongX)) > radius) return null;
+        int lateral = axis.lateral(join);
+        if (Math.abs(lateral) >= radius || axis.forward(join) > radius) return null;
+        int side = axis.side() == 0 ? (lateral < 0 ? -1 : 1) : axis.side();
         var controls = new ArrayList<BlockPos>();
         controls.add(join);
-        int lateral = entry;
         for (int leg = 0; leg < 2 * pairs; leg++) {
-            int forward = (2 * pairs - 1 - 2 * leg) * halfPitch * axis;
-            controls.add(point(end, alongX, forward, lateral));
+            int forward = (2 * pairs - 1 - 2 * leg) * halfPitch;
+            controls.add(axis.point(forward, lateral));
             lateral = leg == 2 * pairs - 1 ? 0 : side * (leg % 2 == 0 ? radius : 2 * run);
-            controls.add(point(end, alongX, forward, lateral));
+            controls.add(axis.point(forward, lateral));
         }
-        controls.add(end);
-        var line = new ArrayList<>(uphill.subList(0, start));
-        line.addAll(PathPostProcessor.densifyStationGaps(controls, 1));
-        var samples = sample.apply(footprint(line, width / 2));
-        var proposal = climb(line, start, width, run, conflict.requiredMinY(), samples, height, limits);
-        if (proposal == null) return null;
-        int last = proposal.size() - 1;
-        return reverse ? new Candidate(proposal.reversed(), 0, last - start) : new Candidate(proposal, start, last);
+        controls.add(axis.end());
+        return fits(controls) ? new Fold(start, controls) : null;
     }
 
-    /** 弯道两侧都可能成为内侧路肩，同一列只向精采缓存请求一次。 */
-    private static Collection<BlockPos> footprint(List<BlockPos> line, int half) {
-        var columns = new Long2ObjectOpenHashMap<BlockPos>();
-        for (var p : line) {
-            TaskFailures.throwIfInterrupted();
-            for (int x = p.getX() - half; x <= p.getX() + half; x++) {
-                for (int z = p.getZ() - half; z <= p.getZ() + half; z++) {
-                    long key = AccurateHeightSample.key(x, z);
-                    if (!columns.containsKey(key)) columns.put(key, new BlockPos(x, 0, z));
-                }
-            }
+    /** 村口后方没有转弯余地时，所有回头弯都留在山脚一侧，末段沿村界接入。 */
+    private Fold outside(int legs, int side) {
+        int pitch = (radius - run - 1) / legs;
+        if (pitch < width + 4) return null;
+        int setback = pitch / 2;
+        int start = join(radius);
+        var controls = new ArrayList<BlockPos>();
+        controls.add(uphill.get(start));
+        int lateral = axis.lateral(uphill.get(start));
+        int inner = pitch - 2;
+        int reach = radius / 2 - inner;
+        for (int i = 0; i < legs - 1; i++) {
+            int forward = (legs - i) * pitch + setback;
+            controls.add(axis.point(forward, lateral));
+            // 靠近端点的一侧逐步收窄，另一侧把坡长留给村外的最后一段直路。
+            int extent = reach;
+            if (i == 0) extent = radius * 3 / 4;
+            else if (i == legs - 4) extent -= setback;
+            else if (i == legs - 2) extent = inner;
+            lateral = (i % 2 == 0 ? side : -side) * extent;
+            controls.add(axis.point(forward, lateral));
         }
-        return columns.values();
+        // 最后一个回头弯先退离村界，避开沿村界离开的既有道路，再斜接到村口直段。
+        int outer = pitch + 2 * setback;
+        controls.add(axis.point(pitch + setback, lateral));
+        controls.add(axis.point(pitch + setback, -side * radius / 2));
+        controls.add(axis.point(outer, -side * (radius / 2 + 2 * run)));
+        controls.add(axis.point(outer, -side * radius * 7 / 8));
+        controls.add(axis.point(inner, -side * radius * 7 / 8));
+        controls.add(axis.point(inner, -side * radius * 2 / 3));
+        controls.add(axis.point(0, -side * radius / 4));
+        controls.add(axis.end());
+        return fits(controls) ? new Fold(start, controls) : null;
     }
 
-    private static int offset(BlockPos p, BlockPos end, boolean x) {
-        return x ? p.getX() - end.getX() : p.getZ() - end.getZ();
+    /** 单侧山壁足够深时尽量向山内借坡长，反侧只跨出一个坡窗。 */
+    private Fold longFold(int legs, int pitch, int side) {
+        var controls = new ArrayList<BlockPos>();
+        controls.add(axis.end());
+        return foldBack(controls, legs, pitch, 0, side * (radius + 1), -side * run, false);
     }
 
-    private static BlockPos point(BlockPos end, boolean alongX, int forward, int lateral) {
-        return alongX ? end.offset(forward, 0, lateral) : end.offset(lateral, 0, forward);
+    /** 村口正对陡坎时先在村外引出一段平缓的回头弯，再进入山腰。 */
+    private Fold turnAtEntrance(int legs, int side) {
+        int pitch = Math.max(width + 4, radius / 8 - 1);
+        int approach = radius / 4;
+        int turn = pitch - 2;
+        var controls = new ArrayList<BlockPos>();
+        controls.add(axis.end());
+        controls.add(axis.point(0, -side * run));
+        controls.add(axis.point(-approach, -side * run));
+        controls.add(axis.point(-approach, -side * 3 * run));
+        controls.add(axis.point(turn, -side * 3 * run));
+        int count = Math.max(2, legs - 2);
+        return foldBack(controls, count, pitch, turn, side * (radius - radius / 8), -side * 6 * run, true);
     }
 
-    /** 先从高端向下消除反坡，再向上限制爬升。弯内侧共享铺面，整段弯心只升一格。 */
-    private static List<BlockPos> climb(List<BlockPos> line, int start, int width, int run, int goal,
-            Map<Long, AccurateHeightSample> samples, ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {
-        int n = line.size();
-        int[] upper = new int[n];
-        int[] ground = new int[n];
-        int[] shoulder = new int[n];
-        int half = width / 2;
-        int cover = limits.tunnelCoreOverburden();
-        for (int i = 0; i < n; i++) {
-            if ((i & 63) == 0) TaskFailures.throwIfInterrupted();
-            var center = line.get(i);
-            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-            for (int x = -half; x <= half; x++) {
-                for (int z = -half; z <= half; z++) {
-                    var column = samples.get(AccurateHeightSample.key(center.getX() + x, center.getZ() + z));
-                    if (column == null || column.worldSurfaceWg() > column.oceanFloorWg()) return null;
-                    int y = height.applyAsInt(column);
-                    if (x == 0 && z == 0) ground[i] = y;
-                    min = Math.min(min, y);
-                    max = Math.max(max, y);
-                }
-            }
-            // 给铺面插值预留一格，最终仍按施工列逐一复核。
-            upper[i] = Math.min(ground[i] + limits.mountainFill(), min + 4);
-            shoulder[i] = max;
+    private Fold foldBack(List<BlockPos> controls, int legs, int pitch, int turn, int far, int near,
+                          boolean straighten) {
+        for (int i = 0; i < legs; i++) {
+            int lateral = i % 2 == 0 ? far : near;
+            controls.add(axis.point(turn + i * pitch, lateral));
+            controls.add(axis.point(turn + (i + 1) * pitch, lateral));
         }
-        upper[0] = ground[0];
-        upper[n - 1] = goal;
-        int[] from = new int[n];
-        for (int i = 1; i < n; i++) from[i] = Math.max(0, i - run);
-        int bend = 2 * half;
-        for (int i = start; i < n - 1; i++) {
-            var a = line.get(i - 1);
-            var b = line.get(i);
-            var c = line.get(i + 1);
-            if ((a.getX() - b.getX()) * (c.getX() - b.getX()) + (a.getZ() - b.getZ()) * (c.getZ() - b.getZ()) != 0) continue;
-            for (int j = i; j <= Math.min(i + bend, n - 1); j++) from[j] = Math.min(from[j], Math.max(0, i - bend));
+        int start = join(turn + legs * pitch);
+        var link = uphill.get(start);
+        if (axis.forward(link) != turn + legs * pitch) return null;
+        if (axis.lateral(link) != near) controls.add(link);
+        if (!fits(controls)) return null;
+        if (straighten) {
+            // 改桥后的山脚旧线可能仍在折回，比较一条直接接入下方原线的引道。
+            start = Math.max(1, start - 2 * (radius - pitch));
+            controls.add(uphill.get(start));
         }
-        for (int i = n - 2; i > 0; i--) from[i] = Math.min(from[i], from[i + 1]);
-        // 深切路肩需要把洞顶压进山体。只在新增洞身改变支撑上界时再传播一次。
-        boolean changed;
-        do {
-            TaskFailures.throwIfInterrupted();
-            changed = false;
-            for (int i = n - 2; i >= 0; i--) upper[i] = Math.min(upper[i], upper[i + 1]);
-            for (int i = 1; i < n; i++) {
-                upper[i] = Math.min(upper[i], upper[from[i]] + 1);
-                if (shoulder[i] - upper[i] > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH
-                        && upper[i] > ground[i] - cover) {
-                    upper[i] = ground[i] - cover;
-                    changed = true;
-                }
-            }
-        } while (changed);
-        if (upper[n - 1] != goal || upper[0] != ground[0]) return null;
-        var result = new ArrayList<BlockPos>(n);
-        for (int i = 0; i < n; i++) result.add(line.get(i).atY(upper[i]));
-        return List.copyOf(result);
+        return new Fold(start, controls.reversed());
+    }
+
+    private boolean fits(List<BlockPos> controls) {
+        var box = Bounds.around(controls, 0, 1);
+        int x = box.minX() + (box.maxX() - box.minX()) / 2;
+        int z = box.minZ() + (box.maxZ() - box.minZ()) / 2;
+        return controls.stream().allMatch(p -> Bounds.horizontalDistanceSquared(p.getX(), p.getZ(), x, z)
+                <= (long) radius * radius);
+    }
+
+    /** 沿主坡轴计正向距离，左右两个侧向均有机会成为山体内侧。 */
+    private record Axis(BlockPos end, boolean alongX, int sign, int side) {
+        static Axis towards(BlockPos end, BlockPos low) {
+            int dx = low.getX() - end.getX(), dz = low.getZ() - end.getZ();
+            boolean x = Math.abs(dx) >= Math.abs(dz);
+            return new Axis(end, x, Integer.signum(x ? dx : dz), Integer.signum(x ? dz : dx));
+        }
+
+        int[] sides() { return side > 0 ? new int[]{-1, 1} : new int[]{1, -1}; }
+        int forward(BlockPos p) { return sign * (alongX ? p.getX() - end.getX() : p.getZ() - end.getZ()); }
+        int lateral(BlockPos p) { return alongX ? p.getZ() - end.getZ() : p.getX() - end.getX(); }
+        BlockPos point(int forward, int lateral) {
+            return alongX ? end.offset(sign * forward, 0, lateral) : end.offset(lateral, 0, sign * forward);
+        }
     }
 }

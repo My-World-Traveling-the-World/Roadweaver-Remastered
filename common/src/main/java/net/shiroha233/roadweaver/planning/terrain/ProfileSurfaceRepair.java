@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -49,49 +50,61 @@ public final class ProfileSurfaceRepair {
         return new ProfileSurfaceRepair(width, level, connection, cache, config).trySurface(path, station, conflict, accept);
     }
 
+    private static int repairRadius() {
+        return SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
+    }
+
+    /** 首稿只提前处理局部圆窗装不下的远端锁高，短接坡沿用原路段的逐格重试。 */
+    public static boolean needsMountainDetour(List<BlockPos> path, ProfileConflict conflict) {
+        var approach = pinnedApproach(path, conflict, repairRadius());
+        return approach != null && approach.needsMountainDetour(conflict);
+    }
+
     /** 优先处理锁高端点，随后在冲突附近依次比较普通和高山窗口。 */
     public boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, Predicate<List<BlockPos>> accept) {
-        int limit = SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
+        int limit = repairRadius();
         int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
-        if (approach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
-                && (conflict.limitingStation() < approach.from() || conflict.limitingStation() > approach.to())
+        if (approach != null && approach.needsMountainDetour(conflict)
                 && tryMountainDetour(path, conflict, limit, accept)) return true;
         if (approach != null && tryPinnedApproach(path, conflict, approach, accept)) return true;
         return tryGradeModes(path, station, conflict, limit, perTwo,
                 grade -> tryWindows(path, station, conflict, limit, grade, perTwo == 1 && grade == 2, accept));
     }
 
-    /** 大缺口先比较一条缓坡折返。采样与建筑保护均按新走廊取，失败后仍可尝试逐格接坡。 */
+    /** 大缺口优先借山腰延长缓坡；一条候选遇到建筑时仍能从另一侧接入。 */
     private boolean tryMountainDetour(List<BlockPos> path, ProfileConflict conflict, int limit,
             Predicate<List<BlockPos>> accept) {
         var sampler = cache.getAccurateSampler(level);
         var limits = SurfaceGradeLimits.capture(RouteProfileTendency.effectiveMode(connection));
-        var candidate = PinnedMountainDetour.propose(path, conflict, limit, width,
-                sampler::samplePositions, sampler::surfaceHeight, limits);
-        if (candidate == null || RawPathSearch.keepAllowedReplacement(config, path, candidate.path()) != candidate.path()) return false;
+        var terrain = new PinnedMountainDetour.Terrain(limit, width, sampler::samplePositions, sampler::surfaceHeight, limits);
+        return PinnedMountainDetour.search(path, conflict, terrain,
+                candidate -> tryMountainCandidate(path, conflict, candidate, accept));
+    }
+
+    private boolean tryMountainCandidate(List<BlockPos> path, ProfileConflict conflict,
+            PinnedMountainDetour.Candidate candidate, Predicate<List<BlockPos>> accept) {
+        if (RawPathSearch.keepAllowedReplacement(config, path, candidate.path()) != candidate.path()) return false;
         var changed = candidate.changed();
         var end = path.get(conflict.station());
         var box = Bounds.around(changed, 0, 1);
-        var center = new BlockPos((box.minX() + box.maxX()) >> 1, end.getY(), (box.minZ() + box.maxZ()) >> 1);
         int clearance = (width + 1) / 2;
-        AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, limit + clearance);
+        // 桥头和高端可能相隔数百格，沿变更走廊补齐快照，不能用一个圆同时裁掉两处改线。
+        PathFinalizeOps.refreshPlanningSnapshot(level, connection, candidate.path());
         try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
             var approach = RawPathSearch.respectPinnedVillageBoundary(config, connection, end, conflict.station() == 0);
             if (RawPathSearch.keepAllowedReplacement(approach, path, changed) != changed) return false;
-            var trees = ObstacleJudge.planningTreeMask(level, center.getX() - limit, center.getZ() - limit,
-                    center.getX() + limit, center.getZ() + limit, clearance);
+            var trees = ObstacleJudge.planningTreeMask(level, box.minX(), box.minZ(), box.maxX(), box.maxZ(), clearance);
             BlockPos previous = changed.getFirst();
             for (var pos : changed) {
-                if (Bounds.horizontalDistanceSquared(pos.getX(), pos.getZ(), center.getX(), center.getZ()) > (long) limit * limit
-                        || StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
+                if (StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
                         || ObstacleJudge.blocksVillageCluster(pos, clearance)
                         || trees != null && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ())) return false;
                 previous = pos;
             }
             boolean accepted = scope.testInParent(() -> ProfileCandidateScope.testMountainDetour(candidate.path(), accept));
-            LOGGER.info("【山腰折返求坡】 center={} radius={} window={}..{} stations={} accepted={}",
-                    center, limit, candidate.first(), candidate.last(), candidate.path().size(), accepted);
+            LOGGER.info("【山腰折返求坡】 end={} window={}..{} stations={} accepted={}",
+                    end, candidate.first(), candidate.last(), candidate.path().size(), accepted);
             return accepted;
         }
     }
@@ -236,7 +249,12 @@ public final class ProfileSurfaceRepair {
         }
     }
 
-    record PinnedApproach(int from, int to, BlockPos center, int radius) {}
+    record PinnedApproach(int from, int to, BlockPos center, int radius) {
+        boolean needsMountainDetour(ProfileConflict conflict) {
+            return conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                    && (conflict.limitingStation() < from || conflict.limitingStation() > to);
+        }
+    }
 
     static int circleContextBoundary(List<BlockPos> path, int station, BlockPos center, int radius, int direction) {
         int index = station;

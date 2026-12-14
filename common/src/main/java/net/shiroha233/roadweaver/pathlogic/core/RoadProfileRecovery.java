@@ -76,13 +76,20 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
+        return solve(segments, width, false, profiles, landing, search, steepApproach, failureOutput);
+    }
+
+    /** 默认旧式自动路推迟首稿路幅检查。换口、改线和定稿仍须检查整幅净空。 */
+    static Profile solve(List<RoadSegmentPlacement> segments, int width, boolean deferInitialFootprint,
+            Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
+            Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
         var heightBudget = new ProfileFootprintHeightRepair.Budget(MAX_PLATFORM_TRIALS);
         return ProfileCandidateScope.inRoute(heightBudget::take, () -> {
-            if (ProfileCandidateScope.supportsLegacy(profiles)) {
+            if (!deferInitialFootprint && ProfileCandidateScope.supportsLegacy(profiles)) {
                 ProfileCandidateScope.registerLegacy(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
             }
             return new ProfileRecoverySession(width, profiles, landing, search, failureOutput, heightBudget)
-                    .solve(segments, MAX_FOOTPRINT_REPAIRS, null, steepApproach);
+                    .solve(segments, MAX_FOOTPRINT_REPAIRS, null, steepApproach, deferInitialFootprint);
         });
     }
 

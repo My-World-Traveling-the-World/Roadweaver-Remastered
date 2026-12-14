@@ -444,9 +444,10 @@ public final class Road {
             boolean legacyProfile) {
         long targetHeightStartedAt = System.nanoTime();
         int width = profileTemplate.width();
-        var preparation = legacyProfile
+        // 旧式自动路只在首稿遇到远端锁高时提前改线，成功后仍在定稿前处理路幅。
+        var preparation = legacyProfile && !automatic
                 ? solveInitialProfile(segments, level, cache, terrain, streams, false, pavementMode, profileTemplate)
-                : RoadProfileRecovery.solve(segments, width,
+                : RoadProfileRecovery.solve(segments, width, legacyProfile,
                 ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, false, pavementMode, profileTemplate)),
                 (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
                         FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),

@@ -30,6 +30,7 @@ class PinnedApproachTest {
             var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, high, reverse ? 300 : 20, 235, 186);
             var window = ProfileSurfaceRepair.pinnedApproach(line, conflict, 96);
             assertNotNull(window);
+            assertTrue(window.needsMountainDetour(conflict));
             assertEquals(96, window.radius());
             assertEquals(144, window.to() - window.from());
             assertEquals(high, reverse ? window.from() : window.to());
