@@ -249,9 +249,10 @@ final class TargetProfileSolver {
         var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
                 new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow,
                         request.ceilingY()), maxStep, perTwo);
-        // 折返线按山地切方接坡。按平地预算重投影会抬高弯心，让内侧路肩侵入邻段净空。
-        int maxCut = Math.max(0, gradeLimits.cut(ProfileCandidateScope.isMountainDetour(centers)));
-        int maxFill = Math.max(0, gradeLimits.plainFill());
+        // 折返线的末次投影沿用山地挖填预算，避免抬高弯心或压低已接好的路肩。
+        boolean mountain = ProfileCandidateScope.isMountainDetour(centers);
+        int maxCut = Math.max(0, gradeLimits.cut(mountain));
+        int maxFill = Math.max(0, gradeLimits.fill(mountain));
         return new ProfileWindow(constraints, maxCut, maxFill, maxStep, perTwo);
     }
 

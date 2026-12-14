@@ -178,8 +178,9 @@ public final class TargetYComputation {
             }
             var comparisonConstraints = new net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource.Constraints(
                     sharedPins, tunnelMask, Math.max(1, gradeLimits.tunnelCoreOverburden()), floors, pinnedMask);
+            boolean mountain = ProfileCandidateScope.isMountainDetour(centers);
             ProfileAbObserver.observe(legacySnapshot, terrainY, isCrossing,
-                    gradeLimits.cut(ProfileCandidateScope.isMountainDetour(centers)), gradeLimits.plainFill(),
+                    gradeLimits.cut(mountain), gradeLimits.fill(mountain),
                     Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2),
                     cfg.maxSlopeStepPerTwoSegments(),
                     connection == null ? "?" : connection.from() + "->" + connection.to(), comparisonConstraints);

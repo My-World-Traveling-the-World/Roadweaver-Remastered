@@ -116,14 +116,14 @@ pipeline -> band 4
 pipeline -> metric 5
 pipeline -> topology 8
 planning -> compat 10
-planning -> config 66
+planning -> config 67
 planning -> core 89
 planning -> decoration 1
 planning -> generation 8
 planning -> map 2
 planning -> metric 3
 planning -> network 1
-planning -> pathfinding 59
+planning -> pathfinding 60
 planning -> pathlogic 47
 planning -> persistence 17
 planning -> pipeline 2

@@ -351,6 +351,31 @@ class TargetProfileSolverTest {
                 call.constraints().deckFloor());
     }
 
+    @Test
+    void mountainDetourKeepsItsFillBudgetThroughTheFinalProfileProjection() {
+        for (int[] fillLimits : new int[][]{{2, 1}, {0, 3}}) {
+            int[] observedFill = {-1};
+            int[] terrain = new int[TERRAIN.length];
+            Arrays.fill(terrain, 64);
+            var centers = java.util.stream.IntStream.range(0, terrain.length)
+                    .mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+            var request = new TargetProfileSolver.Request(null, centers, terrain, terrain,
+                    null, null, PINNED, 64, 64, config(true),
+                    new SurfaceGradeLimits(8, fillLimits[0], 8, fillLimits[1], 4, 3), null);
+            assertTrue(ProfileCandidateScope.testMountainDetour(centers, candidate -> {
+                var result = TargetProfileSolver.solve(request, null,
+                        (t, c, cut, fill, step, two, constraints) -> Optional.empty(),
+                        (t, c, cut, fill, step, two, constraints) -> {
+                            observedFill[0] = fill;
+                            return Optional.of(ProfileFallback.terrainFollowing(t, cut, fill, step, two, constraints));
+                        }, null, null);
+                assertTrue(result.isPresent());
+                return true;
+            }));
+            assertEquals(fillLimits[1], observedFill[0]);
+        }
+    }
+
     private static void assertFallbackContracts(int[] result) {
         assertEquals(TERRAIN.length, result.length);
         assertEquals(71, result[0], "起点钉高不能在回落时丢失");

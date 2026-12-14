@@ -1,0 +1,87 @@
+/* 文件职责：核对高山接坡只因实际道路占地遇水才改用跨水处理。 */
+package net.shiroha233.roadweaver.planning.terrain;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class MountainApproachProfileTest {
+    @Test
+    void waterBesideADiagonalPavementDoesNotRejectTheApproach() {
+        var line = IntStream.rangeClosed(0, 140)
+                .mapToObj(i -> new BlockPos(i, 64 + i / 7, i)).toList();
+        var settings = new ModConfig();
+        boolean checkedFringe = false;
+        for (int width : new int[]{3, 5, 7}) {
+            settings.roadAppearance().setRoadWidth(width);
+            try (var ignored = ConfigService.useRouteSettings(settings)) {
+                var paved = PathPostProcessor.rasterizeStations(line, width).stream()
+                        .flatMap(station -> station.positions().stream())
+                        .map(pos -> AccurateHeightSample.key(pos.getX(), pos.getZ())).toList();
+                assertNotNull(solve(line, width, null));
+                var outsideWater = findUnpavedWindowColumn(line, width, paved);
+                var pavementEdge = findPavedWindowColumn(line, width);
+                if (outsideWater != null) {
+                    checkedFringe = true;
+                    assertNotNull(solve(line, width, outsideWater));
+                    assertNotNull(solve(line, width, null, outsideWater), "路幅外缺采列不应拒绝接坡");
+                }
+                assertNull(solve(line, width, line.get(70)), "实际铺面涉水仍应交给桥涵规划");
+                assertNull(solve(line, width, pavementEdge), "实际铺面边缘涉水仍应交给桥涵规划");
+                assertNull(solve(line, width, null, line.get(70)), "实际铺面缺采仍应拒绝接坡");
+                assertNull(solve(line, width, null, pavementEdge), "实际铺面边缘缺采仍应拒绝接坡");
+            }
+        }
+        assertTrue(checkedFringe, "五格或七格宽路应覆盖方窗内的非铺面列");
+    }
+
+    private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet) {
+        return solve(line, width, wet, null);
+    }
+
+    private static BlockPos findUnpavedWindowColumn(List<BlockPos> line, int width, List<Long> paved) {
+        int half = width / 2;
+        var center = line.get(70);
+        for (int x = -half; x <= half; x++) {
+            for (int z = -half; z <= half; z++) {
+                var point = new BlockPos(center.getX() + x, 0, center.getZ() + z);
+                if (!paved.contains(AccurateHeightSample.key(point.getX(), point.getZ()))) return point;
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos findPavedWindowColumn(List<BlockPos> line, int width) {
+        var center = line.get(70);
+        int half = width / 2;
+        return PathPostProcessor.rasterizeStations(line, width).get(70).positions().stream()
+                .filter(pos -> pos.getX() >= center.getX() - half && pos.getX() <= center.getX() + half
+                        && pos.getZ() >= center.getZ() - half && pos.getZ() <= center.getZ() + half)
+                .filter(pos -> pos.getX() != center.getX() || pos.getZ() != center.getZ())
+                .findFirst().orElseThrow();
+    }
+
+    private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet, BlockPos missing) {
+        var terrain = new PinnedMountainDetour.Terrain(96, width, points -> {
+            var samples = new HashMap<Long, AccurateHeightSample>();
+            for (var point : points) {
+                if (missing != null && point.getX() == missing.getX() && point.getZ() == missing.getZ()) continue;
+                int ground = 64 + Math.floorDiv(point.getX() + point.getZ(), 14);
+                boolean isWet = wet != null && point.getX() == wet.getX() && point.getZ() == wet.getZ();
+                long key = AccurateHeightSample.key(point.getX(), point.getZ());
+                samples.put(key, new AccurateHeightSample(ground, isWet ? ground - 2 : ground, ground));
+            }
+            return Map.copyOf(samples);
+        }, AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+        return MountainApproachProfile.solve(line, 1, 7, 84, terrain);
+    }
+}

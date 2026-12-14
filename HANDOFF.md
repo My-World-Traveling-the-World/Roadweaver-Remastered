@@ -1,6 +1,6 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本轮复核基线 `90af25da`，其父提交 `6d780376` 对应相同源码和本地开发包。
+更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `304a4c2b` 继续，处理 A10–A14，并保持主世界限定与隔离服暂停。
 
 ## 当前安排
 
@@ -32,13 +32,19 @@
 16. 从 `4d63ab87` 继续。`MountainApproachProfile` 负责全幅地形和折返接坡，`MountainCrossing` 比较正交桥位。[三条历史路线改线回放](docs/J8-存档地形同输入对照-20261211.md#三条历史路线改线回放) 共 18/18 通过，1056 从外侧接入后为 1696 站。村口结构和旧路使用存档样本，分块施工与实际通行待 R7。
 17. 初次扩大 LEGACY 自动路恢复范围时，短接坡提前进入远端采样，旧存档回放出现缺列或 `RandomState` 为空。`ProfileRecoverySession` 现仅对同一局修窗口无法覆盖的端点锁高提前改线。短接坡和坡度窗口冲突仍将原始见证交给外层逐格拼接。`IndependentPlatformContinuationTest` 覆盖首轮分流和改线后连续修复两处独立平台。
 
+18. A10 允许对端锁高启动山腰接坡。A11 按 `PathPostProcessor.rasterizeStations` 的真实铺面识别水体与缺采，排除方窗边角误拒，并让湿桥面维持 65 以上、干燥岸端可接至 64。A12 生产入口和历史回放共用 `MountainDetourCandidateFilter`。A13 末次定高按候选范围取平原或山地填方预算。A14 在一次折返搜索内复用成功精采结果，缺列仍可重采。E17、E18、1056 三档路宽双向回放 18/18 通过。七格宽正向采样请求由旧记录的 20802、75656、38072 降至 20609、22614、19397。全仓长参数与双向包依赖治理仍在 P3 清单中。
+
 ## 验证与产物
+
+`build/verification-join9-a10a14-delivery.log` 记录 3162 项离线回归通过，跳过、中止、失败均为 0。Fabric 8 项、Python 26 项通过，GameTest 仅编译。兼容契约 25 份 API 和 82 份资源通过。首次强制重跑全部依赖时 `transformProductionFabric` 失败，随后串行重跑 Fabric 测试、重映射和全量回归两次成功。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8101673 字节，SHA-256 为 `6BC3255CDE64ECA6775F2ECB727B310BE40A23E076844CEE63D11463850B1A3F`，ZIP 校验通过。
+
+`build/verification-join9-a10a14-delivery-*.log` 记录六组地形双向三档路宽 36/36、旧五路默认预算 15/15。加大填方的 30 组首轮试验中，20 组定稿、10 组求坡拒绝。堡垒村西路联合规划在内存施工回放中走通 1068 步。`build/a10a14-metric-check/` 记录四组水列范围和填方预算对照，E17、E18 的三格和五格宽累计起伏各增加 2 格，详见[历史路线回放](docs/J8-存档地形同输入对照-20261211.md#三条历史路线改线回放)。真实树木掩码、流体变化和分块施工留给 R7。
+
+### 前批构建
 
 `build/verification-join9-join13-final.log` 记录 3156 项离线回归通过，跳过、中止和失败均为 0。Fabric 8 项、Python 26 项通过，GameTest 仅编译。兼容契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8097878 字节，SHA-256 为 `FF8C8B16A46A717F5147ED59CF58C6B54D234801811FFC8FE817873833E7049D`。
 
 `build/verification-join9-join13fixed-*.log` 记录三个独立种子 18/18，09278 高山、原河岸和异种子林岸 18/18。旧五条路线默认预算 15/15。加大填方试验只看首轮，20 组定稿、10 组纵断面拒绝。堡垒村西路旧文件仍有阻挡，联合规划内存施工可走通 1068 步。`build/join11-paving.log` 记录逐列插值，`build/slope11/final.log` 记录旧线修坡，`build/history11/lateral11.log` 记录横移范围试算。
-
-### 前批构建
 
 `build/verification-join9-rerun.log` 记录 3144 项离线回归全部通过，跳过、中止和失败均为 0。Fabric 8 项通过，GameTest 仅编译。兼容契约 25 份 API、82 份资源通过。前次 `verification-join9-verified.log` 中 `FmmWorkingSetTest` 模式 1 单次分配测得 5352 字节，超过 4096 字节门槛。相同代码和门槛重跑通过，保留该波动记录。
 

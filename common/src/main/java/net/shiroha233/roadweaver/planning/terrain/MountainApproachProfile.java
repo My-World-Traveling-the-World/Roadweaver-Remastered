@@ -2,17 +2,16 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
-import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 final class MountainApproachProfile {
@@ -21,11 +20,11 @@ final class MountainApproachProfile {
     private record Bounds(int[] upper, int[] ground, int[] shoulder) {}
 
     /** 站序由低端通向高端。路面先下谷再上山时，两端分别从谷底接坡。 */
-    static List<BlockPos> solve(List<BlockPos> line, int start, int width, int run, int goal,
-            Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
-            ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {
-        int n = line.size(), half = width / 2;
-        var samples = sample.apply(footprint(line, half));
+    static List<BlockPos> solve(List<BlockPos> line, int start, int run, int goal,
+            PinnedMountainDetour.Terrain terrain) {
+        int n = line.size(), half = terrain.width() / 2;
+        var samples = terrain.sample().apply(footprint(line, half));
+        var pavement = pavementByStation(line, terrain.width());
         int clearance = Math.max(1, ConfigService.routeSettings().bridgeDeckClearance());
         int[] from = new int[n], to = new int[n];
         for (int i = 0; i < n; i++) {
@@ -35,9 +34,9 @@ final class MountainApproachProfile {
         limitTurns(line, start, 2 * half, from, to);
         // 方窗为弯内共享铺面预留余量。若邻站陡坡压低了可达高度，复用同批精采按直线横断面重算。
         for (boolean orthogonal : new boolean[]{false, true}) {
-            var bounds = bounds(line, start, half, samples, height, limits.mountainFill(), clearance, orthogonal);
+            var bounds = bounds(line, start, terrain, samples, pavement, clearance, orthogonal);
             if (bounds == null) return null;
-            if (!connect(bounds, goal, from, to, limits.tunnelCoreOverburden())) continue;
+            if (!connect(bounds, goal, from, to, terrain.limits().tunnelCoreOverburden())) continue;
             var result = new ArrayList<BlockPos>(n);
             for (int i = 0; i < n; i++) result.add(line.get(i).atY(bounds.upper[i]));
             return List.copyOf(result);
@@ -45,9 +44,10 @@ final class MountainApproachProfile {
         return null;
     }
 
-    private static Bounds bounds(List<BlockPos> line, int start, int half, Map<Long, AccurateHeightSample> samples,
-            ToIntFunction<AccurateHeightSample> height, int fill, int clearance, boolean orthogonal) {
-        int n = line.size();
+    private static Bounds bounds(List<BlockPos> line, int start, PinnedMountainDetour.Terrain terrain,
+            Map<Long, AccurateHeightSample> samples, List<LongOpenHashSet> pavement, int clearance, boolean orthogonal) {
+        int n = line.size(), half = terrain.width() / 2;
+        int fill = terrain.limits().mountainFill();
         int[] upper = new int[n], ground = new int[n], shoulder = new int[n];
         for (int i = 0; i < n; i++) {
             if ((i & 63) == 0) TaskFailures.throwIfInterrupted();
@@ -59,19 +59,22 @@ final class MountainApproachProfile {
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, water = Integer.MIN_VALUE;
             for (int x = -half; x <= half; x++) {
                 for (int z = -half; z <= half; z++) {
-                    var column = samples.get(AccurateHeightSample.key(center.getX() + x, center.getZ() + z));
+                    long key = AccurateHeightSample.key(center.getX() + x, center.getZ() + z);
+                    boolean paved = pavement.get(i).contains(key);
+                    var column = samples.get(key);
                     if (column == null) {
-                        // 原线方窗角落可能落在铺面外。其余已采列仍可定高，实际铺面与洞壳由选址器补查。
-                        if (i >= start || x == 0 && z == 0) return null;
+                        // 改线站只要求真实铺面有样本，方窗外角不作为整条候选的拒绝条件。
+                        if (paved || x == 0 && z == 0) return null;
                         continue;
                     }
                     if (column.worldSurfaceWg() > column.oceanFloorWg()) {
+                        if (!paved) continue;
                         if (i >= start) return null;
                         water = Math.max(water, column.worldSurfaceWg());
                     }
                     // 过水范围仍按整幅取样，只有直线的挖填和覆土用当前站左右肩。
                     if (alongX && x != 0 || alongZ && z != 0) continue;
-                    int y = height.applyAsInt(column);
+                    int y = terrain.height().applyAsInt(column);
                     if (x == 0 && z == 0) ground[i] = y;
                     min = Math.min(min, y);
                     max = Math.max(max, y);
@@ -88,6 +91,17 @@ final class MountainApproachProfile {
             }
         }
         return new Bounds(upper, ground, shoulder);
+    }
+
+    /** 水体只对道路实际铺面生效，斜路方窗边角的湿列不代替真实路幅。 */
+    private static List<LongOpenHashSet> pavementByStation(List<BlockPos> line, int width) {
+        var stations = new ArrayList<LongOpenHashSet>(line.size());
+        for (var station : PathPostProcessor.rasterizeStations(line, width)) {
+            var columns = new LongOpenHashSet(station.positions().size());
+            for (var pos : station.positions()) columns.add(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+            stations.add(columns);
+        }
+        return stations;
     }
 
     private static boolean connect(Bounds bounds, int goal, int[] from, int[] to, int cover) {

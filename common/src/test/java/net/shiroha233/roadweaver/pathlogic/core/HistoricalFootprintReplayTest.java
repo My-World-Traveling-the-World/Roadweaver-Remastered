@@ -22,6 +22,7 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
@@ -46,6 +47,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.validation.HistoricalConstructionReplay;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.planning.terrain.MountainDetourCandidateFilter;
 import net.shiroha233.roadweaver.planning.terrain.PinnedMountainDetour;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -119,14 +121,25 @@ final class HistoricalFootprintReplayTest {
         };
         assertNotNull(box);
         var ban = CorridorBan.villageBoxes(box, null);
+        var routeConfig = new PathfindingCostConfig();
+        var villageConfig = new PathfindingCostConfig();
+        villageConfig.setCorridorBan(ban);
         var collisions = new ArrayList<Integer>();
         var solved = RoadProfileRecovery.solve(initial, width, true,
                 segments -> solve(segments, segments == initial ? road.spans() : null, samples),
                 (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {
                     assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, conflict.reason());
                     assertTrue(PinnedMountainDetour.search(line, conflict, terrain, proposal -> {
+                        if (!MountainDetourCandidateFilter.allowsRoute(routeConfig, proposal.path())) return false;
                         var changed = proposal.changed();
-                        if (ban.intersectsPath(changed)) {
+                        int clearance = (width + 1) / 2;
+                        java.util.function.Supplier<Boolean> check = () -> MountainDetourCandidateFilter.allowsChange(
+                                villageConfig, changed, pos -> snapshot != null
+                                        && (StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
+                                                || ObstacleJudge.blocksVillageCluster(pos, clearance)),
+                                (previous, pos) -> false);
+                        boolean allowed = snapshot == null ? check.get() : FootprintStructureFixture.withSnapshot(snapshot, check);
+                        if (!allowed && ban.intersectsPath(changed)) {
                             if (snapshot != null) {
                                 // 旧折返只看地形可以接坡。用实物证明村口禁行带挡住的确实是冲突线。
                                 ProfileCandidateScope.testMountainDetour(proposal.path(), path -> {
@@ -139,9 +152,7 @@ final class HistoricalFootprintReplayTest {
                             }
                             return false;
                         }
-                        if (snapshot != null && FootprintStructureFixture.withSnapshot(snapshot,
-                                () -> changed.stream().anyMatch(p -> StructureAvoidanceService.shouldAvoidPlanning(p, (width + 1) / 2)
-                                        || ObstacleJudge.blocksVillageCluster(p, (width + 1) / 2)))) return false;
+                        if (!allowed) return false;
                         return ProfileCandidateScope.testMountainDetour(proposal.path(), accept);
                     }), name);
                 }, null, (profile, conflict) -> {});
@@ -249,8 +260,8 @@ final class HistoricalFootprintReplayTest {
         assertTrue(deep > 0);
         assertTrue(fill <= 5);
         int limit = switch (name) {
-            case "E17" -> width == 7 ? 262 : 260;
-            case "E18" -> 256;
+            case "E17" -> 262;
+            case "E18" -> width == 7 ? 256 : 258;
             case "1056" -> Math.abs(y[0] - y[n - 1]);
             default -> throw new AssertionError(name);
         };
@@ -261,7 +272,15 @@ final class HistoricalFootprintReplayTest {
             assertEquals(SpanType.BRIDGE, bridge.type());
             for (int i = bridge.start(); i <= bridge.end(); i++) {
                 assertEquals(width == 7 ? 1870 : 1873, centers.get(i).getX());
-                assertTrue(y[i] >= 65 && y[i] <= 66);
+                var wetColumns = PlannedSectionBuilder.plannedSection(segments.get(i), i, centers, y, i).road().stream()
+                        .filter(pos -> {
+                            var sample = samples.get(CoordKeys.blockXz(pos));
+                            return sample.worldSurfaceWg() > sample.oceanFloorWg();
+                        }).toList();
+                int minimumDeck = wetColumns.isEmpty() ? 64 : 65;
+                assertTrue(y[i] >= minimumDeck && y[i] <= 66,
+                        name + " width=" + width + " reverse=" + reverse + " bridgeStation=" + i
+                                + " y=" + y[i] + " center=" + centers.get(i) + " wetColumns=" + wetColumns);
             }
         } else {
             assertTrue(crossing.ranges().isEmpty());

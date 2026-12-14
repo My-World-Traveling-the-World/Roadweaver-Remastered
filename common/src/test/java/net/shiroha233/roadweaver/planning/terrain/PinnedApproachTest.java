@@ -39,6 +39,26 @@ class PinnedApproachTest {
     }
 
     @Test
+    void eitherLockedEndpointCanTriggerTheOppositeMountainApproach() {
+        var path = java.util.stream.IntStream.rangeClosed(0, 320)
+                .mapToObj(x -> new BlockPos(x, Math.min(144, 64 + x / 2), 0)).toList();
+        for (boolean reverse : new boolean[]{false, true}) {
+            var line = reverse ? path.reversed() : path;
+            int highEnd = reverse ? 0 : line.size() - 1;
+            int otherEnd = reverse ? line.size() - 1 : 0;
+            var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                    highEnd, otherEnd, 144, 111);
+            var window = ProfileSurfaceRepair.pinnedApproach(line, conflict, 96);
+            assertNotNull(window);
+            assertTrue(window.needsMountainDetour(conflict));
+            assertTrue(ProfileSurfaceRepair.needsMountainDetour(line, conflict));
+            assertEquals(highEnd, reverse ? window.from() : window.to());
+            assertFalse(ProfileSurfaceRepair.needsMountainDetour(line, new ProfileConflict(
+                    ProfileConflict.Reason.LOCKED_HEIGHT, highEnd, highEnd, 144, 111)));
+        }
+    }
+
+    @Test
     void wholeBlockMountainSearchStartsOnlyAfterAllOrdinaryCandidatesFail() {
         var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 76, 0), new BlockPos(16, 88, 0));
         var mountain = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 160, 159);

@@ -34,7 +34,8 @@ public final class PinnedMountainDetour {
     private final Axis axis;
 
     private PinnedMountainDetour(List<BlockPos> path, ProfileConflict conflict, Terrain terrain) {
-        this.terrain = terrain;
+        var samples = new MountainTerrainSamples(terrain.sample());
+        this.terrain = new Terrain(terrain.radius(), terrain.width(), samples::sample, terrain.height(), terrain.limits());
         radius = terrain.radius();
         width = terrain.width();
         run = GradeCap.riseStations(GradeCap.current());
@@ -98,8 +99,7 @@ public final class PinnedMountainDetour {
         if (start < 1 || !approach.line().get(start).equals(uphill.get(fold.join()))) return false;
         var line = new ArrayList<>(approach.line().subList(0, start));
         line.addAll(PathPostProcessor.densifyStationGaps(fold.controls(), 1));
-        var proposal = MountainApproachProfile.solve(line, start, width, run, goal,
-                terrain.sample(), terrain.height(), terrain.limits());
+        var proposal = MountainApproachProfile.solve(line, start, run, goal, terrain);
         if (proposal == null) return false;
         int first = Math.min(approach.first(), start), last = proposal.size() - 1;
         var candidate = reverse ? new Candidate(proposal.reversed(), 0, last - first)

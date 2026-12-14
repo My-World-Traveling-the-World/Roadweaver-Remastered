@@ -550,7 +550,7 @@ final class RawPathSearch {
         return candidate == allowed || allowedByCorridor(config, candidate) ? candidate : allowed;
     }
 
-    private static boolean allowedByCorridor(PathfindingCostConfig config, List<BlockPos> candidate) {
+    static boolean allowedByCorridor(PathfindingCostConfig config, List<BlockPos> candidate) {
         var ban = config.corridorBan();
         return ban == null || ban.isEmpty() || !ban.intersectsPath(candidate);
     }

@@ -84,7 +84,7 @@ public final class ProfileSurfaceRepair {
 
     private boolean tryMountainCandidate(List<BlockPos> path, ProfileConflict conflict,
             PinnedMountainDetour.Candidate candidate, Predicate<List<BlockPos>> accept) {
-        if (RawPathSearch.keepAllowedReplacement(config, path, candidate.path()) != candidate.path()) return false;
+        if (!MountainDetourCandidateFilter.allowsRoute(config, candidate.path())) return false;
         var changed = candidate.changed();
         var end = path.get(conflict.station());
         var box = Bounds.around(changed, 0, 1);
@@ -93,15 +93,13 @@ public final class ProfileSurfaceRepair {
         PathFinalizeOps.refreshPlanningSnapshot(level, connection, candidate.path());
         try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
             var approach = RawPathSearch.respectPinnedVillageBoundary(config, connection, end, conflict.station() == 0);
-            if (RawPathSearch.keepAllowedReplacement(approach, path, changed) != changed) return false;
             var trees = ObstacleJudge.planningTreeMask(level, box.minX(), box.minZ(), box.maxX(), box.maxZ(), clearance);
-            BlockPos previous = changed.getFirst();
-            for (var pos : changed) {
-                if (StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
-                        || ObstacleJudge.blocksVillageCluster(pos, clearance)
-                        || trees != null && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ())) return false;
-                previous = pos;
-            }
+            boolean allowed = MountainDetourCandidateFilter.allowsChange(approach, changed,
+                    pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
+                            || ObstacleJudge.blocksVillageCluster(pos, clearance),
+                    (previous, pos) -> trees != null
+                            && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ()));
+            if (!allowed) return false;
             boolean accepted = scope.testInParent(() -> ProfileCandidateScope.testMountainDetour(candidate.path(), accept));
             LOGGER.info("【山腰折返求坡】 end={} window={}..{} stations={} accepted={}",
                     end, candidate.first(), candidate.last(), candidate.path().size(), accepted);
@@ -271,7 +269,7 @@ public final class ProfileSurfaceRepair {
         int endpoint = conflict.station(), join = conflict.limitingStation();
         if (!conflict.hasGradeDeficit()
                 || endpoint != 0 && endpoint != path.size() - 1
-                || join <= 0 || join >= path.size() - 1) return null;
+                || join < 0 || join >= path.size()) return null;
         var a = path.get(endpoint);
         var b = path.get(join);
         // 围绕两端而不是低点开窗，让搜索能把真实村口锁高和完整的接坡距离一起考虑。
