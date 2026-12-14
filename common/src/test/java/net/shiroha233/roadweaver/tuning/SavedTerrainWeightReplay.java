@@ -14,7 +14,7 @@ import net.minecraft.server.Bootstrap;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
-import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
+import net.shiroha233.roadweaver.solverbridge.PathfinderFactory;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.planning.SavedRouteSplice;
 import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;

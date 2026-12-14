@@ -6,9 +6,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.components.ContainerObjectSelectionList;
-import net.minecraft.client.gui.narration.NarratableEntry;
 import net.shiroha233.roadweaver.client.config.localization.ChineseRoadWeaverNames;
 import net.shiroha233.roadweaver.config.structure.StructureEntry;
 import net.shiroha233.roadweaver.config.structure.StructureTagEntry;
@@ -22,7 +19,6 @@ import java.util.function.Consumer;
 public class StructureListWidget extends RoadWeaverSelectionList<StructureListWidget.Entry> {
     private static final Map<String, Optional<ResourceLocation>> MOD_ICON_CACHE = new HashMap<>();
     private static final int ROW_HEIGHT = 24;
-    private static final int CHECKBOX_SIZE = 10;
 
     public StructureListWidget(Minecraft minecraft, int width, int height, int top) {
         super(minecraft, width, height, top, ROW_HEIGHT, 40);
@@ -101,15 +97,13 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         return resolved;
     }
 
-    public abstract static class Entry extends ContainerObjectSelectionList.Entry<StructureListWidget.Entry> {
+    public abstract static class Entry extends RoadWeaverSelectionList.Row<StructureListWidget.Entry> {
         protected final StructureListWidget list;
 
         protected Entry(StructureListWidget list) {
             this.list = list;
         }
     }
-
-
 
     public static class MessageEntry extends Entry {
         private final Component message;
@@ -120,20 +114,10 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                          int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             graphics.drawCenteredString(Minecraft.getInstance().font, message,
                     left + width / 2, top + 5, 0xAAAAAA);
-        }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
         }
     }
 
@@ -146,19 +130,9 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                          int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             graphics.drawString(Minecraft.getInstance().font, title, left + 5, top + 5, 0xFFFF00);
-        }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
         }
     }
 
@@ -187,8 +161,8 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                          int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             Minecraft mc = Minecraft.getInstance();
 
             int indent = 10;
@@ -197,13 +171,7 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
 
             int boxX = left + indent + 12;
             int boxY = top + 6;
-            graphics.fill(boxX, boxY, boxX + CHECKBOX_SIZE, boxY + CHECKBOX_SIZE, 0xFF000000);
-            graphics.fill(boxX + 1, boxY + 1, boxX + CHECKBOX_SIZE - 1, boxY + CHECKBOX_SIZE - 1, 0xFF888888);
-            if (allEnabled) {
-                graphics.fill(boxX + 2, boxY + 2, boxX + CHECKBOX_SIZE - 2, boxY + CHECKBOX_SIZE - 2, 0xFF55FF55);
-            } else if (partialEnabled) {
-                graphics.fill(boxX + 3, boxY + 3, boxX + CHECKBOX_SIZE - 3, boxY + CHECKBOX_SIZE - 3, 0xFFFFFF55);
-            }
+            drawCheckbox(graphics, boxX, boxY, allEnabled, partialEnabled);
 
             String label = ChineseRoadWeaverNames.tagDisplayName(tag) + " (" + selectedCount + "/" + totalCount + ")";
             graphics.drawString(mc.font, label, boxX + 14, top + 7, 0xDDDDDD, false);
@@ -225,19 +193,7 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
             }
             return super.mouseClicked(mouseX, mouseY, button);
         }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
-        }
     }
-
-
 
     public static class PathFolderEntry extends Entry {
         private final StructurePathNode pathNode;
@@ -268,8 +224,8 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                          int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             Minecraft mc = Minecraft.getInstance();
             int indent = baseIndent + (pathNode.depth() - 1) * INDENT_PER_LEVEL;
 
@@ -279,13 +235,7 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
 
             int boxX = left + indent + 17;
             int boxY = top + 6;
-            graphics.fill(boxX, boxY, boxX + CHECKBOX_SIZE, boxY + CHECKBOX_SIZE, 0xFF000000);
-            graphics.fill(boxX + 1, boxY + 1, boxX + CHECKBOX_SIZE - 1, boxY + CHECKBOX_SIZE - 1, 0xFF888888);
-            if (allEnabled) {
-                graphics.fill(boxX + 2, boxY + 2, boxX + CHECKBOX_SIZE - 2, boxY + CHECKBOX_SIZE - 2, 0xFF55FF55);
-            } else if (partialEnabled) {
-                graphics.fill(boxX + 3, boxY + 3, boxX + CHECKBOX_SIZE - 3, boxY + CHECKBOX_SIZE - 3, 0xFFFFFF55);
-            }
+            drawCheckbox(graphics, boxX, boxY, allEnabled, partialEnabled);
 
             String displayText = pathNode.name() + " (" + pathNode.getTotalStructureCount() + ")";
             graphics.drawString(mc.font, displayText, boxX + 14, top + 7, 0xDDDDDD, false);
@@ -306,16 +256,6 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
                 }
             }
             return super.mouseClicked(mouseX, mouseY, button);
-        }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
         }
     }
 
@@ -342,18 +282,14 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                          int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             Minecraft mc = Minecraft.getInstance();
             int indent = baseIndent + depth * INDENT_PER_LEVEL;
 
             int boxX = left + indent + 12;
             int boxY = top + 6;
-            graphics.fill(boxX, boxY, boxX + CHECKBOX_SIZE, boxY + CHECKBOX_SIZE, 0xFF000000);
-            graphics.fill(boxX + 1, boxY + 1, boxX + CHECKBOX_SIZE - 1, boxY + CHECKBOX_SIZE - 1, 0xFF888888);
-            if (enabled) {
-                graphics.fill(boxX + 2, boxY + 2, boxX + CHECKBOX_SIZE - 2, boxY + CHECKBOX_SIZE - 2, 0xFF55FF55);
-            }
+            drawCheckbox(graphics, boxX, boxY, enabled, false);
 
             String leafName = StructurePathNode.getLeafName(structure);
             int textColor = structure.isVanilla() ? 0xFFFFFF : 0xFFAAAA;
@@ -375,17 +311,5 @@ public class StructureListWidget extends RoadWeaverSelectionList<StructureListWi
             }
             return super.mouseClicked(mouseX, mouseY, button);
         }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
-        }
     }
-
-
 }

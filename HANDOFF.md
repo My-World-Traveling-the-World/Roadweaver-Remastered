@@ -1,6 +1,6 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `304a4c2b` 继续，处理 A10–A14，并保持主世界限定与隔离服暂停。
+更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `e53e0429` 继续，处理 K5 和斜向接坡误拒。主世界限定，隔离服暂停。
 
 ## 当前安排
 
@@ -32,9 +32,17 @@
 16. 从 `4d63ab87` 继续。`MountainApproachProfile` 负责全幅地形和折返接坡，`MountainCrossing` 比较正交桥位。[三条历史路线改线回放](docs/J8-存档地形同输入对照-20261211.md#三条历史路线改线回放) 共 18/18 通过，1056 从外侧接入后为 1696 站。村口结构和旧路使用存档样本，分块施工与实际通行待 R7。
 17. 初次扩大 LEGACY 自动路恢复范围时，短接坡提前进入远端采样，旧存档回放出现缺列或 `RandomState` 为空。`ProfileRecoverySession` 现仅对同一局修窗口无法覆盖的端点锁高提前改线。短接坡和坡度窗口冲突仍将原始见证交给外层逐格拼接。`IndependentPlatformContinuationTest` 覆盖首轮分流和改线后连续修复两处独立平台。
 
-18. A10 允许对端锁高启动山腰接坡。A11 按 `PathPostProcessor.rasterizeStations` 的真实铺面识别水体与缺采，排除方窗边角误拒，并让湿桥面维持 65 以上、干燥岸端可接至 64。A12 生产入口和历史回放共用 `MountainDetourCandidateFilter`。A13 末次定高按候选范围取平原或山地填方预算。A14 在一次折返搜索内复用成功精采结果，缺列仍可重采。E17、E18、1056 三档路宽双向回放 18/18 通过。七格宽正向采样请求由旧记录的 20802、75656、38072 降至 20609、22614、19397。全仓长参数与双向包依赖治理仍在 P3 清单中。
+18. A10 允许对端锁高启动山腰接坡。A11 按 `PathPostProcessor.rasterizeStations` 的真实铺面识别水体与缺采，排除方窗边角误拒，并让湿桥面维持 65 以上、干燥岸端可接至 64。A12 生产入口和历史回放共用 `MountainDetourCandidateFilter`。A13 末次定高按候选范围取平原或山地填方预算。A14 在一次折返搜索内复用成功精采结果，缺列仍可重采。E17、E18、1056 三档路宽双向回放 18/18 通过。七格宽正向采样请求由旧记录的 20802、75656、38072 降至 20609、22614、19397。
+19. K5 将配置项类别、层级与状态交给 `ConfigGroup`，七处列表绘制共用 `RoadWeaverSelectionList.Row`。超八参公开方法剩 24 个。`PathfinderFactory` 迁入 `solverbridge`，路口提交由 Fabric 绑定地图同步，双向包依赖剩 23 对。内部旧工厂的直接调用者需更新包名或改用 `ConfigKey` 构造器。197 项配置的字段、顺序、类型、默认值、范围、单位、分组和状态逐项一致。调整了局部修坡、AUTO 桥隧选择及山地绕行的文字说明。
+20. 山地接坡首轮方窗接不上时，复用同一批地形按真实铺面和中心列复算。五格与七格宽斜路四组坑岩反例通过，同一障碍进入实际路肩时仍限制接坡。后处理曲线与原线共用本轮桥梁水深，观测取消和中断继续上抛。详见 [K5](TASKS.md#k5-结构与注释) 和 [J9](docs/J9-逐文件整理清单.md)。
 
 ## 验证与产物
+
+`build/k5-check/verified.log` 记录 3165 项离线回归通过，跳过、中止、失败均为 0。首次构建发现配置读取检查与换行格式问题，改为通过任务快照直接读取 `bridge().minWaterDepth()`，统一 Java 源码 LF 后全量通过。Fabric 8 项、Python 26 项通过，GameTest 源码编译通过。旧仓兼容契约核对 25 份 API、82 份资源。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8103098 字节，SHA-256 为 `57EEBE2CE3F6B3EE43F9AC50B8ABD24DB33503C1B7379FEE80430A1E2E048907`。
+
+`build/verification-join9-k5final-*.log` 记录六组地形双向三档路宽 36/36，旧五路默认预算 15/15。放大填方预算的 30 组试验有 20 组定稿、10 组求坡拒绝。堡垒村西路内存施工回放走通 1068 步。E17、E18、1056 双向三档路宽 18/18 通过。`build/k5-check/control/` 保存 C1 至 C10 单独编译的变异副本和日志，十组均由回归断言识别。`build/k5-check/search.log` 确认离线对照入口能加载迁包后的求解器。
+
+### A10–A14 构建
 
 `build/verification-join9-a10a14-delivery.log` 记录 3162 项离线回归通过，跳过、中止、失败均为 0。Fabric 8 项、Python 26 项通过，GameTest 仅编译。兼容契约 25 份 API 和 82 份资源通过。首次强制重跑全部依赖时 `transformProductionFabric` 失败，随后串行重跑 Fabric 测试、重映射和全量回归两次成功。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8101673 字节，SHA-256 为 `6BC3255CDE64ECA6775F2ECB727B310BE40A23E076844CEE63D11463850B1A3F`，ZIP 校验通过。
 

@@ -5,7 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig.PathfindingAlgorithm;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
-import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
+import net.shiroha233.roadweaver.solverbridge.PathfinderFactory;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 
 /** 新旧算法对照入口使用相同种子、端点、网格间距与路线质量指标。 */

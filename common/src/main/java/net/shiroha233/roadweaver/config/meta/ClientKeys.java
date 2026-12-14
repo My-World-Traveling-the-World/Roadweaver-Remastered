@@ -16,28 +16,20 @@ public final class ClientKeys {
 
     /** 4 个键，顺序与同名字段声明顺序一致。 */
     public static final java.util.List<ConfigKey> ALL = java.util.List.of(
-            ConfigKey.bool("loadingTipsEnabled", true,
-                    ConfigCategory.CLIENT, ConfigTier.BASIC, ConfigStatus.ACTIVE,
+            ConfigCategory.CLIENT.basic().bool("loadingTipsEnabled", true,
                     "加载提示", "Loading tips",
-                    "生成期间显示操作提示",
-                    ""),
+                    "生成期间显示操作提示"),
 
-            ConfigKey.bool("loadingProgressEnabled", true,
-                    ConfigCategory.CLIENT, ConfigTier.BASIC, ConfigStatus.ACTIVE,
+            ConfigCategory.CLIENT.basic().bool("loadingProgressEnabled", true,
                     "加载进度", "Loading progress",
-                    "生成期间显示进度条与阶段文字",
-                    ""),
+                    "生成期间显示进度条与阶段文字"),
 
-            ConfigKey.bool("routeEditorHudEnabled", true,
-                    ConfigCategory.CLIENT, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,
+            ConfigCategory.CLIENT.advanced().bool("routeEditorHudEnabled", true,
                     "路线编辑器 HUD", "Route editor HUD",
-                    "路线编辑器里显示辅助 HUD",
-                    ""),
+                    "路线编辑器里显示辅助 HUD"),
 
-            ConfigKey.bool("mapEndpointMarkersEnabled", false,
-                    ConfigCategory.CLIENT, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,
+            ConfigCategory.CLIENT.advanced().bool("mapEndpointMarkersEnabled", false,
                     "地图端点标记", "Map endpoint markers",
-                    "在地图上标出道路端点",
-                    "")
+                    "在地图上标出道路端点")
     );
 }

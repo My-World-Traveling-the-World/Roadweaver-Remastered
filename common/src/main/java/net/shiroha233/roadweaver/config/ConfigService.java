@@ -79,7 +79,7 @@ public final class ConfigService {
         return INSTANCE;
     }
 
-    /** 仅供路线计算读取。菜单、调度和后续区块施工仍按各自的时点取配置。 */
+    /** 优先读取当前线程绑定的任务快照，独立调用读取最新配置。 */
     public static ModConfig routeSettings() {
         ModConfig current = ROUTE.get();
         return current == null ? get() : current;

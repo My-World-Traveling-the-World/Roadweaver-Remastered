@@ -22,14 +22,7 @@ final class PathSplineSampler {
 
     static List<Vec2d> generateSplinePoints(List<BlockPos> controlPoints,
                                                      boolean[] bridgeMask, CurveMode curveMode) {
-        List<BlockPos> ext = new ArrayList<>();
-        ext.add(controlPoints.get(0));
-        ext.addAll(controlPoints);
-        ext.add(controlPoints.get(controlPoints.size() - 1));
-
-        // 急弯段用直线代替 Catmull-Rom，避免锐角（发卡弯）外冲。
-        // C2 只保护了 relax 阶段；这里在样条阶段对转向角 >= 阈值的控制点两端改用 lerp，
-        // 发卡弯顶点不再被 CR 的切线 (P_{i+1}-P_{i-1})/2 甩出去。
+        // 急弯顶点两侧沿折线采样，防止样条切线把路面推到发卡弯外。
         int nCtrl = controlPoints.size();
         boolean[] sharpAt = new boolean[nCtrl];
         for (int k = 1; k < nCtrl - 1; k++) {
@@ -40,28 +33,24 @@ final class PathSplineSampler {
 
         List<Vec2d> splinePoints = new ArrayList<>();
         for (int i = 0; i < controlPoints.size() - 1; i++) {
-            BlockPos p0 = ext.get(i), p1 = ext.get(i + 1), p2 = ext.get(i + 2), p3 = ext.get(i + 3);
+            // 首尾重复端点，省去复制整条控制线。
+            BlockPos p0 = controlPoints.get(Math.max(0, i - 1));
+            BlockPos p1 = controlPoints.get(i);
+            BlockPos p2 = controlPoints.get(i + 1);
+            BlockPos p3 = controlPoints.get(Math.min(nCtrl - 1, i + 2));
             double dist = Math.sqrt(p1.distSqr(p2));
             int steps = Math.max(1, (int) Math.ceil(dist * 4.0));
             boolean bridgeSeg = bridgeTouching(bridgeMask, i);
-            // 桥头切线对齐。
-            //
-            // 桥段用 lerp（直线）、桥外仍用 Catmull-Rom，于是桥界两侧的**切向不连续**：
-            // CR 在结点处的切向取 (P_{i+1} − P_{i-1})/2，桥面离开结点时沿
-            // (P_{i+1} − P_i)，两者之差就是 (P_i − P_{i-1}) —— 分册实测桥头外侧
-            // 航向突变 −30.82°/+30.82°。修法：把桥段**前后各一条腿**也用直线，
-            // 这样两边都是直线、切向自然一致。密化之后每条腿 ≤ 步距，
-            // 所以每个桥头最多只直 8~16 格，桥面本身一格不动。
-            boolean tangentAligned = bridgeSeg
+            // 桥段和两端各一段沿原线采样，避免样条改变桥头接入方向。
+            boolean nearBridge = bridgeSeg
                     || bridgeTouching(bridgeMask, i - 1)
                     || bridgeTouching(bridgeMask, i + 1);
-            // 急弯段（任一端点转向角超阈值）用直线，不跑 CR。
             boolean sharpSeg = sharpAt[i] || sharpAt[i + 1];
 
             for (int s = 0; s < steps; s++) {
                 double t = (double) s / steps;
                 Vec2d pt;
-                if (tangentAligned || sharpSeg || curveMode == CurveMode.LINEAR) {
+                if (nearBridge || sharpSeg || curveMode == CurveMode.LINEAR) {
                     pt = SplineHelper.lerp2d(p1.getX(), p1.getZ(), p2.getX(), p2.getZ(), t);
                 } else if (curveMode == CurveMode.BEZIER_CASTELJAU) {
                     pt = SplineHelper.catmullRomBezierCasteljau(p0.getX(), p0.getZ(), p1.getX(), p1.getZ(),

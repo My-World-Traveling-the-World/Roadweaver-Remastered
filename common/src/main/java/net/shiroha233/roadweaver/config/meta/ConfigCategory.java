@@ -23,7 +23,15 @@ public enum ConfigCategory {
     CLIENT("地图与界面");
 
     private final String label;
+    private final ConfigGroup basic = new ConfigGroup(this, ConfigTier.BASIC, ConfigStatus.ACTIVE);
+    private final ConfigGroup advanced = new ConfigGroup(this, ConfigTier.ADVANCED, ConfigStatus.ACTIVE);
+    private final ConfigGroup expert = new ConfigGroup(this, ConfigTier.EXPERT, ConfigStatus.ACTIVE);
+
     ConfigCategory(String label) { this.label = label; }
+
+    ConfigGroup basic() { return basic; }
+    ConfigGroup advanced() { return advanced; }
+    ConfigGroup expert() { return expert; }
 
     /** 中文显示名。 */
     public String label() { return this.label; }

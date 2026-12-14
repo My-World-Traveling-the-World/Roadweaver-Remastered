@@ -8,12 +8,10 @@ generation <-> planning
 generation <-> route
 generation <-> runtime
 map <-> network
-map <-> pathlogic
 map <-> persistence
 pathfinding <-> pathlogic
 pathfinding <-> persistence
 pathfinding <-> runtime
-pathfinding <-> solverbridge
 pathlogic <-> persistence
 pathlogic <-> planning
 pathlogic <-> runtime

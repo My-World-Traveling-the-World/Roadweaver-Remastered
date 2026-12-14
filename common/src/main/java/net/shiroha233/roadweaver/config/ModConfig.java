@@ -22,18 +22,7 @@ public final class ModConfig {
     private RoadsideVillageConfig roadsideVillage = new RoadsideVillageConfig();
     private ClientConfig client = new ClientConfig();
 
-    /**
-     * 返回一份**深拷贝快照**，供只读消费方使用。
-     *
-     * <p>背景：{@code ConfigService.get()} 返回的是**全局单例本身**。
-     * 有些消费方（如 {@code RoadConstructionVolumePlanner.Context}）会对拿到的配置
-     * 调 {@code sanitize()} —— 那会**在 worker 线程上改写全局配置**，
-     * 并与菜单 setter 存在丢失更新窗口；且它位于道路最终校验的**热路径**上，
-     * 每次都触发一次全量 sanitize（级联 10 个子配置，含 trim/toUpperCase 分配），
-     * 加剧堆压力。</p>
-     *
-     * <p>需要"改一份自己的副本"的场景请改用本方法。</p>
-     */
+    /** 每个子配置单独复制，缺失的旧存档字段按默认值补齐。调用方可在副本上校正参数。 */
     public ModConfig snapshot() {
         ModConfig copy = new ModConfig();
         copy.structurePrediction = structurePrediction == null ? new StructurePredictionConfig() : structurePrediction.snapshot();
@@ -50,7 +39,8 @@ public final class ModConfig {
     }
 
     public void sanitize() {
-        if (structurePrediction == null) structurePrediction = new StructurePredictionConfig();        if (planning == null) planning = new PlanningConfig();
+        if (structurePrediction == null) structurePrediction = new StructurePredictionConfig();
+        if (planning == null) planning = new PlanningConfig();
         if (terrainProfile == null) terrainProfile = new TerrainProfileConfig();
         if (pathfindingCost == null) pathfindingCost = new PathfindingCostConfig();
         if (roadAppearance == null) roadAppearance = new RoadAppearanceConfig();

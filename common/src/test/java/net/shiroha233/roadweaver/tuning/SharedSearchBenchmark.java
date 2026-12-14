@@ -123,11 +123,13 @@ public final class SharedSearchBenchmark {
                     ROOT + "config.sub.PathfindingCostConfig$PathfindingAlgorithm");
             algorithm = Enum.valueOf(algorithmType, name);
             configType = Class.forName(ROOT + "config.sub.PathfindingCostConfig");
-            create = Class.forName(ROOT + "pathfinding.PathfinderFactory").getMethod("create", algorithmType);
             var pathfinder = Class.forName(ROOT + "pathfinding.Pathfinder");
             search = Arrays.stream(pathfinder.getMethods()).filter(method -> method.getName().equals("findRawPath"))
                     .findFirst().orElseThrow();
             boolean modern = search.getParameterCount() == 6;
+            // 按运行时的寻路签名选工厂，冻结旧仓的七参入口仍使用原包名。
+            String factory = modern ? "solverbridge.PathfinderFactory" : "pathfinding.PathfinderFactory";
+            create = Class.forName(ROOT + factory).getMethod("create", algorithmType);
             setStep = configType.getMethod(modern ? "setPathGridStep" : "setAStarStep", int.class);
             openScope = modern ? Class.forName(ROOT + "pathlogic.structures.BenchmarkPlanningScope")
                     .getMethod("openWithoutStructures") : null;

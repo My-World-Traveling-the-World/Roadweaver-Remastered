@@ -1,4 +1,4 @@
-/* 文件职责：钉住 SolverMode 开关的接线 —— 2026-11-13 起新内核 BAND 是唯一生产实现。 */
+/* 文件职责：验证历史模式标签的解析和正式寻路器的创建行为。 */
 package net.shiroha233.roadweaver.pathfinding;
 
 import org.junit.jupiter.api.AfterEach;
@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
+import net.shiroha233.roadweaver.solverbridge.PathfinderFactory;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig.PathfindingAlgorithm;
 import net.shiroha233.roadweaver.pipeline.ab.SolverMode;
 
@@ -13,19 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * SolverMode 接线回归。
- *
- * <h2>2026-11-13 语义更新（旧 A* 系退役）</h2>
- * <p>用户拍板「全用最新的，旧的全部删除」。此后：</p>
- * <ol>
- *   <li>无论配置枚举写什么，工厂都只产出 {@link BandPathfinder}；</li>
- *   <li>旧枚举值已删除，老配置里的旧名会被 GSON 当成未知值返回 null，
- *       sanitize() 统一回落到 BAND；</li>
- *   <li>AB 双跑仍可用，但 classic 侧也是 BandPathfinder（两臂同型，
- *       AB 观测只剩「新内核自身稳定性」的意义）。</li>
- * </ol>
- */
+/** 模式标签用于离线对照。生产工厂在三种模式下均返回单个 {@link BandPathfinder}。 */
 final class SolverModeWiringTest {
 
     private Object previous;
@@ -48,10 +37,9 @@ final class SolverModeWiringTest {
     @Test
     void noPropertyMeansBand() {
         assertEquals(SolverMode.CLASSIC, SolverMode.fromProperty(), "case=no-property-default");
-        // 2026-11-13：CLASSIC 模式下也是新内核 —— 旧 A* 实现已退役。
         assertInstanceOf(BandPathfinder.class,
                 PathfinderFactory.create(PathfindingAlgorithm.BAND),
-                "case=old-enum-yields-band");
+                "默认模式应创建 BAND 寻路器");
     }
 
     @Test
@@ -68,7 +56,6 @@ final class SolverModeWiringTest {
 
     @Test
     void everyAlgorithmEnumYieldsBand() {
-        // 旧枚举名只是配置兼容层：全部映射到新内核。
         for (PathfindingAlgorithm algo : PathfindingAlgorithm.values()) {
             Pathfinder byDecision = PathfinderFactory.decide(algo, SolverMode.CLASSIC);
             assertInstanceOf(BandPathfinder.class, byDecision,
@@ -81,15 +68,14 @@ final class SolverModeWiringTest {
         assertInstanceOf(BandPathfinder.class,
                 PathfinderFactory.decide(PathfindingAlgorithm.BAND, SolverMode.BAND),
                 "case=band-overrides-algorithm");
-        assertInstanceOf(BandPathfinder.class,
-                PathfinderFactory.decide(PathfindingAlgorithm.BAND, SolverMode.BAND),
-                "case=band-overrides-astar");
+        assertInstanceOf(BandPathfinder.class, PathfinderFactory.decide(null, SolverMode.BAND),
+                "调用方省略算法时仍使用 BAND");
     }
 
     @Test
     void abModeUsesTheCurrentSingleSolver() {
         Pathfinder ab = PathfinderFactory.decide(PathfindingAlgorithm.BAND, SolverMode.AB);
-        assertInstanceOf(BandPathfinder.class, ab, "case=ab-wraps");
+        assertInstanceOf(BandPathfinder.class, ab, "AB 标签仍创建单个 BAND 寻路器");
 
         Pathfinder viaCreate;
         System.setProperty(SolverMode.PROPERTY, "ab");
@@ -104,7 +90,6 @@ final class SolverModeWiringTest {
         assertEquals(SolverMode.CLASSIC, SolverMode.AB.effective(), "case=ab-effective-is-classic");
         assertEquals(SolverMode.BAND, SolverMode.BAND.effective(), "case=band-effective-is-band");
         assertEquals(SolverMode.CLASSIC, SolverMode.CLASSIC.effective(), "case=classic-effective-is-classic");
-        // classic 侧也是 BandPathfinder（旧实现已删，AB 只剩同型对照）。
         assertInstanceOf(BandPathfinder.class,
                 PathfinderFactory.createClassic(PathfindingAlgorithm.BAND),
                 "case=classic-side-is-band");

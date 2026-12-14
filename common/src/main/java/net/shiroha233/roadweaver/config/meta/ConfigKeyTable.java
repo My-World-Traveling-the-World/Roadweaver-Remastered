@@ -9,31 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * 配置元数据总表。
- *
- * <h2>用途</h2>
- * <ol>
- *   <li><b>UI</b>：配置页按 {@link ConfigCategory} 分组、按 {@link ConfigTier} 分级，
- *       从本表直接生成，不再手写控件。</li>
- *   <li><b>校验</b>：{@link ConfigKey#min()} / {@link ConfigKey#max()} 与各配置类的
- *       {@code sanitize()} 使用的是同一批常量。</li>
- *   <li><b>文档</b>：中英名称与说明集中在这里，不再散落于 UI 代码。</li>
- * </ol>
- *
- * <h2>渐进接入</h2>
- * <p>本仓持久化键全部接入（10 个配置类，顺序与 ModConfig 字段一致）。
- * 注：{@code RoadGenerationConfig} 不是 {@code ModConfig} 的字段 —— 它是运行期
- * 构造的快照对象，不参与 JSON 持久化，所以不在表内（运行期快照字段不计入菜单数量）。
- * {@code ConfigKeyTableConsistencyTest} 会在两边<b>双向</b>校验：
- * 已接入的配置类必须与表完全一致；未接入的暂时跳过。</p>
- *
- * @see PerformanceKeys
- * @see RoadAppearanceKeys
- * @see PathfindingCostKeys
- * @see PlanningKeys
- * @see BridgeKeys
- */
+/** 按 ModConfig 子对象登记持久化键。字段名只在所属对象内唯一，菜单分类独立于存档层级。 */
 public final class ConfigKeyTable {
 
     private ConfigKeyTable() {}
@@ -66,7 +42,7 @@ public final class ConfigKeyTable {
         return BY_CONFIG.getOrDefault(configField, List.of());
     }
 
-    /** 按 JSON 键（= Java 字段名）查元数据。 */
+    /** 按注册顺序返回首个同名字段。区分同名开关时应先用 forConfig 限定子对象。 */
     public static Optional<ConfigKey> byJsonKey(String jsonKey) {
         for (List<ConfigKey> keys : BY_CONFIG.values()) {
             for (ConfigKey key : keys) {

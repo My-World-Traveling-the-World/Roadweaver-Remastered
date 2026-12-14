@@ -4,13 +4,9 @@ package net.shiroha233.roadweaver.client.config;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.ContainerObjectSelectionList;
-import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.List;
 import java.util.function.Consumer;
 
 /** 结构选择界面的左侧模组导航，让筛选范围与右侧条目同步。 */
@@ -30,7 +26,7 @@ public final class ModPickerListWidget extends RoadWeaverSelectionList<ModPicker
         return super.addEntry(entry);
     }
 
-    public abstract static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
+    public abstract static class Entry extends RoadWeaverSelectionList.Row<Entry> {
         protected final ModPickerListWidget list;
 
         protected Entry(ModPickerListWidget list) {
@@ -39,7 +35,6 @@ public final class ModPickerListWidget extends RoadWeaverSelectionList<ModPicker
     }
 
     public static final class ModEntry extends Entry {
-        private static final int CHECKBOX_SIZE = 10;
         private final String modId;
         private final Component title;
         private final int selectedCount;
@@ -67,8 +62,8 @@ public final class ModPickerListWidget extends RoadWeaverSelectionList<ModPicker
         }
 
         @Override
-        public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
-                           int mouseX, int mouseY, boolean hovering, float partialTick) {
+        protected void drawRow(GuiGraphics graphics, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean hovering) {
             Minecraft mc = Minecraft.getInstance();
             if (selected) {
                 graphics.fill(left, top, left + width, top + height, 0x553F6B8A);
@@ -77,13 +72,7 @@ public final class ModPickerListWidget extends RoadWeaverSelectionList<ModPicker
 
             int boxX = left + 6;
             int boxY = top + 9;
-            graphics.fill(boxX, boxY, boxX + CHECKBOX_SIZE, boxY + CHECKBOX_SIZE, 0xFF000000);
-            graphics.fill(boxX + 1, boxY + 1, boxX + CHECKBOX_SIZE - 1, boxY + CHECKBOX_SIZE - 1, 0xFF888888);
-            if (allEnabled) {
-                graphics.fill(boxX + 2, boxY + 2, boxX + CHECKBOX_SIZE - 2, boxY + CHECKBOX_SIZE - 2, 0xFF55FF55);
-            } else if (partialEnabled) {
-                graphics.fill(boxX + 3, boxY + 3, boxX + CHECKBOX_SIZE - 3, boxY + CHECKBOX_SIZE - 3, 0xFFFFFF55);
-            }
+            drawCheckbox(graphics, boxX, boxY, allEnabled, partialEnabled);
 
             int textX = left + 22;
             ResourceLocation icon = StructureListWidget.getModIconTexture(modId);
@@ -114,16 +103,6 @@ public final class ModPickerListWidget extends RoadWeaverSelectionList<ModPicker
                 return true;
             }
             return super.mouseClicked(mouseX, mouseY, button);
-        }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
         }
     }
 }

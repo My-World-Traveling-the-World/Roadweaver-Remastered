@@ -17,29 +17,29 @@ os.chdir(root)
 base = "common/src/main/java/net/shiroha233/roadweaver/"
 cases = [
     ("C1", "算法载荷遗漏地形配置", "config/ConfigService.java",
-     '        root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));\n', "", 2, "last"),
+     '        root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));\n', ""),
     ("C2", "持久配置重新接受零坡度", "config/sub/RoadAppearanceConfig.java",
-     "maxSlopeStepPerTwoSegments = Math.max(1,", "maxSlopeStepPerTwoSegments = Math.max(0,", 1, "first"),
+     "maxSlopeStepPerTwoSegments = Math.max(1,", "maxSlopeStepPerTwoSegments = Math.max(0,"),
     ("C3", "菜单setter保存原值而非请求值", "config/meta/ConfigOption.java",
      "setter.invoke(owner, value instanceof List<?> list ? new ArrayList<>(list) : value);",
-     "setter.invoke(owner, field.get(owner));", 1, "first"),
+     "setter.invoke(owner, field.get(owner));"),
     ("C4", "动态菜单错误放宽为开局上限", "config/meta/PlanningKeys.java",
-     'ConfigKey.integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.COARSE_REGION_MAX_RADIUS_CHUNKS,',
-     'ConfigKey.integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.INITIAL_PLAN_MAX_RADIUS_CHUNKS,',
-     1, "first"),
+     'ConfigCategory.PATHFIND.advanced().integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.COARSE_REGION_MAX_RADIUS_CHUNKS,',
+     'ConfigCategory.PATHFIND.advanced().integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.INITIAL_PLAN_MAX_RADIUS_CHUNKS,'),
     ("C5", "坡度权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
-     "config.finslerGradeWeight()", "FinslerMetric.DEFAULT_GRADE_WEIGHT", 1, "first"),
+     "config.finslerGradeWeight()", "FinslerMetric.DEFAULT_GRADE_WEIGHT"),
     ("C6", "保形权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
-     "config.elasticBandStiffness()", "ElasticBandSolver.DEFAULT_STIFFNESS", 1, "first"),
+     "config.elasticBandStiffness()", "ElasticBandSolver.DEFAULT_STIFFNESS"),
     ("C7", "桥灯间隔接回固定16格", "pathlogic/bridge/BridgeSegmentPlannerNew.java",
-     "ConfigService.get().bridge().lightIntervalBlocks()", "16", 1, "first"),
+     "placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements, config.bridge().lightIntervalBlocks())",
+     "placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements, 16)"),
     ("C8", "拓扑入口旁路配置度量", "planning/impl/PipelinePlanner.java",
-     "ConfiguredRouteSolvers.metric(\n                routeConfig,\n                terrain, ObstacleField.NONE, null, null)",
-     "FinslerMetric.of(terrain, ObstacleField.NONE)", 1, "first"),
+     "ConfiguredRouteSolvers.metric(\n                routeConfig, surface.terrain(), ObstacleField.NONE, null, null)",
+     "FinslerMetric.of(surface.terrain(), ObstacleField.NONE)"),
     ("C9", "JSON夹取不再拦截非有限数", "config/sub/PlanningConfig.java",
-     "Double.isFinite(value) ? value : fallback", "value", 1, "first"),
+     "Double.isFinite(value) ? value : fallback", "value"),
     ("C10", "软避障权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
-     "config.finslerObstacleWeight()", "FinslerMetric.DEFAULT_OBSTACLE_WEIGHT", 1, "first"),
+     "config.finslerObstacleWeight()", "FinslerMetric.DEFAULT_OBSTACLE_WEIGHT"),
 ]
 gradle = r"C:\Users\18364\.gradle\wrapper\dists\gradle-8.8-bin\4u0rgm4geyrm56fyhoco0c9in\gradle-8.8\bin\gradle.bat"
 environment = dict(os.environ, JAVA_HOME=r"C:\Program Files\Java\jdk-21",
@@ -49,19 +49,15 @@ records = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exi
 selected = set(sys.argv[1:])
 assert selected <= {case[0] for case in cases}, "负控编号拼错，不能以零组执行冒充成功"
 assert not subprocess.check_output(["git", "status", "--porcelain"]), "变异开始前必须干净"
-for identifier, label, relative, before, after, count, position in cases:
+for identifier, label, relative, before, after in cases:
     if selected and identifier not in selected:
         continue
     path = root / (base + relative)
     original = path.read_bytes()
     digest = hashlib.sha256(original).hexdigest()
     source = original.decode("utf-8")
-    assert source.count(before) == count, (identifier, "锚点数量不符")
-    if position == "last":
-        left, right = source.rsplit(before, 1)
-        mutated = left + after + right
-    else:
-        mutated = source.replace(before, after, 1)
+    assert source.count(before) == 1, (identifier, "变异目标须唯一")
+    mutated = source.replace(before, after, 1)
     assert source != mutated
     log = root / f"build/config-checks/{identifier}.log"
     try:

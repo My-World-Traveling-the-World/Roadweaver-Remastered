@@ -13,64 +13,56 @@ public final class TerrainProfileKeys {
 
     /** 字段与元数据的双向一致性由回归强制检查。 */
     public static final java.util.List<ConfigKey> ALL = java.util.List.of(
-            ConfigKey.integer("mountainSurfaceCutMaxBlocks", PlanningConfig.DEFAULT_SURFACE_CUT, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
-                    ConfigCategory.PROFILE, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.advanced().integer("mountainSurfaceCutMaxBlocks", PlanningConfig.DEFAULT_SURFACE_CUT, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     "山地最大下挖", "Mountain max surface cut",
                     "山区单站最多向下挖多少格",
-                    "格", "与平原分开调，山区不该被压成平台"),
+                    "格")
+                    .withNote("与平原分开调，山区不该被压成平台"),
 
-            ConfigKey.integer("mountainSurfaceFillMaxBlocks", 1, 0, 16,
-                    ConfigCategory.PROFILE, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.advanced().integer("mountainSurfaceFillMaxBlocks", 1, 0, 16,
                     "山地最大填方", "Mountain max surface fill",
                     "山区单站最多向上填多少格",
-                    "格", ""),
+                    "格"),
 
-            ConfigKey.integer("plainSurfaceCutMaxBlocks", 5, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
-                    ConfigCategory.PROFILE, ConfigTier.BASIC, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.basic().integer("plainSurfaceCutMaxBlocks", 5, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     "平原最大下挖", "Plain max surface cut",
                     "平原单站最多向下挖多少格",
-                    "格", ""),
+                    "格"),
 
-            ConfigKey.integer("plainSurfaceFillMaxBlocks", 2, 0, 16,
-                    ConfigCategory.PROFILE, ConfigTier.BASIC, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.basic().integer("plainSurfaceFillMaxBlocks", 2, 0, 16,
                     "平原最大填方", "Plain max surface fill",
                     "平原单站最多向上填多少格",
-                    "格", ""),
+                    "格"),
 
-            ConfigKey.decimal("mountainDetourMultiplier", 1.25D, 0.25D, 4.0D,
-                    ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.expert().decimal("mountainDetourMultiplier", 1.25D, 0.25D, 4.0D,
                     "山地绕行倍率", "Mountain detour multiplier",
                     "盘山/绕行候选的既有长度预算乘以本值；不是全局路线相对直线距离的上限。",
-                    "倍", "这是接受门限不是代价：调低更容易放弃绕行、直接穿山"),
+                    "倍")
+                    .withNote("两条路线都满足坡度要求时比较绕行长度。原线过陡时允许延长接坡。"),
 
-            ConfigKey.decimal("coastDetourMultiplier", 1.30D, 0.25D, 4.0D,
-                    ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.expert().decimal("coastDetourMultiplier", 1.30D, 0.25D, 4.0D,
                     "海岸绕行倍率", "Coast detour multiplier",
                     "盘山/绕行候选的既有长度预算乘以本值；不是全局路线相对直线距离的上限。",
-                    "倍", ""),
+                    "倍"),
 
-            ConfigKey.decimal("riverDetourMultiplier", 1.15D, 0.25D, 4.0D,
-                    ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.expert().decimal("riverDetourMultiplier", 1.15D, 0.25D, 4.0D,
                     "河流绕行倍率", "River detour multiplier",
                     "盘山/绕行候选的既有长度预算乘以本值；不是全局路线相对直线距离的上限。",
-                    "倍", ""),
+                    "倍"),
 
-            ConfigKey.decimal("lakeDetourMultiplier", 1.30D, 0.25D, 4.0D,
-                    ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.expert().decimal("lakeDetourMultiplier", 1.30D, 0.25D, 4.0D,
                     "湖泊绕行倍率", "Lake detour multiplier",
                     "盘山/绕行候选的既有长度预算乘以本值；不是全局路线相对直线距离的上限。",
-                    "倍", ""),
+                    "倍"),
 
-            ConfigKey.decimal("oceanDetourMultiplier", 1.10D, 0.25D, 4.0D,
-                    ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.PROFILE.expert().decimal("oceanDetourMultiplier", 1.10D, 0.25D, 4.0D,
                     "海洋绕行倍率", "Ocean detour multiplier",
                     "盘山/绕行候选的既有长度预算乘以本值；不是全局路线相对直线距离的上限。",
-                    "倍", ""),
+                    "倍"),
 
-            ConfigKey.decimal("oceanUnderseaChance", 0.50D, 0.0D, 1.0D,
-                    ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+            ConfigCategory.CROSSING.expert().decimal("oceanUnderseaChance", 0.50D, 0.0D, 1.0D,
                     "海底隧道概率", "Ocean undersea chance",
                     "跨海时有多大概率改走海底隧道",
-                    "概率", "")
+                    "概率")
     );
 }

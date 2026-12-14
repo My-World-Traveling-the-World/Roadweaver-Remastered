@@ -1,4 +1,4 @@
-/* 文件职责：Fabric 世界数据附件注册（把道路存档数据挂到 ServerLevel 上）。 */
+/* 文件职责：注册 Fabric 旧存档迁移所需的世界附件和主世界地图权限。 */
 package net.shiroha233.roadweaver.persistence.attachments;
 
 import com.mojang.serialization.Codec;
@@ -6,9 +6,9 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.minecraft.resources.ResourceLocation;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.map.permission.MapAccessPolicy;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
+import net.shiroha233.roadweaver.map.permission.MapAccessPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,9 +16,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
-/**
- * Fabric 世界数据附件注册
- */
+/** 类初始化时按原存档键注册。结构、连接和规划网格由 FabricWorldDataProvider 迁移到文件存储。 */
 public class WorldDataAttachment {
     private static final Logger LOGGER = LoggerFactory.getLogger(RoadConstants.MOD_ID);
 
@@ -59,6 +57,7 @@ public class WorldDataAttachment {
             )
     );
 
+    /** 地图权限仍从主世界附件直接读写，存档键和策略编解码器由新旧世界共用。 */
     public static final AttachmentType<MapAccessPolicy> MAP_ACCESS_POLICY = AttachmentRegistry.createPersistent(
             ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "map_access_policy"),
             MapAccessPolicy.CODEC

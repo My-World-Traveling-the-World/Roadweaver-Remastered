@@ -1,4 +1,4 @@
-/* 文件职责：核对高山接坡只因实际道路占地遇水才改用跨水处理。 */
+/* 文件职责：区分高山接坡路肩和方窗边角的积水、缺采与陡坎。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import java.util.HashMap;
@@ -15,6 +15,29 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MountainApproachProfileTest {
+    @Test
+    void dryCliffOutsideTheDiagonalRoadDoesNotConsumeTheGradeBudget() {
+        var line = IntStream.rangeClosed(0, 140)
+                .mapToObj(i -> new BlockPos(i, 64 + i / 7, i)).toList();
+        var settings = new ModConfig();
+        for (int width : new int[]{5, 7}) {
+            settings.roadAppearance().setRoadWidth(width);
+            try (var ignored = ConfigService.useRouteSettings(settings)) {
+                var corner = new BlockPos(70 - width / 2, 0, 70 + width / 2);
+                assertTrue(PathPostProcessor.rasterizeStations(line, width).stream()
+                        .flatMap(station -> station.positions().stream()).noneMatch(corner::equals));
+                var edge = findPavedWindowColumn(line, width);
+                var baseline = solve(line, width, null);
+                assertNotNull(baseline);
+                // 第 70 站地面为 74，方窗角落单列的深坑或高岩都不占用实际铺面。
+                for (int y : new int[]{54, 94}) {
+                    assertEquals(baseline, solve(line, width, null, null, corner.atY(y)));
+                    assertNull(solve(line, width, null, null, edge.atY(y)), "同样的陡坎移到路肩后仍须约束接坡");
+                }
+            }
+        }
+    }
+
     @Test
     void waterBesideADiagonalPavementDoesNotRejectTheApproach() {
         var line = IntStream.rangeClosed(0, 140)
@@ -71,11 +94,16 @@ final class MountainApproachProfileTest {
     }
 
     private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet, BlockPos missing) {
+        return solve(line, width, wet, missing, null);
+    }
+
+    private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet, BlockPos missing, BlockPos cliff) {
         var terrain = new PinnedMountainDetour.Terrain(96, width, points -> {
             var samples = new HashMap<Long, AccurateHeightSample>();
             for (var point : points) {
                 if (missing != null && point.getX() == missing.getX() && point.getZ() == missing.getZ()) continue;
                 int ground = 64 + Math.floorDiv(point.getX() + point.getZ(), 14);
+                if (cliff != null && point.getX() == cliff.getX() && point.getZ() == cliff.getZ()) ground = cliff.getY();
                 boolean isWet = wet != null && point.getX() == wet.getX() && point.getZ() == wet.getZ();
                 long key = AccurateHeightSample.key(point.getX(), point.getZ());
                 samples.put(key, new AccurateHeightSample(ground, isWet ? ground - 2 : ground, ground));

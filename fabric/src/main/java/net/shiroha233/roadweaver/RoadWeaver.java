@@ -10,7 +10,9 @@ import net.shiroha233.roadweaver.command.MapAccessCommand;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.features.config.RoadFeatureRegistry;
+import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.network.fabric.MapNetworkFabric;
+import net.shiroha233.roadweaver.pathlogic.junction.StoredRoadJunctionCoordinator;
 import net.shiroha233.roadweaver.persistence.attachments.WorldDataAttachment;
 import net.shiroha233.roadweaver.planning.fabric.ServerPlanningHooks;
 import net.shiroha233.roadweaver.structures.fabric.StructureRegistryFabric;
@@ -38,6 +40,8 @@ public class RoadWeaver implements ModInitializer {
         RoadWeaverApi.installBackend(ApiBackendImpl.INSTANCE);
         net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.setChangeListener(
                 net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService::onRoadStorageChanged);
+        // 单次接驳会同时改写主次路，等本批提交结束再向地图发布各路的最终版本。
+        StoredRoadJunctionCoordinator.setCommitListener(MapPatchService::publishRoads);
         net.shiroha233.roadweaver.worldgen.road.RoadPreviewProvider.register();
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % 5 == 0) {

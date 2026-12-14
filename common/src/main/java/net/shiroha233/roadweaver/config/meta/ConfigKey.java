@@ -1,4 +1,4 @@
-/* 文件职责：单个配置项的元数据记录 —— UI、校验与文档的唯一真相。 */
+/* 文件职责：保存单项配置的字段约束、菜单位置与说明。 */
 package net.shiroha233.roadweaver.config.meta;
 
 /**
@@ -32,57 +32,13 @@ public record ConfigKey(
         String unit,
         String noteZh) {
 
-    /** 布尔开关。 */
-    public static ConfigKey bool(String jsonKey, boolean def,
-                                 ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                 String nameZh, String nameEn, String tooltipZh, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.BOOLEAN, def, null, null,
-                cat, tier, status, nameZh, nameEn, tooltipZh, "", noteZh);
+    /** 仅有补充说明的选项需要填写备注，普通配置项沿用空串。 */
+    ConfigKey withNote(String note) {
+        return new ConfigKey(jsonKey, type, defaultValue, min, max, category, tier, status,
+                nameZh, nameEn, tooltipZh, unit, note);
     }
 
-    /** 整数。 */
-    public static ConfigKey integer(String jsonKey, int def, int min, int max,
-                                    ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                    String nameZh, String nameEn, String tooltipZh,
-                                    String unit, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.INT, def, min, max,
-                cat, tier, status, nameZh, nameEn, tooltipZh, unit, noteZh);
-    }
-
-    /** 浮点。 */
-    public static ConfigKey decimal(String jsonKey, double def, double min, double max,
-                                    ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                    String nameZh, String nameEn, String tooltipZh,
-                                    String unit, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.DOUBLE, def, min, max,
-                cat, tier, status, nameZh, nameEn, tooltipZh, unit, noteZh);
-    }
-
-    /** 字符串列表。默认值直接存 List，便于与配置类字段做元素级比较。 */
-    public static ConfigKey list(String jsonKey, java.util.List<String> def,
-                                 ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                 String nameZh, String nameEn, String tooltipZh, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.LIST, java.util.List.copyOf(def), null, null,
-                cat, tier, status, nameZh, nameEn, tooltipZh, "", noteZh);
-    }
-
-    /** 字符串。 */
-    public static ConfigKey string(String jsonKey, String def,
-                                   ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                   String nameZh, String nameEn, String tooltipZh, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.STRING, def, null, null,
-                cat, tier, status, nameZh, nameEn, tooltipZh, "", noteZh);
-    }
-
-    /** 枚举。 */
-    public static ConfigKey enumeration(String jsonKey, String def,
-                                        ConfigCategory cat, ConfigTier tier, ConfigStatus status,
-                                        String nameZh, String nameEn, String tooltipZh, String noteZh) {
-        return new ConfigKey(jsonKey, ConfigType.ENUM, def, null, null,
-                cat, tier, status, nameZh, nameEn, tooltipZh, "", noteZh);
-    }
-
-    /** 是否默认折叠（专家 / 已废弃档）。 */
+    /** 旧版折叠提示。当前菜单按分组的可见层级控制展开状态。 */
     public boolean collapsedByDefault() {
         return tier == ConfigTier.EXPERT || tier == ConfigTier.DEPRECATED;
     }

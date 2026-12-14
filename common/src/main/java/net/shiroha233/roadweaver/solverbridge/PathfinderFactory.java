@@ -1,11 +1,11 @@
-/* 文件职责：保持算法和诊断模式入口兼容，创建当前Band求解器。 */
-package net.shiroha233.roadweaver.pathfinding;
+/* 文件职责：在求解适配层创建正式寻路器，统一处理历史诊断模式标签。 */
+package net.shiroha233.roadweaver.solverbridge;
 
-import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig.PathfindingAlgorithm;
+import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pipeline.ab.SolverMode;
 
-/** 旧配置经规范化后继续使用统一的场求解与弹性带实现。 */
+/** 规划层通过工厂取得寻路接口，具体求解器与工厂归属同一适配层。 */
 public final class PathfinderFactory {
     private PathfinderFactory() {}
 
@@ -19,7 +19,7 @@ public final class PathfinderFactory {
         return decide(algorithm, SolverMode.fromProperty());
     }
 
-    /** 当前各模式均使用单个Band实例，离线对照工具归测试源集。 */
+    /** 每次调用只创建一个 BAND 实例，包括指定 AB 标签的调用。双臂对照由离线工具执行。 */
     public static Pathfinder decide(PathfindingAlgorithm algorithm, SolverMode mode) {
         return createClassic(algorithm);
     }

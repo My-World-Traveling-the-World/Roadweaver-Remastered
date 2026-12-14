@@ -223,26 +223,26 @@ public final class PathMetricsOps {
             bandMetrics = GeometryDriftObserver.measure(path);
             GeometryDriftObserver.observe(geometryTag, "band", path);
         }
+        int bridgeMinWaterDepth = PathPostProcessor.configuredBridgeMinWaterDepth();
         List<RoadSegmentPlacement> curved = PathPostProcessor.processWithLandRelaxShadow(
                 path,
                 width,
                 level,
                 cache,
                 terrain,
-                PathPostProcessor.configuredBridgeMinWaterDepth(),
+                bridgeMinWaterDepth,
                 net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode.CATMULL_ROM,
                 accurate,
                 observeRelax ? (base, shadow) -> reportLandRelax(geometryTag, level, connection, base, shadow) : null);
         if (observeDrift) {
-            GeometryDriftObserver.Metrics postMetrics =
-                    GeometryDriftObserver.measure(GeometryDriftObserver.centersOf(curved));
-            GeometryDriftObserver.observe(geometryTag, "post",
-                    GeometryDriftObserver.centersOf(curved));
+            var postCenters = GeometryDriftObserver.centersOf(curved);
+            var postMetrics = GeometryDriftObserver.measure(postCenters);
+            GeometryDriftObserver.observe(geometryTag, "post", postCenters);
             GeometryDriftObserver.report(geometryTag, bandMetrics, postMetrics);
         }
         return chooseGeometry(curved, () -> PathPostProcessor.processUnrelaxedLinear(
                         path, width, level, cache, terrain,
-                        PathPostProcessor.configuredBridgeMinWaterDepth(), accurate),
+                        bridgeMinWaterDepth, accurate),
                 connection,
                 new GeometryProtection(segments -> ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments),
                         segments -> ProtectedGapEvaluator.protectedGapSpans(level, connection, segments).size(),

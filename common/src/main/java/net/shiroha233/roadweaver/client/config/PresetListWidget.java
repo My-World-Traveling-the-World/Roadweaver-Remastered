@@ -1,13 +1,9 @@
 /* 文件职责：预设列表组件。 */
 package net.shiroha233.roadweaver.client.config;
 
-import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.components.ContainerObjectSelectionList;
-import net.minecraft.client.gui.narration.NarratableEntry;
 
 /**
  * 预设列表组件
@@ -61,7 +57,8 @@ public class PresetListWidget extends RoadWeaverSelectionList<PresetListWidget.E
         }
 
         @Override
-        public void render(GuiGraphics g, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean isHovered, float partialTick) {
+        protected void drawRow(GuiGraphics g, int top, int left, int width, int height,
+                               int mouseX, int mouseY, boolean isHovered) {
             if (active) {
                 g.fill(left, top, left + width, top + height, 0xE6333C47);
                 g.renderOutline(left, top, width, height, 0xFFCDD7E4);
@@ -107,17 +104,7 @@ public class PresetListWidget extends RoadWeaverSelectionList<PresetListWidget.E
             }
             return false;
         }
-
-        @Override
-        public List<? extends GuiEventListener> children() {
-            return List.of();
-        }
-
-        @Override
-        public List<? extends NarratableEntry> narratables() {
-            return List.of();
-        }
     }
 
-    public abstract static class Entry extends ContainerObjectSelectionList.Entry<Entry> {}
+    public abstract static class Entry extends RoadWeaverSelectionList.Row<Entry> {}
 }

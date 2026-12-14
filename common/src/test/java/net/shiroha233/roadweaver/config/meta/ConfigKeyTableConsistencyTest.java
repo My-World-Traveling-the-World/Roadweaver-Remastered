@@ -4,113 +4,47 @@ package net.shiroha233.roadweaver.config.meta;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import net.shiroha233.roadweaver.config.ModConfig;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 配置元数据表 ↔ 配置类的双向一致性守卫。
- *
- * <h2>为什么必须有</h2>
- * <p>元数据表一旦和配置类漂移，UI 就会显示错误的范围、错误的默认值，
- * 甚至给一个不存在的键生成控件。这种漂移<b>不会崩</b>，只会静默地骗玩家，
- * 所以必须由测试钉死。</p>
- *
- * <h2>三个方向都查</h2>
- * <ol>
- *   <li><b>表 → 类</b>：表里每个键，配置类必须有同名字段</li>
- *   <li><b>类 → 表</b>：配置类每个字段，表里必须有条目（键数必须相等）</li>
- *   <li><b>值一致</b>：类型、默认值必须逐项相等</li>
- * </ol>
- *
- * <p>已经接入的配置类会检查；尚未接入（{@link ConfigKeyTable#forConfig} 返回空）
- * 的直接跳过，等接入时自动开始生效。</p>
- */
+/** 从根配置发现所有分组，按组核对键名，避免同名字段掩盖漏配。 */
 class ConfigKeyTableConsistencyTest {
+    private static final List<Field> SECTIONS = instanceFields(ModConfig.class);
 
-    /** 已接入的配置类：ModConfig 字段名 → 全限定类名。 */
-    private static final Map<String, String> CONFIG_CLASSES = new LinkedHashMap<>();
-
-    static {
-        CONFIG_CLASSES.put("structurePrediction",
-                "net.shiroha233.roadweaver.config.sub.StructurePredictionConfig");
-        CONFIG_CLASSES.put("planning",
-                "net.shiroha233.roadweaver.config.sub.PlanningConfig");
-        CONFIG_CLASSES.put("terrainProfile",
-                "net.shiroha233.roadweaver.config.sub.TerrainProfileConfig");
-        CONFIG_CLASSES.put("pathfindingCost",
-                "net.shiroha233.roadweaver.config.sub.PathfindingCostConfig");
-        CONFIG_CLASSES.put("roadAppearance",
-                "net.shiroha233.roadweaver.config.sub.RoadAppearanceConfig");
-        CONFIG_CLASSES.put("bridge",
-                "net.shiroha233.roadweaver.config.sub.BridgeConfig");
-        CONFIG_CLASSES.put("performance",
-                "net.shiroha233.roadweaver.config.sub.PerformanceConfig");
-        CONFIG_CLASSES.put("roadsideStructure",
-                "net.shiroha233.roadweaver.config.sub.RoadsideStructureConfig");
-        CONFIG_CLASSES.put("roadsideVillage",
-                "net.shiroha233.roadweaver.config.sub.RoadsideVillageConfig");
-        CONFIG_CLASSES.put("client",
-                "net.shiroha233.roadweaver.config.sub.ClientConfig");
+    @Test
+    void 表与根配置的分组必须一致() {
+        var sections = SECTIONS.stream().map(Field::getName).collect(Collectors.toSet());
+        assertEquals(sections, Set.copyOf(ConfigKeyTable.registeredConfigs()));
     }
 
     @Test
-    void 表里每个键都必须在配置类里有字段() throws Exception {
-        List<String> problems = new ArrayList<>();
-        for (Map.Entry<String, String> e : CONFIG_CLASSES.entrySet()) {
-            List<ConfigKey> keys = ConfigKeyTable.forConfig(e.getKey());
-            if (keys.isEmpty()) continue;              // 尚未接入，跳过
-            Class<?> cls = Class.forName(e.getValue());
-            for (ConfigKey key : keys) {
-                Field f = findField(cls, key.jsonKey());
-                if (f == null) {
-                    problems.add(e.getValue() + " 缺字段 " + key.jsonKey());
-                }
-            }
+    void 每个分组的键名必须与配置字段一致() {
+        for (var section : SECTIONS) {
+            var fields = instanceFields(section.getType()).stream().map(Field::getName).collect(Collectors.toSet());
+            var keys = ConfigKeyTable.forConfig(section.getName()).stream()
+                    .map(ConfigKey::jsonKey).collect(Collectors.toSet());
+            assertEquals(fields, keys, section.getName());
         }
-        assertTrue(problems.isEmpty(),
-                "元数据表里的键在配置类里找不到对应字段（表和类漂移了）：\n  "
-                        + String.join("\n  ", problems));
-    }
-
-    @Test
-    void 配置类每个字段都必须在表里有条目() throws Exception {
-        List<String> problems = new ArrayList<>();
-        for (Map.Entry<String, String> e : CONFIG_CLASSES.entrySet()) {
-            List<ConfigKey> keys = ConfigKeyTable.forConfig(e.getKey());
-            if (keys.isEmpty()) continue;
-            Class<?> cls = Class.forName(e.getValue());
-            List<Field> fields = instanceFields(cls);
-            assertEquals(fields.size(), keys.size(),
-                    e.getValue() + " 有 " + fields.size() + " 个字段，但元数据表只有 "
-                            + keys.size() + " 条。每加一个配置字段必须同时加一条元数据。");
-            for (Field f : fields) {
-                if (ConfigKeyTable.byJsonKey(f.getName()).isEmpty()) {
-                    problems.add(e.getValue() + "." + f.getName() + " 没有元数据条目");
-                }
-            }
-        }
-        assertTrue(problems.isEmpty(),
-                "配置类字段缺元数据（新增配置必须先填表）：\n  "
-                        + String.join("\n  ", problems));
     }
 
     @Test
     void 类型与默认值必须逐项相等() throws Exception {
         List<String> problems = new ArrayList<>();
-        for (Map.Entry<String, String> e : CONFIG_CLASSES.entrySet()) {
-            List<ConfigKey> keys = ConfigKeyTable.forConfig(e.getKey());
-            if (keys.isEmpty()) continue;
-            Class<?> cls = Class.forName(e.getValue());
+        for (var section : SECTIONS) {
+            var keys = ConfigKeyTable.forConfig(section.getName());
+            Class<?> cls = section.getType();
             Object sample = cls.getDeclaredConstructor().newInstance();
             for (ConfigKey key : keys) {
-                Field f = findField(cls, key.jsonKey());
-                if (f == null) continue;
+                Field f = cls.getDeclaredField(key.jsonKey());
                 f.setAccessible(true);
                 Object actual = f.get(sample);
 
@@ -136,15 +70,12 @@ class ConfigKeyTableConsistencyTest {
 
     @Test
     void 同一配置类内键名不得重复() {
-        // JSON 键在**各自配置对象内**唯一即可，不同配置类可以同名。
-        // 实测 enabled 同时出现在 structurePrediction / roadsideStructure /
-        // roadsideVillage 三个类里，这是合法的 —— 它们落在不同的 JSON 子对象下。
+        // 不同分组可以各自定义 enabled 等同名字段。
         List<String> dup = new ArrayList<>();
         for (String config : ConfigKeyTable.registeredConfigs()) {
-            List<String> seen = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
             for (ConfigKey key : ConfigKeyTable.forConfig(config)) {
-                if (seen.contains(key.jsonKey())) dup.add(config + "." + key.jsonKey());
-                seen.add(key.jsonKey());
+                if (!seen.add(key.jsonKey())) dup.add(config + "." + key.jsonKey());
             }
         }
         assertTrue(dup.isEmpty(), "同一配置类里键名重复: " + String.join(", ", dup));
@@ -181,15 +112,6 @@ class ConfigKeyTableConsistencyTest {
 
     // ── 工具 ──────────────────────────────────────────────────────
 
-    private static Field findField(Class<?> cls, String name) {
-        try {
-            return cls.getDeclaredField(name);
-        } catch (NoSuchFieldException e) {
-            return null;
-        }
-    }
-
-    /** 只取真正参与 GSON 序列化的实例字段（排除 static / transient / synthetic）。 */
     private static List<Field> instanceFields(Class<?> cls) {
         List<Field> out = new ArrayList<>();
         for (Field f : cls.getDeclaredFields()) {

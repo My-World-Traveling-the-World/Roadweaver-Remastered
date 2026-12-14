@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
@@ -14,6 +15,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -267,6 +269,26 @@ class PostProcessedRoadProductTest {
         });
         assertEquals(1, calls.get());
         assertEquals(production, returned);
+    }
+
+    @Test
+    void 后处理按本轮配置读取桥梁水深并在退出后恢复() {
+        int original = ConfigService.routeSettings().bridgeMinWaterDepth();
+        var snapshot = ConfigService.routeSettings().snapshot();
+        int depth = original == 1 ? 2 : 1;
+        snapshot.bridge().setMinWaterDepth(depth);
+        try (var scope = ConfigService.useRouteSettings(snapshot)) {
+            assertEquals(depth, PathPostProcessor.configuredBridgeMinWaterDepth());
+        }
+        assertEquals(original, PathPostProcessor.configuredBridgeMinWaterDepth());
+    }
+
+    @Test
+    void 影子观测收到任务取消时停止交付() {
+        var input = List.of(pos(0, 0), pos(8, 4), pos(16, 6), pos(24, 4), pos(32, 0));
+        assertThrows(CancellationException.class, () -> processShadow(input, new Terrain(false), (base, shadow) -> {
+            throw new CancellationException();
+        }));
     }
 
     @Test

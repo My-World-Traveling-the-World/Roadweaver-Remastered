@@ -4,29 +4,30 @@ package net.shiroha233.roadweaver.pathlogic.junction;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.core.BlockPos;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import java.util.function.BiConsumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
-import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
-import org.slf4j.LoggerFactory;
 import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 每次接驳成功落盘后才影响后续选主，失败候选不进入共享几何。 */
 public final class StoredRoadJunctionCoordinator {
@@ -34,6 +35,12 @@ public final class StoredRoadJunctionCoordinator {
     private StoredRoadJunctionCoordinator() {}
 
     private static final Object RECONCILIATION_LOCK = new Object();
+    private static volatile BiConsumer<ServerLevel, List<RoadData>> committedRoads = (level, roads) -> {};
+
+    /** 平台初始化时绑定一次。接收方在接驳线程取得本批已提交道路的最终版本，负责安排后续同步。 */
+    public static void setCommitListener(BiConsumer<ServerLevel, List<RoadData>> listener) {
+        committedRoads = Objects.requireNonNull(listener);
+    }
 
     public static void snapAroundConnection(ServerLevel level, BlockPos from, BlockPos to) {
         if (level == null || from == null || to == null) return;
@@ -113,7 +120,7 @@ public final class StoredRoadJunctionCoordinator {
         } finally {
             cache.clear();
             // 已提交的前序接驳即使被后续取消打断，仍须发布实际存储结果。
-            if (!published.isEmpty()) MapPatchService.publishRoads(level, List.copyOf(published.values()));
+            if (!published.isEmpty()) committedRoads.accept(level, List.copyOf(published.values()));
             long elapsed = (System.nanoTime() - started) / 1_000_000L;
             if (elapsed >= 1000) LOGGER.info(
                     "【存量道路接驳耗时】 roads={} published={} elapsedMs={}", roads.size(), published.size(), elapsed);

@@ -9,8 +9,6 @@ import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.metric.TerrainField;
-import net.shiroha233.roadweaver.pathfinding.Pathfinder;
-import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
 
 import org.junit.jupiter.api.Test;
 
@@ -113,22 +111,15 @@ class StridedTerrainFieldTest {
     // ── 工厂 ──────────────────────────────────────────────────
 
     @Test
-    void 工厂必须能造出新架构寻路器且不放走旧算法() {
-        assertInstanceOf(BandPathfinder.class, PathfinderFactory.create(PathfindingAlgorithm.BAND),
-                "BAND 必须造出新架构寻路器");
-
-        // 旧算法必须都还在（换算法是加法，不是替换）
+    void 各配置枚举均通过正式入口创建带状寻路器() {
         for (PathfindingAlgorithm algorithm : PathfindingAlgorithm.values()) {
-            Pathfinder pathfinder = PathfinderFactory.create(algorithm);
-            assertTrue(pathfinder != null, algorithm + " 必须能造出实例");
+            assertInstanceOf(BandPathfinder.class, PathfinderFactory.create(algorithm), algorithm.name());
         }
     }
 
     @Test
-    void 出厂默认算法必须是新内核() {
+    void 寻路配置固定返回带状算法() {
         var config = new net.shiroha233.roadweaver.config.sub.PathfindingCostConfig();
-        assertEquals(PathfindingAlgorithm.BAND, config.pathfindingAlgorithm(),
-                "2026-11-13 起出厂默认是 BAND —— 用户拍板「全用最新的」；"
-                        + "老配置里的旧枚举名由 sanitize() 迁移到 BAND");
+        assertEquals(PathfindingAlgorithm.BAND, config.pathfindingAlgorithm());
     }
 }

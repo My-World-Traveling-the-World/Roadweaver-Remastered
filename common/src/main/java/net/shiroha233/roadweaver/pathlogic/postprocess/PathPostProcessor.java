@@ -3,13 +3,15 @@ package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.Vec2d;
-import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 import java.util.*;
 import java.util.function.BiConsumer;
@@ -63,7 +65,7 @@ public final class PathPostProcessor {
      * 执行路径后处理，并可选生成跳过陆地松弛的影子结果供对照。
      *
      * <p>生产结果与影子结果共用采样器、步距、简化路径和桥掩码；影子只省略陆地松弛。
-     * 观测器收到冻结快照，其运行时异常会记录日志并保留生产结果。</p>
+     * 原线至多 1024 站且成品至多 2048 站时才传递只读快照。普通观测异常只记录日志，取消和中断继续上抛。</p>
      */
     public static List<RoadSegmentPlacement> processWithLandRelaxShadow(
             List<BlockPos> rawPath, int width, ServerLevel level, TerrainSamplingCache cache,
@@ -108,6 +110,7 @@ public final class PathPostProcessor {
                 // 观测者拿到只读快照；即便错误修改列也不能污染生产结果。
                 observer.accept(freezeProduct(produced), freezeProduct(withoutRelax));
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 LOGGER.warn("【陆地第二次松弛影子计算失败，生产产物保持】 " + "RoadWeaver land-relax shadow failed (rawStations={})", rawPath.size(), failure);
             }
         }
@@ -226,8 +229,9 @@ public final class PathPostProcessor {
                     after.reason(),
                     from == null ? "?" : from.toShortString(),
                     to == null ? "?" : to.toShortString());
-        } catch (RuntimeException ignored) {
-            // 取证日志绝不能影响生成：任何测量异常都直接吞掉。
+        } catch (RuntimeException failure) {
+            // 形状统计可跳过，任务取消仍需交给调度方。
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
         }
     }
 
@@ -244,30 +248,9 @@ public final class PathPostProcessor {
     record Densified(List<BlockPos> points, boolean[] mask) {
     }
 
-    /**
-     * 玩家配置的「桥 / 涵洞最小水深」。
-     *
-     * <p>真机症状：**在配置里改 `bridge.minWaterDepth` 完全无效**。原因是
-     * {@code PathPostProcessor.process(...)} 的 {@code bridgeMinWaterDepth} 参数在
-     * <b>全部 6 个调用点</b>（`RoadPathCalculator` ×3、三个寻路器各 ×1）都被传成了编译期常量
-     * {@code RoadConstants.DEFAULT_BRIDGE_MIN_WATER_DEPTH = 1}，而配置链路
-     * （`BridgeConfig.minWaterDepth()` → `RoadGenerationConfig.bridgeMinWaterDepth()`）虽然通着，
-     * 却从来没被这一层读过。
-     *
-     * <p>那 6 处的调用上下文只有 {@code PathfindingCostConfig}，拿不到
-     * {@code RoadGenerationConfig}，所以这里直接读配置并做与 {@code RoadGenerationConfig}
-     * 完全一致的钳位（同一对 MIN/MAX 常量），保证两条路径给出同一个数。</p>
-     */
+    /** 桥头拉直与跨度提取沿用本轮水深阈值，取值范围由桥梁配置统一约束。 */
     public static int configuredBridgeMinWaterDepth() {
-        try {
-            int configured = net.shiroha233.roadweaver.config.ConfigService.get()
-                    .bridge().minWaterDepth();
-            return Math.max(net.shiroha233.roadweaver.core.constants.RoadConstants.BRIDGE_MIN_WATER_DEPTH_MIN,
-                    Math.min(net.shiroha233.roadweaver.core.constants.RoadConstants.BRIDGE_MIN_WATER_DEPTH_MAX,
-                            configured));
-        } catch (Throwable ignored) {
-            return net.shiroha233.roadweaver.core.constants.RoadConstants.DEFAULT_BRIDGE_MIN_WATER_DEPTH;
-        }
+        return ConfigService.routeSettings().bridge().minWaterDepth();
     }
 
     /** 取最短非零水平边估计控制点密化间距。平滑和接边后它可能小于寻路网格步长。 */
