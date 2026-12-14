@@ -116,7 +116,7 @@ public final class PlanningConfig implements SubConfig {
     private boolean localRepairOnlyOnUnavoidable = false;
     /** 过滤结构归属未知、位于对端村庄聚合盒内部的连接，避免在同一村庄内部重复开路。 */
     private boolean filterUnknownEndpointInsideVillage = true;
-    /** 按结构放置数学筛掉不可能的起点；其他放置类型继续解析，精确对照不一致时关闭预筛。 */
+    /** 预测避让瓦片时按原版随机散布的偏移上限跳过无交集的单元。 */
     private boolean prefilterStructureStarts = true;
     /** 合并相邻局部修复窗口的半径，单位格；非正值沿用窗口边距的四分之一。 */
     private int localRepairWindowClusterRadiusBlocks = 50;

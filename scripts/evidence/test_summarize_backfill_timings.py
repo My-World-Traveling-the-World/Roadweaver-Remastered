@@ -24,6 +24,28 @@ class BackfillTimingTest(unittest.TestCase):
         self.assertEqual(3, metrics["BACKFILL-PASS-TIMING/true/selectionUs"]["max"])
         self.assertEqual(21, metrics["CONSTRUCTION-LEDGER-TIMING/false/writeUs"]["max"])
 
+    def test_waiting_for_dependencies_has_its_own_sample(self):
+        result = summarize([
+            "[CHUNK-REPLAY-TIMING] chunk=[0, 1] outcome=DEFERRED replayUs=70",
+            "[CHUNK-REPLAY-TIMING] chunk=[0, 1] outcome=PLACED replayUs=5000",
+        ])
+        self.assertEqual(0, result["malformed"])
+        metrics = result["metricsInMicroseconds"]
+        self.assertEqual(70, metrics["CHUNK-REPLAY-TIMING/DEFERRED/replayUs"]["max"])
+        self.assertEqual(1, metrics["CHUNK-REPLAY-TIMING/PLACED/replayUs"]["count"])
+
+    def test_phase_timings_keep_returned_and_exception_independent(self):
+        prefix = "[CHUNK-PHASE-TIMING] chunk=minecraft:overworld:1,-2 "
+        phases = "planReadUs=1 prepareUs=2 paintUs=321 repairUs=3 decorateUs=4 ledgerUs=5 finishUs=6 releaseUs=7"
+        result = summarize([f"{prefix}outcome=returned {phases} totalUs=360",
+                            f"{prefix}outcome=exception {phases} totalUs=250000",
+                            f"{prefix}outcome=PLACED {phases} totalUs=999"])
+        self.assertEqual(1, result["malformed"])
+        metrics = result["metricsInMicroseconds"]
+        self.assertEqual(321, metrics["CHUNK-PHASE-TIMING/returned/paintUs"]["p99"])
+        self.assertEqual(360, metrics["CHUNK-PHASE-TIMING/returned/totalUs"]["max"])
+        self.assertEqual(250000, metrics["CHUNK-PHASE-TIMING/exception/totalUs"]["max"])
+
 
 if __name__ == "__main__":
     unittest.main()

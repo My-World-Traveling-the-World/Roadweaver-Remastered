@@ -1,6 +1,7 @@
 /* 文件职责：按服务端实例汇总完整 Tick 调用耗时，保留异常 Tick 与停服尾窗。 */
 package net.shiroha233.roadweaver.runtime;
 
+import java.util.Arrays;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
@@ -12,12 +13,18 @@ public final class ServerTickTimingStats {
     private static final int WINDOW_TICKS = 200;
     private static final String PROPERTY = "roadweaver.serverTickTimings";
 
-    record Summary(long windowTicks, long windowTotalNanos, long windowMaxNanos, long windowFailedTicks,
-                   long totalTicks, long totalNanos, long maximumNanos, long totalFailedTicks) {}
+    record Distribution(long p50, long p95, long p99, long maximum, int over50ms) {}
+
+    record Summary(long windowTicks, long windowTotalNanos, Distribution distribution, long windowFailedTicks,
+                   long totalTicks, long totalNanos, long maximumNanos, long totalFailedTicks) {
+        long windowMaxNanos() { return distribution.maximum(); }
+    }
 
     private final LongSupplier nanoTime;
     private final Consumer<Summary> sink;
-    private long windowTicks, windowTotalNanos, windowMaxNanos, windowFailedTicks;
+    private final long[] samples = new long[WINDOW_TICKS];
+    private int windowTicks, over50ms;
+    private long windowTotalNanos, windowFailedTicks;
     private long totalTicks, totalNanos, maximumNanos, totalFailedTicks;
 
     /** 默认关闭，不为未启用诊断的服务端创建逐 Tick 计时状态。 */
@@ -49,19 +56,28 @@ public final class ServerTickTimingStats {
     public void flush() {
         if (windowTicks == 0) return;
         try {
-            sink.accept(new Summary(windowTicks, windowTotalNanos, windowMaxNanos, windowFailedTicks,
+            Arrays.sort(samples, 0, windowTicks);
+            var distribution = new Distribution(percentile(50), percentile(95), percentile(99),
+                    samples[windowTicks - 1], over50ms);
+            sink.accept(new Summary(windowTicks, windowTotalNanos, distribution, windowFailedTicks,
                     totalTicks, totalNanos, maximumNanos, totalFailedTicks));
         } catch (Throwable diagnosticFailure) {
             // 停服补尾窗也只是诊断，日志实现异常不能打断正常停服。
         } finally {
-            windowTicks = windowTotalNanos = windowMaxNanos = windowFailedTicks = 0L;
+            windowTicks = over50ms = 0;
+            windowTotalNanos = windowFailedTicks = 0L;
         }
     }
 
+    /** 每窗独立取向上取整的秩，停服尾窗只统计已写入的样本。 */
+    private long percentile(int percent) {
+        return samples[Math.ceilDiv(windowTicks * percent, 100) - 1];
+    }
+
     private void record(long elapsed, boolean failed) {
-        windowTicks++;
+        samples[windowTicks++] = elapsed;
+        if (elapsed > 50_000_000L) over50ms++;
         windowTotalNanos += elapsed;
-        windowMaxNanos = Math.max(windowMaxNanos, elapsed);
         totalTicks++;
         totalNanos += elapsed;
         maximumNanos = Math.max(maximumNanos, elapsed);
@@ -73,9 +89,12 @@ public final class ServerTickTimingStats {
     }
 
     private static void logSummary(Summary summary) {
-        LOGGER.info("【完整服务端 Tick 调用耗时，含原版及全部 Fabric 同步回调】 [ROAD-SERVER-TICK] windowTicks={} windowTotalMs={} windowMaxMs={} windowFailedTicks={} totalTicks={} totalMs={} maxMs={} totalFailedTicks={}",
+        var window = summary.distribution();
+        LOGGER.info("【完整服务端 Tick 调用耗时，含原版及全部 Fabric 同步回调】 [ROAD-SERVER-TICK] windowTicks={} windowTotalMs={} windowMaxMs={} windowFailedTicks={} totalTicks={} totalMs={} maxMs={} totalFailedTicks={} "
+                        + "windowP50Ms={} windowP95Ms={} windowP99Ms={} windowOver50ms={}",
                 summary.windowTicks(), summary.windowTotalNanos() / 1_000_000.0,
                 summary.windowMaxNanos() / 1_000_000.0, summary.windowFailedTicks(), summary.totalTicks(),
-                summary.totalNanos() / 1_000_000.0, summary.maximumNanos() / 1_000_000.0, summary.totalFailedTicks());
+                summary.totalNanos() / 1_000_000.0, summary.maximumNanos() / 1_000_000.0, summary.totalFailedTicks(),
+                window.p50() / 1_000_000.0, window.p95() / 1_000_000.0, window.p99() / 1_000_000.0, window.over50ms());
     }
 }

@@ -7,8 +7,6 @@ import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
@@ -25,20 +23,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiPredicate;
 
 /**
  * 弦线用于首次规划，实际路线按折线覆盖的区块扩展走廊，补齐绕行段的结构候选。
  * 两者共用预测瓦片，按结构起始区块和结构集去重，定位点偏移不会改变起点身份。
  */
 public final class PathCorridorBuilder {
+    private static final List<List<ChunkPos>> CORRIDOR_OFFSETS = corridorOffsets();
+
     static Map<RouteKey, PathCorridorPlan> buildPathCorridors(
             ServerLevel level,
             Map<StructureConnection, List<BlockPos>> paths,
             boolean onlyUncoveredChunks) {
         Map<RouteKey, PathCorridorPlan> result = new LinkedHashMap<>();
-        int reachChunks = StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS + StructureAvoidanceService.PATH_CORRIDOR_MARGIN_CHUNKS;
-        int reachSquared = reachChunks * reachChunks;
         for (Map.Entry<StructureConnection, List<BlockPos>> entry : paths.entrySet()) {
             StructureConnection connection = entry.getKey();
             List<BlockPos> path = entry.getValue();
@@ -67,17 +64,7 @@ public final class PathCorridorBuilder {
             LongSet coveredChunks = previousSnapshot == null
                     ? LongSets.emptySet()
                     : previousSnapshot.coveredCandidateChunks();
-            LongSet candidateChunks = new LongOpenHashSet();
-            for (long pathChunkKey : pathChunks) {
-                ChunkPos pathChunk = new ChunkPos(pathChunkKey);
-                for (int dx = -reachChunks; dx <= reachChunks; dx++) {
-                    for (int dz = -reachChunks; dz <= reachChunks; dz++) {
-                        if (dx * dx + dz * dz > reachSquared) continue;
-                        long candidateChunk = ChunkPos.asLong(pathChunk.x + dx, pathChunk.z + dz);
-                        if (!coveredChunks.contains(candidateChunk)) candidateChunks.add(candidateChunk);
-                    }
-                }
-            }
+            LongSet candidateChunks = expandPathChunks(pathChunks, coveredChunks);
             boolean skipped = candidateChunks.isEmpty();
             DetailedRoadGenerationStats.recordCorridorRefresh(candidateChunks.size(), 0, skipped);
             if (!skipped) {
@@ -87,6 +74,50 @@ public final class PathCorridorBuilder {
             }
         }
         return result;
+    }
+
+    /** 中间一项是完整圆盘，周围八项是从相邻区块走来时超出上一个圆盘的部分。 */
+    private static List<List<ChunkPos>> corridorOffsets() {
+        int reach = StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS
+                + StructureAvoidanceService.PATH_CORRIDOR_MARGIN_CHUNKS;
+        List<List<ChunkPos>> offsets = new ArrayList<>(9);
+        for (int stepX = -1; stepX <= 1; stepX++) {
+            for (int stepZ = -1; stepZ <= 1; stepZ++) {
+                List<ChunkPos> added = new ArrayList<>();
+                for (int dx = -reach; dx <= reach; dx++) {
+                    for (int dz = -reach; dz <= reach; dz++) {
+                        if (dx * dx + dz * dz > reach * reach) continue;
+                        int oldX = dx + stepX;
+                        int oldZ = dz + stepZ;
+                        if ((stepX != 0 || stepZ != 0) && oldX * oldX + oldZ * oldZ <= reach * reach) continue;
+                        added.add(new ChunkPos(dx, dz));
+                    }
+                }
+                offsets.add(List.copyOf(added));
+            }
+        }
+        return List.copyOf(offsets);
+    }
+
+    /** 每个圆盘都已完整检查过，跳过交集仍保留首次插入顺序。路径折返去重后若跳过了相邻块则重扫整圆。 */
+    static LongSet expandPathChunks(Set<Long> pathChunks, LongSet coveredChunks) {
+        LongSet candidates = new LongOpenHashSet();
+        ChunkPos previous = null;
+        for (long key : pathChunks) {
+            ChunkPos current = new ChunkPos(key);
+            int index = 4;
+            if (previous != null) {
+                int dx = current.x - previous.x;
+                int dz = current.z - previous.z;
+                if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) index = (dx + 1) * 3 + dz + 1;
+            }
+            for (ChunkPos offset : CORRIDOR_OFFSETS.get(index)) {
+                long chunk = ChunkPos.asLong(current.x + offset.x, current.z + offset.z);
+                if (!coveredChunks.contains(chunk)) candidates.add(chunk);
+            }
+            previous = current;
+        }
+        return candidates;
     }
 
     static void addChunkLine(Set<Long> chunks, int x0, int z0, int x1, int z1) {
@@ -136,11 +167,14 @@ public final class PathCorridorBuilder {
     /** 保留瓦片首次出现的顺序，负区块坐标向下取整。 */
     private static Set<ObstacleTileKey> corridorTiles(ServerLevel level, LongSet chunks) {
         int size = StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+        String dimension = level.dimension().location().toString();
+        long seed = level.getSeed();
+        LongSet seen = new LongOpenHashSet();
         Set<ObstacleTileKey> tiles = new LinkedHashSet<>();
         for (long chunkKey : chunks) {
-            ChunkPos chunk = new ChunkPos(chunkKey);
-            tiles.add(new ObstacleTileKey(level.dimension().location().toString(), level.getSeed(),
-                    Math.floorDiv(chunk.x, size), Math.floorDiv(chunk.z, size)));
+            int x = Math.floorDiv(ChunkPos.getX(chunkKey), size);
+            int z = Math.floorDiv(ChunkPos.getZ(chunkKey), size);
+            if (seen.add(ChunkPos.asLong(x, z))) tiles.add(new ObstacleTileKey(dimension, seed, x, z));
         }
         return tiles;
     }
@@ -195,6 +229,7 @@ public final class PathCorridorBuilder {
 
     private static void logCorridorScope(Map<RouteKey, PathCorridorPlan> corridors, int predictionTiles,
             Map<RouteKey, List<AvoidanceStructureCandidate>> result) {
+        if (corridors.isEmpty() || !StructureAvoidanceService.LOGGER.isInfoEnabled()) return;
         long pathChunks = corridors.values().stream().mapToLong(corridor -> corridor.pathChunks().size()).sum();
         long candidateChunks = corridors.values().stream()
                 .mapToLong(corridor -> corridor.candidateChunks().size()).sum();
@@ -366,24 +401,15 @@ public final class PathCorridorBuilder {
     private static void collectPredictedStarts(ServerLevel level, List<AvoidanceStructureCandidate> candidates,
                                                Set<PreparedStartKey> starts) {
         if (candidates == null || candidates.isEmpty()) return;
-        // 预测时已按起始区块检查原版放置规则，多条路线共享同一候选。
-        collectPredictedStarts(level.dimension().location().toString(), level.getSeed(), candidates,
-                (set, start) -> true, starts);
+        collectPredictedStarts(level.dimension().location().toString(), level.getSeed(), candidates, starts);
     }
 
+    /** 放置规则已在预测瓦片时检查。只用真实起始区块建键，定位偏移不能改变解析位置。 */
     static void collectPredictedStarts(String dimension, long seed, List<AvoidanceStructureCandidate> candidates,
-                                       BiPredicate<Holder<StructureSet>, ChunkPos> potential, Set<PreparedStartKey> starts) {
+                                       Set<PreparedStartKey> starts) {
         for (AvoidanceStructureCandidate candidate : candidates) {
-            ChunkPos start = candidate.startChunk();
-            // 预筛和精确解析必须用同一个原始区块；定位点即便在走廊中也不能拿来请求区块。
-            if (!potential.test(candidate.structureSet(), start)) {
-                StructureAvoidanceService.PREFILTERED_CANDIDATES.incrementAndGet();
-                continue;
-            }
-            StructureAvoidanceService.PREFILTER_KEPT_CANDIDATES.incrementAndGet();
-            var key = predictedIdentity(candidate);
-            starts.add(new PreparedStartKey(dimension, seed, key.chunkKey(),
-                    StructureFileStorage.SOURCE_PREDICTED, key.structureSet()));
+            starts.add(new PreparedStartKey(dimension, seed, candidate.startChunk().toLong(),
+                    StructureFileStorage.SOURCE_PREDICTED, candidate.structureSet()));
         }
     }
 

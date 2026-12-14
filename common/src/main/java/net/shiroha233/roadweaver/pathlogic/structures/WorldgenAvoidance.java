@@ -160,14 +160,19 @@ public final class WorldgenAvoidance {
         StructureAvoidanceCache.CHUNK_BBOX_CACHE.clear();
         StructureAvoidanceCache.PLANNING_SNAPSHOTS.clear();
         StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.clear();
-        StructureAvoidanceCache.PREPARED_START_BOXES.clear();
-        StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.clear();
+        // 与起点成功入库共用临界区，先摘除旧请求，再在锁外通知等待者，避免回调把旧结果写入新世界。
+        List<CompletableFuture<List<OwnedStructureBox>>> pending;
+        synchronized (StructureAvoidanceCache.IN_FLIGHT_STARTS) {
+            pending = List.copyOf(StructureAvoidanceCache.IN_FLIGHT_STARTS.values());
+            StructureAvoidanceCache.IN_FLIGHT_STARTS.clear();
+            StructureAvoidanceCache.PREPARED_START_BOXES.clear();
+            StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.clear();
+            StructureAvoidanceCache.PREPARED_START_ORDER.clear();
+        }
+        pending.forEach(future -> future.cancel(true));
         StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.clear();
         StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.clear();
-        StructureAvoidanceCache.PREPARED_START_ORDER.clear();
         StructureAvoidanceCache.OBSTACLE_TILE_ORDER.clear();
-        StructureAvoidanceCache.IN_FLIGHT_STARTS.values().forEach(f -> f.cancel(true));
-        StructureAvoidanceCache.IN_FLIGHT_STARTS.clear();
         StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.values().forEach(f -> f.cancel(true));
         StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.clear();
         StructureAvoidanceCache.IN_FLIGHT_RUNTIME_PRELOADS.values().forEach(f -> f.cancel(true));

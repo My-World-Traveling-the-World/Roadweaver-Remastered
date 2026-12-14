@@ -24,6 +24,7 @@ class RoadShardRepairTest {
         Files.writeString(changed,corrupt);Files.setLastModifiedTime(changed,FileTime.fromMillis(2000));
         try(var store=new RoadChunkStore(root)){assertEquals(List.of(road),store.loadAll());}
         assertEquals(2,JsonParser.parseString(Files.readString(changed)).getAsJsonObject().get("version").getAsInt(),"NBT可读不能代替磁盘修复");
+        assertEquals(3000, Files.getLastModifiedTime(files.getLast()).toMillis(), "同批完整分片无需替换");
     }
     @Test void unexpectedShardIsRemovedAndSecondReopenDoesNotRewriteIndex() throws Exception {
         var road=seed();Path extra=root.resolve("chunks/999_999.json");Files.writeString(extra,Files.readString(shards().getFirst()));
@@ -120,6 +121,19 @@ class RoadShardRepairTest {
         assertNotEquals(canonical,alias);Files.copy(canonical,alias);
         try(var store=new RoadChunkStore(root)){assertEquals(List.of(road),store.loadAll());}
         assertFalse(Files.exists(alias));assertTrue(Files.isRegularFile(canonical));assertEquals(total,shards().size());
+    }
+
+    @Test void aliasAloneDoesNotSatisfyMissingCanonicalShard() throws Exception {
+        var road = seed();
+        Path canonical = root.resolve("chunks/0_0.json");
+        Path alias = canonical.resolveSibling("00_0.json");
+        Files.move(canonical, alias);
+        try (var store = new RoadChunkStore(root)) {
+            assertEquals(List.of(road), store.loadAll());
+        }
+        assertFalse(Files.exists(alias));
+        assertTrue(Files.isRegularFile(canonical));
+        assertTrue(new RoadShardVerifier(root).verify(RoadSnapshot.from(List.of(road))).matches());
     }
     private RoadData otherRoad() {
         var stations=new ArrayList<RoadSegmentPlacement>();for(int i=0;i<8;i++){var p=new BlockPos(i,64,100);stations.add(new RoadSegmentPlacement(p,List.of(p)));}

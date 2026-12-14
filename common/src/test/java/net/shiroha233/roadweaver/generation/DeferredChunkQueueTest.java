@@ -19,9 +19,90 @@ import static net.shiroha233.roadweaver.generation.DeferredChunkQueue.Probe.WAIT
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
+    @Test
+    void tickBudgetCombinesSourcesDeduplicatesAndFlushesOnlyOnce() {
+        var budget = new BackfillBudget(3, null);
+        var replayed = new ArrayList<Long>();
+        var attempts = new HashSet<Long>();
+        var writes = new ArrayList<Integer>();
+        for (var batch : List.of(List.of(1L, 2L), List.of(1L, 3L, 4L), List.of(5L))) {
+            LoadedChunkRoadBackfill.runBackfill(batch, budget.beginTick(42, () -> 0), null, key -> key,
+                    key -> false, (key, chunk) -> {
+                        replayed.add(key);
+                        return key == 1 ? LoadedPlacement.DEFERRED : LoadedPlacement.NO_PLACEMENT;
+                    }, new HashSet<>(), attempts);
+        }
+        assertEquals(List.of(1L, 2L, 3L), replayed);
+        assertEquals(Set.of(2L, 3L), attempts);
+        budget.finishTick(42, () -> writes.add(42));
+        budget.finishTick(42, () -> writes.add(42));
+        assertEquals(List.of(42), writes);
+        assertFalse(budget.beginTick(43, () -> 0).exhausted());
+        var retried = LoadedChunkRoadBackfill.runBackfill(List.of(1L), budget, null, key -> key,
+                key -> false, (key, chunk) -> LoadedPlacement.PLACED, null, attempts);
+        assertEquals(1, retried.placed());
+    }
+
+    @Test
+    void slowOrThrowingChunkCannotRenewBudgetAndFailedFlushRetriesWhileIdle() {
+        var budget = new BackfillBudget(8, null);
+        long[] now = {0};
+        budget.beginTick(5, () -> now[0]);
+        assertThrows(IllegalStateException.class, () -> LoadedChunkRoadBackfill.runBackfill(List.of(1L),
+                budget, null, key -> key, key -> false, (key, chunk) -> {
+                    now[0] += ConstructionTimeBudget.DEFAULT_NANOS;
+                    throw new IllegalStateException("单块中断");
+                }, null, null));
+        assertTrue(budget.beginTick(5, () -> now[0]).exhausted());
+        var denied = LoadedChunkRoadBackfill.runBackfill(List.of(2L), budget, null, key -> key,
+                key -> false, (key, chunk) -> LoadedPlacement.PLACED, null, null);
+        assertEquals(0, denied.fullLookups());
+        var writes = new ArrayList<Integer>();
+        budget.finishTick(5, () -> {
+            writes.add(5);
+            return false;
+        });
+        budget.beginTick(6, () -> now[0]);
+        budget.finishTick(24, () -> writes.add(24));
+        budget.finishTick(25, () -> writes.add(25));
+        budget.finishTick(26, () -> writes.add(26));
+        assertEquals(List.of(5, 25), writes);
+    }
+
+    @Test
+    void lateQueuedWorkGetsTheNextTickAheadOfAutomaticArrivals() {
+        var budget = new BackfillBudget(1, null).beginTick(10, () -> 0);
+        assertTrue(budget.allowImmediate());
+        LoadedChunkRoadBackfill.runBackfill(List.of(1L), budget, null, key -> key, key -> false,
+                (key, chunk) -> LoadedPlacement.PLACED, null, null);
+        assertFalse(budget.allowQueued());
+        budget.beginTick(11, () -> 0);
+        assertFalse(budget.allowImmediate());
+        assertTrue(budget.allowQueued());
+        var queued = LoadedChunkRoadBackfill.runBackfill(List.of(2L), budget, Map.of(2L, "已加载"),
+                key -> null, key -> false, (key, chunk) -> LoadedPlacement.PLACED, null, null);
+        assertEquals(1, queued.placed());
+        assertTrue(budget.beginTick(12, () -> 0).allowImmediate());
+    }
+
+    @Test
+    void oneSlowProbeAlternatesNearbyHintsAndDistantPendingWithoutAddingNewWork() {
+        var queue = pending(50);
+        var first = new ArrayList<Long>();
+        for (int i = 0; i < 4; i++) {
+            queue.hintNear(new net.minecraft.world.level.ChunkPos(40, 0), 2);
+            var sample = queue.select(key -> BUILDABLE, () -> true);
+            assertEquals(1, sample.hintSteps() + sample.sweepSteps());
+            first.add(sample.build().getFirst());
+        }
+        assertEquals(List.of(40L, 0L, 40L, 1L), first);
+        assertEquals(50, queue.size());
+    }
+
     @Test
     void deferredDependenciesRotateAndReadyChunksContinueWithinTheBudget() {
         var queue = pending(48);

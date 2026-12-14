@@ -1,12 +1,54 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
+import it.unimi.dsi.fastutil.longs.LongSet;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
+import java.util.function.Supplier;
 
 import static net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.InitialSolvePass.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class InitialBandHandoffTest {
+    private static final ResourceLocation DIMENSION = ResourceLocation.withDefaultNamespace("overworld");
+    private static final BlockPos START = new BlockPos(8, 64, 0);
+    private static final BlockPos END = new BlockPos(24, 96, 0);
+    private static final StructureConnection EDGE = new StructureConnection(START, END);
+    private static final PlanningSnapshot PROTECTION = new PlanningSnapshot(
+            Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
+
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @Test
     void capturesAcrossPlanningRoundsButConsumesOnlyOnceInTheSameLevelSession() {
         var session = new TerrainSamplingSession(TerrainSamplingMode.COARSE_CORRIDOR);
@@ -21,5 +63,179 @@ final class InitialBandHandoffTest {
         assertNotSame(captured, session.initialBand(CAPTURE));
         session.clearInitialBand();
         assertNull(session.initialBand(REPLAY), "中止和空任务需要丢弃本轮结果");
+    }
+
+    @Test
+    void replayTransfersTheSameFirstSixMissingTilesAsARerunOnAnotherWorker() {
+        var tile = tile(0);
+        var bounds = CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4);
+        var region = new CoarseTerrainRegion(bounds, 63, Map.of(tile.key(), tile));
+        var replayView = new CoarseTerrainRegion(bounds, 63, Map.of(tile.key(), tile));
+        var grid = new PathfindingCostConfig().withPathGridStep(4).forCoarseDetourDisk();
+        var memo = new InitialBandSolveReuse();
+        var first = region.new MissingTiles(6);
+        var second = replayView.new MissingTiles(6);
+        var control = replayView.new MissingTiles(6);
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            Supplier<List<BlockPos>> solve = () -> {
+                var climb = CoarseHeightAwarePlanner.findCoarseClimb(
+                        null, START, END, replayView, grid, 5000, 24, path -> true);
+                assertNull(climb.path());
+                assertTrue(climb.missingEdges() > 6);
+                RouteProfileTendency.set(EDGE, RouteProfileTendency.Tendency.TUNNEL_FIRST);
+                // 无解后保留首稿供扩廊。高差缺口超过 12 时，定向补片是粗规划最后的改线机会。
+                return RawPathSearch.publishDraft(new RawPathSearch.Draft(List.of(START, START.offset(8, 0, 0), END), 24));
+            };
+            var initial = RouteProfileTendency.evaluate(EDGE, () -> RawPathSearch.measure(
+                    () -> pass(memo, false, region, solve), first));
+            region.dispose();
+            var hit = CompletableFuture.supplyAsync(() -> RouteProfileTendency.evaluate(EDGE,
+                    RouteProfileTendency.Tendency.BRIDGE_FIRST, () -> RawPathSearch.measure(
+                            () -> pass(memo, true, replayView, () -> fail("相同输入应跳过整条接坡搜索")), second))).join();
+            var fresh = RouteProfileTendency.evaluate(EDGE, () -> RawPathSearch.measure(solve, control::note));
+            assertEquals(fresh, initial);
+            assertEquals(fresh, hit);
+            assertEquals(24, hit.result().deficit());
+            assertTrue(hit.result().needsWiderSearch());
+            assertEquals(6, control.size());
+            assertEquals(control.keys(), first.keys());
+            assertEquals(control.keys(), second.keys());
+            var north = tile(-1);
+            assertTrue(second.keys().contains(north.key()));
+            var extended = new CoarseTerrainRegion(bounds, 63, Map.of(tile.key(), tile, north.key(), north));
+            var remaining = extended.new MissingTiles(6);
+            var rebuilt = RawPathSearch.measure(() -> pass(memo, true, extended, () ->
+                    CoarseHeightAwarePlanner.findCoarseClimb(null, START, END, extended, grid, 5000, 24,
+                            path -> true).path()), remaining);
+            assertNotNull(rebuilt.path());
+            assertEquals(START, rebuilt.path().getFirst());
+            assertEquals(END, rebuilt.path().getLast());
+            assertTrue(rebuilt.path().stream().anyMatch(p -> p.getZ() < 0));
+            assertEquals(1, second.resolvedIn(extended));
+            assertFalse(remaining.keys().contains(north.key()));
+            assertEquals(1, memo.draftHits());
+            assertNull(RawPathSearch.missingTerrainProbe());
+        }
+    }
+
+    @Test
+    void aTimedOutGateRerunsWhileTheOtherGateRestoresItsOwnFrontier() {
+        var first = tile(0);
+        var north = tile(-1);
+        var terrain = new CoarseTerrainRegion(CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4), 63,
+                Map.of(first.key(), first, north.key(), north));
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setCoarseHeightAwareEnabled(false);
+        var grid = settings.pathfindingCost().withPathGridStep(4);
+        var village = new BoundingBox(5, 50, -3, 11, 100, 3);
+        var gate = new BlockPos(12, 64, 0);
+        var otherGate = new BlockPos(11, 64, -4);
+        var memo = new InitialBandSolveReuse();
+        class Attempt {
+            final List<BlockPos> searched = new ArrayList<>();
+            final InitialBandSolveReuse.Trace trace = new InitialBandSolveReuse.Trace();
+            final CoarseTerrainRegion.MissingTiles missing = terrain.new MissingTiles(6);
+            RouteProfileTendency.Tendency tendency;
+            int water = 1;
+
+            RawPathSearch.Draft run(boolean replay, boolean timeout, int northHeight) {
+                var search = new VillageLandingSearch(null, EDGE, grid, null, terrain, 4,
+                        (a, b, width, level, cache, field, config) -> {
+                            searched.add(a);
+                            assertTrue(config.corridorBan().intersectsSegment(8, 0, 12, 0));
+                            if (a.equals(gate) && timeout) RawPathSearch.markIncompleteSearch();
+                            // 首轮首选村口耗尽六片名额，重算时只需要一片，随后应能补进另一村口的缺片。
+                            for (int i = 0; i < (a.equals(gate) && !timeout ? 1 : 6); i++) {
+                                RawPathSearch.missingTerrainProbe().note((a.equals(gate) ? -1 : 1) * (i + 1) * 32, 0);
+                            }
+                            return PathResult.raw(List.of(a, new BlockPos(16, 64, a.getZ()),
+                                    new BlockPos(20, 64, 0), b));
+                        }, StreamsReflowingCompat.openSession(null));
+                var selected = RouteProfileTendency.evaluate(EDGE, RouteProfileTendency.Tendency.BRIDGE_FIRST,
+                        () -> RawPathSearch.measure(() -> memo.inPass(
+                        replay, terrain, terrain.solveTerrain(), "step4", trace, () -> InitialBandSolveReuse.wholeDraft(
+                                START, END, PROTECTION, 9, () -> search.find(START, END, village, null, point -> {
+                                    if (point.equals(gate.atY(0))) return CoarseSurfacePreferenceTest.dry(64);
+                                    if (point.equals(otherGate.atY(0))) return CoarseSurfacePreferenceTest.dry(northHeight);
+                                    return null;
+                                }, null, false), () -> RawPathSearch.captureDraftProfile(EDGE),
+                                new InitialBandSolveReuse.DraftWater<>(() -> water, Integer.class, saved -> saved == water),
+                                () -> true)), missing));
+                tendency = selected.tendency();
+                return selected.result();
+            }
+        }
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures(); var scope = ConfigService.useRouteSettings(settings)) {
+            var capture = new Attempt();
+            assertTrue(capture.run(false, true, 64).deficit() > 0);
+            assertEquals(List.of(gate, otherGate), capture.searched);
+            assertEquals(InitialBandSolveReuse.Decision.SAVED_LANDINGS, capture.trace.decision());
+            var replay = new Attempt();
+            var result = replay.run(true, false, 64);
+            assertEquals(InitialBandSolveReuse.Decision.RECHECK_LANDINGS, replay.trace.decision());
+            assertEquals(1, replay.trace.reusedLandings());
+            assertEquals(List.of(gate), replay.searched);
+            var changed = new Attempt();
+            changed.run(true, false, 65);
+            assertEquals(List.of(gate, otherGate.atY(65)), changed.searched);
+            var wet = new Attempt();
+            wet.water = 2;
+            wet.run(true, false, 64);
+            assertEquals(List.of(gate, otherGate), wet.searched);
+            assertEquals(InitialBandSolveReuse.Decision.WATER_CHANGED, wet.trace.decision());
+            assertEquals(0, wet.trace.reusedLandings());
+            var fresh = new Attempt();
+            assertEquals(fresh.run(false, false, 64), result);
+            assertEquals(fresh.tendency, replay.tendency);
+            assertEquals(fresh.missing.keys(), replay.missing.keys());
+            assertEquals(6, replay.missing.size());
+            assertEquals(5, replay.missing.keys().getLast().tileX());
+            assertEquals(0, memo.draftHits());
+        }
+    }
+
+    @Test
+    void aMissingCollectorOrInterruptedCaptureCannotPublishAnIncompleteDraft() {
+        var tile = tile(0);
+        var terrain = new CoarseTerrainRegion(CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4), 63,
+                Map.of(tile.key(), tile));
+        var memo = new InitialBandSolveReuse();
+        var path = List.of(START, END);
+        Supplier<List<BlockPos>> search = () -> RawPathSearch.publishDraft(new RawPathSearch.Draft(path, 24));
+        RawPathSearch.measure(() -> pass(memo, false, terrain, search));
+        assertNull(pass(memo, true, terrain, () -> null));
+        try {
+            assertThrows(CancellationException.class, () -> RawPathSearch.measure(() -> pass(memo, false, terrain, () -> {
+                Thread.currentThread().interrupt();
+                return search.get();
+            }), terrain.new MissingTiles(6)));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertNull(pass(memo, true, terrain, () -> null));
+        assertNull(RawPathSearch.missingTerrainProbe());
+        assertEquals(0, memo.draftHits());
+    }
+
+    private static List<BlockPos> pass(InitialBandSolveReuse memo, boolean replay, CoarseTerrainRegion terrain,
+            Supplier<List<BlockPos>> search) {
+        return memo.inPass(replay, terrain, terrain.solveTerrain(), "step4", () ->
+                InitialBandSolveReuse.wholeDraft(START, END, PROTECTION, 9, search,
+                        () -> RawPathSearch.captureDraftProfile(EDGE),
+                        new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1), () -> true));
+    }
+
+    /** 首片只在终点陡升 32 格，北侧高台和首片共用一行边界样本。 */
+    private static CoarseTerrainTile tile(int z) {
+        var key = CoarseTerrainTileKey.forBlock(DIMENSION, 0, z, 4, 2);
+        int count = key.sampleWidth() * key.sampleHeight();
+        short[] heights = new short[count];
+        Arrays.fill(heights, (short) 64);
+        int boundary = z < 0 ? count - key.sampleWidth() : 0;
+        Arrays.fill(heights, 0, boundary, (short) 96);
+        heights[boundary + 6] = 96;
+        return new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(),
+                heights, heights.clone(), new byte[count]);
     }
 }

@@ -9,8 +9,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.util.Unit;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
@@ -18,11 +16,9 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +28,6 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -67,92 +62,11 @@ public final class StructureAvoidanceService {
     static final int ENDPOINT_REPLACEMENT_MATCH_BLOCKS = 24;
     /** 模板部件归属修正只做近距离且唯一所有者匹配，不能滥用大范围候选半径。 */
     static final int ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS = 16;
-    /** 关掉探针的口子（默认开）：探针每起点多一次群系取样，量完可以关。 */
+    /** 群系探针默认关闭，开启后为每个新解析的随机散布起点额外采样一次，仅用于诊断。 */
     static final String BIOME_PROBE_PROPERTY = "roadweaver.biomePrefilterProbe";
 
     /** 一轮过滤超过这个条数就整体放弃（只告警），避免一次砍掉太多路。 */
     static final int UNKNOWN_ENDPOINT_FILTER_MAX_PER_ROUND = 4;
-
-    // ==================== E 阶段：结构起点预筛 ====================
-
-    /** 预筛开关：放置数学判定失败的候选不再进入精确解析。 */
-    static final AtomicBoolean STRUCTURE_PREFILTER_ENABLED = new AtomicBoolean(true);
-    /** 预筛统计：被跳过的候选数 / 判定为可能的候选数。 */
-    static final AtomicLong PREFILTERED_CANDIDATES = new AtomicLong(0);
-    static final AtomicLong PREFILTER_KEPT_CANDIDATES = new AtomicLong(0);
-    /** 一致性护栏是否已经跑过（每次进程一次，失败即永久关闭预筛）。 */
-    static final AtomicBoolean PREFILTER_GUARD_RUN = new AtomicBoolean(false);
-    /** 护栏最多核对多少个"被跳过"的候选（全量双跑代价太大）。 */
-    static final int PREFILTER_GUARD_SAMPLE = 64;
-
-    /**
-     * E 阶段：放置数学预筛。
-     *
-     * <p>用 {@link RandomSpreadStructurePlacement#getPotentialStructureChunk(long, int, int)}
-     * 判断候选区块是否可能是该结构集的起点：候选区块必须正好等于它所属 region 的
-     * 潜在起点区块。不等则 {@code isStructureChunk} 必然为 false（
-     * {@code isPlacementChunk} 就是这条判定），精确解析一定返回空盒子，可以直接跳过。</p>
-     *
-     * <p>非随机散布的放置类型（ConcentricRings / 自定义）一律<b>保守放行</b>，
-     * 不做数学判定。</p>
-     */
-    static boolean isPotentialStructureChunk(ServerLevel level,
-                                                      Holder<StructureSet> structureSetHolder,
-                                                      int chunkX, int chunkZ) {
-        if (!STRUCTURE_PREFILTER_ENABLED.get()) return true;
-        if (level == null || structureSetHolder == null) return true;
-        if (!ConfigService.routeSettings().planning().prefilterStructureStarts()) return true;
-        StructurePlacement placement = structureSetHolder.value().placement();
-        if (!(placement instanceof RandomSpreadStructurePlacement randomSpread)) return true;
-        long seed = level.getChunkSource().getGeneratorState().getLevelSeed();
-        ChunkPos potential = randomSpread.getPotentialStructureChunk(seed, chunkX, chunkZ);
-        return potential.x == chunkX && potential.z == chunkZ;
-    }
-
-    /**
-     * 进程首次解析时比较预筛与完整解析的实物盒及所有者，出现差异则关闭预筛。
-     */
-    static void verifyPrefilterExactness(ServerLevel level, List<PreparedStartKey> starts) {
-        if (!STRUCTURE_PREFILTER_ENABLED.get() || starts == null || starts.isEmpty()) return;
-        if (!PREFILTER_GUARD_RUN.compareAndSet(false, true)) return;
-        try {
-            List<PreparedStartKey> skipped = new ArrayList<>();
-            for (PreparedStartKey start : starts) {
-                if (start.source() != StructureFileStorage.SOURCE_PREDICTED) continue;
-                if (start.structureSet() == null) continue;
-                ChunkPos pos = new ChunkPos(start.chunkKey());
-                if (!isPotentialStructureChunk(level, start.structureSet(), pos.x, pos.z)) {
-                    skipped.add(start);
-                }
-            }
-            if (skipped.isEmpty()) {
-                LOGGER.info("【结构预筛对照检查为空】 " + "RoadWeaver structure prefilter guard: skipped=0 checked=0 boxes=0 verdict=match");
-                return;
-            }
-            // 只核对"被预筛跳过"的候选：预筛的风险正是"跳掉了本来有盒子的候选"。
-            // 全量双跑代价太大，这里按固定采样核对，任何一次出现盒子就判不一致。
-            int checked = 0;
-            long boxes = 0L;
-            for (PreparedStartKey start : skipped) {
-                if (checked >= PREFILTER_GUARD_SAMPLE) break;
-                checked++;
-                boxes += PreparedStartResolver.resolvePredictedStructureSetBoxes(
-                        level, new ChunkPos(start.chunkKey()), start.structureSet()).size();
-            }
-            boolean match = boxes == 0L;
-            LOGGER.info("【结构预筛对照检查结果】 " + "RoadWeaver structure prefilter guard: skipped={} checked={} boxes={} verdict={}",
-                    skipped.size(), checked, boxes, match ? "match" : "mismatch");
-            if (!match) {
-                STRUCTURE_PREFILTER_ENABLED.set(false);
-                LOGGER.warn("【包围盒数量不一致，禁用结构预筛】 " + "structure prefilter disabled: box count mismatch skipped={} checked={} boxes={}",
-                        skipped.size(), checked, boxes);
-            }
-        } catch (RuntimeException failure) {
-            TaskFailures.rethrowIfCancelledOrFatal(failure);
-            STRUCTURE_PREFILTER_ENABLED.set(false);
-            LOGGER.warn("【结构预筛守卫执行失败，禁用预筛】 " + "structure prefilter disabled: box count mismatch (guard failed: {})", failure.toString());
-        }
-    }
 
     /** 世界与配置读取保留在入口；过滤器只接收同次规划的结构数据和路线快照。 */
     public static EndpointFilterOutcome filterUnknownEndpointInsideVillage(
@@ -517,27 +431,13 @@ public final class StructureAvoidanceService {
         while (map.size() > capacity) {
             K eldest = order.poll();
             if (eldest == null) return;
-            map.remove(eldest);
-            //
-            //   记录淘汰次数。**这是判断"是否需要更大缓存/持久化"的唯一直接依据** ——
-            //   若淘汰数远小于解析数，说明容量充足、没有"反复重解析"，
-            //   任何"加大缓存/持久化"的改动都不会有收益（反而有红线风险）。
-            PREPARED_CACHE_EVICTIONS.incrementAndGet();
+            if (map.remove(eldest) != null && map == StructureAvoidanceCache.PREPARED_START_BOXES) {
+                PREPARED_CACHE_EVICTIONS.incrementAndGet();
+            }
         }
     }
 
-    /**
-     * **缓存淘汰计数**（★ 2026-09-26 新增，用于回答 WorkBuddy 的
-     * 「是否有重复解析」这个问题）。
-     *
-     * <p>WorkBuddy 报告 §6 建议"先做重复解析计数拿实测，再定 O-1/O-2"。
-     * 本计数器与既有的 {@code StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS}（命中）/
-     * {@code StructureAvoidanceDiagnostics.PREPARED_EXACT_BOXES}（解析出的 box 数）配成一对：</p>
-     * <pre>
-     *   命中高 + 淘汰低  ⇒ 容量充足，缓存有效，无需优化
-     *   淘汰高          ⇒ 容量不足导致"解析 → 淘汰 → 再解析"，才值得加大/持久化
-     * </pre>
-     */
+    /** 仅计入确实从起点缓存移除的条目，预测瓦片和路线快照各自独立淘汰。 */
     static final AtomicLong PREPARED_CACHE_EVICTIONS = new AtomicLong(0);
 
     /** 保护按实际三维施工走廊相交判定，避免地下房间或空中结构仅因XZ相同拦路。 */

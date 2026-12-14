@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -157,8 +158,10 @@ final class VillageLandingSearch {
         var candidateConfig = routeConfig;
         var candidateTerrain = routeTerrain;
         try {
-            var draft = RawPathSearch.measure(() -> new RawPathSearch.CandidateSearch(level, connection, candidateConfig, cache, candidateTerrain,
-                    entry, exit, step, pathfinder, rivers).searchCandidate());
+            var key = new InitialBandSolveReuse.Landing(entry, exit, wetEntry, wetExit);
+            var draft = RawPathSearch.measureLanding(connection, key, () -> new RawPathSearch.CandidateSearch(
+                    level, connection, candidateConfig, cache, candidateTerrain, entry, exit, step, pathfinder, rivers)
+                    .searchCandidate());
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new RawPathSearch.Draft(null, 0);
             if (draft.path() != null && (wetEntry || wetExit) && draft.deficit() == 0.0D) {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。

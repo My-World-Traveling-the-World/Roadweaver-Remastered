@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -73,20 +75,37 @@ final class ReadinessCoverageStore {
     int size() { return closed ? 0 : ready.size(); }
 
     synchronized boolean markReady(long region) throws IOException {
+        prepareWrite();
+        if (ready.contains(region)) return false;
+        commit(List.of(region));
+        return true;
+    }
+
+    /** 开局已核准的一批区域共用一次原子替换，返回实际新增的区域数。 */
+    synchronized int markAllReady(Collection<Long> regions) throws IOException {
+        prepareWrite();
+        var additions = new HashSet<>(regions);
+        additions.removeIf(ready::contains);
+        if (additions.isEmpty()) return 0;
+        commit(List.copyOf(additions));
+        return additions.size();
+    }
+
+    private void prepareWrite() throws IOException {
         ensureOpen();
         // 读不到旧索引不是空索引；先重读，避免用不完整覆盖表替换旧文件。
         if (readFailure != null) {
             load();
             if (readFailure != null) throw new IOException("Cannot safely update unreadable readiness coverage: " + path, readFailure);
         }
-        if (ready.contains(region)) return false;
-        Long boxedRegion = region;
-        List<Long> nextOrder = persist(boxedRegion);
+    }
+
+    private void commit(List<Long> additions) throws IOException {
+        List<Long> nextOrder = persist(additions);
         // 提交成功才同时发布快照和READY；失败不得污染下一次重试的排序输入。
         ensureOpen();
         committedOrder = nextOrder;
-        ready.add(boxedRegion);
-        return true;
+        ready.addAll(additions);
     }
 
     void close() {
@@ -138,16 +157,17 @@ final class ReadinessCoverageStore {
         }
     }
 
-    private List<Long> persist(Long region) throws IOException {
-        // 首次写入仍按原规则排序；后续复制已提交快照并二分插入，避免每个区域重复全表排序。
+    private List<Long> persist(List<Long> additions) throws IOException {
+        // 首次和批量提交统一排序。运行期单区域沿用已提交顺序，二分插入。
         long buildStart = timing != null ? System.nanoTime() : 0L;
         List<Long> previous = committedOrder;
         List<Long> ordered = new ArrayList<>(previous == null ? ready : previous);
         long gathered = timing != null ? System.nanoTime() : 0L;
-        if (previous == null) {
-            ordered.add(region);
+        if (previous == null || additions.size() > 1) {
+            ordered.addAll(additions);
             ordered.sort(Long::compare);
         } else {
+            Long region = additions.getFirst();
             int index = java.util.Collections.binarySearch(ordered, region);
             if (index >= 0) throw new IllegalStateException("READY有序快照与查询集合不一致");
             ordered.add(-index - 1, region);

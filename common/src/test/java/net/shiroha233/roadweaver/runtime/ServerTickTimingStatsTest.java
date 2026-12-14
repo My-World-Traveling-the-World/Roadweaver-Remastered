@@ -80,6 +80,25 @@ final class ServerTickTimingStatsTest {
     }
 
     @Test
+    void percentilesUseOnlyThisWindowAndCountStrictlyOverFiftyMilliseconds() {
+        var clock = new AtomicLong();
+        var reports = new ArrayList<ServerTickTimingStats.Summary>();
+        var stats = new ServerTickTimingStats(clock::get, reports::add);
+        for (int i = 200; i > 0; i--) {
+            long duration = i * 1_000_000L;
+            stats.measureTick(() -> clock.addAndGet(duration));
+        }
+        assertEquals(new ServerTickTimingStats.Distribution(100_000_000, 190_000_000, 198_000_000, 200_000_000, 150),
+                reports.getFirst().distribution());
+        for (long duration : List.of(50_000_001L, 50_000_000L, 1L)) {
+            stats.measureTick(() -> clock.addAndGet(duration));
+        }
+        stats.flush();
+        assertEquals(new ServerTickTimingStats.Distribution(50_000_000, 50_000_001, 50_000_001, 50_000_001, 1),
+                reports.getLast().distribution());
+    }
+
+    @Test
     void aTickExceptionIsCountedInFinallyAndPropagatesUnchanged() {
         var clock = new AtomicLong();
         var summaries = new ArrayList<ServerTickTimingStats.Summary>();

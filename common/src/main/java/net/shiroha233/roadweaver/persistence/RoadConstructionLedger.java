@@ -88,9 +88,14 @@ public final class RoadConstructionLedger {
     }
 
     public static void flush(ServerLevel level) {
-        if (!isOverworld(level)) return;
+        flushBackfill(level);
+    }
+
+    /** 两份记录分别原子替换，任一仍脏就保留刻末重试请求。 */
+    public static boolean flushBackfill(ServerLevel level) {
+        if (!isOverworld(level)) return true;
         WorldState state = STATES.get(level);
-        if (state != null) state.flush();
+        return state == null || state.flush();
     }
 
     // 保持路径按需解析：干净台账直接返回，写盘失败仍保留待写标记。
@@ -268,9 +273,10 @@ public final class RoadConstructionLedger {
                     && revoke(abandoned, directory.resolve(GAPS_FILE_NAME), roadIdsByChunk, reopenedChunks);
         }
 
-        void flush() {
+        boolean flush() {
             RoadConstructionLedger.flush(completed, () -> directory.resolve(FILE_NAME));
             RoadConstructionLedger.flush(abandoned, () -> directory.resolve(GAPS_FILE_NAME));
+            return !completed.dirty.get() && !abandoned.dirty.get();
         }
     }
 

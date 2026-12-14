@@ -3,10 +3,12 @@ package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,6 +19,72 @@ class ReadinessPathCacheTest {
     private static final BlockPos START = new BlockPos(0, 64, 0);
     private static final BlockPos END = new BlockPos(32, 64, 0);
     private static final StructureConnection CONNECTION = new StructureConnection(START, END);
+
+    @Test
+    void replacementAndDiscardInvalidateBothHitsAndMissesInsideTheRefreshWindow() {
+        var published = new HashMap<PlannedPathKey, Object>();
+        var route = PlannedPathKey.of(CONNECTION);
+        var cache = new ReadinessPathCache(() -> 0L);
+        assertNull(cache.get(CONNECTION, published::get, () -> null));
+        var other = new StructureConnection(START, END.above());
+        assertNull(cache.get(other, published::get, () -> null));
+        published.put(route, new Object());
+        var first = List.of(START, END);
+        assertEquals(first, cache.get(CONNECTION, published::get, () -> first));
+        assertNull(cache.get(other, published::get, () -> fail("相同起点的另一条路仍复用缺失记录")));
+        var detour = List.of(START, START.north(600), END);
+        published.put(PlannedPathKey.of(END, START), new Object());
+        assertEquals(detour, cache.get(CONNECTION, published::get, () -> detour));
+        published.put(PlannedPathKey.of(other), new Object());
+        assertEquals(detour, cache.get(CONNECTION, published::get, () -> fail("更新其他道路不应影响相邻区域")));
+        published.remove(route);
+        assertNull(cache.get(CONNECTION, published::get, () -> null));
+    }
+
+    @Test
+    void readingAcrossPublicationOrWithdrawalUsesTheLatestPathImmediately() {
+        var cache = new ReadinessPathCache(() -> 0L);
+        var published = new HashMap<PlannedPathKey, Object>();
+        var route = PlannedPathKey.of(CONNECTION);
+        var latest = List.of(START, START.north(16), END);
+        var queries = new AtomicInteger();
+        assertEquals(latest, cache.get(CONNECTION, published::get, () -> {
+            if (queries.incrementAndGet() == 1) {
+                published.put(route, new Object());
+                return null;
+            }
+            return latest;
+        }));
+        assertEquals(2, queries.get());
+        published.put(route, new Object());
+        assertNull(cache.get(CONNECTION, published::get, () -> {
+            if (published.remove(route) != null) return latest;
+            return null;
+        }));
+        assertNull(cache.get(CONNECTION, published::get, () -> fail("当次撤回结果应复用")));
+    }
+
+    @Test
+    void sustainedUpdatesReturnTheLatestReadWithoutCachingAnUnstablePath() {
+        var cache = new ReadinessPathCache(() -> 0L);
+        var loads = new AtomicInteger();
+        var result = cache.get(CONNECTION, ignored -> new Object(), () -> {
+            int count = loads.incrementAndGet();
+            assertTrue(count <= 3, "同一路持续改写时应结束重读");
+            return List.of(START, START.north(count), END);
+        });
+        assertEquals(List.of(START, START.north(3), END), result);
+        assertEquals(3, loads.get());
+    }
+
+    @Test
+    void transientPublicationDuringADiskReadDoesNotLeaveAPositiveHit() {
+        var cache = new ReadinessPathCache(() -> 0L);
+        var loads = new AtomicInteger();
+        assertNull(cache.get(CONNECTION, ignored -> null,
+                () -> loads.incrementAndGet() == 1 ? List.of(START, END) : null));
+        assertEquals(2, loads.get());
+    }
 
     @Test
     void positiveAndMissingPathsRefreshAtTwoSeconds() {

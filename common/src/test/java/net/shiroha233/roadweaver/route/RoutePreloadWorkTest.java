@@ -14,6 +14,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class RoutePreloadWorkTest {
     @Test
+    void blockedHeadRotatesWithoutReleasingOrReissuingItsTickets() {
+        var keys = List.of(1L, 2L, 3L);
+        var work = new RoutePreloadWork<Full>(keys, 3, 1, 1);
+        var fake = new Fake() {
+            @Override
+            public RoutePreloadWork.Placement placeBatch(Map<Long, Full> ready) {
+                if (placed.isEmpty() && !ready.containsKey(3L)) {
+                    return new RoutePreloadWork.Placement(Set.of(), Set.of());
+                }
+                return super.placeBatch(ready);
+            }
+        };
+        work.tick(fake);
+        keys.forEach(fake::ready);
+        work.tick(fake);
+        work.tick(fake);
+        assertEquals(Set.copyOf(keys), fake.tickets);
+        work.tick(fake);
+        assertEquals(List.of(3L), fake.placed);
+        work.tick(fake);
+        work.tick(fake);
+        assertEquals(List.of(3L, 1L, 2L), fake.placed);
+        assertEquals(keys, fake.requested);
+        assertTrue(fake.tickets.isEmpty());
+        assertEquals(0, work.failures());
+        assertTrue(work.done());
+    }
+
+    @Test
     void timeDeferredChunksKeepTicketsAndDoNotSpendSingleAttempt() {
         var work = new RoutePreloadWork<Full>(List.of(1L,2L,3L),3,1);
         var fake = new Fake();
@@ -231,7 +260,7 @@ final class RoutePreloadWorkTest {
 
     private record Full(long key) {}
 
-    private static final class Fake implements RoutePreloadWork.Access<Full> {
+    private static class Fake implements RoutePreloadWork.Access<Full> {
         final List<Long> requested = new ArrayList<>();
         final List<Long> placed = new ArrayList<>();
         final Map<Long, CompletableFuture<Void>> futures = new LinkedHashMap<>();

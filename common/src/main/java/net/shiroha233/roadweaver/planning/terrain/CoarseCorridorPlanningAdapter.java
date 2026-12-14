@@ -14,10 +14,12 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +40,7 @@ import java.util.function.Supplier;
  */
 final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final boolean DRAFT_TIMINGS = Boolean.getBoolean("roadweaver.draftTimings");
     private static final int FIRST_RADIUS = 256;
     private static final int RETRY_RADIUS = 640;
     private static final int FINE_RETRY_RADIUS = 128;
@@ -65,7 +68,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
         // 批次共用地形与配置身份，避免每条连接重扫瓦片和序列化配置。
         var terrainIdentity = startup == null ? null : terrain.solveTerrain();
-        String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding());
+        // 搜索边距、临时锁坡和地形的垂直量化不参与持久配置序列化，但会改变候选。
+        String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding())
+                + ":" + coarseConfig.coarseSearchPadding() + ":" + coarseConfig.gradeGuide()
+                + ":" + coarseConfig.obstacleGridRetry() + ":" + terrain.verticalSampleStep();
         long pathfindingStartedAt = System.nanoTime();
         var planning = ConfigService.routeSettings().planning();
         var progress = new FirstPassProgress(connections, request.initialSolvePass(), cancelled);
@@ -78,7 +84,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
                         request.level(), connection, coarseConfig, cache, terrain, 0, null, checkpoint);
                 Supplier<List<BlockPos>> draftSearch = startup == null ? search
-                        : () -> startup.inPass(replay, terrain, terrainIdentity, replayInputs, search);
+                        : () -> startup.inPass(replay, terrain, terrainIdentity, replayInputs, checkpoint.trace, search);
                 pathFutures.put(connection, CoarsePathTasks.DEFAULT.submit(() -> {
                     var candidate = RouteProfileTendency.evaluate(connection, () -> route.solve(terrain, draftSearch));
                     progress.settle(connection);
@@ -94,10 +100,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             progress.finish();
         }
         checkActive(cancelled);
-        if (replay) {
-            LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={} timedOut={}",
-                    connections.size(), startup != null, startup == null ? 0 : startup.draftHits(),
-                    startup == null ? 0 : startup.hits(), startup == null ? 0 : startup.misses(), batch.timedOut().size());
+        if (replay || request.initialSolvePass() == InitialSolvePass.CAPTURE) {
+            progress.logReuse(request.initialSolvePass(), startup, batch, elapsedMillis(pathfindingStartedAt));
         }
         var selected = new SelectedDrafts(batch, progress.checkpoints);
         selected.negotiate(request, connections, cache, terrain);
@@ -155,6 +159,35 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             // 批次结束后，迟到的任务不能推进下一批的进度。
             pending.clear();
         }
+
+        void logReuse(InitialSolvePass pass, InitialBandSolveReuse startup,
+                      CoarsePathTasks.Batch<StructureConnection, ?> batch, long wallMillis) {
+            var reasons = new EnumMap<InitialBandSolveReuse.Decision, Integer>(InitialBandSolveReuse.Decision.class);
+            int searches = startup == null ? -1 : 0, reusedLandings = 0, supplementedTiles = 0;
+            long workerMillis = 0;
+            // 只读已经正常返回的工作线程。其余任务单列统计，避免取到未完成的计数。
+            for (var edge : batch.finished().keySet()) {
+                var checkpoint = checkpoints.get(edge);
+                var trace = checkpoint.trace;
+                reasons.merge(trace.decision(), 1, Integer::sum);
+                searches += trace.searches();
+                reusedLandings += trace.reusedLandings();
+                workerMillis += checkpoint.firstMillis;
+                supplementedTiles += checkpoint.supplementedTiles;
+                // 大范围开局默认只写批次汇总，定位个别重搜时再输出逐路明细。
+                if (!DRAFT_TIMINGS) continue;
+                LOGGER.info("【开局单路粗稿交接】 pass={} from={} to={} decision={} firstSearches={} reusedLandings={} "
+                                + "firstMs={} frontierTiles={} supplementedTiles={}", pass, edge.from(), edge.to(),
+                        trace.decision(), startup == null ? -1 : trace.searches(), trace.reusedLandings(), checkpoint.firstMillis,
+                        checkpoint.frontierTiles, checkpoint.supplementedTiles);
+            }
+            LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={} timedOut={} "
+                            + "pass={} decisions={} failed={} firstSearches={} reusedLandings={} firstWorkerMs={} "
+                            + "supplementedTiles={} wallMs={}", checkpoints.size(), startup != null,
+                    startup == null ? 0 : startup.draftHits(), startup == null ? 0 : startup.hits(),
+                    startup == null ? 0 : startup.misses(), batch.timedOut().size(), pass, reasons, batch.failed().size(),
+                    searches, reusedLandings, workerMillis, supplementedTiles, wallMillis);
+        }
     }
 
     /** 协调线程按同一条连接保存路径、坡度缺口和桥隧倾向，工作线程只提交候选。 */
@@ -186,6 +219,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
 
     /** 任务内只交接当前最好的有模式草稿，协调线程在该路超时后关闭写入。 */
     static final class DraftCheckpoint {
+        private final InitialBandSolveReuse.Trace trace = new InitialBandSolveReuse.Trace();
+        private long firstMillis;
+        private int frontierTiles;
+        private int supplementedTiles;
         private RouteProfileTendency.Draft<RawPathSearch.Draft> best;
         private boolean sealed;
 
@@ -269,9 +306,14 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         RawPathSearch.Draft solve(CoarseTerrainRegion terrain, Supplier<List<BlockPos>> search) {
             boolean capture = request.initialSolvePass() == InitialSolvePass.CAPTURE;
             var missing = terrain.new MissingTiles(MAX_FRONTIER_TILES);
-            var first = capture ? RawPathSearch.measure(search) : RawPathSearch.measure(search, missing::note);
+            long started = System.nanoTime();
+            var first = RawPathSearch.measure(search, missing);
             // 复用的草稿也要交给本轮检查点。开局初稿等结构补扫完成后再扩廊。
-            if (checkpoint != null) checkpoint.offer(first, RouteProfileTendency.get(edge));
+            if (checkpoint != null) {
+                checkpoint.firstMillis = elapsedMillis(started);
+                checkpoint.frontierTiles = missing.size();
+                checkpoint.offer(first, RouteProfileTendency.get(edge));
+            }
             return capture || !first.needsWiderSearch() ? first : retryWider(first, missing);
         }
 
@@ -281,6 +323,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             var targeted = CoarseTerrainRegionSampler.sampleMissing(request.level(), missing);
             if (targeted != null) {
                 try {
+                    if (checkpoint != null) checkpoint.supplementedTiles = missing.resolvedIn(targeted);
                     var result = retryOnTerrain(first, targeted, missing.size(), targeted.step(),
                             Math.min(RETRY_RADIUS, 128 * targeted.step()), "searched_frontier", started);
                     if (result != first) return result;

@@ -11,6 +11,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RiverRepairSearchTest {
     @Test
+    void lakeAndRiverStopAtTheFirstContinuousShoulderConflict() {
+        var path = path();
+        AccurateGradeRepairPlanner.RiverLookup water = (x, z) -> {
+            assertTrue(x <= 8, "首段结束后应停止扫描远处水域");
+            return z == -2 && x >= 3 && x <= 5;
+        };
+        var expected = new AccurateGradeRepairPlanner.Violation(1, 3, 0, 4.0D);
+        assertEquals(expected, ConflictDetector.findFirstRiverConflict(path, 5, water));
+        assertEquals(expected, ConflictDetector.findFirstLakeConflict(path, 5, water::isChannel));
+        assertEquals(new AccurateGradeRepairPlanner.Violation(0, 0, 0, 0.0D),
+                ConflictDetector.findFirstLakeConflict(path, 5, (x, z) -> x == -2 && z == -2));
+    }
+
+    @Test
     void disconnectedBoundaryChannelsDoNotRejectABuildableLocalBypass() {
         var path = path();
         var calls = new AtomicInteger();

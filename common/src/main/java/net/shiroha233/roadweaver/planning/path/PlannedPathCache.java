@@ -46,6 +46,13 @@ public final class PlannedPathCache {
 
     private PlannedPathCache() {}
 
+    /** 同一世界同一端点对共用发布标记。就绪缓存只留标记，撤回后可释放原路线的全部备选。 */
+    public static Object revision(ServerLevel level, PlannedPathKey key) {
+        var paths = BY_LEVEL.get(level);
+        Entry entry = paths == null ? null : paths.get(key);
+        return entry == null ? null : entry.revision();
+    }
+
     /** 备选只来自仍在内存的粗稿，读回的旧格式路径按原流程定稿。 */
     public static List<PlannedRoute> planningAlternatives(List<BlockPos> primary) {
         return PlannedRoute.alternativesOf(primary);
@@ -482,5 +489,9 @@ public final class PlannedPathCache {
         }
     }
 
-    record Entry(String fingerprint, List<BlockPos> path) {}
+    record Entry(String fingerprint, List<BlockPos> path, Object revision) {
+        Entry(String fingerprint, List<BlockPos> path) {
+            this(fingerprint, path, new Object());
+        }
+    }
 }

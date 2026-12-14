@@ -14,12 +14,59 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import com.sun.nio.file.ExtendedOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReadinessCoverageStoreTest {
     private static final String FINGERPRINT = "a".repeat(64);
+
+    @Test
+    void batchMergesOldAndRepeatedRegionsWithOneReplacement(@TempDir Path root) throws Exception {
+        Path file = root.resolve("ready.txt");
+        var reference = ReadinessCoverageStore.open(root.resolve("single.txt"), FINGERPRINT);
+        var regions = new ArrayList<Long>();
+        for (int x = -3; x <= 3; x++) {
+            for (int z = -3; z <= 3; z++) regions.add(pack(x, z));
+        }
+        for (long region : regions) reference.markReady(region);
+        ReadinessCoverageStore.open(file, FINGERPRINT).markReady(regions.getFirst());
+        var writes = new AtomicInteger();
+        var store = ReadinessCoverageStore.open(file, FINGERPRINT, (path, text) -> {
+            writes.incrementAndGet();
+            FileStorageIO.writeStringAtomic(path, text);
+        });
+        regions.add(regions.getLast());
+        assertEquals(48, store.markAllReady(regions.reversed()));
+        assertEquals(0, store.markAllReady(regions));
+        assertEquals(0, store.markAllReady(List.of()));
+        assertEquals(1, writes.get());
+        assertEquals(-1, Files.mismatch(root.resolve("single.txt"), file));
+        assertTrue(store.markReady(pack(10, -4)));
+        var reopened = ReadinessCoverageStore.open(file, FINGERPRINT);
+        assertEquals(50, reopened.size());
+        assertTrue(regions.stream().allMatch(reopened::contains));
+        assertTrue(reopened.contains(pack(10, -4)));
+    }
+
+    @Test
+    void failedBatchPublishesNoNewRegionsAndCanRetry(@TempDir Path root) throws Exception {
+        Path file = root.resolve("ready.txt");
+        var store = ReadinessCoverageStore.open(file, FINGERPRINT);
+        assertTrue(store.markReady(pack(-4, 7)));
+        var additions = List.of(pack(1, -1), pack(-1, 1));
+        try (var held = FileChannel.open(file, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_DELETE)) {
+            assertThrows(IOException.class, () -> store.markAllReady(additions));
+            assertTrue(additions.stream().noneMatch(store::contains));
+            assertEquals(1, ReadinessCoverageStore.open(file, FINGERPRINT).size());
+        }
+        assertEquals(2, store.markAllReady(additions));
+        assertEquals(3, ReadinessCoverageStore.open(file, FINGERPRINT).size());
+        store.close();
+        assertThrows(IOException.class, () -> store.markAllReady(additions));
+    }
 
     @Test
     void failedReplacementKeepsMemoryAndFileUnchangedAndRetriesAfterUnlock(@TempDir Path root) throws Exception {

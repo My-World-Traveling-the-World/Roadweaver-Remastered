@@ -396,7 +396,8 @@ final class CoarseHeightAwarePlanner {
                         ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = direction == neighbors ? goalZ : entryLink
                         ? startGridZ + (direction / 2) * step : current.z() + DIRECTIONS[direction][1] * step;
-                if (!corridor.contains(nextX, nextZ)) continue;
+                double lateral = corridor.lateralDistance(nextX, nextZ);
+                if (lateral > corridor.lateralLimit()) continue;
                 // 换村口后的包围盒对地表和洞内搜索都有效，让合法绕行有机会进入队列。
                 if (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ)) continue;
                 if (!terrain.contains(nextX, nextZ)) {
@@ -417,12 +418,12 @@ final class CoarseHeightAwarePlanner {
                 // 干地接坡依赖地形上界；遇水交回现有跨越与换岸流程。
                 if ((surfaceOnly || dryApproach) && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ))) continue;
-                expandColumn(current, direction, nextX, nextZ, horizontal, riseBudget, length);
+                expandColumn(current, direction, nextX, nextZ, horizontal, riseBudget, length, lateral);
             }
         }
 
         private void expandColumn(Node current, int direction, int nextX, int nextZ,
-                                  double horizontal, int riseBudget, double length) {
+                                  double horizontal, int riseBudget, double length, double lateral) {
             int terrainY = terrain.height(nextX, nextZ);
             boolean goalColumn = nextX == goalX && nextZ == goalZ;
             boolean startColumn = nextX == startX && nextZ == startZ;
@@ -448,7 +449,10 @@ final class CoarseHeightAwarePlanner {
             var fold = compareFoldVolumes ? current.foldLimits(nextX, nextZ, horizontal, roadRadius, foldClearance)
                     : FoldLimits.UNBOUNDED;
             if (fold.floor() > fold.ceiling()) return;
-            // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
+            // 逐层保留保护体积和坡度检查，整列共用前站、转角、水平偏移与水文。
+            BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
+            double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
+            double deviation = lateral * config.deviationWeight() / step;
             double waterPenalty = 0.0D;
             boolean sampledWater = false;
             for (int depth = firstDepth; depth <= lastDepth; depth += depthStep) {
@@ -467,7 +471,6 @@ final class CoarseHeightAwarePlanner {
                     if (!CoarseStationSlope.isReachable(slopeExcess)) continue;
                 }
 
-                BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                 BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
                 // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
                 boolean obstacle = (avoidBuildings && blocks.test(nextPos))
@@ -486,10 +489,6 @@ final class CoarseHeightAwarePlanner {
                 // 拟建路基也有造价，避免把可以贴地施工的道路无故抬高。
                 double earthworkPenalty = Math.abs((double) terrainY - nextY) * 2.5D;
                 double grade = rise / Math.max(1.0D, horizontal);
-                double turnPenalty = current.direction() < 0 || current.direction() == direction
-                        ? 0.0D : 4.0D;
-                double deviation = distanceFromLine(nextX, nextZ, startX, startZ, goalX, goalZ)
-                        * config.deviationWeight() / Math.max(1.0D, step);
                 double nextCost = current.cost()
                         + horizontal
                         + rise * RISE_UNIT_COST
@@ -569,17 +568,6 @@ final class CoarseHeightAwarePlanner {
         if (path.isEmpty()) return null;
         path.set(path.size() - 1, new BlockPos(goalX, goalY, goalZ));
         return List.copyOf(path);
-    }
-
-    private static double distanceFromLine(int x, int z,
-                                           int startX, int startZ,
-                                           int goalX, int goalZ) {
-        double dx = goalX - startX;
-        double dz = goalZ - startZ;
-        double length = Math.hypot(dx, dz);
-        return length < 0.001D
-                ? 0.0D
-                : Math.abs((x - startX) * dz - (z - startZ) * dx) / length;
     }
 
     private record StateKey(int x, int low, int upperOrExcess, int z, int direction) {
@@ -752,7 +740,8 @@ final class CoarseHeightAwarePlanner {
             return new Corridor(startX, startZ, goalX, goalZ, direct, lateral, padding);
         }
 
-        boolean contains(int x, int z) {
+        /** 超出端部延伸范围时返回无穷大，其余点的垂距同时用于限宽和偏线计价。 */
+        double lateralDistance(int x, int z) {
             double dx = goalX - startX;
             double dz = goalZ - startZ;
             double fromX = x - startX;
@@ -760,9 +749,9 @@ final class CoarseHeightAwarePlanner {
             double projection = fromX * dx + fromZ * dz;
             if (projection < -endpointPadding * directLength
                     || projection > directLength * directLength + endpointPadding * directLength) {
-                return false;
+                return Double.POSITIVE_INFINITY;
             }
-            return Math.abs(fromX * dz - fromZ * dx) / directLength <= lateralLimit;
+            return Math.abs(fromX * dz - fromZ * dx) / directLength;
         }
     }
 }

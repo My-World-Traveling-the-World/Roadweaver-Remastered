@@ -15,11 +15,10 @@ final class RoadShardVerifier {
     private final Path root;
     RoadShardVerifier(Path root) { this.root = root; }
 
-    record Result(boolean matches, boolean readFailure, int checked, int mismatches, int malformed,
-                  int ioFailures, List<Path> unexpected, List<Path> corrupt) {
-        Result {
-            unexpected = List.copyOf(unexpected);
-            corrupt = List.copyOf(corrupt);
+    record Result(boolean readFailure, int checked, int mismatches, int malformed,
+                  int ioFailures, List<Path> unexpected, List<Path> corrupt, List<Long> rebuild) {
+        boolean matches() {
+            return !readFailure && mismatches == 0 && malformed == 0 && unexpected.isEmpty();
         }
     }
 
@@ -28,19 +27,21 @@ final class RoadShardVerifier {
     }
 
     Result verify(Map<Long, long[]> expected) {
-        if (Thread.currentThread().isInterrupted()) return new Result(false,true,0,0,0,1,List.of(),List.of());
+        if (Thread.currentThread().isInterrupted()) return new Result(true, 0, 0, 0, 1, List.of(), List.of(), List.of());
         Path directory = root.resolve("chunks");
         List<Path> files;
         try (var stream = Files.list(directory)) {
             // 不按isRegularFile静默滤掉读不到的路径；合法分片名若变成目录也必须报告IO失败。
             files = stream.filter(p -> RoadChunkKey.parseFileName(p.getFileName().toString()) != null).toList();
         } catch (NoSuchFileException absent) {
-            return new Result(expected.isEmpty(), false, 0, expected.size(), 0, 0, List.of(), List.of());
+            return new Result(false, 0, expected.size(), 0, 0, List.of(), List.of(), List.copyOf(expected.keySet()));
         } catch (IOException | DirectoryIteratorException failure) {
             LOGGER.warn("【道路分片目录读取失败，禁止修复和道路写入】 directory={}", directory, failure);
-            return new Result(false, true, 0, 0, 0, 1, List.of(), List.of());
+            return new Result(true, 0, 0, 0, 1, List.of(), List.of(), List.of());
         }
         Set<Long> seen = ConcurrentHashMap.newKeySet();
+        // 每个标准文件只验证一次，缺失键与文件键互斥。修复只遍历一次，无需再建坐标哈希表。
+        var rebuild = new ConcurrentLinkedQueue<Long>();
         var unexpected = new ConcurrentLinkedQueue<Path>();
         var corrupt = new ConcurrentLinkedQueue<Path>();
         var cursor = new AtomicInteger();
@@ -61,23 +62,30 @@ final class RoadShardVerifier {
                 for (int worker=0;worker<workers;worker++) tasks.add(() -> {
                     int index;
                     while (!Thread.currentThread().isInterrupted() && (index=cursor.getAndIncrement())<files.size()) {
-                        Path file=files.get(index);
-                        RoadChunkKey key=RoadChunkKey.parseFileName(file.getFileName().toString());
-                        long[] references=expected.get(key.packed());
-                        if (references==null || !file.getFileName().toString().equals(key.fileName())) unexpected.add(file);
-                        if (!seen.add(key.packed())) mismatches.incrementAndGet();
+                        Path file = files.get(index);
+                        String name = file.getFileName().toString();
+                        RoadChunkKey key = RoadChunkKey.parseFileName(name);
+                        long packed = key.packed();
+                        long[] references = expected.get(packed);
+                        // 同坐标别名会被清理，只有标准文件能证明该区块已有分片。
+                        boolean canonical = references != null && name.equals(key.fileName());
+                        if (canonical) seen.add(packed);
+                        else unexpected.add(file);
                         try {
-                            if (!RoadShardDocumentReader.matches(file,key,references) && mismatches.incrementAndGet()<=8)
-                                LOGGER.warn("【道路分片字段或有序引用不一致，完整读取后重建】 file={} chunk={},{} expectedReferences={}",file,key.x(),key.z(),references==null?0:references.length);
-                        } catch (com.google.gson.stream.MalformedJsonException | IllegalStateException | NumberFormatException failure) {
-                            corrupt.add(file);malformed.incrementAndGet();
-                            if (malformed.get()<=8) LOGGER.warn("【道路分片解析损坏，完整验证后才隔离修复】 file={}",file,failure);
-                        } catch (IOException failure) {
-                            if (failure instanceof java.io.EOFException) {
-                                corrupt.add(file);malformed.incrementAndGet();
-                            } else {
-                                if (ioFailures.incrementAndGet()<=8) LOGGER.warn("【道路分片读取失败，不按损坏隔离】 file={}",file,failure);
+                            if (!RoadShardDocumentReader.matches(file, key, references)) {
+                                if (canonical) rebuild.add(packed);
+                                if (mismatches.incrementAndGet() <= 8) {
+                                    LOGGER.warn("【道路分片字段或有序引用不一致】 file={} expectedReferences={}",
+                                            file, references == null ? 0 : references.length);
+                                }
                             }
+                        } catch (com.google.gson.stream.MalformedJsonException | java.io.EOFException
+                                 | IllegalStateException | NumberFormatException failure) {
+                            if (canonical) rebuild.add(packed);
+                            corrupt.add(file);
+                            if (malformed.incrementAndGet() <= 8) LOGGER.warn("【道路分片解析损坏，完整验证后才隔离修复】 file={}", file, failure);
+                        } catch (IOException failure) {
+                            if (ioFailures.incrementAndGet() <= 8) LOGGER.warn("【道路分片读取失败，不按损坏隔离】 file={}", file, failure);
                         }
                         checked.incrementAndGet();
                     }
@@ -105,14 +113,20 @@ final class RoadShardVerifier {
                 if (interrupted) Thread.currentThread().interrupt();
             }
         }
-        int missing=0;for(long key:expected.keySet())if(!seen.contains(key))missing++;
+        int missing = 0;
+        for (long key : expected.keySet()) {
+            if (!seen.contains(key)) {
+                rebuild.add(key);
+                missing++;
+            }
+        }
         int bad=mismatches.get()+missing;
         boolean readFailure=ioFailures.get()>0 || checked.get()!=files.size();
-        boolean matches=!readFailure && bad==0 && malformed.get()==0 && unexpected.isEmpty();
+        var result = new Result(readFailure, checked.get(), bad, malformed.get(), ioFailures.get(),
+                List.copyOf(unexpected), List.copyOf(corrupt), List.copyOf(rebuild));
         LOGGER.info("【道路分片内容验证完成】 [SHARD-VERIFY] files={} checked={} mismatches={} malformed={} ioFailures={} workers={} elapsedMs={} matches={}",
-                files.size(),checked.get(),bad,malformed.get(),ioFailures.get(),workers,(System.nanoTime()-start)/1_000_000L,matches);
-        return new Result(matches,readFailure,checked.get(),bad,malformed.get(),ioFailures.get(),
-                new ArrayList<>(unexpected),new ArrayList<>(corrupt));
+                files.size(),checked.get(),bad,malformed.get(),ioFailures.get(),workers,(System.nanoTime()-start)/1_000_000L,result.matches());
+        return result;
     }
 
     // 字段名与schema保持原样；只从RoadChunkStore迁出伴随类型供现有写入器使用。

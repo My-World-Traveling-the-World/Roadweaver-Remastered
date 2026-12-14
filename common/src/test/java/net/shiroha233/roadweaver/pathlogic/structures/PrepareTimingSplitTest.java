@@ -22,6 +22,19 @@ final class PrepareTimingSplitTest {
     private static final long REAL_PARENT_MS = 72_670L;
 
     @Test
+    void nativeCostsIncludeFailedWorkAndIdentifySlowestNegativeChunk() {
+        var cost = new PrepareTiming.SetCost();
+        cost.candidates = 4;
+        cost.nonempty = 1;
+        cost.boxes = 3;
+        cost.routesWithBoxes = 2;
+        cost.record(0, 3_000_000L, false);
+        cost.record(net.minecraft.world.level.ChunkPos.asLong(-8, -19), 5_500_000L, true);
+        assertEquals("candidates=4 nonempty=1 nonemptyPct=25.00 boxes=3 routesWithBoxes=2 "
+                + "nativeAttempts=2 nativeFailures=1 workMs=8.500 maxMs=5.500 slowestChunk=[-8, -19]", cost.describe());
+    }
+
+    @Test
     void segmentsNeverExceedParent() {
         // 真机量级：解析 64,709 + 瓦片预测 6,000 + 起点枚举 1,500 + 写缓存 300 + 前缀 80
         assertTrue(PrepareTiming.segmentsWithinTotal(REAL_PARENT_MS,

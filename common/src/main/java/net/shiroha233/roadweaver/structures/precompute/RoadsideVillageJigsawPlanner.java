@@ -1,4 +1,4 @@
-/* 文件职责：路边村庄拼图规划器。 */
+/* 文件职责：按路边村庄的预留位置选取模板，并确定朝向与占地。 */
 package net.shiroha233.roadweaver.structures.precompute;
 
 import org.slf4j.Logger;
@@ -26,14 +26,11 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 
-/**
- * 路边村庄拼图规划器
- */
+/** 按村庄种子打乱模板和拼接点，先尝试对准道路，再尝试让模板中心对齐锚点。 */
 public final class RoadsideVillageJigsawPlanner {
     private RoadsideVillageJigsawPlanner() {}
 
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/RoadsideVillageJigsawPlanner");
-    private static final int ROTATION_ATTEMPTS = 4;
 
     public static List<PoolElementStructurePiece> createPieces(ServerLevel level,
                                                                PendingRoadsideVillage village,
@@ -122,37 +119,14 @@ public final class RoadsideVillageJigsawPlanner {
                                                                     StructurePoolElement element,
                                                                     RandomSource random,
                                                                     List<BoundingBox> occupied) {
-        Rotation preferred = rotationForOutward(slot.outward());
-        Rotation[] rotations = orderedRotations(preferred);
+        Rotation[] rotations = orderedRotations(rotationForOutward(slot.outward()));
 
-        for (int i = 0; i < ROTATION_ATTEMPTS; i++) {
-            Rotation rotation = rotations[i % rotations.length];
-            List<StructureTemplate.StructureBlockInfo> jigsaws = safeJigsawBlocks(templateManager, element, rotation, random);
-            for (StructureTemplate.StructureBlockInfo jigsaw : jigsaws) {
-                Direction front = JigsawBlock.getFrontFacing(jigsaw.state());
-                if (front != slot.outward().getOpposite()) {
-                    continue;
-                }
-
-                BlockPos position = slot.anchor().subtract(jigsaw.pos());
-                Optional<BoundingBox> maybeBox = safeBoundingBox(templateManager, element, position, rotation);
-                if (maybeBox.isEmpty()) {
-                    continue;
-                }
-                BoundingBox box = maybeBox.get();
-                if (collides(box, occupied)) {
-                    continue;
-                }
-
-                return Optional.of(new PoolElementStructurePiece(
-                    templateManager,
-                    element,
-                    position,
-                    element.getGroundLevelDelta(),
-                    rotation,
-                    box,
-                    JigsawStructure.DEFAULT_LIQUID_SETTINGS
-                ));
+        // 每个朝向只打乱一次拼接点。中心对齐放到最后，保持同种子后续模板的抽取顺序。
+        for (Rotation rotation : rotations) {
+            for (var jigsaw : safeJigsawBlocks(templateManager, element, rotation, random)) {
+                if (JigsawBlock.getFrontFacing(jigsaw.state()) != slot.outward().getOpposite()) continue;
+                var piece = tryPlace(templateManager, element, slot.anchor().subtract(jigsaw.pos()), rotation, occupied);
+                if (piece.isPresent()) return piece;
             }
         }
 
@@ -168,27 +142,19 @@ public final class RoadsideVillageJigsawPlanner {
                 slot.anchor().getY() - zeroBox.minY(),
                 slot.anchor().getZ() - (zeroBox.minZ() + zeroBox.maxZ()) / 2
             );
-            Optional<BoundingBox> maybeBox = safeBoundingBox(templateManager, element, position, rotation);
-            if (maybeBox.isEmpty()) {
-                continue;
-            }
-            BoundingBox box = maybeBox.get();
-            if (collides(box, occupied)) {
-                continue;
-            }
-
-            return Optional.of(new PoolElementStructurePiece(
-                templateManager,
-                element,
-                position,
-                element.getGroundLevelDelta(),
-                rotation,
-                box,
-                JigsawStructure.DEFAULT_LIQUID_SETTINGS
-            ));
+            var piece = tryPlace(templateManager, element, position, rotation, occupied);
+            if (piece.isPresent()) return piece;
         }
 
         return Optional.empty();
+    }
+
+    private static Optional<PoolElementStructurePiece> tryPlace(StructureTemplateManager templateManager,
+            StructurePoolElement element, BlockPos position, Rotation rotation, List<BoundingBox> occupied) {
+        var bounds = safeBoundingBox(templateManager, element, position, rotation);
+        if (bounds.isEmpty() || collides(bounds.get(), occupied)) return Optional.empty();
+        return Optional.of(new PoolElementStructurePiece(templateManager, element, position,
+                element.getGroundLevelDelta(), rotation, bounds.get(), JigsawStructure.DEFAULT_LIQUID_SETTINGS));
     }
 
     private static boolean collides(BoundingBox box, List<BoundingBox> occupied) {

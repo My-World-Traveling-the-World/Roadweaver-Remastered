@@ -9,9 +9,15 @@ import re
 # 分开单位相同、语义不同的时长；失败样本不与成功施工混在一个分位数里。
 FIELDS = {
     "CHUNK-REPLAY-TIMING": ("outcome", ("replayUs",)),
+    "CHUNK-PHASE-TIMING": ("outcome", ("planReadUs", "prepareUs", "paintUs", "repairUs", "decorateUs",
+                                      "ledgerUs", "finishUs", "releaseUs", "totalUs")),
     "BACKFILL-PASS-TIMING": ("flushRequested", ("selectionUs", "checkAndReplayUs", "settlementUs", "totalUs")),
     "DEFERRED-CHUNK-TIMING": (None, ("selectUs",)),
     "CONSTRUCTION-LEDGER-TIMING": ("written", ("gatherUs", "sortUs", "serializeUs", "writeUs")),
+}
+OUTCOMES = {
+    "CHUNK-REPLAY-TIMING": {"PLACED", "EMPTY_PLAN", "NO_PLACEMENT", "DEFERRED", "exception"},
+    "CHUNK-PHASE-TIMING": {"returned", "exception"},
 }
 MARKER = re.compile(r"\[(" + "|".join(FIELDS) + r")\]\s*(.*)")
 
@@ -30,7 +36,7 @@ def summarize(lines):
             label = fields[group] if group else "all"
             if group in {"flushRequested", "written"} and label not in {"true", "false"}:
                 raise ValueError(label)
-            if group == "outcome" and label not in {"PLACED", "EMPTY_PLAN", "NO_PLACEMENT", "exception"}:
+            if group == "outcome" and label not in OUTCOMES[marker]:
                 raise ValueError(label)
             values = [int(fields[key]) for key in metrics]
             if min(values) < 0:

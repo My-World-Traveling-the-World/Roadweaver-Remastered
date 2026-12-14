@@ -507,7 +507,9 @@ public final class RoadChunkStore implements AutoCloseable {
             metadataRepairPending = true;
             pendingShardRepair = loadedSnapshot.shards();
             try {
-                files.persist(RoadSnapshot.empty(), loadedSnapshot.snapshot(), repairGeneration, true, null, pendingShardRepair);
+                // 首次重建以刚完成的逐片核对为准。失败后若合并了新修改，提交时重新遍历全部占地。
+                files.persist(RoadSnapshot.empty(), loadedSnapshot.snapshot(), repairGeneration, true,
+                        pendingShardRepair.rebuild(), pendingShardRepair);
                 generation = repairGeneration;
                 metadataRepairPending = false;
                 pendingShardRepair = null;
@@ -551,7 +553,8 @@ public final class RoadChunkStore implements AutoCloseable {
             reopened.removeIf(worldKey -> !next.chunkReferences().containsKey(Long.rotateLeft(worldKey, 32)));
         }
         try {
-            files.persist(previous, next, nextGeneration, metadataRepairPending, affectedChunks, pendingShardRepair);
+            files.persist(previous, next, nextGeneration, metadataRepairPending,
+                    metadataRepairPending ? null : affectedChunks, pendingShardRepair);
         } catch (IOException e) {
             throw new IllegalStateException("failed to persist road ChunkPos snapshot", e);
         }

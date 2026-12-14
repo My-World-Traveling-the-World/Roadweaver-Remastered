@@ -26,10 +26,10 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 import static net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore.SCHEMA_VERSION;
 
@@ -156,7 +156,7 @@ final class RoadSnapshotFiles {
 
     /** 聚合NBT与派生分片先写好，index.json最后提交，成功后再清理旧代次道路。 */
     void persist(RoadSnapshot previous, RoadSnapshot next, long targetGeneration, boolean forceMetadata,
-            Set<Long> affectedChunks, RoadShardVerifier.Result repair) throws IOException {
+            Collection<Long> affectedChunks, RoadShardVerifier.Result repair) throws IOException {
         Files.createDirectories(root);
         if (forceMetadata && repair != null) {
             for (Path corrupt : repair.corrupt()) FileStorageIO.quarantineCorrupt(corrupt, LOGGER, "道路派生分片解析损坏，按完整聚合根重建");
@@ -183,14 +183,14 @@ final class RoadSnapshotFiles {
     }
 
     private void writeShards(RoadSnapshot previous, RoadSnapshot next, long targetGeneration,
-            boolean forceMetadata, Set<Long> affectedChunks) throws IOException {
-        Set<Long> chunksToScan;
-        if (forceMetadata || affectedChunks == null) {
-            // 元数据修复或未提供变化范围时重查前后全部占地。
+            boolean forceMetadata, Collection<Long> affectedChunks) throws IOException {
+        Collection<Long> chunksToScan;
+        if (affectedChunks == null) {
+            // 修复重试或未提供变化范围时重查前后全部占地。
             chunksToScan = new LinkedHashSet<>(previous.chunkReferences().keySet());
             chunksToScan.addAll(next.chunkReferences().keySet());
         } else {
-            // 正常提交只处理调用方给出的完整变化占地。
+            // 首次修复只写缺损分片，正常提交按变化占地处理。
             chunksToScan = affectedChunks;
         }
         for (long packedChunk : chunksToScan) {
@@ -198,9 +198,8 @@ final class RoadSnapshotFiles {
             long[] newReferences = next.chunkReferences().get(packedChunk);
             if (!forceMetadata && Arrays.equals(oldReferences, newReferences)) continue;
             RoadChunkKey key = RoadChunkKey.fromPacked(packedChunk);
-            Path shardPath = chunkPath(key.x(), key.z());
             if (newReferences == null || newReferences.length == 0) {
-                Files.deleteIfExists(shardPath);
+                Files.deleteIfExists(chunkPath(key.x(), key.z()));
             } else {
                 writeChunkShard(key, newReferences, targetGeneration);
             }

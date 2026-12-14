@@ -54,14 +54,29 @@ public final class StructurePredictor {
 
         /** 每个散布单元只取一个候选。负坐标向下取整，顺序固定为先遍历同一列的各行。 */
         void forEachSpread(RandomSpreadStructurePlacement spread, long seed, Consumer<ChunkPos> accept) {
+            forEachSpread(spread, seed, false, accept);
+        }
+
+        /** 原版散布两轴的偏移都在零至间距减分隔再减一之间，只有首行、首列可能整段落在窗口之前。 */
+        void forEachSpread(RandomSpreadStructurePlacement spread, long seed, boolean prefilter,
+                Consumer<ChunkPos> accept) {
             int spacing = spread.spacing();
             int startX = Math.floorDiv(minX, spacing);
             int endX = Math.floorDiv(maxX, spacing);
             int startZ = Math.floorDiv(minZ, spacing);
             int endZ = Math.floorDiv(maxZ, spacing);
+            int range = prefilter && spread.getClass() == RandomSpreadStructurePlacement.class
+                    ? spacing - spread.separation() : 0;
+            boolean bounded = range > 0 && range <= spacing;
+            if (bounded) {
+                if (Math.floorMod(minX, spacing) >= range) startX++;
+                if (Math.floorMod(minZ, spacing) >= range) startZ++;
+            }
             for (int x = startX; x <= endX; x++) {
                 for (int z = startZ; z <= endZ; z++) {
-                    var candidate = spread.getPotentialStructureChunk(seed, x * spacing, z * spacing);
+                    // 偏移只有零一种取值时直接取单元原点，后续仍完整核验频率和排斥区域等放置规则。
+                    var candidate = bounded && range == 1 ? new ChunkPos(x * spacing, z * spacing)
+                            : spread.getPotentialStructureChunk(seed, x * spacing, z * spacing);
                     if (contains(candidate)) accept.accept(candidate);
                 }
             }
@@ -80,6 +95,21 @@ public final class StructurePredictor {
         void forEachChunk(Consumer<ChunkPos> accept) {
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) accept.accept(new ChunkPos(x, z));
+            }
+        }
+
+        /** 放置子类可能重写起点判定。只有原版实现能安全地按散布单元或同心环枚举。 */
+        void forEachAvoidance(ChunkGeneratorStructureState state, StructurePlacement placement,
+                boolean prefilter, Consumer<ChunkPos> accept) {
+            Consumer<ChunkPos> collect = candidate -> {
+                if (placement.isStructureChunk(state, candidate.x, candidate.z)) accept.accept(candidate);
+            };
+            if (placement.getClass() == ConcentricRingsStructurePlacement.class) {
+                forEachRing(state, (ConcentricRingsStructurePlacement) placement, collect);
+            } else if (placement.getClass() == RandomSpreadStructurePlacement.class) {
+                forEachSpread((RandomSpreadStructurePlacement) placement, state.getLevelSeed(), prefilter, collect);
+            } else {
+                forEachChunk(collect);
             }
         }
     }
@@ -190,22 +220,13 @@ public final class StructurePredictor {
         if (!isOverworldDimension(level)) return List.of();
         var window = new ChunkWindow(minChunkX, minChunkZ, maxChunkX, maxChunkZ);
         var state = level.getChunkSource().getGeneratorState();
+        boolean prefilter = ConfigService.routeSettings().planning().prefilterStructureStarts();
         List<AvoidanceStructureCandidate> result = new ArrayList<>();
         for (var holder : state.possibleStructureSets()) {
-            if (!isSurfaceRoadRelevant(holder)) continue;
-            var placement = holder.value().placement();
-            Consumer<ChunkPos> collect = candidate -> {
-                if (placement.isStructureChunk(state, candidate.x, candidate.z)) {
-                    result.add(new AvoidanceStructureCandidate(candidate, holder));
-                }
-            };
-            if (placement instanceof ConcentricRingsStructurePlacement rings) {
-                window.forEachRing(state, rings, collect);
-            } else if (placement instanceof RandomSpreadStructurePlacement spread) {
-                window.forEachSpread(spread, state.getLevelSeed(), collect);
-            } else {
-                window.forEachChunk(collect);
-            }
+            // 由当前生成器提供可用集合，模组结构集的名称不能证明地表是否存在建筑。
+            if (holder == null) continue;
+            window.forEachAvoidance(state, holder.value().placement(), prefilter,
+                    candidate -> result.add(new AvoidanceStructureCandidate(candidate, holder)));
         }
         return result;
     }
@@ -231,15 +252,6 @@ public final class StructurePredictor {
         } catch (Throwable unavailable) {
             return null;
         }
-    }
-
-    private static boolean isSurfaceRoadRelevant(Holder<StructureSet> structureSet) {
-        if (structureSet == null) return false;
-        String id = structureSet.unwrapKey()
-                .map(key -> key.location().toString())
-                .orElse("")
-                .toLowerCase(Locale.ROOT);
-        return !id.contains("monster_room") && !id.contains("nether_fossil");
     }
 
     private static boolean isOverworld(ServerLevel level) {

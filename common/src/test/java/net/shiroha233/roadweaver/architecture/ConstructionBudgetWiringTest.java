@@ -12,13 +12,18 @@ class ConstructionBudgetWiringTest {
     @Test void liveBackfillAndRouteUseBudgetAndAttemptedResultPorts() throws Exception {
         var backfill = methods("generation/LoadedChunkRoadBackfill.java");
         assertTrue(backfill.get("placeLoadedChunks").stream().anyMatch(body ->
-            body.contains("new ConstructionTimeBudget(System::nanoTime)") && body.contains("verified, attempted")),
-            "生产回填必须构造默认时间预算并回传真正尝试的集合");
+            body.contains("limits = budget(level)") && body.contains("runBackfill(expanded, limits,")
+                && body.contains("verified, attempted") && !body.contains("RoadConstructionLedger.flush")),
+            "各回填入口共用世界预算并回传真正尝试的集合，写盘统一在刻末执行");
+        assertTrue(backfill.get("budget").getFirst().contains(
+            "DeferredInitialRoadConstructionService.budget(level).beginTick(level.getServer().getTickCount(), System::nanoTime)"));
+        assertTrue(backfill.get("beginTick").getFirst().contains("new ConstructionTimeBudget(clock)"));
         var route = methods("route/RouteChunkPreloader.java");
         assertTrue(route.get("placeBatch").stream().anyMatch(body -> body.contains(
             "LoadedChunkRoadBackfill.placePreloadedChunks(level, ready, attempted)")),
             "手绘生产端口不能丢弃预算等待状态");
         var deferred = methods("generation/DeferredInitialRoadConstructionService.java");
+        assertTrue(deferred.get("finishTick").getFirst().contains("RoadConstructionLedger.flushBackfill(level)"));
         assertTrue(deferred.get("tick").stream().anyMatch(body -> body.contains(
             "placeSelectedLoadedChunks(level, loadedForThisDrain, attempted)")
                 && body.contains("state.pending.settle(sample, attempted,")),

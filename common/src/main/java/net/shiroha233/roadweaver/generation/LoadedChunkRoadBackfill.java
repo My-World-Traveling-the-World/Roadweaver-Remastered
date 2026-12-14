@@ -26,8 +26,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongFunction;
 import java.util.function.LongPredicate;
+import java.util.function.LongSupplier;
 import net.shiroha233.roadweaver.util.ConstructionTimeBudget;
 
 /** 仅回填当前已达到 FULL 的区块，后台道路不会主动加载新区块。 */
@@ -38,8 +40,6 @@ public final class LoadedChunkRoadBackfill {
             System.getProperty("roadweaver.deferredChunkTimings", "off"));
     private static final long RANDOM_SALT = 0x524F41444241434BL;
     private static final long SAME_CHUNK_RETRY_NANOS = 5_000_000_000L;
-    /** 普通回填每轮最多尝试的区块数，已结案块直接跳过。 */
-    private static final int MAX_BACKFILL_CHUNKS_PER_INVOCATION = 8;
     private static final Map<UUID, PlayerBackfillState> PLAYER_BACKFILL = new ConcurrentHashMap<>();
 
     private LoadedChunkRoadBackfill() {
@@ -56,14 +56,12 @@ public final class LoadedChunkRoadBackfill {
     }
 
     public static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, true, MAX_BACKFILL_CHUNKS_PER_INVOCATION,
-                null, null, null);
+        return placeLoadedChunks(level, candidateChunkKeys, true, null, null, null);
     }
 
     /** 只考虑给出的键，仍然必须确认已有 FULL 区块。 */
     public static int placeLoadedChunksExact(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, false, MAX_BACKFILL_CHUNKS_PER_INVOCATION,
-                null, null, null);
+        return placeLoadedChunks(level, candidateChunkKeys, false, null, null, null);
     }
 
     // 已加载句柄仅在本轮同步处理期间有效。
@@ -72,8 +70,7 @@ public final class LoadedChunkRoadBackfill {
     }
 
     static int placeSelectedLoadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded, Set<Long> attempted) {
-        return placeLoadedChunks(level, knownLoaded.keySet(), false, MAX_BACKFILL_CHUNKS_PER_INVOCATION,
-                knownLoaded, null, attempted);
+        return placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, null, attempted);
     }
 
     /** 手绘任务已在本轮确认区块加载完毕。仅回传台账已结案和空计划区块。 */
@@ -84,13 +81,14 @@ public final class LoadedChunkRoadBackfill {
     /** 回传真正尝试过的键；预算让出的区块仍由原任务持票等待，不消费重试。 */
     public static Set<Long> placePreloadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded, Set<Long> attempted) {
         Set<Long> verified = new HashSet<>();
-        placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded.size(), knownLoaded, verified, attempted);
+        placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, verified, attempted);
         return verified;
     }
 
     /** 对已加载的道路影响块执行有预算的即时补建，剩余块由延迟队列继续。 */
     public static int placeLoadedRoad(ServerLevel level, RoadData road) {
-        if (level == null || road == null || road.roadSegmentList().isEmpty()) return 0;
+        if (level == null || !Level.OVERWORLD.equals(level.dimension()) || road == null || road.roadSegmentList().isEmpty()) return 0;
+        if (!budget(level).allowImmediate()) return 0;
         Set<Long> routeChunks = new LinkedHashSet<>();
         for (RoadSegmentPlacement segment : road.roadSegmentList()) {
             if (segment == null) continue;
@@ -124,22 +122,27 @@ public final class LoadedChunkRoadBackfill {
         chunks.add(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
     }
 
-    /** 普通回填与已持票预加载共用预算、台账检查及结案流程。 */
-    private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
-                                         boolean expandNeighbors, int budget, Map<Long, LevelChunk> knownLoaded,
-                                         Set<Long> verified, Set<Long> attempted) {
-        if (level == null || !Level.OVERWORLD.equals(level.dimension())
-                || candidateChunkKeys == null || candidateChunkKeys.isEmpty()) return 0;
+    static BackfillBudget budget(ServerLevel level) {
         if (!level.getServer().isSameThread()) {
             throw new IllegalStateException("loaded road backfill must run on the server thread");
         }
+        return DeferredInitialRoadConstructionService.budget(level).beginTick(level.getServer().getTickCount(), System::nanoTime);
+    }
+
+    /** 普通回填与已持票预加载共用预算、台账检查及结案流程。 */
+    private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
+                                         boolean expandNeighbors, Map<Long, LevelChunk> knownLoaded,
+                                         Set<Long> verified, Set<Long> attempted) {
+        if (level == null || !Level.OVERWORLD.equals(level.dimension())
+                || candidateChunkKeys == null || candidateChunkKeys.isEmpty()) return 0;
+        var limits = budget(level);
+        if (knownLoaded == null ? !limits.allowImmediate() : !limits.allowQueued()) return 0;
         // 手绘/延迟队列的已加载重载也必须经过台账闸门，不能只守最外层公共入口。
         if (!RoadConstructionLedger.isAvailable(level)) return 0;
         long backfillStartedAt = System.nanoTime();
-        Set<Long> expanded = expandNeighbors ? expand(candidateChunkKeys) : new LinkedHashSet<>(candidateChunkKeys);
-        // 单块计时看不到选块、复核台账和同步落盘；同一轮另记分段时间才能判断卡顿来源。
+        Collection<Long> expanded = expandNeighbors ? expand(candidateChunkKeys) : candidateChunkKeys;
+        // 单块计时看不到选块和复核台账，另记分段时间；刻末提交由台账独立计时。
         long selectionDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
-        var limits = new BackfillBudget(budget, new ConstructionTimeBudget(System::nanoTime));
         BackfillPass pass = runBackfill(expanded, limits, knownLoaded,
                 key -> level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)),
                 key -> DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level, key)
@@ -152,13 +155,8 @@ public final class LoadedChunkRoadBackfill {
             DeferredInitialRoadConstructionService.markNoConstructionRequired(level, pass.noConstruction());
             if (verified != null) verified.addAll(pass.noConstruction());
         }
-        boolean flushRequested = pass.placed() > 0 || !pass.noConstruction().isEmpty();
-        // 拒建终态也可能使台账变脏；干净台账会直接跳过写盘。
-        if (pass.processed() > 0) {
-            RoadConstructionLedger.flush(level);
-        }
         long finishedAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
-        if (flushRequested) {
+        if (pass.placed() > 0 || !pass.noConstruction().isEmpty()) {
             LOGGER.info("【已加载区块回填的查询、施工和结案统计】 " + "RoadWeaver loaded-chunk construction backfill: candidates={} loaded={} processed={} "
                             + "placed={} noConstruction={} fullLookups={} elapsedMs={}",
                     expanded.size(), pass.loaded(), pass.processed(), pass.placed(), pass.noConstruction().size(),
@@ -167,7 +165,7 @@ public final class LoadedChunkRoadBackfill {
         if (CHUNK_TIMINGS) {
             LOGGER.info("【道路回填分段耗时】 [BACKFILL-PASS-TIMING] candidates={} loaded={} processed={} "
                             + "flushRequested={} selectionUs={} checkAndReplayUs={} settlementUs={} totalUs={}",
-                    expanded.size(), pass.loaded(), pass.processed(), flushRequested,
+                    expanded.size(), pass.loaded(), pass.processed(), pass.processed() > 0,
                     (selectionDoneAt - backfillStartedAt) / 1_000L,
                     (replayDoneAt - selectionDoneAt) / 1_000L,
                     (finishedAt - replayDoneAt) / 1_000L, (finishedAt - backfillStartedAt) / 1_000L);
@@ -197,10 +195,61 @@ public final class LoadedChunkRoadBackfill {
         PathFeature.LoadedPlacement place(long key, T loaded);
     }
 
-    /** 跳过已结案的队首后，至少尝试首个待施工区块，随后按数量和耗时让出主线程。 */
-    record BackfillBudget(int chunks, ConstructionTimeBudget time) {
-        boolean exhausted(int processed) {
-            return processed > 0 && (processed >= chunks || time != null && time.exhausted());
+    /** 仅服务端线程使用。同一世界每刻最多放行一次超时首块，后续入口共用剩余时间和次数。 */
+    static final class BackfillBudget {
+        private final int chunks;
+        private final Set<Long> replayed = new HashSet<>();
+        private ConstructionTimeBudget time;
+        private int tick;
+        private Integer queuedAt;
+        private boolean flushPending;
+        private Integer retryTick;
+
+        BackfillBudget(int chunks, ConstructionTimeBudget time) {
+            this.chunks = chunks;
+            this.time = time;
+        }
+
+        BackfillBudget beginTick(int current, LongSupplier clock) {
+            if (time == null || tick != current) {
+                tick = current;
+                replayed.clear();
+                time = new ConstructionTimeBudget(clock);
+            }
+            return this;
+        }
+
+        boolean exhausted() {
+            return !replayed.isEmpty() && (replayed.size() >= chunks || expired());
+        }
+
+        boolean expired() {
+            return time != null && time.exhausted();
+        }
+
+        // 自动生成完成回调可能早于每刻的固定调度，不能连续抢走已被挡住的待办首块。
+        boolean allowImmediate() {
+            return (queuedAt == null || tick - queuedAt != 1) && replayed.size() < chunks && !expired();
+        }
+
+        boolean allowQueued() {
+            if (!exhausted()) return true;
+            queuedAt = tick;
+            return false;
+        }
+
+        private boolean claim(long key) {
+            if (!replayed.add(key)) return false;
+            // 单块内部可能先写完工或拒建台账再抛错，必须在调用前登记提交。
+            flushPending = true;
+            return true;
+        }
+
+        void finishTick(int current, BooleanSupplier flush) {
+            if (!flushPending || retryTick != null && current - retryTick < 0) return;
+            flushPending = !flush.getAsBoolean();
+            // 持续写失败时限频，空闲刻也会重试；卸载和换路仍走同步强制提交。
+            retryTick = flushPending ? current + 20 : null;
         }
     }
 
@@ -213,7 +262,8 @@ public final class LoadedChunkRoadBackfill {
         List<Long> noConstruction = new ArrayList<>();
         Set<Long> deferred = new HashSet<>();
         for (long key : keys) {
-            if (budget.exhausted(processed)) break;
+            // 即时回填还有存档待办兜底，空区块和结案前缀也要受探测时间限制。
+            if (knownLoaded == null ? !budget.allowImmediate() : budget.exhausted()) break;
             if (knownLoaded == null) fullLookups++;
             T chunk = knownLoaded == null ? loadedNow.apply(key) : knownLoaded.get(key);
             if (chunk == null) continue;
@@ -224,6 +274,7 @@ public final class LoadedChunkRoadBackfill {
                 if (verified != null) verified.add(key);
                 continue;
             }
+            if (!budget.claim(key)) continue;
             PathFeature.LoadedPlacement outcome = replay.place(key, chunk);
             if (attempted != null && outcome != PathFeature.LoadedPlacement.DEFERRED) attempted.add(key);
             if (replayed != null && outcome != PathFeature.LoadedPlacement.EMPTY_PLAN
@@ -248,15 +299,7 @@ public final class LoadedChunkRoadBackfill {
 
     public static int placeLoadedSpawnChunks(ServerLevel level, int radiusChunks) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return 0;
-        ChunkPos spawn = new ChunkPos(level.getSharedSpawnPos());
-        int radius = Math.max(1, radiusChunks);
-        Set<Long> candidates = new LinkedHashSet<>();
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                candidates.add(ChunkPos.asLong(spawn.x + dx, spawn.z + dz));
-            }
-        }
-        return placeLoadedChunks(level, candidates);
+        return placeNear(level, new ChunkPos(level.getSharedSpawnPos()), Math.max(1, radiusChunks) + 1);
     }
 
     public static int placeLoadedPlayerChunks(ServerPlayer player, int radiusChunks) {
@@ -270,14 +313,22 @@ public final class LoadedChunkRoadBackfill {
         }
         PLAYER_BACKFILL.put(player.getUUID(), new PlayerBackfillState(
                 currentChunk, now + SAME_CHUNK_RETRY_NANOS));
-        int radius = Math.max(0, radiusChunks);
+        return placeNear(player.serverLevel(), center, Math.max(0, radiusChunks) + 1);
+    }
+
+    private static int placeNear(ServerLevel level, ChunkPos center, int radius) {
+        var limits = budget(level);
+        DeferredInitialRoadConstructionService.hintNear(level, center, radius);
+        if (!limits.allowImmediate()) return 0;
+        // 正方形直接计入边缘一圈，避免逐块重复展开九个邻居。
         Set<Long> candidates = new LinkedHashSet<>();
+        candidates.add(center.toLong());
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 candidates.add(ChunkPos.asLong(center.x + dx, center.z + dz));
             }
         }
-        return placeLoadedChunks(player.serverLevel(), candidates);
+        return placeLoadedChunksExact(level, candidates);
     }
 
     public static void clearRuntime() {

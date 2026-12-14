@@ -774,6 +774,13 @@ public final class RoadQualityGameTests implements FabricGameTest {
                 }
             }
         }
+        Runnable cleanup = () -> {
+            RoadShardStorage.deleteRoad(level, oldId);
+            RoadShardStorage.deleteRoad(level, newId);
+            RoadShardStorage.deleteRoad(level, otherId);
+            DeferredInitialRoadConstructionService.recover(level);
+        };
+        var otherPavement = otherStart.east(3).below();
         try {
             RoadShardStorage.addRoads(level, List.of(before, other));
             var originalChunks = List.of(firstChunk, middleChunk);
@@ -783,7 +790,6 @@ public final class RoadQualityGameTests implements FabricGameTest {
                         || !level.getBlockState(start.east(chunk.getMinBlockX() - firstChunk.getMinBlockX() + 3)
                                 .below()).is(Blocks.STONE_BRICKS)) helper.fail("旧道路在两块都应真实铺好");
             }
-            var otherPavement = otherStart.east(3).below();
             if (!RoadConstructionLedger.isComplete(level, middleChunk, otherId)
                     || !RoadShardStorage.queryChunk(level, addedChunk).isEmpty()) helper.fail("旁路应结案且第三块原本无路");
             level.setBlock(otherPavement, Blocks.POLISHED_ANDESITE.defaultBlockState(), 2);
@@ -792,27 +798,30 @@ public final class RoadQualityGameTests implements FabricGameTest {
             RoadConstructionLedger.markAbandoned(level, firstChunk, newId);
             if (!RoadConstructionLedger.isSettled(level, firstChunk, newId)) helper.fail("旧存档台账夹具未写入");
             RoadShardStorage.replaceRoad(level, oldId, after);
-            // 只跑正常补建入口。手动入队、重新读盘都会掩盖索引替换漏派发。
-            for (int tick = 0; tick < 60; tick++) DeferredInitialRoadConstructionService.tick(level);
-            for (int index = 0; index < chunks.size(); index++) {
-                var chunk = chunks.get(index);
-                var originalSurface = start.east(index * 16 + 3).below();
-                if (!RoadConstructionLedger.isComplete(level, chunk, newId)
-                        || !level.getBlockState(originalSurface.below()).is(Blocks.COBBLESTONE)
-                        || !level.isEmptyBlock(originalSurface)) helper.fail("正常 tick 必须降低路面并铺好区块 " + chunk);
-                if (RoadConstructionLedger.isSettled(level, chunk, oldId)) helper.fail("旧道路台账必须撤销 " + chunk);
-            }
-            if (!level.getBlockState(otherPavement).is(Blocks.POLISHED_ANDESITE)
-                    || !RoadConstructionLedger.isComplete(level, middleChunk, otherId)) {
-                helper.fail("旁路完工记录和路面不得重写");
-            }
-        } finally {
-            RoadShardStorage.deleteRoad(level, oldId);
-            RoadShardStorage.deleteRoad(level, newId);
-            RoadShardStorage.deleteRoad(level, otherId);
-            DeferredInitialRoadConstructionService.recover(level);
+        } catch (RuntimeException | Error failure) {
+            cleanup.run();
+            throw failure;
         }
-        helper.succeed();
+        // 真实服务端刻推进共享额度和延迟队列，不能在同一刻反复调用调度器模拟时间。
+        helper.runAfterDelay(60, () -> {
+            try {
+                for (int index = 0; index < chunks.size(); index++) {
+                    var chunk = chunks.get(index);
+                    var originalSurface = start.east(index * 16 + 3).below();
+                    if (!RoadConstructionLedger.isComplete(level, chunk, newId)
+                            || !level.getBlockState(originalSurface.below()).is(Blocks.COBBLESTONE)
+                            || !level.isEmptyBlock(originalSurface)) helper.fail("正常 tick 必须降低路面并铺好区块 " + chunk);
+                    if (RoadConstructionLedger.isSettled(level, chunk, oldId)) helper.fail("旧道路台账必须撤销 " + chunk);
+                }
+                if (!level.getBlockState(otherPavement).is(Blocks.POLISHED_ANDESITE)
+                        || !RoadConstructionLedger.isComplete(level, middleChunk, otherId)) {
+                    helper.fail("旁路完工记录和路面不得重写");
+                }
+            } finally {
+                cleanup.run();
+            }
+            helper.succeed();
+        });
     }
 
     private static RoadData savedSurfaceRoad(BlockPos start, int feetY, int count, Block pavement) {

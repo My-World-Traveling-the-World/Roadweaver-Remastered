@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse.Decision;
 import net.shiroha233.roadweaver.solverbridge.PathfinderFactory;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -20,6 +21,8 @@ import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
@@ -31,6 +34,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 final class RawPathSearch {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -47,17 +51,28 @@ final class RawPathSearch {
 
     static MissingTerrain missingTerrainProbe() { return MISSING_TERRAIN.get(); }
 
+    private record Frontier(CoarseTerrainRegion.MissingTiles missing) implements MissingTerrain {
+        @Override public void note(int x, int z) { missing.note(x, z); }
+    }
+
+    /** 两轮都记录整条路的缺片，包含换村口时未入选的候选，顺序与重算一致。 */
+    static Draft measure(Supplier<List<BlockPos>> search, CoarseTerrainRegion.MissingTiles missing) {
+        return measure(search, new Frontier(missing));
+    }
+
     /** 只在这条粗稿的工作线程收集边界见证，局部精修不能沿用旧路线的补采点。 */
-    static Draft measure(java.util.function.Supplier<List<BlockPos>> search, MissingTerrain probe) {
+    static Draft measure(Supplier<List<BlockPos>> search, MissingTerrain probe) {
+        var previous = MISSING_TERRAIN.get();
         MISSING_TERRAIN.set(probe);
         try {
             return measure(search);
         } finally {
-            MISSING_TERRAIN.remove();
+            if (previous == null) MISSING_TERRAIN.remove();
+            else MISSING_TERRAIN.set(previous);
         }
     }
 
-    static Draft measure(java.util.function.Supplier<List<BlockPos>> search) {
+    static Draft measure(Supplier<List<BlockPos>> search) {
         double[] previous = DRAFT_DEFICIT.get();
         double[] deficit = new double[1];
         DRAFT_DEFICIT.set(deficit);
@@ -96,7 +111,10 @@ final class RawPathSearch {
         BlockPos start = searchEndpoint(connection.from(), localSplice, step, terrain);
         BlockPos end = searchEndpoint(junction == null ? connection.to() : junction,
                 localSplice || junction != null, step, terrain);
-        if (start == null || end == null) return null;
+        if (start == null || end == null) {
+            InitialBandSolveReuse.bypass(Decision.NO_ENDPOINT);
+            return null;
+        }
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
         try (var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings());
              StructureAvoidanceService.PlanningScope ignored =
@@ -106,6 +124,7 @@ final class RawPathSearch {
             if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (localSplice) {
+                InitialBandSolveReuse.bypass(Decision.LOCAL_SPLICE);
                 // 短陡坡先试一条能容纳整幅路面的折返。逐格重搜保留另一条选线机会。
                 if (step > 1) {
                     var bend = MountainApproachBend.find(start, end, terrain, config, level, rivers);
@@ -117,23 +136,23 @@ final class RawPathSearch {
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
             if (ban != null && !ban.isEmpty()) {
+                InitialBandSolveReuse.bypass(Decision.CORRIDOR_BAN);
                 return solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
             }
+            var landings = new VillageLandingSearch(level, connection, config, cache, terrain, step, pathfinder, rivers);
             // 借道的主路标高来自本批定稿，不能按平面连接键套用旧粗稿。
             if (junction != null || attract != null && !attract.isEmpty()) {
-                return new VillageLandingSearch(level, connection, config, cache, terrain, step, pathfinder, rivers)
-                        .find(start, end, checkpoint, junction != null);
+                InitialBandSolveReuse.bypass(junction != null ? Decision.PINNED_END : Decision.SHARED_CROSSING);
+                return landings.find(start, end, checkpoint, junction != null);
             }
-            var searchTerrain = terrain;
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), ObstacleJudge.activeRoutingSnapshot(), trees,
-                    () -> new VillageLandingSearch(level, connection, config, cache, searchTerrain, step, pathfinder, rivers)
-                            .find(start, end, checkpoint, false),
+                    () -> landings.find(start, end, checkpoint, false),
                     () -> captureDraftProfile(connection),
                     new InitialBandSolveReuse.DraftWater<>(rivers::planningEvidence,
                             StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
                             evidence -> evidence.matches(rivers)),
-                    () -> HugeTreeReservation.routingRevision() == trees);
+                    () -> HugeTreeReservation.routingRevision() == trees && !rivers.isFailed());
         }
     }
 
@@ -159,12 +178,40 @@ final class RawPathSearch {
         var tendency = RouteProfileTendency.get(connection);
         var measured = DRAFT_DEFICIT.get();
         double deficit = measured == null ? 0.0D : measured[0];
+        if (!Double.isFinite(deficit)) return null;
+        if (deficit > 0 && InitialBandSolveReuse.requiresFrontier() && !(missingTerrainProbe() instanceof Frontier)) {
+            return null;
+        }
+        List<CoarseTerrainTileKey> keys = missingTerrainProbe() instanceof Frontier frontier
+                ? frontier.missing().keys() : List.of();
         return () -> {
             RouteProfileTendency.set(connection, tendency);
             // 复核可能换工作线程。正亏损也交给当前度量，继续比较扩廊的实际收益。
             var replay = DRAFT_DEFICIT.get();
             if (replay != null) replay[0] = deficit;
+            // 由复核线程的记录器过滤当前已有瓦片，并沿用这一轮的补采上限。
+            restoreMissing(keys);
         };
+    }
+
+    private static void restoreMissing(List<CoarseTerrainTileKey> keys) {
+        var probe = missingTerrainProbe();
+        if (probe != null) {
+            for (var key : keys) probe.note(key.minBlockX(), key.minBlockZ());
+        }
+    }
+
+    /** 每个候选独立保留前六片。另一村口重算后可能少用几片，合并时按实际尝试顺序去重。 */
+    static Draft measureLanding(StructureConnection connection, InitialBandSolveReuse.Landing key,
+                                Supplier<List<BlockPos>> search) {
+        if (!InitialBandSolveReuse.trackingLandings()) return measure(search);
+        Supplier<List<BlockPos>> attempt = () -> InitialBandSolveReuse.landing(key, search,
+                () -> captureDraftProfile(connection));
+        if (!(missingTerrainProbe() instanceof Frontier frontier)) return measure(attempt);
+        var local = frontier.missing().forCandidate();
+        Draft draft = measure(attempt, local);
+        restoreMissing(local.keys());
+        return draft;
     }
 
     /** 比较中途超时后，已找到的候选仍可使用，但下一遍须重新比较。 */
@@ -246,6 +293,7 @@ final class RawPathSearch {
         }
 
         List<BlockPos> searchCandidate() {
+            InitialBandSolveReuse.countSearch();
             PathResult result = searchWithHardBuildingObstacles(
                     pathfinder, start, end, level, config, cache, terrain);
             TaskFailures.throwIfInterrupted();

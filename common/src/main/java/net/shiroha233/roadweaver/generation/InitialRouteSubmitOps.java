@@ -5,7 +5,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationRes
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
@@ -109,18 +110,13 @@ public final class InitialRouteSubmitOps {
         if (level == null) return;
         boolean reusePrewarm = prefetchedRoutePositions != null && !prefetchedRoutePositions.isEmpty();
         if (!reusePrewarm && (tasks == null || tasks.isEmpty())) return;
-        LinkedHashSet<Long> seen = new LinkedHashSet<>();
+        var seen = new LongOpenHashSet();
         List<BlockPos> positions = new ArrayList<>();
         ModConfig config = ConfigService.captureRouteSettings();
         int routes = 0;
         if (reusePrewarm) {
             routes = tasks == null ? 0 : tasks.size();
-            for (BlockPos position : prefetchedRoutePositions) {
-                if (position == null) continue;
-                long key = net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample
-                        .key(position.getX(), position.getZ());
-                if (seen.add(key)) positions.add(new BlockPos(position.getX(), 0, position.getZ()));
-            }
+            addColumns(prefetchedRoutePositions, seen, positions);
         } else {
             var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
             var pathConfig = step != null && step > 0
@@ -130,12 +126,7 @@ public final class InitialRouteSubmitOps {
                 List<BlockPos> path = PlannedPathCache.find(level, task, mode, pathConfig).orElse(null);
                 if (path == null || path.isEmpty()) continue;
                 routes++;
-                for (BlockPos position : path) {
-                    if (position == null) continue;
-                    long key = net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample
-                            .key(position.getX(), position.getZ());
-                    if (seen.add(key)) positions.add(new BlockPos(position.getX(), 0, position.getZ()));
-                }
+                addColumns(path, seen, positions);
             }
         }
         if (positions.isEmpty()) return;
@@ -146,18 +137,15 @@ public final class InitialRouteSubmitOps {
         var cancelled = BackgroundCpuWork.captureCancellation();
         long startedAt = System.nanoTime();
         AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
-        final int batchCount = (prefetchPositions.size() + InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS - 1)
-                / InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS;
+        final int batchCount = Math.ceilDiv(prefetchPositions.size(), InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS);
         InitialGenManager.LOGGER.info("【初始精确高度预取开始】 " + "RoadWeaver initial precise height prefetch start: step={} routes={} uniqueColumns={} "
                         + "batches={} batchColumns={} reusedPrewarm={} backend={} device={}",
                 prefetchStep, routeCount, prefetchPositions.size(), batchCount,
-                InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS, reusePrewarm,
+                Math.ceilDiv(prefetchPositions.size(), batchCount), reusePrewarm,
                 sampler.backendName(), sampler.deviceName());
         List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, batch -> {
-            int offset = batch * InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS;
             int batchNumber = batch + 1;
-            int end = Math.min(prefetchPositions.size(), offset + InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS);
-            List<BlockPos> slice = prefetchPositions.subList(offset, end);
+            List<BlockPos> slice = prefetchSlice(prefetchPositions, batch, batchCount);
             return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                 try (var worker = ConfigService.useRouteSettings(config)) {
                     long batchStarted = System.nanoTime();
@@ -181,6 +169,21 @@ public final class InitialRouteSubmitOps {
                 prefetchStep, routeCount, prefetchPositions.size(),
                 (System.nanoTime() - startedAt) / 1_000_000L,
                 sampler.backendName(), sampler.deviceName(), missed);
+    }
+
+    private static void addColumns(List<BlockPos> path, LongOpenHashSet seen, List<BlockPos> positions) {
+        for (BlockPos position : path) {
+            if (position == null) continue;
+            int x = position.getX();
+            int z = position.getZ();
+            if (seen.add(AccurateHeightSample.key(x, z))) positions.add(new BlockPos(x, 0, z));
+        }
+    }
+
+    /** 按首次遇到的列序均分，批次数和每批上限沿用开局预算。 */
+    static List<BlockPos> prefetchSlice(List<BlockPos> positions, int batch, int batchCount) {
+        long size = positions.size();
+        return positions.subList((int) (size * batch / batchCount), (int) (size * (batch + 1) / batchCount));
     }
 
     @FunctionalInterface

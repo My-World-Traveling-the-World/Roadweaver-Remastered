@@ -1,11 +1,15 @@
 /* 文件职责：钉住「避让走廊」的两个纯几何工具 —— 区块连线与点到线段距离。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +39,41 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 免得将来有人改成「按点半径判断」时以为行为没变。</p>
  */
 class CorridorGeometryTest {
+
+    @Test
+    void incrementalCoverageMatchesFullDisksIncludingOrderAndOldChunks() {
+        var path = new LinkedHashSet<Long>();
+        int[][] turns = {{-40, -50}, {5, -50}, {14, -41}, {14, -20}, {-5, -1}, {-40, -1},
+                {-45, -6}, {-45, -53}, {-40, -58}, {-40, -50}, {5, -50}, {20, -50}};
+        for (int i = 1; i < turns.length; i++) {
+            PathCorridorBuilder.addChunkLine(path, turns[i - 1][0], turns[i - 1][1], turns[i][0], turns[i][1]);
+        }
+        var all = fullDisks(path, LongSet.of());
+        var covered = new LongOpenHashSet();
+        for (long key : all) if (ChunkPos.getX(key) % 4 != 0) covered.add(key);
+        for (var existing : List.of(LongSet.of(), covered, all)) {
+            var expected = fullDisks(path, existing);
+            var actual = PathCorridorBuilder.expandPathChunks(path, existing);
+            org.junit.jupiter.api.Assertions.assertArrayEquals(expected.toLongArray(), actual.toLongArray());
+        }
+    }
+
+    /** 用原始整圆枚举作对照，包括圆周、负区块、折返后跳跃和重复覆盖。 */
+    private static LongSet fullDisks(Set<Long> path, LongSet covered) {
+        int radius = StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS
+                + StructureAvoidanceService.PATH_CORRIDOR_MARGIN_CHUNKS;
+        LongSet result = new LongOpenHashSet();
+        for (long key : path) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (dx * dx + dz * dz > radius * radius) continue;
+                    long candidate = ChunkPos.asLong(ChunkPos.getX(key) + dx, ChunkPos.getZ(key) + dz);
+                    if (!covered.contains(candidate)) result.add(candidate);
+                }
+            }
+        }
+        return result;
+    }
 
     // 跨区块连线的布雷森汉姆遍历。
 

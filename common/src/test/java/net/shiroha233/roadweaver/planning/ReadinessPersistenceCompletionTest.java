@@ -43,6 +43,55 @@ class ReadinessPersistenceCompletionTest {
     }
 
     @Test
+    void queuedDuringBatchWriteAndLateRequestsBothObserveReady(@TempDir Path root) throws Exception {
+        var pending = new AtomicReference<Entry>();
+        var fixture = new AtomicReference<Fixture>();
+        Fixture f = fixture(root, (path, contents) -> {
+            var queued = new Entry(State.QUEUED);
+            pending.set(queued);
+            try {
+                assertNull(table().putIfAbsent(fixture.get().key, queued));
+            } catch (Exception error) {
+                throw new IOException(error);
+            }
+            FileStorageIO.writeStringAtomic(path, contents);
+        });
+        fixture.set(f);
+        table().clear();
+        collection("ACTIVE").clear();
+        var commit = RoadPlanningReadinessIndex.class.getDeclaredMethod("commitCoverage",
+                ReadinessCoverageStore.class, f.world.getClass(), java.util.List.class);
+        commit.setAccessible(true);
+        assertEquals(1, commit.invoke(null, f.store, f.world, java.util.List.of(NEW)));
+        assertEquals(State.READY, pending.get().state());
+        assertFalse(table().transitionFrom(f.key, pending.get(), State.QUEUED, State.PLANNING));
+        assertEquals(0, table().snapshot(f.world).pending());
+
+        table().clear();
+        var late = new Entry(State.QUEUED);
+        table().putIfAbsent(f.key, late);
+        var request = RoadPlanningReadinessIndex.class.getDeclaredMethod("queueRequest",
+                ReadinessCoverageStore.class, f.key.getClass(), Entry.class, boolean.class);
+        request.setAccessible(true);
+        assertEquals("READY", request.invoke(null, f.store, f.key, late, true));
+        assertTrue(collection("QUEUE").isEmpty());
+        assertEquals(State.READY, late.state());
+    }
+
+    @Test
+    void latePlanningFailureCannotRequeueAnAlreadyCommittedRegion(@TempDir Path root) throws Exception {
+        Fixture f = fixture(root, FileStorageIO::writeStringAtomic);
+        assertTrue(adopt(f));
+        assertTrue(finish(f, ThreadPoolManager.currentEpoch(), new IOException("晚到的区域任务"), false));
+        assertEquals(State.READY, f.entry.state());
+        assertNull(f.entry.lastFailure);
+        assertNull(f.entry.planningFuture);
+        assertTrue(collection("QUEUE").isEmpty());
+        assertTrue(collection("ACTIVE").isEmpty());
+        assertDurable(f.file);
+    }
+
+    @Test
     void realReplacementFailureRequeuesAndUnlockAllowsDurableReady(@TempDir Path root) throws Exception {
         Fixture f = fixture(root, FileStorageIO::writeStringAtomic);
         byte[] before = Files.readAllBytes(f.file);

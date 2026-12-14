@@ -1,4 +1,4 @@
-/* 文件职责：在开局的两遍粗规划之间复用输入相同的 BAND 解。 */
+/* 文件职责：在开局的两遍粗规划之间复用整路草稿、完成的村口候选和 BAND 解。 */
 package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
@@ -8,9 +8,12 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation.Plan
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
-import java.util.List;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
@@ -36,8 +39,13 @@ public final class InitialBandSolveReuse {
 
     public <T> T inPass(boolean replay, CoarseTerrainRegion activeTerrain,
                         CoarseTerrainRegion.SolveTerrain terrain, String config, Supplier<T> action) {
+        return inPass(replay, activeTerrain, terrain, config, new Trace(), action);
+    }
+
+    public <T> T inPass(boolean replay, CoarseTerrainRegion activeTerrain,
+                        CoarseTerrainRegion.SolveTerrain terrain, String config, Trace trace, Supplier<T> action) {
         Pass before = ACTIVE.get();
-        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain, config, new boolean[1]));
+        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain, config, trace));
         try {
             return action.get();
         } finally {
@@ -54,22 +62,67 @@ public final class InitialBandSolveReuse {
     public long misses() { return misses.sum(); }
     public long draftHits() { return draftHits.sum(); }
 
+    /** 每次只记录第一个需要重算的原因。首轮未存稿与复核输入变化分开统计。 */
+    public enum Decision {
+        NO_SESSION, NO_ENDPOINT, LOCAL_SPLICE, CORRIDOR_BAN, PINNED_END, SHARED_CROSSING,
+        NO_CONFIG, NO_TERRAIN, NO_PROTECTION, NO_ROUTE, INCOMPLETE, NO_FRONTIER, WATER_UNKNOWN, CAPACITY,
+        SAVED, SAVED_LANDINGS, NO_DRAFT, CONFIG_CHANGED, TREES_CHANGED, TERRAIN_CHANGED,
+        PROTECTION_CHANGED, WATER_CHANGED, INPUT_CHANGED_DURING_SEARCH, RECHECK_LANDINGS, REUSED
+    }
+
+    /** 只属于当前工作线程。协调线程在对应任务完成后读取，超时任务由批次另计。 */
+    public static final class Trace {
+        private Decision decision = Decision.NO_SESSION;
+        private int searches;
+        private int reusedLandings;
+        private boolean incomplete;
+        private Map<Landing, SavedPath> landings;
+        private BooleanSupplier stableInputs;
+
+        public Decision decision() { return decision; }
+        public int searches() { return searches; }
+        public int reusedLandings() { return reusedLandings; }
+    }
+
+    public static void bypass(Decision reason) {
+        Pass pass = current();
+        if (pass != null) pass.trace().decision = reason;
+    }
+
+    public static void countSearch() {
+        Pass pass = current();
+        if (pass != null) pass.trace().searches++;
+    }
+
+    public static boolean requiresFrontier() {
+        Pass pass = current();
+        return pass != null && pass.activeTerrain() != null;
+    }
+
     /** 未完成的候选搜索或无可靠度量时，复核仍要重跑。 */
     public static void skipDraftCapture() {
         Pass pass = current();
-        if (pass != null) pass.incomplete()[0] = true;
+        if (pass != null) pass.trace().incomplete = true;
     }
 
     /** 零亏损的入选草稿沿用开局复核原有的复用规则。 */
     public static void allowFeasibleDraftCapture() {
         Pass pass = current();
-        if (pass != null) pass.incomplete()[0] = false;
+        if (pass != null) pass.trace().incomplete = false;
     }
 
     private record Endpoints(BlockPos from, BlockPos to) {}
+    /** 村盒由整路保护快照核对。精采列的高程和干湿决定入口能否锁高。 */
+    public record Landing(BlockPos entry, BlockPos exit, boolean wetEntry, boolean wetExit) {}
+    private record SavedPath(List<BlockPos> path, Runnable restoreProfile) {
+        List<BlockPos> restore() {
+            restoreProfile.run();
+            return path;
+        }
+    }
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
-                         PlanningSnapshot structures, long trees, Runnable restoreProfile,
-                         List<BlockPos> path, Object water) {}
+                         PlanningSnapshot structures, long trees, Object water,
+                         SavedPath complete, Map<Landing, SavedPath> landings) {}
 
     /** 采集和核验绑定同一水文会话，首轮求解成功后才采集，复核时才查询已访问过的列。 */
     public record DraftWater<W>(Supplier<W> capture, Class<W> type, Predicate<W> matches) {
@@ -84,36 +137,78 @@ public final class InitialBandSolveReuse {
             Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile,
             DraftWater<?> water, BooleanSupplier stableInputs) {
         Pass pass = current();
-        if (pass == null || pass.config() == null || pass.terrain() == null
-                || structures == null || structures == PlanningSnapshot.EMPTY
-                || Thread.currentThread().isInterrupted()) return search.get();
+        if (pass == null) return search.get();
         InitialBandSolveReuse owner = pass.owner();
+        Trace trace = pass.trace();
         Endpoints endpoints = new Endpoints(from, to);
-        if (pass.replay()) {
+        TaskFailures.throwIfInterrupted();
+        // 自适应扩窗可能再次处理同一路线，后一轮失败时不能捞回前一轮过期的结果。
+        if (!pass.replay()) owner.drafts.remove(endpoints);
+        if (pass.config() == null) trace.decision = Decision.NO_CONFIG;
+        else if (pass.terrain() == null) trace.decision = Decision.NO_TERRAIN;
+        else if (structures == null || structures == PlanningSnapshot.EMPTY) trace.decision = Decision.NO_PROTECTION;
+        else if (pass.replay()) {
             Draft draft = owner.drafts.get(endpoints);
-            if (draft != null && draft.config().equals(pass.config()) && draft.trees() == trees
-                    && owner.sameTerrain(draft.terrain(), pass.terrain())
-                    && structures.sameRoutingObstacles(draft.structures())
-                    && water.unchanged(draft.water()) && stableInputs.getAsBoolean()
-                    && !Thread.currentThread().isInterrupted()) {
-                draft.restoreProfile().run();
+            trace.decision = pass.compare(draft, structures, trees, water, stableInputs);
+            TaskFailures.throwIfInterrupted();
+            if (trace.decision == Decision.REUSED) {
                 owner.draftHits.increment();
-                return draft.path();
+                return draft.complete().restore();
             }
-            return search.get();
+            if (trace.decision == Decision.RECHECK_LANDINGS) {
+                trace.landings = draft.landings();
+                trace.stableInputs = stableInputs;
+            }
+        } else trace.landings = new HashMap<>();
+        try {
+            List<BlockPos> path = search.get();
+            if (!pass.replay() && trace.landings != null) {
+                trace.decision = pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
+            }
+            return path;
+        } finally {
+            trace.landings = null;
+            trace.stableInputs = null;
         }
-        List<BlockPos> path = search.get();
-        if (path != null && path.size() >= 2 && !pass.incomplete()[0]
-                && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
-            Object evidence = water.capture().get();
-            if (evidence != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
-                    structures, trees, captureProfile.get(), PlannedRoute.freeze(path), evidence));
-        }
-        return path;
     }
 
-    private synchronized void captureDraft(Endpoints endpoints, Draft draft) {
-        if (drafts.size() < MAX_ENTRIES || drafts.containsKey(endpoints)) drafts.put(endpoints, draft);
+    public static boolean trackingLandings() {
+        Pass pass = current();
+        return pass != null && pass.trace().landings != null;
+    }
+
+    /** 单个村口比较超时仍重算该口，已完成的其他候选按本轮顺序重新参与比较。 */
+    public static List<BlockPos> landing(Landing key, Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile) {
+        Pass pass = current();
+        if (pass == null || pass.trace().landings == null) return search.get();
+        TaskFailures.throwIfInterrupted();
+        Trace trace = pass.trace();
+        if (pass.replay()) {
+            SavedPath saved = trace.landings.get(key);
+            // 另一入口重算可能耗时数秒，再次核对巨树预留和本轮水文会话。
+            if (saved == null || !trace.stableInputs.getAsBoolean()) return search.get();
+            trace.reusedLandings++;
+            return saved.restore();
+        }
+        boolean earlierIncomplete = trace.incomplete;
+        trace.incomplete = false;
+        try {
+            List<BlockPos> path = search.get();
+            if (path != null && path.size() >= 2 && !trace.incomplete && !Thread.currentThread().isInterrupted()) {
+                Runnable profile = captureProfile.get();
+                if (profile != null) trace.landings.put(key, new SavedPath(PlannedRoute.freeze(path), profile));
+            }
+            return path;
+        } finally {
+            trace.incomplete |= earlierIncomplete;
+        }
+    }
+
+    private synchronized Decision captureDraft(Endpoints endpoints, Draft draft) {
+        TaskFailures.throwIfInterrupted();
+        if (drafts.size() >= MAX_ENTRIES && !drafts.containsKey(endpoints)) return Decision.CAPACITY;
+        drafts.put(endpoints, draft);
+        return draft.complete() == null ? Decision.SAVED_LANDINGS : Decision.SAVED;
     }
 
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
@@ -124,7 +219,35 @@ public final class InitialBandSolveReuse {
                          PlanningSnapshot structures, PlanningMask trees, PathResult result) {}
 
     record Pass(InitialBandSolveReuse owner, boolean replay, CoarseTerrainRegion activeTerrain,
-                CoarseTerrainRegion.SolveTerrain terrain, String config, boolean[] incomplete) {
+                CoarseTerrainRegion.SolveTerrain terrain, String config, Trace trace) {
+        Decision save(Endpoints endpoints, PlanningSnapshot structures, long trees, List<BlockPos> path,
+                      Supplier<Runnable> captureProfile, DraftWater<?> water, BooleanSupplier stableInputs) {
+            TaskFailures.throwIfInterrupted();
+            if (path == null || path.size() < 2) return Decision.NO_ROUTE;
+            if (trace.incomplete && trace.landings.isEmpty()) return Decision.INCOMPLETE;
+            Runnable profile = captureProfile.get();
+            if (profile == null) return Decision.NO_FRONTIER;
+            Object evidence = water.capture().get();
+            if (evidence == null) return Decision.WATER_UNKNOWN;
+            if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
+            // 只保留一种结果。整稿可复用时，未入选的村口无需再占用内存。
+            var complete = trace.incomplete ? null : new SavedPath(PlannedRoute.freeze(path), profile);
+            return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence,
+                    complete, trace.incomplete ? Map.copyOf(trace.landings) : Map.of()));
+        }
+
+        Decision compare(Draft draft, PlanningSnapshot structures, long trees,
+                         DraftWater<?> water, BooleanSupplier stableInputs) {
+            if (draft == null) return Decision.NO_DRAFT;
+            if (!draft.config().equals(config)) return Decision.CONFIG_CHANGED;
+            if (draft.trees() != trees) return Decision.TREES_CHANGED;
+            if (!owner.sameTerrain(draft.terrain(), terrain)) return Decision.TERRAIN_CHANGED;
+            if (!structures.sameRoutingObstacles(draft.structures())) return Decision.PROTECTION_CHANGED;
+            if (!water.unchanged(draft.water())) return Decision.WATER_CHANGED;
+            if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
+            return draft.complete() == null ? Decision.RECHECK_LANDINGS : Decision.REUSED;
+        }
+
         PathResult solve(Key key, Parameters parameters, PlanningSnapshot structures,
                          PlanningMask trees, Supplier<PathResult> search) {
             // 缺快照可能在下一遍被补齐，不能把它认成已经确认没有保护列。

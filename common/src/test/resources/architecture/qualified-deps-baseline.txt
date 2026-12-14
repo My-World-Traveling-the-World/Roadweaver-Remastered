@@ -17,7 +17,7 @@ decoration -> compat 16
 decoration -> core 1
 decoration -> util 5
 generation -> core 2
-generation -> pathfinding 4
+generation -> pathfinding 2
 generation -> pathlogic 7
 generation -> planning 2
 generation -> route 10

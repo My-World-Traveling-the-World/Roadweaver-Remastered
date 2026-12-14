@@ -16,7 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -118,6 +120,39 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
         java.util.Arrays.fill(heights, (short) height);
         return new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(), heights,
                 heights, new byte[samples]);
+    }
+
+    @Test
+    void compactAndSparseViewsRespectTileIdentityHolesWaterAndRelease() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var west = CoarseTerrainTileKey.forBlock(id, -1, -1, 4, 3);
+        var east = CoarseTerrainTileKey.forBlock(id, 0, -1, 4, 3);
+        var old = new CoarseTerrainTileKey(id, 1, -1, 3, 4, east.schemaVersion() + 1);
+        var wrongStep = CoarseTerrainTileKey.forBlock(id, -1, 0, 8, 3);
+        var water = flatTile(east, 63);
+        java.util.Arrays.fill(water.oceanFloors(), (short) 56);
+        java.util.Arrays.fill(water.flags(), CoarseTerrainTile.flags(true, true, false));
+        var tiles = java.util.Map.of(west, flatTile(west, 80), east, water,
+                old, flatTile(old, 100), wrongStep, flatTile(wrongStep, 90));
+        for (int max : new int[]{52, 1_000_000}) {
+            var bounds = CoarseRegionBounds.aligned(id, -44, -44, max, max, 4);
+            var view = new CoarseTerrainRegion(bounds, 63, tiles);
+            assertFalse(view.contains(-45, -4));
+            assertEquals(80, view.height(-1, -1));
+            assertEquals(56, view.oceanFloor(0, -1));
+            assertEquals(water.sampleBundle(0, -1), view.sampleBundle(0, -1));
+            assertTrue(view.isWaterBiome(0, -1));
+            assertTrue(view.isRoutingWater(0, -1));
+            assertTrue(view.isNearWater(-4, -4, 4));
+            assertFalse(view.contains(48, -1));
+            assertFalse(view.contains(-1, 0));
+            assertFalse(view.isNearWater(0, 0, 4), "缺片的中心不能借邻片判水");
+            view.dispose();
+            assertFalse(view.contains(0, -1));
+            assertFalse(view.isColumnWater(0, -1));
+            assertEquals(63, view.height(-1, -1));
+            assertNull(view.solveTerrain());
+        }
     }
 
     @Test

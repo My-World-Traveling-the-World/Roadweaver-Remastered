@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning;
 
 import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -90,13 +91,7 @@ public final class RoadPlanningReadinessIndex {
         // 先读已有运行态，再判断容量和复用初始覆盖，避免重复查询检查点与连接表。
         // FAILED在重试额度内重新入队；其它已有状态直接返回。
         Entry existing = ENTRIES.get(key);
-        if (existing != null) {
-            if (existing.state() == State.FAILED && existing.attempts < MAX_PLAN_ATTEMPTS) {
-                ENTRIES.transition(key, existing, State.QUEUED);
-                QUEUE.add(key);
-            }
-            return existing.state().name();
-        }
+        if (existing != null) return queueRequest(world, key, existing, false);
 
         // 满额时对外返回QUEUED，由Chunky重试；本次请求尚未写入队列或台账。
         if (backlogSaturated(worldKey(level))) {
@@ -107,13 +102,16 @@ public final class RoadPlanningReadinessIndex {
 
         Entry created = new Entry(State.QUEUED);
         Entry entry = ENTRIES.putIfAbsent(key, created);
-        if (entry == null) {
+        return queueRequest(world, key, entry == null ? created : entry, entry == null);
+    }
+
+    /** 首次查询和登记之间可能完成了开局批写。登记后再查一次，接住刚错过批次的请求。 */
+    private static String queueRequest(ReadinessCoverageStore store, RegionKey key, Entry entry, boolean created) {
+        if (applyCoverage(store, key, entry)) return State.READY.name();
+        if (created || entry.state() == State.FAILED && entry.attempts < MAX_PLAN_ATTEMPTS
+                && ENTRIES.transitionFrom(key, entry, State.FAILED, State.QUEUED)) {
             QUEUE.add(key);
-            entry = created;
-            LOGGER.info("【区域规划请求已加入Chunky就绪队列】 " + "RoadWeaver queued Chunky readiness region [{},{}].", regionX, regionZ);
-        } else if (entry.state() == State.FAILED && entry.attempts < MAX_PLAN_ATTEMPTS) {
-            ENTRIES.transition(key, entry, State.QUEUED);
-            QUEUE.add(key);
+            LOGGER.info("【区域规划请求已加入Chunky就绪队列】 region=[{},{}]", key.regionX, key.regionZ);
         }
         return entry.state().name();
     }
@@ -172,7 +170,7 @@ public final class RoadPlanningReadinessIndex {
         // 暂停期间也推进诊断时钟；状态计数随每次转换立即更新。
         long tick = CURRENT_TICK.incrementAndGet();
         if (runtimePausedForDimension) return;
-        worldState(level);
+        var store = worldState(level);
         WorldKey world = worldKey(level);
         // 每二十个游戏刻计时一次，减少诊断对调度的干扰。
         boolean sampleScan = READINESS_TIMINGS && tick % 20L == 0L;
@@ -193,7 +191,12 @@ public final class RoadPlanningReadinessIndex {
             RegionKey activeKey = pollForWorld(world);
             if (activeKey == null) return;
             Entry entry = ENTRIES.get(activeKey);
-            if (entry == null || entry.state() != State.QUEUED || !ACTIVE.add(activeKey)) continue;
+            if (entry == null || entry.state() != State.QUEUED || applyCoverage(store, activeKey, entry)) continue;
+            if (!ACTIVE.add(activeKey)) continue;
+            if (!ENTRIES.transitionFrom(activeKey, entry, State.QUEUED, State.PLANNING)) {
+                ACTIVE.remove(activeKey);
+                continue;
+            }
             startPlanning(level, activeKey, entry);
             activeForWorld++;
         }
@@ -210,24 +213,45 @@ public final class RoadPlanningReadinessIndex {
         int maxChunkX = centerChunkX + radius;
         int minChunkZ = centerChunkZ - radius;
         int maxChunkZ = centerChunkZ + radius;
-        int marked = 0;
+        // 初始规划已提交，整批共用同一份连接表。已取得路径的边对所有区域都满足就绪条件。
+        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
+        if (connections == null) return;
+        var unresolved = connections.stream().filter(RoadPlanningReadinessIndex::requiresPath)
+                .filter(edge -> plannedPath(level, edge) == null).toList();
+        var world = worldKey(level);
+        var regions = new ArrayList<Long>();
         for (int regionX = Math.floorDiv(minChunkX, REGION_CHUNKS);
              regionX <= Math.floorDiv(maxChunkX, REGION_CHUNKS); regionX++) {
             for (int regionZ = Math.floorDiv(minChunkZ, REGION_CHUNKS);
                  regionZ <= Math.floorDiv(maxChunkZ, REGION_CHUNKS); regionZ++) {
                 if (!coverageContainsRegion(
                         minChunkX, minChunkZ, maxChunkX, maxChunkZ, regionX, regionZ)) continue;
-                if (!regionPlanningDataReady(level, regionX, regionZ)) continue;
-                try {
-                    if (markCoverageReady(level, regionX, regionZ)) marked++;
-                } catch (IOException | RuntimeException failure) {
-                    // 初始批次继续处理其他区域；失败区域保持未就绪，后续请求可重新入队。
-                    LOGGER.error("【初始READY覆盖持久化失败】 " + "RoadWeaver could not persist initial readiness region [{},{}].", regionX, regionZ, failure);
-                }
+                var key = new RegionKey(world, regionX, regionZ);
+                if (unresolved.stream().anyMatch(edge -> corridorTouchesRegion(edge, key))) continue;
+                regions.add(packRegion(regionX, regionZ));
             }
+        }
+        int marked;
+        try {
+            marked = commitCoverage(worldState(level), world, regions);
+        } catch (IOException | RuntimeException failure) {
+            // 批量替换失败时沿用上次提交。后续区域请求仍会独立核验并重试。
+            LOGGER.error("【初始READY覆盖持久化失败】 regions={}", regions.size(), failure);
+            return;
         }
         LOGGER.info("【初始Chunky规划覆盖已登记】 " + "RoadWeaver registered initial Chunky-ready coverage: marked={} {}.",
                 marked, progressSummary(level));
+    }
+
+    /** 只回看本批区域，提交期间新登记的请求也能收到 READY。 */
+    private static int commitCoverage(ReadinessCoverageStore store, WorldKey world, List<Long> regions) throws IOException {
+        int marked = store.markAllReady(regions);
+        for (long packed : regions) {
+            var key = new RegionKey(world, (int) (packed >> 32), (int) packed);
+            var entry = ENTRIES.get(key);
+            if (entry != null) applyCoverage(store, key, entry);
+        }
+        return marked;
     }
 
     /** 当前连接触及正在规划的区域时，为协调器保留处理通道。 */
@@ -280,7 +304,7 @@ public final class RoadPlanningReadinessIndex {
             CompletableFuture<Void> future = entry.planningFuture;
             if (future != null) future.cancel(true);
             entry.planningFuture = null;
-            if (entry.state() == State.PLANNING) ENTRIES.transition(candidate.getKey(), entry, State.QUEUED);
+            ENTRIES.transitionFrom(candidate.getKey(), entry, State.PLANNING, State.QUEUED);
         }
         ACTIVE.clear();
         QUEUE.clear();
@@ -295,7 +319,6 @@ public final class RoadPlanningReadinessIndex {
     }
 
     private static void startPlanning(ServerLevel level, RegionKey key, Entry entry) {
-        ENTRIES.transition(key, entry, State.PLANNING);
         entry.attempts++;
         int minChunkX = key.regionX * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
         int minChunkZ = key.regionZ * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
@@ -317,7 +340,7 @@ public final class RoadPlanningReadinessIndex {
             server.execute(() -> {
                 if (RoadLifecycle.isStopping()
                         || !ThreadPoolManager.isEpoch(epoch)
-                        || ENTRIES.get(key) != entry) return;
+                        || ENTRIES.get(key) != entry || entry.planningFuture != future) return;
                 if (finishPlanning(worldState(level), key, entry, epoch, failure,
                         failure == null && regionPlanningDataReady(level, key.regionX, key.regionZ))) {
                     LOGGER.info("【Chunky区域规划已持久化就绪，尚不代表方块竣工】 " + "RoadWeaver Chunky region READY [{},{}]; {}.",
@@ -330,23 +353,22 @@ public final class RoadPlanningReadinessIndex {
     /** 准备当前区域所需的Streams河流数据。 */
     private static CompletableFuture<Void> prewarmRegionStreamsAsync(
             ServerLevel level, RegionKey region) {
+        if (!StreamsReflowingCompat.isAvailable()) return CompletableFuture.completedFuture(null);
         List<BlockPos> positions = new ArrayList<>();
-        Set<Long> seen = ConcurrentHashMap.newKeySet();
+        var seen = new LongOpenHashSet();
         List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
         if (connections == null) return CompletableFuture.completedFuture(null);
         for (StructureConnection connection : connections) {
-            if (connection == null || !connectionTouchesRegion(level, connection, region)) continue;
+            if (connection == null) continue;
             List<BlockPos> path = plannedPath(level, connection);
-            if (path == null) continue;
+            if (path == null || !pathTouchesRegion(path, region)) continue;
             for (BlockPos position : path) {
                 if (position == null) continue;
                 long key = ((long) position.getX() << 32) ^ (position.getZ() & 0xffffffffL);
                 if (seen.add(key)) positions.add(new BlockPos(position.getX(), 0, position.getZ()));
             }
         }
-        if (positions.isEmpty() || !StreamsReflowingCompat.isAvailable()) {
-            return CompletableFuture.completedFuture(null);
-        }
+        if (positions.isEmpty()) return CompletableFuture.completedFuture(null);
         LOGGER.info("【Chunky区域河流预热开始】 " + "RoadWeaver Chunky prewarm phase=PREWARM region=[{},{}] positions={}",
                 region.regionX, region.regionZ, positions.size());
         return StreamsReflowingCompat.prewarmRoutesAsync(level, positions,
@@ -409,28 +431,29 @@ public final class RoadPlanningReadinessIndex {
         List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
         RegionKey key = key(level, regionX, regionZ);
         return regionPlanningDataReady(connections,
-                connection -> connectionTouchesRegion(level, connection, key),
+                connection -> corridorTouchesRegion(connection, key),
                 connection -> plannedPath(level, connection) != null);
     }
 
-    /** 终态和过滤边无需草稿，区域内仍待生成的边必须确有路径。 */
+    /** 缺稿时只有端点走廊内的区域会等待。先查走廊，远处的边省去路径查询。 */
     static boolean regionPlanningDataReady(List<StructureConnection> connections,
             java.util.function.Predicate<StructureConnection> touches,
             java.util.function.Predicate<StructureConnection> hasPath) {
         if (connections == null) return false;
         for (StructureConnection connection : connections) {
-            if (connection == null) continue;
-            if (connection.status() != null && !connection.status().requiresPlannedPath()) continue;
-            if (!touches.test(connection)) continue;
-            if (!hasPath.test(connection)) return false;
+            if (requiresPath(connection) && touches.test(connection) && !hasPath.test(connection)) return false;
         }
         return true;
     }
 
-    /** 按世界选择路径缓存。命中与缺失都由缓存控制两秒刷新，到期后按当前采样模式和配置重查。 */
+    private static boolean requiresPath(StructureConnection connection) {
+        return connection != null && (connection.status() == null || connection.status().requiresPlannedPath());
+    }
+
+    /** 草稿发布或撤回时刷新。同批路径最多复用两秒，随后按当前采样模式和配置重查。 */
     private static List<BlockPos> plannedPath(ServerLevel level, StructureConnection connection) {
         return PLANNED_PATHS.computeIfAbsent(worldKey(level), ignored -> new ReadinessPathCache())
-                .get(connection, () -> PlannedPathCache.find(
+                .get(connection, key -> PlannedPathCache.revision(level, key), () -> PlannedPathCache.find(
                         level,
                         connection,
                         TerrainSamplingSessions.forLevel(level).effectiveMode(),
@@ -441,21 +464,24 @@ public final class RoadPlanningReadinessIndex {
             ServerLevel level,
             StructureConnection connection,
             RegionKey key) {
+        List<BlockPos> planned = plannedPath(level, connection);
+        return planned == null ? corridorTouchesRegion(connection, key) : pathTouchesRegion(planned, key);
+    }
+
+    private static boolean pathTouchesRegion(List<BlockPos> path, RegionKey key) {
+        for (BlockPos position : path) {
+            if (Math.floorDiv(position.getX() >> 4, REGION_CHUNKS) == key.regionX
+                    && Math.floorDiv(position.getZ() >> 4, REGION_CHUNKS) == key.regionZ) return true;
+        }
+        return false;
+    }
+
+    /** 仅缺草稿时用端点外扩的走廊估算影响区域。 */
+    private static boolean corridorTouchesRegion(StructureConnection connection, RegionKey key) {
         int minChunkX = key.regionX * REGION_CHUNKS;
         int minChunkZ = key.regionZ * REGION_CHUNKS;
         int maxChunkX = minChunkX + REGION_CHUNKS - 1;
         int maxChunkZ = minChunkZ + REGION_CHUNKS - 1;
-
-        List<BlockPos> planned = plannedPath(level, connection);
-        if (planned != null) {
-            for (BlockPos position : planned) {
-                int chunkX = position.getX() >> 4;
-                int chunkZ = position.getZ() >> 4;
-                if (chunkX >= minChunkX && chunkX <= maxChunkX
-                        && chunkZ >= minChunkZ && chunkZ <= maxChunkZ) return true;
-            }
-            return false;
-        }
 
         int fromX = connection.from().getX() >> 4;
         int fromZ = connection.from().getZ() >> 4;
@@ -469,21 +495,26 @@ public final class RoadPlanningReadinessIndex {
                 && edgeMaxZ >= minChunkZ && edgeMinZ <= maxChunkZ;
     }
 
-    private static boolean markCoverageReady(ServerLevel level, int regionX, int regionZ) throws IOException {
-        return markCoverageReady(worldState(level), key(level, regionX, regionZ));
+    private static boolean markCoverageReady(ReadinessCoverageStore store, RegionKey key) throws IOException {
+        boolean added = store.markReady(packRegion(key.regionX, key.regionZ));
+        Entry entry = ENTRIES.get(key);
+        if (entry != null) applyCoverage(store, key, entry);
+        return added;
     }
 
-    private static boolean markCoverageReady(ReadinessCoverageStore store, RegionKey key) throws IOException {
-        Entry entry = ENTRIES.get(key);
-        boolean added = store.markReady(packRegion(key.regionX, key.regionZ));
-        if (entry != null) ENTRIES.transition(key, entry, State.READY);
-        return added;
+    private static boolean applyCoverage(ReadinessCoverageStore store, RegionKey key, Entry entry) {
+        if (!store.contains(packRegion(key.regionX, key.regionZ))) return false;
+        return ENTRIES.transition(key, entry, State.READY);
     }
 
     private static boolean finishPlanning(ReadinessCoverageStore store, RegionKey key, Entry entry,
                                           long epoch, Throwable failure, boolean pathsReady) {
         if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch) || ENTRIES.get(key) != entry) return false;
         entry.planningFuture = null;
+        if (applyCoverage(store, key, entry)) {
+            ACTIVE.remove(key);
+            return true;
+        }
         Throwable problem = failure;
         if (problem == null) {
             if (!pathsReady) problem = new IllegalStateException("final persisted path verification failed");
@@ -494,7 +525,6 @@ public final class RoadPlanningReadinessIndex {
                     // 文件端口可能阻塞；提交期间换代或清理后，不得修改新条目的运行态。
                     if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch) || ENTRIES.get(key) != entry) return false;
                     ENTRIES.transition(key, entry, State.READY);
-                    entry.lastFailure = null;
                     ACTIVE.remove(key);
                     return true;
                 } catch (IOException | RuntimeException writeFailure) {
@@ -504,13 +534,16 @@ public final class RoadPlanningReadinessIndex {
         }
         // 写失败也可能伴随清理/换代；不能把已经失效的 key 重新塞回新会话队列。
         if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch) || ENTRIES.get(key) != entry) return false;
+        boolean retry = entry.attempts < MAX_PLAN_ATTEMPTS;
+        if (!ENTRIES.transitionFrom(key, entry, State.PLANNING, retry ? State.QUEUED : State.FAILED)) {
+            ACTIVE.remove(key);
+            return false;
+        }
         entry.lastFailure = problem;
-        if (entry.attempts < MAX_PLAN_ATTEMPTS) {
-            ENTRIES.transition(key, entry, State.QUEUED);
+        if (retry) {
             QUEUE.add(key);
             LOGGER.warn("【Chunky区域规划失败，将重试】 " + "RoadWeaver planning retry for Chunky region [{},{}].", key.regionX, key.regionZ, problem);
         } else {
-            ENTRIES.transition(key, entry, State.FAILED);
             LOGGER.error("【Chunky区域规划重试耗尽，准备失败】 " + "RoadWeaver could not prepare Chunky region [{},{}].", key.regionX, key.regionZ, problem);
         }
         ACTIVE.remove(key);

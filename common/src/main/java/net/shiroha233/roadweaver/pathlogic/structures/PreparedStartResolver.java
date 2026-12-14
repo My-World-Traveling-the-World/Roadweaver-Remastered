@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CancellationException;
@@ -30,7 +29,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
@@ -46,7 +44,7 @@ public final class PreparedStartResolver {
         return resolvePreparedStartsAsync(level, starts, trackInitialProgress, (PrepareTiming) null);
     }
 
-    /** 0.9.059（①）：{@code timing} 非 null 时记录并发列宽与真实 worker 线程数（纯观测）。 */
+    /** 传入计时对象时记录并发窗口及参与线程。 */
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(
             ServerLevel level, List<PreparedStartKey> starts, boolean trackInitialProgress,
             PrepareTiming timing) {
@@ -71,20 +69,18 @@ public final class PreparedStartResolver {
             ThreadPoolManager.TaskRole resolutionRole,
             PrepareTiming timing) {
         if (starts == null || starts.isEmpty()) return CompletableFuture.completedFuture(Map.of());
-        // E 阶段护栏：第一次解析时验证"预筛前后 exactPieceBoxes 一致"，不一致自动关闭预筛。
-        StructureAvoidanceService.verifyPrefilterExactness(level, starts);
-        Map<PreparedStartKey, List<OwnedStructureBox>> resolvedStarts = new ConcurrentHashMap<>();
-        List<PreparedStartKey> unresolved = new ArrayList<>();
+        Map<PreparedStartKey, List<OwnedStructureBox>> resolvedStarts = new ConcurrentHashMap<>(starts.size());
+        List<PreparedStartKey> unresolved = new ArrayList<>(starts.size());
         for (PreparedStartKey start : starts) {
             List<OwnedStructureBox> cached = cachedPreparedStart(start);
             if (cached != null) {
-                StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.incrementAndGet();
                 resolvedStarts.put(start, cached);
                 if (trackInitialProgress) SamplingTelemetry.recordPlanningStartDone(cached.isEmpty());
             } else {
                 unresolved.add(start);
             }
         }
+        StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.addAndGet(starts.size() - unresolved.size());
         int batchWindow = structureStartBatchWindow(resolutionRole);
         if (timing != null) {
             timing.setColumns(StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE * batchWindow);
@@ -125,6 +121,7 @@ public final class PreparedStartResolver {
         java.util.concurrent.atomic.AtomicInteger nextOffset = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger activeBatches = new java.util.concurrent.atomic.AtomicInteger();
         long windowStartedAt = System.nanoTime();
+        long epoch = ThreadPoolManager.currentEpoch();
 
         Runnable[] pump = new Runnable[1];
         pump[0] = () -> {
@@ -149,6 +146,10 @@ public final class PreparedStartResolver {
             }
             for (int offset : offsets) {
                 if (completed.isDone()) break;
+                if (!ThreadPoolManager.isEpoch(epoch)) {
+                    completed.completeExceptionally(new CancellationException("结构起点窗口所属世界已失效"));
+                    return;
+                }
                 var batch = resolvePreparedStartBatchOnce(
                         level, starts, offset, trackInitialProgress, 0, resolvedStarts, resolutionRole, timing);
                 inFlightBatches.add(batch);
@@ -215,69 +216,87 @@ public final class PreparedStartResolver {
             PrepareTiming timing) {
         if (offset >= starts.size()) return CompletableFuture.completedFuture(null);
         int end = Math.min(starts.size(), offset + StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE);
-        List<PreparedStartKey> batch = List.copyOf(starts.subList(offset, end));
         long batchStartedAt = System.nanoTime();
         if (timing != null) timing.observeWorkerThread();
-        List<CompletableFuture<List<OwnedStructureBox>>> futures = new ArrayList<>(batch.size());
-        for (PreparedStartKey start : batch) {
-            CompletableFuture<List<OwnedStructureBox>> future = resolvePreparedStartAsync(
-                    level, start, resolutionRole);
-            future.whenComplete((ignored, failure) -> {
-                if (failure != null) StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(start, future);
-            });
-            futures.add(future);
+        List<CompletableFuture<List<OwnedStructureBox>>> futures = new ArrayList<>(end - offset);
+        for (int i = offset; i < end; i++) {
+            PreparedStartKey start = starts.get(i);
+            futures.add(resolveOnce(start, () -> createPreparedStartFuture(level, start, resolutionRole, timing)));
         }
-        CompletableFuture<?>[] pending = futures.toArray(CompletableFuture[]::new);
-        return CompletableFuture.allOf(pending)
-                .handle((ignored, failure) -> {
-                    boolean milestone = failure != null
-                            || offset == 0
-                            || end == starts.size()
-                            || offset % (StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE * 64) == 0;
-                    if (milestone) {
-                        StructureAvoidanceService.LOGGER.info("【精确结构起点批次结果与耗时】 " + "RoadWeaver exact structure batch timing: dimension={} offset={} size={} attempt={} elapsedMs={} success={}",
-                                level.dimension().location(), offset, batch.size(), batchAttempt + 1,
-                                StructureAvoidanceService.elapsedMillis(batchStartedAt), failure == null);
-                    } else {
-                        StructureAvoidanceService.LOGGER.debug("【精确结构起点批次结果与耗时】 " + "RoadWeaver exact structure batch timing: dimension={} offset={} size={} attempt={} elapsedMs={} success={}",
-                                level.dimension().location(), offset, batch.size(), batchAttempt + 1,
-                                StructureAvoidanceService.elapsedMillis(batchStartedAt), failure == null);
-                    }
-                    return failure;
-                })
-                .thenCompose(failure -> {
-                    Throwable cause = StructureAvoidanceService.unwrapCompletionFailure(failure);
-                    if (cause != null) {
-                        for (int i = 0; i < batch.size(); i++) {
-                            StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(batch.get(i), futures.get(i));
-                        }
-                        return CompletableFuture.failedFuture(cause);
-                    }
-                    for (int i = 0; i < batch.size(); i++) {
-                        PreparedStartKey start = batch.get(i);
-                        List<OwnedStructureBox> accepted = storePreparedStart(
-                                start, futures.get(i).join(), trackInitialProgress);
-                        resolvedStarts.put(start, accepted);
-                        probeBiomePrefilter(level, start, accepted);
-                    }
-                    return CompletableFuture.completedFuture(null);
-                });
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
+            boolean milestone = failure != null || offset == 0 || end == starts.size()
+                    || offset % (StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE * 64) == 0;
+            var logger = StructureAvoidanceService.LOGGER;
+            if (milestone || logger.isDebugEnabled()) {
+                (milestone ? logger.atInfo() : logger.atDebug()).log(
+                        "【精确结构起点批次结果与耗时】 RoadWeaver exact structure batch timing: dimension={} offset={} size={} attempt={} elapsedMs={} success={}",
+                        level.dimension().location(), offset, futures.size(), batchAttempt + 1,
+                        StructureAvoidanceService.elapsedMillis(batchStartedAt), failure == null);
+            }
+            if (failure != null) return;
+            for (int i = 0; i < futures.size(); i++) {
+                List<OwnedStructureBox> boxes = futures.get(i).join();
+                resolvedStarts.put(starts.get(offset + i), boxes);
+                if (trackInitialProgress) SamplingTelemetry.recordPlanningStartDone(boxes.isEmpty());
+            }
+        });
     }
 
     public static CompletableFuture<List<OwnedStructureBox>> resolvePreparedStartAsync(
-            ServerLevel level,
-            PreparedStartKey start,
-            ThreadPoolManager.TaskRole resolutionRole) {
-        List<OwnedStructureBox> cached = cachedPreparedStart(start);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return StructureAvoidanceCache.IN_FLIGHT_STARTS.computeIfAbsent(
-                start, ignored -> createPreparedStartFuture(level, start, resolutionRole));
+            ServerLevel level, PreparedStartKey start, ThreadPoolManager.TaskRole resolutionRole) {
+        return resolveOnce(start, () -> createPreparedStartFuture(level, start, resolutionRole));
+    }
+
+    /** 共享同一起点的解析和入库。只在本起点成功时发布，其他起点失败时仍可复用这个完整结果。 */
+    static CompletableFuture<List<OwnedStructureBox>> resolveOnce(PreparedStartKey start,
+            Supplier<CompletableFuture<List<OwnedStructureBox>>> load) {
+        var inFlight = StructureAvoidanceCache.IN_FLIGHT_STARTS;
+        long epoch = ThreadPoolManager.currentEpoch();
+        CompletableFuture<List<OwnedStructureBox>> shared;
+        synchronized (inFlight) {
+            // 首次扫描后其他窗口可能已写入结果，复查缓存与登记请求需要和结果发布互斥。
+            var cached = cachedPreparedStart(start);
+            if (cached != null) {
+                StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.incrementAndGet();
+                return CompletableFuture.completedFuture(cached);
+            }
+            var existing = inFlight.get(start);
+            if (existing != null) return existing.copy();
+            shared = new CompletableFuture<>();
+            inFlight.put(start, shared);
+        }
+        try {
+            load.get().whenComplete((boxes, failure) -> {
+                List<OwnedStructureBox> accepted = null;
+                synchronized (inFlight) {
+                    try {
+                        if (!inFlight.remove(start, shared)) throw new CancellationException("结构起点任务已失效");
+                        if (failure == null) {
+                            ThreadPoolManager.requireCurrentEpoch(epoch);
+                            accepted = storePreparedStart(start, boxes, false);
+                        }
+                    } catch (Throwable error) {
+                        failure = error;
+                    }
+                }
+                if (failure == null) shared.complete(accepted);
+                else shared.completeExceptionally(failure);
+            });
+        } catch (Throwable failure) {
+            inFlight.remove(start, shared);
+            shared.completeExceptionally(failure);
+        }
+        // 单个等待者退出不能取消其他路线仍在使用的共享任务。
+        return shared.copy();
     }
 
     public static CompletableFuture<List<OwnedStructureBox>> createPreparedStartFuture(
-            ServerLevel level,
-            PreparedStartKey start,
-            ThreadPoolManager.TaskRole resolutionRole) {
+            ServerLevel level, PreparedStartKey start, ThreadPoolManager.TaskRole resolutionRole) {
+        return createPreparedStartFuture(level, start, resolutionRole, null);
+    }
+
+    private static CompletableFuture<List<OwnedStructureBox>> createPreparedStartFuture(
+            ServerLevel level, PreparedStartKey start, ThreadPoolManager.TaskRole resolutionRole, PrepareTiming timing) {
         ChunkPos pos = new ChunkPos(start.chunkKey());
         boolean startupServerThreadBlocked = InitialGenManager.isRoadGenerationWorkersActive();
         if (start.source() == StructureFileStorage.SOURCE_MANUAL) {
@@ -300,16 +319,20 @@ public final class PreparedStartResolver {
                     throw new NativeDirectCircuitOpenException();
                 }
                 if (!startupServerThreadBlocked) acquireNativeDirectLane();
+                long started = timing != null && timing.collectsStructureSets() ? System.nanoTime() : 0;
+                List<OwnedStructureBox> boxes = null;
                 try {
-                    return resolvePredictedStructureSetBoxes(level, pos, start.structureSet());
+                    boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet());
+                    return boxes;
                 } finally {
                     if (!startupServerThreadBlocked) StructureAvoidanceDiagnostics.ACTIVE_NATIVE_DIRECT.decrementAndGet();
+                    if (started != 0) timing.recordNativeStart(start, System.nanoTime() - started, boxes == null);
                 }
             };
             CompletableFuture<List<OwnedStructureBox>> nativeFuture = startupServerThreadBlocked
                     ? ThreadPoolManager.supplyAsync(resolutionRole, nativeResolution)
                     : CompletableFuture.supplyAsync(nativeResolution, nativeDirectExecutor());
-            return nativeFuture.exceptionallyCompose(failure -> {
+            var result = nativeFuture.exceptionallyCompose(failure -> {
                 Throwable cause = StructureAvoidanceService.unwrapCompletionFailure(failure);
                 if (cause instanceof CancellationException || cause instanceof Error) {
                     return CompletableFuture.failedFuture(cause);
@@ -326,6 +349,8 @@ public final class PreparedStartResolver {
                 }
                 return resolvePredictedChunkBoxesAsync(level, pos);
             });
+            if (probeEnabled()) result.thenAccept(boxes -> probeBiomePrefilter(level, start, boxes));
+            return result;
         }
         // 存档中的预测结构未保留StructureSet句柄，需在真实结构起始块解析；批次收集通过managedBlock推进有界服务端查询。
 
@@ -345,7 +370,7 @@ public final class PreparedStartResolver {
                 ? null
                 : new ArrayList<>(entries);
         WorldgenRandom random = StructureAvoidanceCache.STRUCTURE_SELECTION_RANDOM.get();
-        long seed = level.getChunkSource().getGeneratorState().getLevelSeed();
+        long seed = generatorState.getLevelSeed();
         random.setLargeFeatureSeed(seed, pos.x, pos.z);
         var generator = level.getChunkSource().getGenerator();
         while (remaining == null || !remaining.isEmpty()) {
@@ -477,7 +502,6 @@ public final class PreparedStartResolver {
                     StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
         }
         List<OwnedStructureBox> accepted = existing == null ? resolved : existing;
-        StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(startKey);
         if (trackInitialProgress) SamplingTelemetry.recordPlanningStartDone(accepted.isEmpty());
         return accepted;
     }
@@ -512,130 +536,22 @@ public final class PreparedStartResolver {
 
     public static List<OwnedStructureBox> cachedPreparedStart(PreparedStartKey start) {
         List<OwnedStructureBox> pinned = StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.get(start);
-        if (pinned != null) {
-            DIAG_PINNED_HITS.incrementAndGet();
-            return pinned;
-        }
-        List<OwnedStructureBox> main = StructureAvoidanceCache.PREPARED_START_BOXES.get(start);
-        if (main != null) {
-            DIAG_MAIN_HITS.incrementAndGet();
-        } else {
-            DIAG_MAIN_MISSES.incrementAndGet();
-            // ★ 0.8.402 诊断：**探测「同语义 key 但不同 identity」的漏命中**。
-            //
-            //  假设：PreparedStartKey 含 Holder<StructureSet> 字段，而
-            //  Minecraft 的 Holder.Reference 未重写 equals ⇒ 按 identity 比较。
-            //  若该假设成立，则「同一 (dimension, seed, chunkKey, source, 结构集语义)」
-            //  的两次调用会产生**两个不同 key**，主缓存必然 miss。
-            //
-            //  本探测刻意**不假设假设成立**：它按 (dimension, seed, chunkKey, source)
-            //  这 4 个稳定字段做一次线性扫描，直接数出「有多少个已缓存的 entry
-            //  仅因 structureSet 不同而未被命中」。命中数 > 0 即坐实 Holder 假设。
-            if (DIAG_ENABLED.compareAndSet(false, true)) {
-                StructureAvoidanceService.LOGGER.info("RoadWeaver prepared-start 诊断启动：开始探测 Holder<StructureSet> identity 漏命中");
-            }
-            probeIdentityLeak(start);
-        }
-        return main;
+        return pinned != null ? pinned : StructureAvoidanceCache.PREPARED_START_BOXES.get(start);
     }
 
-    /**
-     * prepared-start 命中诊断。**默认关闭**，用 {@code -Droadweaver.preparedStartDiag=true} 打开。
-     *
-     * <p>为什么默认关：旧实现只要 dimension/seed/chunkKey/source 四个稳定字段相同就计入"泄漏"，
-     * 但同一 chunk 里本来就有多个不同 start、不同 structureSet 的 key ⇒ 大量误计（真机日志刷屏），
-     * 反而让人以为存在真实的 Holder identity 问题。这是纯诊断，误报只污染日志。</p>
-     *
-     * <p>为什么改成"语义比较"：真正的"Holder identity 漏命中"必须连 structureSet 值也相等
-     * （那就说明 record 的 equals 本该命中却没命中）。而结构上这几乎不可能发生——所以打开后
-     * 数量应为 0；不为 0 才是真 bug。其余"同 chunk 不同 structureSet"的 miss 属正常，单独计数、
-     * 不再冒充泄漏。</p>
-     */
+    /** 兼容旧诊断入口。并发填充也会使未命中的键再次可见，只报告复查时的实际状态。 */
     public static void probeIdentityLeak(PreparedStartKey missKey) {
-        if (!PREPARED_START_DIAG) return;
-        long n = DIAG_MAIN_MISSES.get();
-        if (n % DIAG_PROBE_INTERVAL != 0L) return;
-        int sameStableFields = 0;
-        int sameEverything = 0;
-        int sourceDiffers = 0;
-        for (PreparedStartKey cached : StructureAvoidanceCache.PREPARED_START_BOXES.keySet()) {
-            if (!cached.dimension().equals(missKey.dimension())) continue;
-            if (cached.seed() != missKey.seed()) continue;
-            if (cached.chunkKey() != missKey.chunkKey()) continue;
-            if (cached.source() != missKey.source()) {
-                // 只差 source。原来这里直接 continue，于是这一类 miss 完全不可见 ——
-                // 而真机那 0.1% 的命中率最可能就来自它。
-                sourceDiffers++;
-                continue;
-            }
-            sameStableFields++;
-            if (Objects.equals(cached.structureSet(), missKey.structureSet())) sameEverything++;
-        }
-        if (sourceDiffers > 0) DIAG_SOURCE_DIFFERS.addAndGet(sourceDiffers);
-        if (sameStableFields > 0) {
-            DIAG_SAME_CHUNK_MISSES.addAndGet(sameStableFields);
-            // 只有 structureSet 也相等才算"Holder identity 漏命中"；其余是同 chunk 不同 start，属正常。
-            if (sameEverything > 0) {
-                DIAG_IDENTITY_LEAKS.addAndGet(sameEverything);
-            }
-            long leaks = DIAG_IDENTITY_LEAKS.get();
-            if (leaks > 0 && (leaks <= 20 || leaks % 500 == 0)) {
-                StructureAvoidanceService.LOGGER.warn("RoadWeaver prepared-start 诊断：**结构集相同却 miss（疑似 Holder identity 漏命中）** "
-                                + "dim={} seed={} chunkKey={} source={} "
-                                + "structureSetEqual={} sameChunkDifferentSet={} (累计真泄漏={})",
-                        missKey.dimension(), missKey.seed(), missKey.chunkKey(), missKey.source(),
-                        sameEverything, sameStableFields - sameEverything, leaks);
-            } else if (StructureAvoidanceService.LOGGER.isDebugEnabled()) {
-                StructureAvoidanceService.LOGGER.debug("RoadWeaver prepared-start 诊断：同 chunk 但不同 structureSet（正常 miss） "
-                                + "dim={} seed={} chunkKey={} source={} sameStableFields={} "
-                                + "sameChunkDifferentSet={} (累计={})",
-                        missKey.dimension(), missKey.seed(), missKey.chunkKey(), missKey.source(),
-                        sameStableFields, sameStableFields - sameEverything,
-                        DIAG_SAME_CHUNK_MISSES.get());
-            }
+        if (Boolean.getBoolean("roadweaver.preparedStartDiag") && missKey != null) {
+            StructureAvoidanceService.LOGGER.debug("【结构起点缓存复查】 dimension={} chunk={} source={} cached={}",
+                    missKey.dimension(), new ChunkPos(missKey.chunkKey()), missKey.source(), cachedPreparedStart(missKey) != null);
         }
     }
 
-    /** 每 64 次 miss 扫描一次缓存（控制开销）。 */
-    static final long DIAG_PROBE_INTERVAL = 64L;
-
-    /** 诊断计数器。 */
-    static final AtomicLong DIAG_PINNED_HITS = new AtomicLong();
-    static final AtomicLong DIAG_MAIN_HITS = new AtomicLong();
-    static final AtomicLong DIAG_MAIN_MISSES = new AtomicLong();
-    static final AtomicLong DIAG_IDENTITY_LEAKS = new AtomicLong();
-    /** prepared-start 诊断开关，默认关（纯诊断，误报只会污染日志）。 */
-    static final boolean PREPARED_START_DIAG =
-            Boolean.getBoolean("roadweaver.preparedStartDiag");
-    /** 同 chunk 但 structureSet 不同（正常 miss）的累计数，与真泄漏分开计。 */
-    static final AtomicLong DIAG_SAME_CHUNK_MISSES = new AtomicLong();
-    /**
-     * 同 (dim, seed, chunkKey) 但 **source 不同** 的累计数。
-     *
-     * <p>为什么单列：原来的探针在 {@code cached.source() != missKey.source()} 时直接 continue，
-     * 于是「只差 source」这一类 miss 完全不可见。真机一局 {@code size=7668 / hits=18 /
-     * misses=15336 / 淘汰=0 / identity泄漏探测=0} —— 缓存装得下、key 也没在 Holder 身份上跑偏，
-     * 那 0.1% 的命中率就只能来自「同一个起点被两轮用不同 source 记了两次」。
-     * 这个计数器就是下一个要看的数。</p>
-     */
-    static final AtomicLong DIAG_SOURCE_DIFFERS = new AtomicLong();
-    static final AtomicBoolean DIAG_ENABLED = new AtomicBoolean();
-
-    /** 诊断快照（限频日志用）。 */
+    /** 命中按请求计，窗口入队后的二次检查只在实际复用时计入。 */
     public static void logPreparedStartDiagnostics() {
-        long pinned = DIAG_PINNED_HITS.get();
-        long hits = DIAG_MAIN_HITS.get();
-        long misses = DIAG_MAIN_MISSES.get();
-        long total = pinned + hits + misses;
-        double hitRate = total <= 0 ? 0.0 : (pinned + hits) * 100.0 / total;
-        StructureAvoidanceService.LOGGER.info("RoadWeaver prepared-start 诊断汇总：pinned={} mainHits={} misses={} "
-                        + "总命中率={}% identity泄漏探测={} 同chunk同source却miss={} 同chunk仅source不同={} "
-                        + "主缓存size={} evictions={}",
-                pinned, hits, misses,
-                String.format(java.util.Locale.ROOT, "%.1f", hitRate),
-                DIAG_IDENTITY_LEAKS.get(), DIAG_SAME_CHUNK_MISSES.get(), DIAG_SOURCE_DIFFERS.get(),
-                StructureAvoidanceCache.PREPARED_START_BOXES.size(),
-                StructureAvoidanceService.PREPARED_CACHE_EVICTIONS.get());
+        StructureAvoidanceService.LOGGER.info("【结构起点缓存命中与驱逐统计】 RoadWeaver prepared-start cache stats: hits={} evictions={} capacity={} size={}",
+                StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get(), StructureAvoidanceService.PREPARED_CACHE_EVICTIONS.get(),
+                StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY, StructureAvoidanceCache.PREPARED_START_BOXES.size());
     }
 
     /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。 */
@@ -650,13 +566,6 @@ public final class PreparedStartResolver {
         StructureAvoidanceService.trimBounded(StructureAvoidanceCache.PREPARED_START_BOXES, StructureAvoidanceCache.PREPARED_START_ORDER, StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
         StructureAvoidanceService.LOGGER.info("【初始生成结束后精确结构缓存已压缩】 " + "RoadWeaver exact structure cache compacted after initial generation: before={} pinned={} after={} capacity={}",
                 before, pinned, StructureAvoidanceCache.PREPARED_START_BOXES.size(), StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
-        // 把"是否有重复解析"的实测一并打出来。
-        //   WorkBuddy §6 的 O-1/O-2（加大缓存 / 持久化解析结果）只有在这条
-        //   显示"淘汰数显著"时才值得做 —— 否则纯属改动红线却零收益。
-        StructureAvoidanceService.LOGGER.info("【结构起点缓存命中与驱逐统计】 " + "RoadWeaver prepared-start cache stats: hits={} evictions={} capacity={} size={}",
-                StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get(), StructureAvoidanceService.PREPARED_CACHE_EVICTIONS.get(),
-                StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY, StructureAvoidanceCache.PREPARED_START_BOXES.size());
-        // 同时输出诊断汇总（Holder identity 漏命中探测结果）。
         logPreparedStartDiagnostics();
     }
 

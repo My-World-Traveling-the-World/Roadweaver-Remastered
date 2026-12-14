@@ -256,8 +256,8 @@ public final class PlanningKeys {
                     "落在村庄内部但无法识别归属的结构起点会被丢弃，避免在村里乱开路"),
 
             ConfigCategory.STRUCTURE.advanced().bool("prefilterStructureStarts", true,
-                    "预筛结构起点", "Prefilter structure starts",
-                    "规划前先筛掉数学上不可能的区块。关闭后更慢但不会漏"),
+                    "预筛随机散布起点", "Prefilter random spread starts",
+                    "预测避让结构时，跳过起点范围完全落在瓦片外的随机散布单元。所有候选仍按实际放置规则核验。"),
 
             ConfigCategory.PROFILE.expert().integer("localRepairWindowClusterRadiusBlocks", 50, 0, 128,
                     "局部修复聚类半径",

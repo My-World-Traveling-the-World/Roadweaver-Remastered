@@ -8,6 +8,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.ChunkPos;
@@ -15,6 +19,8 @@ import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.search.StructurePredictor.AvoidanceStructureCandidate;
@@ -49,7 +55,7 @@ class PredictedStartIdentityTest {
                 new AvoidanceStructureCandidate(new ChunkPos(start.x + 1, start.z), candidate.structureSet()), scope));
     }
 
-    @Test void prefilterAndExactLookupUseTheTrueStartAndKeepDifferentSetsSeparate() {
+    @Test void exactLookupUsesTheTrueStartAndKeepsDifferentSetsSeparate() {
         var placement = placement(16, -16);
         var start = placement.getPotentialStructureChunk(SEED, -64, -96);
         var first = new AvoidanceStructureCandidate(start, holder(placement));
@@ -57,12 +63,7 @@ class PredictedStartIdentityTest {
         var last = Set.of(first.structureSet(), second.structureSet());
         assertNotEquals(start, new ChunkPos(first.pos()));
         Set<PreparedStartKey> keys = new LinkedHashSet<>();
-        PathCorridorBuilder.collectPredictedStarts("minecraft:overworld", SEED, List.of(first, first, second),
-                (set, chunk) -> {
-                    // 以真实放置公式为准；定位点由同一 region 的另一个区块反推时不应通过。
-                    assertEquals(start, chunk);
-                    return placement.getPotentialStructureChunk(SEED, chunk.x, chunk.z).equals(chunk);
-                }, keys);
+        PathCorridorBuilder.collectPredictedStarts("minecraft:overworld", SEED, List.of(first, first, second), keys);
         assertEquals(2, keys.size(), "重复预测去重，不同结构集不能互相覆盖");
         assertEquals(last, keys.stream().map(PreparedStartKey::structureSet).collect(java.util.stream.Collectors.toSet()));
         for (var key : keys) {
@@ -70,6 +71,112 @@ class PredictedStartIdentityTest {
             assertEquals(SEED, key.seed());
             assertEquals(StructureFileStorage.SOURCE_PREDICTED, key.source());
         }
+    }
+
+    @Test void overlappingWindowsReleaseFailuresAndReuseEachCompletedStart() {
+        var start = new PreparedStartKey("test:overlap", SEED, ChunkPos.asLong(-2, 3),
+                StructureFileStorage.SOURCE_PREDICTED, holder(placement(16, 16)));
+        var other = new PreparedStartKey(start.dimension(), SEED, start.chunkKey(), start.source(), holder(placement(16, 0)));
+        var first = new CompletableFuture<List<OwnedStructureBox>>();
+        var count = new AtomicInteger();
+        try {
+            var cancelled = PreparedStartResolver.resolveOnce(start, () -> {
+                count.incrementAndGet();
+                return first;
+            });
+            var waiting = PreparedStartResolver.resolveOnce(start, () -> fail("同一起点只能发起一次原生计算"));
+            assertTrue(cancelled.cancel(true));
+            assertFalse(first.isCancelled());
+            var failed = PreparedStartResolver.resolveOnce(other,
+                    () -> CompletableFuture.failedFuture(new IllegalStateException("另一结构暂时不可用")));
+            assertThrows(CompletionException.class, failed::join);
+            assertFalse(StructureAvoidanceCache.IN_FLIGHT_STARTS.containsKey(other));
+            assertNull(PreparedStartResolver.cachedPreparedStart(other));
+
+            var fixture = FootprintStructureFixture.fortEntrance();
+            var boxes = List.copyOf(fixture.boxes());
+            first.complete(boxes);
+            assertSame(boxes, waiting.join());
+            assertThrows(CompletionException.class, () -> CompletableFuture.allOf(waiting, failed).join());
+            assertSame(boxes, PreparedStartResolver.resolveOnce(start, () -> fail("另一起点失败不能丢弃已成功的保护盒")).join());
+            assertEquals(1, count.get());
+            assertTrue(PreparedStartResolver.resolveOnce(other, () -> CompletableFuture.completedFuture(List.of())).join().isEmpty());
+            assertTrue(PreparedStartResolver.resolveOnce(other, () -> fail("确定为空的起点也必须复用")).join().isEmpty());
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(start.dimension(), SEED + 1,
+                    start.chunkKey(), start.source(), start.structureSet())));
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(start.dimension(), SEED,
+                    start.chunkKey(), StructureFileStorage.SOURCE_MANUAL, null)));
+        } finally {
+            release(start);
+            release(other);
+        }
+    }
+
+    @Test void missingAndRetiredResultsNeverReplaceNewerRequests() {
+        var key = new PreparedStartKey("test:retired", SEED, 15, StructureFileStorage.SOURCE_PREDICTED,
+                holder(placement(0, 0)));
+        try {
+            assertThrows(CompletionException.class, () -> PreparedStartResolver.resolveOnce(key,
+                    () -> CompletableFuture.completedFuture(null)).join());
+            assertThrows(CompletionException.class, () -> PreparedStartResolver.resolveOnce(key,
+                    () -> { throw new IllegalStateException("提交失败"); }).join());
+            assertNull(PreparedStartResolver.cachedPreparedStart(key));
+            var old = new CompletableFuture<List<OwnedStructureBox>>();
+            var pending = PreparedStartResolver.resolveOnce(key, () -> old);
+            StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(key);
+            var newer = new CompletableFuture<List<OwnedStructureBox>>();
+            var replacement = PreparedStartResolver.resolveOnce(key, () -> newer);
+            old.complete(List.of());
+            assertTrue(pending.isCompletedExceptionally());
+            assertNull(PreparedStartResolver.cachedPreparedStart(key));
+            assertTrue(StructureAvoidanceCache.IN_FLIGHT_STARTS.containsKey(key));
+            newer.complete(List.of());
+            assertTrue(replacement.join().isEmpty());
+        } finally {
+            release(key);
+        }
+    }
+
+    @Test void cachedFortPiecesKeepOwnershipAndOffCenterProtectionGaps() {
+        var fixture = FootprintStructureFixture.fortEntrance();
+        var key = new PreparedStartKey("test:fort", SEED, ChunkPos.asLong(115, 29),
+                StructureFileStorage.SOURCE_PREDICTED, holder(placement(0, 0)));
+        try {
+            var original = List.copyOf(fixture.boxes());
+            PreparedStartResolver.resolveOnce(key, () -> CompletableFuture.completedFuture(original)).join();
+            var reused = PreparedStartResolver.resolveOnce(key, () -> fail("已完成的城堡村应命中")).join();
+            var from = new BlockPos(1859, 171, 370);
+            var connection = new StructureConnection(from, from.south(80));
+            var owners = fixture.endpointOwners();
+            assertFalse(owners.isEmpty());
+            var endpoint = PlanningSnapshot.forRoute(connection, reused, Set.of(key), Set.of(), owners);
+            assertEquals(owners, endpoint.endpointOwners());
+            var before = PlanningSnapshot.forRoute(connection, original, Set.of(key), Set.of(), Set.of());
+            var after = PlanningSnapshot.forRoute(connection, reused, Set.of(key), Set.of(), Set.of());
+            assertEquals(before, after);
+            var gaps = crossingGaps(before, from);
+            assertFalse(gaps.isEmpty(), "右侧路肩应命中城墙");
+            assertEquals(gaps, crossingGaps(after, from));
+        } finally {
+            release(key);
+        }
+    }
+
+    private static List<RoadSpan> crossingGaps(PlanningSnapshot snapshot, BlockPos from) {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 80).mapToObj(from::south).toList();
+        boolean[] blocked = snapshot.passThroughVillageGapMask(centers);
+        for (int i = 0; i < centers.size(); i++) {
+            var center = centers.get(i);
+            var width = java.util.stream.IntStream.rangeClosed(-3, 3).mapToObj(center::east).toList();
+            blocked[i] |= snapshot.blocksSegmentFootprint(new RoadSegmentPlacement(center, width));
+        }
+        return ProtectedGapEvaluator.protectedGapSpans(centers, blocked);
+    }
+
+    private static void release(PreparedStartKey key) {
+        StructureAvoidanceCache.PREPARED_START_ORDER.remove(key);
+        StructureAvoidanceCache.PREPARED_START_BOXES.remove(key);
+        StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(key);
     }
 
     private static RandomSpreadStructurePlacement placement(int xOffset, int zOffset) {

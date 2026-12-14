@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.persistence.chunk;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,7 +12,9 @@ import java.nio.file.Path;
 final class RoadShardDocumentReader {
     private RoadShardDocumentReader() {}
     static boolean matches(Path file, RoadChunkKey key, long[] expected) throws IOException {
-        try (var source=Files.newBufferedReader(file,StandardCharsets.UTF_8);var reader=new JsonReader(source)) {
+        // 由 JSON 读取器分段缓冲，避免每份小分片再分配一层字符数组。损坏编码仍按读取失败处理。
+        try (var source = new InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8.newDecoder());
+             var reader = new JsonReader(source)) {
             if(reader.peek()!=JsonToken.BEGIN_OBJECT)return false;
             int fields=0;boolean valid=expected!=null;
             reader.beginObject();

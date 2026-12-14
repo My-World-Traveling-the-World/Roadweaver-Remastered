@@ -1,6 +1,8 @@
 /* 文件职责：验证开局批量提交失败的取消收尾，以及精采预取的致命异常传播。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.minecraft.core.BlockPos;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -14,6 +16,23 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialTaskSubmissionsTest {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4096, 4363, 8193, 20000})
+    void prefetchSlicesPreserveColumnOrderAndBalanceTheTail(int size) {
+        var positions = new ArrayList<BlockPos>();
+        for (int x = 0; x < size; x++) positions.add(new BlockPos(x, 0, -x));
+        int limit = InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS;
+        int batches = Math.ceilDiv(size, limit);
+        var visited = new ArrayList<BlockPos>();
+        for (int batch = 0; batch < batches; batch++) {
+            var slice = InitialRouteSubmitOps.prefetchSlice(positions, batch, batches);
+            assertTrue(slice.size() <= limit);
+            assertTrue(slice.size() == size / batches || slice.size() == Math.ceilDiv(size, batches));
+            visited.addAll(slice);
+        }
+        assertEquals(positions, visited);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void partialSubmissionFailureCancelsPendingButPreservesCompletedTasks(boolean fatal) {

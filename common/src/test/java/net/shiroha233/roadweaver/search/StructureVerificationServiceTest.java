@@ -79,6 +79,43 @@ class StructureVerificationServiceTest {
     }
 
     @Test
+    void spreadBoundsMatchFullEnumerationForBothDistributionsAndNegativeTiles() {
+        var random = new java.util.Random(544010L);
+        for (var type : RandomSpreadType.values()) {
+            for (int trial = 0; trial < 384; trial++) {
+                int spacing = 1 + random.nextInt(49);
+                int separation = trial % 4 == 0 ? spacing - 1 : random.nextInt(spacing);
+                var placement = new RandomSpreadStructurePlacement(spacing, separation, type, 182);
+                int x = random.nextInt(-128, 128);
+                int z = random.nextInt(-128, 128);
+                var window = new StructurePredictor.ChunkWindow(x, z, x + random.nextInt(36), z + random.nextInt(36));
+                long seed = random.nextLong();
+                var baseline = new ArrayList<ChunkPos>();
+                var filtered = new ArrayList<ChunkPos>();
+                window.forEachSpread(placement, seed, false, baseline::add);
+                window.forEachSpread(placement, seed, true, filtered::add);
+                assertEquals(baseline, filtered, "起点与顺序均须相同");
+            }
+        }
+    }
+
+    @Test
+    void overriddenSpreadCanUseEveryChunkRegardlessOfItsDeclaredSpacing() {
+        var custom = new RandomSpreadStructurePlacement(32, 31, RandomSpreadType.LINEAR, 1) {
+            @Override public boolean isStructureChunk(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state,
+                                                       int x, int z) {
+                return z == -3;
+            }
+        };
+        var window = new StructurePredictor.ChunkWindow(-3, -4, -1, -2);
+        for (boolean prefilter : new boolean[]{false, true}) {
+            var found = new ArrayList<ChunkPos>();
+            window.forEachAvoidance(null, custom, prefilter, found::add);
+            assertEquals(List.of(new ChunkPos(-3, -3), new ChunkPos(-2, -3), new ChunkPos(-1, -3)), found);
+        }
+    }
+
+    @Test
     void customPlacementScansInclusiveBoundsInColumnOrder() {
         var window = new StructurePredictor.ChunkWindow(-1, -1, 0, 1);
         var starts = new ArrayList<ChunkPos>();

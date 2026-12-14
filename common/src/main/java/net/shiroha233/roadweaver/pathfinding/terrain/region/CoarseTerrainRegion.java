@@ -18,6 +18,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
     private final CoarseRegionBounds bounds;
     private final int seaLevel;
     private Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles;
+    private TileIndex index;
     private final int tileSizeChunks;
     private final int verticalSampleStep;
 
@@ -37,6 +38,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
         this.tiles = Map.copyOf(tiles);
         this.tileSizeChunks = resolveTileSizeChunks(this.tiles);
         this.verticalSampleStep = verticalSampleStep;
+        this.index = TileIndex.create(bounds, tileSizeChunks, this.tiles);
     }
 
     public CoarseRegionBounds bounds() {
@@ -59,9 +61,20 @@ public final class CoarseTerrainRegion implements PathTerrainField {
             if (!tiles.containsKey(key)) keys.add(key);
         }
 
-        List<CoarseTerrainTileKey> keys() { return List.copyOf(keys); }
+        /** 按搜索首次触及的顺序冻结缺片，交接草稿只保留键，释放首轮地形视图。 */
+        public List<CoarseTerrainTileKey> keys() { return List.copyOf(keys); }
+
+        /** 换村口时独立记录本候选触及的缺片，避免前一候选占满额度。 */
+        public MissingTiles forCandidate() { return new MissingTiles(limit); }
 
         public int size() { return keys.size(); }
+
+        /** 只统计本次申请且确实出现在补采视图中的瓦片。 */
+        public int resolvedIn(CoarseTerrainRegion expanded) {
+            int count = 0;
+            for (var key : keys) if (expanded.tiles.containsKey(key)) count++;
+            return count;
+        }
 
         CoarseTerrainRegion join(Map<CoarseTerrainTileKey, CoarseTerrainTile> extra) {
             var combined = new HashMap<>(tiles);
@@ -96,42 +109,40 @@ public final class CoarseTerrainRegion implements PathTerrainField {
 
     @Override
     public int height(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null ? tile.height(x, z) : seaLevel;
     }
 
     @Override
     public int oceanFloor(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null ? tile.oceanFloor(x, z) : seaLevel;
     }
 
     @Override
     public boolean isColumnWater(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null && tile.isColumnWater(x, z);
     }
 
     @Override
     public boolean isRoutingWater(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null && tile.isRoutingWater(x, z);
     }
 
     @Override
     public boolean isNearWater(int x, int z, int neighborDistance) {
-        if (!contains(x, z)) return false;
         CoarseTerrainTile tile = tileAt(x, z);
-        if (tile != null && tile.isNearWater(x, z)) return true;
+        if (tile == null) return false;
+        if (tile.isNearWater(x, z)) return true;
         int steps = Math.max(1, ceilDiv(Math.max(0, neighborDistance), bounds.step()));
         for (int dz = -steps; dz <= steps; dz++) {
             for (int dx = -steps; dx <= steps; dx++) {
                 if (dx == 0 && dz == 0) continue;
                 int wx = x + dx * bounds.step();
                 int wz = z + dz * bounds.step();
-                if (contains(wx, wz) && isColumnWater(wx, wz)) {
-                    return true;
-                }
+                if (isColumnWater(wx, wz)) return true;
             }
         }
         return false;
@@ -145,7 +156,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
     @Override
     public boolean contains(int x, int z) {
         // 稀疏视图的空白不可参与寻路，否则缺瓦片会返回海平面而形成虚假捷径。
-        return bounds.contains(x, z) && tileAt(x, z) != null;
+        return tileAt(x, z) != null;
     }
 
     @Override
@@ -163,26 +174,57 @@ public final class CoarseTerrainRegion implements PathTerrainField {
      */
     @Override
     public void dispose() {
+        index = null;
         tiles = null;
     }
 
     @Override
     public boolean isWaterBiome(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null && tile.isWaterBiome(x, z);
     }
 
     @Override
     public SampleBundle sampleBundle(int x, int z) {
-        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        CoarseTerrainTile tile = tileAt(x, z);
         return tile != null ? tile.sampleBundle(x, z) : new SampleBundle(seaLevel, seaLevel, false, false, 0);
     }
 
     private CoarseTerrainTile tileAt(int x, int z) {
-        if (tiles == null) return null;
-        CoarseTerrainTileKey key = CoarseTerrainTileKey.forBlock(
-                bounds.dimensionId(), x, z, bounds.step(), tileSizeChunks);
-        return tiles.get(key);
+        if (!bounds.contains(x, z)) return null;
+        TileIndex local = index;
+        if (local != null) return local.at(x, z);
+        var sparse = tiles;
+        if (sparse == null) return null;
+        return sparse.get(CoarseTerrainTileKey.forBlock(bounds.dimensionId(), x, z, bounds.step(), tileSizeChunks));
+    }
+
+    /** 热点查询直接按瓦片行列取引用。空槽表示缺片，补采后由新区域独立建表。 */
+    private record TileIndex(int minX, int minZ, int span, int width, CoarseTerrainTile[] slots) {
+        static TileIndex create(CoarseRegionBounds bounds, int sizeChunks,
+                                Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles) {
+            var first = CoarseTerrainTileKey.forBlock(bounds.dimensionId(), bounds.minX(), bounds.minZ(),
+                    bounds.step(), sizeChunks);
+            int span = first.tileSizeBlocks();
+            int width = Math.floorDiv(bounds.maxX(), span) - first.tileX() + 1;
+            int depth = Math.floorDiv(bounds.maxZ(), span) - first.tileZ() + 1;
+            // 限制每个并发视图的额外引用数，狭长走廊或跨远区的稀疏视图继续查原表。
+            long count = (long) width * depth;
+            if (count > 8192 || count > Math.max(64, tiles.size() * 4L)) return null;
+            var slots = new CoarseTerrainTile[(int) count];
+            tiles.forEach((key, tile) -> {
+                int x = key.tileX() - first.tileX();
+                int z = key.tileZ() - first.tileZ();
+                if (x < 0 || x >= width || z < 0 || z >= depth) return;
+                if (key.step() == first.step() && key.schemaVersion() == first.schemaVersion()
+                        && key.dimensionId().equals(first.dimensionId())) slots[z * width + x] = tile;
+            });
+            return new TileIndex(first.tileX(), first.tileZ(), span, width, slots);
+        }
+
+        CoarseTerrainTile at(int x, int z) {
+            return slots[(Math.floorDiv(z, span) - minZ) * width + Math.floorDiv(x, span) - minX];
+        }
     }
 
     private static int resolveTileSizeChunks(Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles) {

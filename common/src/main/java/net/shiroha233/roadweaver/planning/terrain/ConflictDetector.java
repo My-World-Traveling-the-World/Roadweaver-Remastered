@@ -15,30 +15,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-// 仍留在 AccurateGradeRepairPlanner 里的常量、代价函数与工具（包内可见）。
-
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
 
 /**
- * 冲突检测：结构 / 湖 / 河。
- *
- * <h2>它只做检测，不修</h2>
- * <p>返回 {@code Violation}（起止站、落差、长度），不修改路径。修是
- * {@code LocalRouteSearch} 与主类的事。这条分工让「判据」可以独立加单测 ——
- * 检测函数是纯的，喂一条假路径就能断言它报不报。</p>
- *
- * <h2>三类冲突的口径不同</h2>
- * <ul>
- *   <li><b>结构</b> —— 看包围盒，且允许「端点豁免」的窗口（{@code structureClusterWindowAllows}）；</li>
- *   <li><b>湖</b> —— 分「约束冲突」（硬边界）与「净空冲突」（太贴岸）两种；</li>
- *   <li><b>河</b> —— 沿完整路幅逐段判断，实际搜索生成候选后再次核查。</li>
- * </ul>
- *
- * <h2>★ 为什么边界检测要「扩展查找表」</h2>
- * <p>{@code expandedLakeLookup} 把湖的范围向外扩一格再判。原因：路面有宽度，
- * 中心线没碰到湖、但路面边缘会切进岸线。**只判中心线会漏掉贴岸的切边**。</p>
- *
+ * 返回首段冲突的起止站、落差和水平长度。结构按保护盒聚类，湖河按实际路幅逐格扫描。
+ * 湖岸另查挖填深度，局修时将湖面按半路宽和安全距离外扩后再检查中心线。
  */
 final class ConflictDetector {
     static Violation findFirstLakeConstraintConflict(List<BlockPos> path,
@@ -242,54 +224,34 @@ final class ConflictDetector {
                 <= AccurateGradeRepairPlanner.MAX_STRUCTURE_CLUSTER_SPAN_BLOCKS;
     }
 
-    static Violation findFirstLakeConflict(List<BlockPos> path,
-                                           int roadWidth,
-                                           LakeLookup lakes) {
-        if (path == null || path.isEmpty() || lakes == null) return null;
-        boolean[] conflicts = new boolean[Math.max(1, path.size())];
-        conflicts[0] = pointIntersectsLake(path.get(0), roadWidth, lakes);
+    static Violation findFirstLakeConflict(List<BlockPos> path, int roadWidth, LakeLookup lakes) {
+        return lakes == null ? null : firstWaterConflict(path, roadWidth, lakes::isLake);
+    }
+
+    static Violation findFirstRiverConflict(List<BlockPos> path, int roadWidth, RiverLookup channels) {
+        return channels == null ? null : firstWaterConflict(path, roadWidth, channels::isChannel);
+    }
+
+    @FunctionalInterface
+    private interface WaterMask {
+        boolean contains(int x, int z);
+    }
+
+    /** 首站检查方形占地，后续站检查入边的全幅。首个连续冲突段结束即可返回。 */
+    private static Violation firstWaterConflict(List<BlockPos> path, int width, WaterMask water) {
+        if (path == null || path.isEmpty()) return null;
+        int first = pointIntersectsWater(path.getFirst(), width, water) ? 0 : -1;
+        int end = 0;
         for (int index = 1; index < path.size(); index++) {
-            conflicts[index] = edgeIntersectsLake(
-                    path.get(index - 1), path.get(index), roadWidth, lakes);
-        }
-        int first = -1;
-        for (int index = 0; index < conflicts.length; index++) {
-            if (conflicts[index]) {
-                first = index;
+            if (edgeIntersectsWater(path.get(index - 1), path.get(index), width, water)) {
+                if (first < 0) first = index;
+                end = index;
+            } else if (first >= 0) {
                 break;
             }
         }
         if (first < 0) return null;
-        int last = first;
-        for (int index = first + 1; index < conflicts.length && conflicts[index]; index++) {
-            last = index;
-        }
         int start = Math.max(0, first - 1);
-        int end = Math.min(path.size() - 1, Math.max(first, last));
-        return new Violation(start, end,
-                Math.abs(path.get(end).getY() - path.get(start).getY()),
-                AccurateGradeRepairPlanner.horizontalDistance(path.get(start), path.get(end)));
-    }
-
-    static Violation findFirstRiverConflict(List<BlockPos> path,
-                                            int roadWidth,
-                                            RiverLookup channels) {
-        if (path == null || path.isEmpty() || channels == null) return null;
-        boolean[] conflicts = new boolean[Math.max(1, path.size())];
-        conflicts[0] = pointIntersectsRiver(path.get(0), roadWidth, channels);
-        for (int index = 1; index < path.size(); index++) {
-            conflicts[index] = edgeIntersectsRiver(
-                    path.get(index - 1), path.get(index), roadWidth, channels);
-        }
-        int first = -1;
-        for (int index = 0; index < conflicts.length; index++) {
-            if (conflicts[index]) { first = index; break; }
-        }
-        if (first < 0) return null;
-        int last = first;
-        for (int index = first + 1; index < conflicts.length && conflicts[index]; index++) last = index;
-        int start = Math.max(0, first - 1);
-        int end = Math.min(path.size() - 1, Math.max(first, last));
         return new Violation(start, end,
                 Math.abs(path.get(end).getY() - path.get(start).getY()),
                 AccurateGradeRepairPlanner.horizontalDistance(path.get(start), path.get(end)));
@@ -299,10 +261,11 @@ final class ConflictDetector {
         return RepairAcceptance.isAccepted(candidate) && findFirstRiverConflict(candidate, roadWidth, channels) == null;
     }
 
-    static boolean edgeIntersectsRiver(BlockPos from,
-                                                BlockPos to,
-                                                int roadWidth,
-                                                RiverLookup channels) {
+    static boolean edgeIntersectsRiver(BlockPos from, BlockPos to, int roadWidth, RiverLookup channels) {
+        return edgeIntersectsWater(from, to, roadWidth, channels::isChannel);
+    }
+
+    private static boolean edgeIntersectsWater(BlockPos from, BlockPos to, int roadWidth, WaterMask water) {
         double dx = to.getX() - from.getX();
         double dz = to.getZ() - from.getZ();
         double horizontal = Math.hypot(dx, dz);
@@ -317,19 +280,17 @@ final class ConflictDetector {
             for (int offset = -halfWidth; offset <= halfWidth; offset++) {
                 int x = (int) Math.round(centerX + normalX * offset);
                 int z = (int) Math.round(centerZ + normalZ * offset);
-                if (channels.isChannel(x, z)) return true;
+                if (water.contains(x, z)) return true;
             }
         }
         return false;
     }
 
-    static boolean pointIntersectsRiver(BlockPos point,
-                                                 int roadWidth,
-                                                 RiverLookup channels) {
+    private static boolean pointIntersectsWater(BlockPos point, int roadWidth, WaterMask water) {
         int halfWidth = Math.max(0, roadWidth / 2);
         for (int dx = -halfWidth; dx <= halfWidth; dx++) {
             for (int dz = -halfWidth; dz <= halfWidth; dz++) {
-                if (channels.isChannel(point.getX() + dx, point.getZ() + dz)) return true;
+                if (water.contains(point.getX() + dx, point.getZ() + dz)) return true;
             }
         }
         return false;
@@ -350,30 +311,6 @@ final class ConflictDetector {
             }
         }
         return null;
-    }
-
-    static boolean edgeIntersectsLake(BlockPos from,
-                                              BlockPos to,
-                                              int roadWidth,
-                                              LakeLookup lakes) {
-        double dx = to.getX() - from.getX();
-        double dz = to.getZ() - from.getZ();
-        double horizontal = Math.hypot(dx, dz);
-        int samples = Math.max(1, (int) Math.ceil(horizontal));
-        double normalX = horizontal < 0.001D ? 1.0D : -dz / horizontal;
-        double normalZ = horizontal < 0.001D ? 0.0D : dx / horizontal;
-        int halfWidth = Math.max(0, roadWidth / 2);
-        for (int sample = 0; sample <= samples; sample++) {
-            double t = sample / (double) samples;
-            double centerX = from.getX() + dx * t;
-            double centerZ = from.getZ() + dz * t;
-            for (int offset = -halfWidth; offset <= halfWidth; offset++) {
-                int x = (int) Math.round(centerX + normalX * offset);
-                int z = (int) Math.round(centerZ + normalZ * offset);
-                if (lakes.isLake(x, z)) return true;
-            }
-        }
-        return false;
     }
 
     static Violation findFirstMaskConflict(List<BlockPos> path, LakeLookup mask) {
@@ -457,18 +394,6 @@ final class ConflictDetector {
                 int terrainY = terrain.height(x, z);
                 if (terrainY - roadY > AccurateGradeRepairPlanner.MAX_LAKE_SHORE_CUT_DEPTH
                         || roadY - terrainY > AccurateGradeRepairPlanner.MAX_LAKE_SHORE_FILL_DEPTH) return true;
-            }
-        }
-        return false;
-    }
-
-    static boolean pointIntersectsLake(BlockPos point,
-                                               int roadWidth,
-                                               LakeLookup lakes) {
-        int halfWidth = Math.max(0, roadWidth / 2);
-        for (int dx = -halfWidth; dx <= halfWidth; dx++) {
-            for (int dz = -halfWidth; dz <= halfWidth; dz++) {
-                if (lakes.isLake(point.getX() + dx, point.getZ() + dz)) return true;
             }
         }
         return false;

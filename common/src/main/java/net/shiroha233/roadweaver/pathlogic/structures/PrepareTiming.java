@@ -1,12 +1,23 @@
 /* 文件职责：结构避让「准备阶段」的分段计时 —— 只记时间，不参与任何判定。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
 
 /**
- * 记录一次快照准备的阶段耗时与参与线程，随异步阶段依赖顺序写入。
- * volatile使跨线程读取可见，调用方负责同一字段的更新顺序；ran仅标记实际进入过准备阶段。
+ * 记录一次快照准备的阶段耗时与参与线程。阶段依赖顺序保证写入顺序，结构集耗时由原生解析线程并发更新。
  */
 public final class PrepareTiming {
+    private static final boolean TRACE_SETS = Boolean.getBoolean("roadweaver.structureStartTimings")
+            || Boolean.getBoolean("roadweaver.preparedStartDiag");
+    private final Map<Holder<StructureSet>, SetCost> sets = TRACE_SETS ? new ConcurrentHashMap<>() : null;
     private final long startedAt = System.nanoTime();
     private final java.util.Set<String> workerThreads =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -74,7 +85,79 @@ public final class PrepareTiming {
         workerThreads.add(Thread.currentThread().getName());
     }
 
-    /** 四段（+两段附加）之和，纳秒。用于自证"没有重复累加"。 */
+    static PrepareTiming forStructureSets(PrepareTiming timing) {
+        return timing == null && TRACE_SETS ? new PrepareTiming() : timing;
+    }
+
+    boolean collectsStructureSets() {
+        return sets != null;
+    }
+
+    void recordNativeStart(PreparedStartKey start, long nanos, boolean failed) {
+        sets.computeIfAbsent(start.structureSet(), ignored -> new SetCost()).record(start.chunkKey(), nanos, failed);
+    }
+
+    /** 原生工作量只归属首次发起解析的批次，结果和引用路线按本批去重，命中缓存也计入非空率。 */
+    void reportStructureSets(String stage, SnapshotPreparation preparation,
+            Map<PreparedStartKey, List<OwnedStructureBox>> resolved) {
+        if (sets == null) return;
+        for (var start : preparation.uniqueStarts()) {
+            if (start.structureSet() == null) continue;
+            SetCost cost = sets.computeIfAbsent(start.structureSet(), ignored -> new SetCost());
+            cost.candidates++;
+            var boxes = resolved.get(start);
+            if (boxes != null && !boxes.isEmpty()) {
+                cost.nonempty++;
+                cost.boxes += boxes.size();
+            }
+        }
+        for (var route : preparation.routePlans().values()) {
+            var seen = new HashSet<Holder<StructureSet>>();
+            for (var start : route.starts()) {
+                var boxes = resolved.get(start);
+                if (start.structureSet() != null && boxes != null && !boxes.isEmpty() && seen.add(start.structureSet())) {
+                    sets.get(start.structureSet()).routesWithBoxes++;
+                }
+            }
+        }
+        sets.entrySet().stream().sorted(Comparator.comparingLong(entry -> -entry.getValue().workNanos))
+                .forEach(entry -> {
+                    var holder = entry.getKey();
+                    String id = holder.unwrapKey().map(key -> key.location().toString())
+                            .orElseGet(() -> "direct@" + Integer.toHexString(System.identityHashCode(holder)));
+                    StructureAvoidanceService.LOGGER.info("【结构集起点解析耗时与保护盒引用】 [STRUCTURE-START-TIMING] stage={} set={} {}",
+                            stage, id, entry.getValue().describe());
+                });
+        // 扩域重试会沿用同一个阶段计时对象，结构集明细每批重新开始。
+        sets.clear();
+    }
+
+    /** 原生工作时间包含失败尝试和实物盒提取，排队和真实区块回退只影响窗口耗时。 */
+    static final class SetCost {
+        int candidates, nonempty, boxes, routesWithBoxes;
+        private int attempts, failures;
+        private long workNanos, slowestNanos, slowestChunk;
+
+        synchronized void record(long chunk, long nanos, boolean failed) {
+            attempts++;
+            if (failed) failures++;
+            workNanos += nanos;
+            if (attempts == 1 || nanos > slowestNanos) {
+                slowestNanos = nanos;
+                slowestChunk = chunk;
+            }
+        }
+
+        String describe() {
+            double percent = candidates == 0 ? 0 : nonempty * 100.0 / candidates;
+            return String.format(Locale.ROOT, "candidates=%d nonempty=%d nonemptyPct=%.2f boxes=%d routesWithBoxes=%d "
+                            + "nativeAttempts=%d nativeFailures=%d workMs=%.3f maxMs=%.3f slowestChunk=%s",
+                    candidates, nonempty, percent, boxes, routesWithBoxes, attempts, failures,
+                    workNanos / 1e6, slowestNanos / 1e6, attempts == 0 ? "none" : new ChunkPos(slowestChunk));
+        }
+    }
+
+    /** 五个串行阶段的耗时之和，单位为纳秒。 */
     public long segmentNanos() {
         return serverInitNanos + tileSampleNanos + startKeyNanos
                 + structureOverlayNanos + cacheWriteNanos;

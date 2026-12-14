@@ -98,6 +98,11 @@ final class RoutePreloadWork<C> {
                 for (Task task : ready) inFlight.remove(task).release().run();
                 throw failure;
             }
+            if (placement.attempted().isEmpty()) {
+                // 整批都等依赖或额度时让队首后移，避免首块每次超时挡住窗口内的其他就绪块。
+                Task first = ready.getFirst();
+                inFlight.put(first, inFlight.remove(first));
+            }
             for (Task task : ready) {
                 // 让出预算保留原票据，下个tick重查FULL；不重发、不扣尝试。
                 if (!placement.attempted().contains(task.key())) continue;

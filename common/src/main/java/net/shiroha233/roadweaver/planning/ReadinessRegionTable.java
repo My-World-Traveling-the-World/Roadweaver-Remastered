@@ -53,8 +53,14 @@ final class ReadinessRegionTable<K, W> {
         if (expected.state == next) return true;
         adjust(key, expected, -1);
         expected.state = next;
+        if (next == State.READY) expected.lastFailure = null;
         adjust(key, expected, 1);
         return true;
+    }
+
+    /** 入队、启动和失败重试只能从指定状态推进，禁止晚到的任务改写已提交的 READY。 */
+    synchronized boolean transitionFrom(K key, Entry expected, State from, State next) {
+        return expected.state == from && transition(key, expected, next);
     }
 
     synchronized void markDispatched(K key) {

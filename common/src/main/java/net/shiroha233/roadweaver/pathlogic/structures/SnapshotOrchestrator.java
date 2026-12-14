@@ -318,9 +318,14 @@ public final class SnapshotOrchestrator {
                 SamplingTelemetry.setPlanningStartPlan(
                         preparation.uniqueStarts().size(), "loading_road_corridor_structure_starts");
             }
+            var timing = PrepareTiming.forStructureSets(null);
             var resolution = PreparedStartResolver.resolvePreparedStartsAsync(
-                    level, preparation.uniqueStarts(), trackInitialProgress, role);
-            return TaskFutures.compose(resolution, resolvedStarts -> publish(preparation, resolvedStarts));
+                    level, preparation.uniqueStarts(), trackInitialProgress, role, timing);
+            return TaskFutures.compose(resolution, resolvedStarts -> {
+                var published = publish(preparation, resolvedStarts);
+                if (timing != null) timing.reportStructureSets("corridor", preparation, resolvedStarts);
+                return published;
+            });
         }
 
         /** 解析完成后再次核对世界代次，逐路发布完毕再结束走廊检查进度。 */

@@ -24,18 +24,10 @@ public final class DeferredInitialRoadConstructionService {
     // 默认不计时，避免把诊断日志 I/O 混入常态主线程耗时。
     private static final boolean TIMINGS = "on".equalsIgnoreCase(
             System.getProperty("roadweaver.deferredChunkTimings", "off"));
-    /**
-     * 两次采样之间至少间隔的 tick 数。单次施工最多 {@link DeferredChunkQueue#BUILD_LIMIT}
-     * 个区块，所以 10 tick(=0.5 秒)一次 ≈ 16 区块/秒 —— 足够在预生成期间追上
-     * 进度；另用区块边界耗时预算限制连续施工，单块本身仍可能超时。
-     */
+    /** 两轮选块至少相隔十刻。其他入口已耗尽额度时保留队首，下一刻再试。 */
     private static final int DRAIN_INTERVAL_TICKS = 10;
     private static final Map<ServerLevel, State> STATES = new ConcurrentHashMap<>();
-    /**
-     * 终态:已确认编译计划为空(道路 disc 仅擦边或路线已迁移)、无需任何施工的
-     * chunk。这些 chunk 一旦标记就永久退出 pending,不再被回填/deferred 重选,
-     * 也不参与 recover 重入队。仅内存态;重启后首个回填周期会重新标记一次。
-     */
+    /** 空计划只在当前会话和当前道路占地内有效。新路经过此块时重新排队。 */
     private static final Map<ServerLevel, Set<Long>> NO_CONSTRUCTION_REQUIRED = new ConcurrentHashMap<>();
 
     private DeferredInitialRoadConstructionService() {
@@ -96,6 +88,23 @@ public final class DeferredInitialRoadConstructionService {
         if (state != null) state.pending.hint(chunkKey);
     }
 
+    static void hintNear(ServerLevel level, ChunkPos center, int radius) {
+        State state = STATES.get(level);
+        if (state != null) state.pending.hintNear(center, radius);
+    }
+
+    static LoadedChunkRoadBackfill.BackfillBudget budget(ServerLevel level) {
+        return STATES.computeIfAbsent(level, ignored -> new State()).budget;
+    }
+
+    /** 同一刻的手绘、玩家和延迟回填合并提交。没有新任务时仍处理失败重试。 */
+    public static void finishTick(ServerLevel level) {
+        State state = STATES.get(level);
+        if (state != null) {
+            state.budget.finishTick(level.getServer().getTickCount(), () -> RoadConstructionLedger.flushBackfill(level));
+        }
+    }
+
     /** 当前已加载才尝试施工，未加载留在队列；返回本轮真正铺出道路的区块数。 */
     public static int tick(ServerLevel level) {
         if (!isOverworld(level) || !level.getServer().isSameThread()) return 0;
@@ -110,6 +119,9 @@ public final class DeferredInitialRoadConstructionService {
             state.cooldownTicks--;
             return 0;
         }
+        // 其他入口已用完额度时保留原队首，下一刻立即重试。
+        var budget = LoadedChunkRoadBackfill.budget(level);
+        if (!budget.allowQueued()) return 0;
         long startedAt = TIMINGS ? System.nanoTime() : 0;
         // 按选中顺序保留本次服务端线程已拿到的 FULL 区块，回填不再重查加载状态。
         var loadedForThisDrain = new LinkedHashMap<Long, LevelChunk>();
@@ -127,7 +139,7 @@ public final class DeferredInitialRoadConstructionService {
             }
             loadedForThisDrain.put(key, loaded);
             return DeferredChunkQueue.Probe.BUILDABLE;
-        });
+        }, budget::expired);
         var sample = selection.build();
         int settled = selection.settled();
         if (TIMINGS) {
@@ -137,7 +149,7 @@ public final class DeferredInitialRoadConstructionService {
         }
         state.completed += settled;
         if (sample.isEmpty()) {
-            state.cooldownTicks = DRAIN_INTERVAL_TICKS;
+            state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
             logDrainedIfIdle(level, state, 0, settled);
             return 0;
         }
@@ -146,7 +158,7 @@ public final class DeferredInitialRoadConstructionService {
         int settledNow = state.pending.settle(sample, attempted,
                 key -> isMarkedNoConstructionRequired(level, key) || isComplete(level, key));
         state.completed += settledNow;
-        state.cooldownTicks = DRAIN_INTERVAL_TICKS;
+        state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
         LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
                 state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
@@ -160,7 +172,8 @@ public final class DeferredInitialRoadConstructionService {
         state.total = 0;
     }
 
-    public static void clear(ServerLevel level) {        if (level != null) {
+    public static void clear(ServerLevel level) {
+        if (level != null) {
             STATES.remove(level);
             NO_CONSTRUCTION_REQUIRED.remove(level);
         }
@@ -171,11 +184,7 @@ public final class DeferredInitialRoadConstructionService {
         NO_CONSTRUCTION_REQUIRED.clear();
     }
 
-    /**
-     * T-20A 终态:把"编译计划为空、无需施工"的 chunk 永久移出 pending 并记录,
-     * 供回填路径廉价跳过。只应由主线程施工路径调用(回填与 deferred tick 均
-     * 强制主线程)。
-     */
+    /** 服务端线程确认计划为空后移出待办，后续回填可直接跳过。 */
     public static void markNoConstructionRequired(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return;
         Set<Long> marked = NO_CONSTRUCTION_REQUIRED.computeIfAbsent(level, ignored -> ConcurrentHashMap.newKeySet());
@@ -201,27 +210,7 @@ public final class DeferredInitialRoadConstructionService {
         return marked != null && marked.contains(chunkKey);
     }
 
-    /**
-     * **解除「无需施工」终态标记**。
-     *
-     * <h2>为什么必须有</h2>
-     * {@link #markNoConstructionRequired} 的语义是「**永久**移出 pending」——
-     * 但那只在「该区块确实没有路」时成立。一旦**新的道路数据落盘**并经过该区块，
-     * 原来的"无计划"结论就**失效了**：
-     * <pre>
-     *   ① 某区块恰好在"路还没生成完"时被扫过 → 编译出空计划
-     *   ② 被标成 NO_CONSTRUCTION_REQUIRED（永久）
-     *   ③ 随后真正的 RoadData 落盘（自动道路，或**下一条手绘路线**）
-     *   ④ {@code RoadShardStorage.addRoad} 只失效了计划缓存，
-     *      **没解除标记** ⇒ 回填器在 isMarkedNoConstructionRequired 处直接跳过
-     *   ⑤ 该区块在本会话内**永远不铺**，要重进世界才恢复
-     * </pre>
-     *
-     * <p>所以道路数据落盘时必须同步解标 —— 由
-     * {@code RoadShardStorage.addRoad/addRoads} 调用。</p>
-     *
-     * @return 实际解除的区块数
-     */
+    /** 道路落盘时解除旧空计划并唤醒已加载区块，返回本次实际解除标记的数量。 */
     private static int unmarkNoConstructionRequired(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return 0;
         Set<Long> marked = NO_CONSTRUCTION_REQUIRED.get(level);
@@ -281,6 +270,8 @@ public final class DeferredInitialRoadConstructionService {
     private static final class State {
         private boolean recovered;
         private final DeferredChunkQueue pending = new DeferredChunkQueue();
+        private final LoadedChunkRoadBackfill.BackfillBudget budget =
+                new LoadedChunkRoadBackfill.BackfillBudget(DeferredChunkQueue.BUILD_LIMIT, null);
         /** 采样节流（见 {@link #DRAIN_INTERVAL_TICKS}）。 */
         private int cooldownTicks;
         private int completed;

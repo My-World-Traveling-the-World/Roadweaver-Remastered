@@ -115,32 +115,30 @@ public final class ServerPlanningHooks {
             RoadGenerationService.setRuntimePausedForDimension(pauseOverworldRuntime);
             IdleRoadGenerationService.setRuntimePausedForDimension(pauseOverworldRuntime);
             StreamsReflowingCompat.setPrewarmPausedForDimension(pauseOverworldRuntime);
-            // 每1200刻检查玩家附近的回填与闲时规划窗口，移动后的重新定中心也由此触发。
-            if ((tick++ % 1200) == 0) {
-                for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                    if (Level.OVERWORLD.equals(p.serverLevel().dimension())) {
-                        SignTextService.onChunkReady(p.serverLevel(), p.chunkPosition());
-                        // Chunky运行时让出玩家附近回填预算，开局与预生成规划走各自入口。
-                        if (!RuntimeLoadPolicy.isChunkyActive()) {
-                            LoadedChunkRoadBackfill.placeLoadedPlayerChunks(p, 8);
+            if (overworld != null) {
+                try {
+                    if ((tick++ % 1200) == 0) {
+                        for (ServerPlayer player : overworld.players()) {
+                            SignTextService.onChunkReady(overworld, player.chunkPosition());
+                            if (!RuntimeLoadPolicy.isChunkyActive()) {
+                                LoadedChunkRoadBackfill.placeLoadedPlayerChunks(player, 8);
+                            }
+                            IdleRoadGenerationService.tickPlayer(player);
                         }
-                        IdleRoadGenerationService.tickPlayer(p);
                     }
+                    IdleRoadGenerationService.tick(overworld);
+                    // 延迟队列每十刻优先一次，其他刻和本刻余额留给手绘，避免长期持票占满所有额度。
+                    DeferredInitialRoadConstructionService.tick(overworld);
+                    RoadTaskExecutor.tick(overworld);
+                } finally {
+                    DeferredInitialRoadConstructionService.finishTick(overworld);
                 }
-            }
-
-            ServerLevel level = server.getLevel(Level.OVERWORLD);
-            if (level != null) {
-                IdleRoadGenerationService.tick(level);
-                RoadTaskExecutor.tick(level);
-                SignTextService.tick(level);
-                // 按台账补建已经加载的待办区块，覆盖无人预生成区域的迟到道路计划。
-                DeferredInitialRoadConstructionService.tick(level);
+                SignTextService.tick(overworld);
                 // 独占开始时释放一次可重建缓存。
                 boolean chunkyNow = RuntimeLoadPolicy.isChunkyActive();
                 if (chunkyNow && !chunkyCacheReleased) {
                     chunkyCacheReleased = true;
-                    RuntimeLoadPolicy.onChunkyOwnershipStarted(level);
+                    RuntimeLoadPolicy.onChunkyOwnershipStarted(overworld);
                 } else if (!chunkyNow) {
                     chunkyCacheReleased = false;
                 }

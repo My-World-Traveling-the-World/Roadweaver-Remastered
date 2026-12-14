@@ -11,6 +11,29 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConstructionLedgerIncrementalTest {
     @TempDir Path root;
     record Pair(long chunk,long fingerprint){}
+
+    @Test void partialWorldFlushRetriesOnlyTheMissingLedgerAndReopensBoth() throws Exception {
+        var world = RoadConstructionLedger.openWorld(root);
+        var complete = new ChunkPos(-2, 7);
+        var abandoned = new ChunkPos(5, 6);
+        world.completed().markComplete(complete, 101);
+        world.abandoned().markComplete(abandoned, 102);
+        Path obstacle = Files.createDirectory(root.resolve("abandoned-chunks-v3.txt"));
+        Path blocker = Files.writeString(obstacle.resolve("blocked"), "占位");
+        assertFalse(world.flush(), "拒建账本失败必须保留重试请求");
+        var completedFile = root.resolve("constructed-chunks-v3.txt");
+        assertTrue(RoadConstructionLedger.load(completedFile).isComplete(complete, 101));
+        Files.setLastModifiedTime(completedFile, java.nio.file.attribute.FileTime.fromMillis(1000));
+        var before = Files.getLastModifiedTime(completedFile);
+        Files.delete(blocker);
+        Files.delete(obstacle);
+        assertTrue(world.flush());
+        assertEquals(before, Files.getLastModifiedTime(completedFile), "成功写出的完工账本应跳过重写");
+        var reopened = RoadConstructionLedger.openWorld(root);
+        assertTrue(reopened.completed().isComplete(complete, 101));
+        assertTrue(reopened.abandoned().isComplete(abandoned, 102));
+    }
+
     @Test void failedIncrementalWriteRetriesWithoutAnyNewCompletion() throws Exception {
         Path file=root.resolve("incremental-retry.txt");var state=RoadConstructionLedger.load(file);
         var a=new ChunkPos(1,2);var b=new ChunkPos(-3,4);

@@ -48,7 +48,7 @@ final class PlanningSnapshotPreparation {
     /** 服务端线程固定本批的存储视图和世界代次。开局补边共享开局线程，只有首轮规划更新全网进度。 */
     private PlanningSnapshotPreparation(ServerLevel level, PrepareTiming timing, boolean reportPlanningProgress) {
         this.level = level;
-        this.timing = timing;
+        this.timing = PrepareTiming.forStructureSets(timing);
         boolean startup = InitialGenManager.isActive();
         trackInitialProgress = startup && reportPlanningProgress;
         if (trackInitialProgress) {
@@ -143,6 +143,7 @@ final class PlanningSnapshotPreparation {
             timing.observeWorkerThread();
         }
         counters.report(level, preparation, timing, resolutionStartedAt, snapshotStartedAt);
+        if (timing != null) timing.reportStructureSets("planning", preparation, resolvedStarts);
     }
 
     /** 进程计数器的前后差值覆盖本批执行时段，可能包含并发批次的活动。 */
@@ -182,26 +183,22 @@ final class PlanningSnapshotPreparation {
                 StructureAvoidanceService.LOGGER.info("【结构快照来源、缓存与精确包围盒统计】 RoadWeaver structure snapshots: "
                                 + "obstacleTiles={} predictionChunks={} obstacleTileCacheHits={} obstacleCandidates={} "
                                 + "corridorCandidates={} predictedDirect={} nativeDirectStarts={} realChunkFallbacks={} "
-                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} "
-                                + "prefilterSkipped={} prefilterKept={} prefilterEnabled={}",
+                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={}",
                         tiles, predictionChunks, tileCacheHits, candidates, corridorCandidates,
-                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes,
-                        StructureAvoidanceService.PREFILTERED_CANDIDATES.get(),
-                        StructureAvoidanceService.PREFILTER_KEPT_CANDIDATES.get(),
-                        StructureAvoidanceService.STRUCTURE_PREFILTER_ENABLED.get());
+                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes);
             }
             StructureAvoidanceService.LOGGER.info("【结构快照解析及总耗时】 RoadWeaver structure snapshot timing: "
                             + "dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",
                     level.dimension().location(), preparation.routePlans().size(), preparation.uniqueStarts().size(),
                     StructureAvoidanceService.elapsedMillis(resolutionStartedAt),
                     StructureAvoidanceService.elapsedMillis(snapshotStartedAt));
-            // 群系探针记录进程累计值，其中 wouldRejectNonEmpty 表示启用预筛会漏掉的非空起点数。
-            StructureAvoidanceService.LOGGER.info("【群系预筛仅计数探测，不改变结构结果】 "
-                            + "RoadWeaver structure biome-prefilter probe (count only, results unchanged): "
-                            + "probed={} wouldReject={} wouldRejectNonEmpty={} emptyResults={}",
-                    StructureAvoidanceDiagnostics.BIOME_PROBE_PROBED.get(),
-                    StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED.get(),
-                    StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED_NONEMPTY.get(), empty);
+            if (PreparedStartResolver.probeEnabled()) {
+                StructureAvoidanceService.LOGGER.info("【群系预筛探针进程累计】 RoadWeaver structure biome-prefilter probe: "
+                                + "probed={} wouldReject={} wouldRejectNonEmpty={}",
+                        StructureAvoidanceDiagnostics.BIOME_PROBE_PROBED.get(),
+                        StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED.get(),
+                        StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED_NONEMPTY.get());
+            }
         }
     }
 }
