@@ -60,12 +60,9 @@ public final class AccurateGradeRepairPlanner {
     static final int MAX_RIVER_REPAIRS = 8;
     /** 同组水跨越允许少量干岸站连接，避免河道被碎分重复绕行。 */
     static final int RIVER_RUN_MERGE_MAX_DRY_STATIONS = 12;
-    static final int MAX_EXPANDED_STATES = 90_000;
     static final int MAX_TUNNEL_EXPANDED_STATES = 240_000;
     /** 精确建筑修复有局部预算，避免一栋建筑拖住整路。 */
     static final int MAX_EXACT_BUILDING_EXPANDED_STATES = 24_000;
-    /** 读取单窗口搜索时限配置失败时使用的纳秒预算，折合二十秒。 */
-    static final long DEFAULT_LOCAL_SEARCH_BUDGET_NANOS = 20_000_000_000L;
     static final int[][] DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}

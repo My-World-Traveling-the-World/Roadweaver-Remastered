@@ -362,9 +362,7 @@ public final class RoadConstructionSafety {
         }
     }
 
-    /** 中心决定普通地表或隧道归类，侧坡允许更深横向开挖，避免一侧残留泥墙。 */
-
-
+    /** 中心超出普通挖填预算且仍可局部接坡时，允许侧列使用同一档路堤高度。 */
     static boolean isExtendedCenterGrade(int centerCutDepth, int centerFillDepth) {
         return centerCutDepth <= MAX_LOCAL_CENTER_CUT_DEPTH && centerFillDepth <= MAX_LOCAL_CENTER_GRADE_DEPTH
                 && (centerCutDepth > MAX_CUT_DEPTH || centerFillDepth > MAX_FILL_DEPTH);
@@ -511,9 +509,7 @@ public final class RoadConstructionSafety {
     private static void clearColumn(WorldGenLevel world, RoadData road, BlockPos column,
                                     int fromY, int toY, int limit) {
         if (toY < fromY || toY - fromY + 1 > limit) return;
-        // 长城列整列不动。这里是「删方块」的唯一入口，过去没有任何所有权护栏 ——
-        // 六道护栏全挂在「放方块」上，所以路肩削坡/横断面开山能把墙挖成空气。
-        // 注意：这里只能 return（本列不挖），绝不能让调用方判整站失败。
+        // 清坡前检查整列的长城归属和保护方块，命中时只跳过本列。
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CUT,
                 column.getX(), fromY, column.getZ())) return;

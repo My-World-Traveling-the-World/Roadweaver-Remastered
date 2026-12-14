@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 在既定高程上重整物理跨度、接坡和施工角色，供开局与运行期共同使用。 */
 public final class RoadPlanConsistencyService {
@@ -69,18 +70,16 @@ public final class RoadPlanConsistencyService {
                             water.collision() == null ? null : water.collision().position());
                     return structureSafe.test(candidate) ? null : new Rejection("construction-protection", null);
                 });
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 // 新候选复验失败时，原先验收通过的施工仍可交付。
                 LOGGER.warn("【明挖候选复验失败，保留已验收的施工】 owners={} -> {}",
                         road.ownerA2dKey(), road.ownerB2dKey(), failure);
             }
             try {
                 selected = FinalOceanTunnelPlanner.prefer(level, selected, cache, streams, structureSafe);
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 // 海底候选的补采失败时，已通过终验的海桥仍可以交付施工。
                 LOGGER.warn("【海底方案验收失败，保留已验收的海桥】 owners={} -> {}",
                         road.ownerA2dKey(), road.ownerB2dKey(), failure);

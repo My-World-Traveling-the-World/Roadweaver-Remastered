@@ -8,16 +8,51 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 真实E18横断面与正式可行性/拒绝见证；前核心保持138，142的平台必须改试141才可接回。 */
+/** 用正式求坡返回的锁高见证补试平台高度，覆盖前一平台和远端固定接点。 */
 final class ProfileFootprintGuidedHeightTest {
+    @Test
+    void aDistantPinnedEndpointRaisesThePlatformByOnlyTheMissingRiseInBothDirections() {
+        // 雪山折返扩核后到终点还剩 28 格。七格一升只能走完四格高差，平台须从 363 抬至 364。
+        var heights = IntStream.rangeClosed(0, 42).map(i -> i <= 14 ? 363 : 364 + (i - 14) / 7).boxed().toList();
+        var segments = IntStream.rangeClosed(0, 42).mapToObj(i -> new BlockPos(i, heights.get(i), 0))
+                .map(center -> new RoadSegmentPlacement(center, List.of(center))).toList();
+        for (boolean reverse : List.of(false, true)) {
+            var before = new RoadProfileRecovery.Profile(reverse ? segments.reversed() : segments, List.of(),
+                    reverse ? heights.reversed() : heights);
+            int first = reverse ? 28 : 8, last = reverse ? 34 : 14;
+            var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, last, first, 363, 363);
+            var budget = new ProfileFootprintHeightRepair.Budget(2);
+            var result = ProfileFootprintHeightRepair.tryCandidates(before, 13, conflict, line -> {
+                var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
+                var grade = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+                var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                        new ProfileDpSource.Constraints(new int[line.size()], null, 0, null, new boolean[line.size()], grade), 1, 1);
+                int[] terrain = before.heights().stream().mapToInt(Integer::intValue).toArray();
+                var solved = TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, constraints,
+                        new TargetProfileRepair.Options(null, null, false, null, null, null,
+                                ignored -> new boolean[line.size()], centers, terrain)).orElseThrow();
+                return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(solved).boxed().toList());
+            }, Function.identity(), budget);
+            assertNotNull(result);
+            assertEquals(before.heights().getFirst(), result.heights().getFirst());
+            assertEquals(before.heights().getLast(), result.heights().getLast());
+            for (int station = first; station <= last; station++) assertEquals(364, result.heights().get(station));
+            assertFalse(budget.take());
+        }
+    }
+
     @Test
     void aRealLockedHeightWitnessAdds141WithoutReleasingThePreviousCore() throws Exception {
         var fixture = guidedFixture();

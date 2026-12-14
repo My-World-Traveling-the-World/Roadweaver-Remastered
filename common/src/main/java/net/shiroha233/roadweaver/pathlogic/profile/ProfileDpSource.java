@@ -1,24 +1,11 @@
-/* 文件职责：由「地形 + 桥段 + 坡度上限」构造 DP 问题 —— 与旧版剖面实现完全独立的输入翻译。 */
+/* 文件职责：按施工站构造纵坡求解的高度窗口、锁高标记和土方代价。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;
 
 /**
- * 把「一条路的地形与跨度」翻译成 {@link ProfileDpSolver.Problem}。
- *
- * <h2>为什么必须和旧实现无关</h2>
- * <p>AB 双跑的目的是判断新解是否更好。如果新解的输入里掺了旧实现的输出
- * （例如借用旧剖面在桥两端的锚点），那对比就失去意义 —— 新解只是在复现旧解。
- * 所以桥段窗口只读地形和采样净空，不借用旧剖面的高度。</p>
- *
- * <h2>窗口口径</h2>
- * <ul>
- *   <li>普通站：{@code [terrain − maxCut, terrain + maxFill]} —— 允许的挖填方上限；</li>
- *   <li>水桥以通水净空为下界，跨内可抬至两岸较高处，跨外路基按普通挖填限值接坡。</li>
- *   <li>隧道：覆土是硬上界。</li>
- * </ul>
- *
- * <p>无水位证据的跨越保留地形弦线契约，避免把干跨当作水桥。</p>
+ * 普通路面按原地形限制挖填，桥面按水位和两岸高度接坡，干跨沿用地形弦线。
+ * 隧道同时满足覆土和洞壳上界。固定站由独立标记识别，负高度也可锁定。
  */
 public final class ProfileDpSource {
 
@@ -131,16 +118,8 @@ public final class ProfileDpSource {
     }
 
     /**
-     * 带硬契约 + <b>二阶坡度约束</b>的翻译。
-     *
-     * @param maxStepPerTwo 「任意<b>相隔两站</b>的高度差上限」，即配置
-     *                      {@code maxSlopeStepPerTwoSegments} 的真实语义；
-     *                      {@code < 0} 表示退回只看 {@code maxStep} 的一阶模型。
-     *
-     * <h2>★ 为什么必须单独给这个值</h2>
-     * <p>一阶的 {@code maxStep} 上限是「每站」，而生产配置说的是「每两站」。
-     * 用半值（{@code ceil(perTwo/2)}）去近似是错的 —— 它允许「连续每站 +1」，
-     * 三站就升 3 格，正好比配置允许的多一倍。2026-11-13 的 AB 实测就栽在这里。</p>
+     * 相邻站与隔站高差分别受限。隔站限值为 1 时，连续两个上升一格的台阶会超限。
+     * @param maxStepPerTwo 相隔两站的最大高差，负值表示只检查相邻站
      */
     public static Prepared prepare(int[] terrainY, boolean[] crossing,
                                    int maxCut, int maxFill, int maxStep,
@@ -183,16 +162,14 @@ public final class ProfileDpSource {
                 hi[i] = Math.max(hi[i], deck[i] + maxFill);
             }
         }
-        // ── 契约 ③：隧道覆土 ──
-        // 覆土是硬要求，所以当它与「最大挖方」冲突时，让步的是挖方：
-        // 宁可挖得比 maxCut 更深，也不能让隧道顶离地表太近（那会挖穿成露天沟）。
+        // 洞身按覆土压低上界，普通路的挖方预算只约束明挖段。
         for (int i = 0; i < n; i++) {
             if (!constraints.covered(i)) continue;
             int cap = terrainY[i] - constraints.minCover();
             if (cap < hi[i]) hi[i] = cap;
             if (lo[i] > hi[i]) lo[i] = hi[i];
         }
-        // ── 契约 ①②：钉住（结构边界 / 未知端点共享高度）──
+        // 固定入口先锁高，随后与桥面净空和洞顶上界求交。
         for (int i = 0; i < n; i++) {
             if (!constraints.pinned(i)) continue;
             int v = constraints.pin()[i];
@@ -231,42 +208,20 @@ public final class ProfileDpSource {
         return new ProfileDpSolver.Problem(lo, hi, null, maxStep, pin, maxStepPerTwo, fixed);
     }
 
-    /**
-     * 直接求解。
-     *
-     * @return 不可行时返回 {@link Optional#empty()} —— 调用方据此判断「DP 这条路走不通」，
-     *         而不是拿到一条坏剖面
-     */
+    /** 只约束相邻站高差。地形窗口无法接通时返回空结果。 */
     public static Optional<int[]> solve(int[] terrainY, boolean[] crossing,
                                         int maxCut, int maxFill, int maxStep) {
         return solve(terrainY, crossing, maxCut, maxFill, maxStep, Constraints.none());
     }
 
-    /**
-     * 带硬契约的求解。
-     *
-     * <h2>钉住的站会如何影响整条剖面</h2>
-     * <p>钉住 + {@code maxStep} 合起来<b>自动生成合法引道</b>：
-     * DP 必须从那个高度出发、每站最多变 maxStep，于是它会在钉住站两侧
-     * 铺出一条满足坡度上限的过渡 —— 这正是旧版 {@code applySingleBoundaryGrade}
-     * 手工在做的事（从锁定点向内铺一格一格的坡），只是 DP 顺带就得到了。</p>
-     *
-     * <p><b>不可行的情形</b>：钉住的高度离地形太远、且站数不足以在坡度上限内过渡到时，
-     * 返回 {@link Optional#empty()}。调用方必须把这种情况当作真实失败处理
-     * （旧版是靠 {@code applySingleBoundaryGrade} 硬铺坡，可能铺出超过坡度上限的陡坡）。</p>
-     */
+    /** 从锁高站向两侧接坡，过渡长度不足时由调用方决定改线位置。 */
     public static Optional<int[]> solve(int[] terrainY, boolean[] crossing,
                                         int maxCut, int maxFill, int maxStep,
                                         Constraints constraints) {
         return solve(terrainY, crossing, maxCut, maxFill, maxStep, -1, constraints);
     }
 
-    /**
-     * 带二阶坡度约束的求解 —— <b>生产路径应当用这个</b>。
-     *
-     * @param maxStepPerTwo 「任意相隔两站的高度差上限」= 配置
-     *                      {@code maxSlopeStepPerTwoSegments} 的原始值（不要再除以 2）
-     */
+    /** 同时检查相邻和隔站高差，隔站限值直接使用配置中的每两段最大高差。 */
     public static Optional<int[]> solve(int[] terrainY, boolean[] crossing,
                                         int maxCut, int maxFill, int maxStep,
                                         int maxStepPerTwo, Constraints constraints) {

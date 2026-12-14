@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -177,9 +178,8 @@ final class CrossingNegotiation {
                     paths.put(connection, selected);
                     accepted = true;
                 }
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 LOGGER.warn("【道路复用第二轮失败，保留该路首轮路径】 " + "[PATH-REUSE] second pass failed for {}, keeping first-pass path",
                         ownerKey(connection), failure);
             } finally {

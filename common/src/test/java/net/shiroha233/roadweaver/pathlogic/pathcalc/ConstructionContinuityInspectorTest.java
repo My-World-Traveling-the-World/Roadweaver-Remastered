@@ -4,6 +4,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -22,6 +25,44 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ConstructionContinuityInspectorTest {
+    @Test
+    void deepShoulderEndsBeforeTunnelInBothDirections() {
+        var centers = java.util.stream.IntStream.range(0, 9).mapToObj(x -> new BlockPos(x, 336, 0)).toList();
+        var tunnel = new RoadSpan(centers.get(4), centers.get(8), SpanType.TUNNEL);
+        for (var order : List.of(centers, centers.reversed())) {
+            var surface = order.stream().mapToInt(pos -> pos.getX() == 3 ? 327 : 336).toArray();
+            var spans = FillBridgeExtender.refineFinalFillBridgeSpans(List.of(tunnel), order,
+                    java.util.Collections.nCopies(order.size(), 336), surface);
+            assertEquals(2, spans.size());
+            assertEquals(tunnel, spans.getFirst());
+            var crossing = spans.getLast();
+            assertEquals(SpanType.ROAD_CROSSING, crossing.type());
+            assertEquals(2, Math.min(crossing.start().getX(), crossing.end().getX()));
+            assertEquals(3, Math.max(crossing.start().getX(), crossing.end().getX()));
+        }
+    }
+
+    @Test
+    void shortCrossingUsesPavingOwnerOnBothApproaches() throws Exception {
+        var shoulder = new BlockPos(3, 196, 4);
+        var segments = java.util.stream.IntStream.range(0, 5).mapToObj(x -> {
+            var center = new BlockPos(x, 196, 0);
+            return new RoadSegmentPlacement(center, x == 2 ? List.of(center, shoulder) : List.of(center));
+        }).toList();
+        var level = emptyLevel();
+        var cache = cacheWith(column -> column.equals(shoulder) ? 191 : 196);
+        // 第 2 站外肩由第 3 站铺设。中心填深五格、外肩六格时要补短跨，反过来则无需成桥。
+        for (var order : List.of(segments, segments.reversed())) {
+            var rising = order.stream().map(s -> s.middlePos().getX() >= 3 ? 197 : 196).toList();
+            var falling = order.stream().map(s -> s.middlePos().getX() >= 3 ? 196 : 197).toList();
+            var crossing = new RoadSpan(order.get(1).middlePos(), order.get(3).middlePos(), SpanType.ROAD_CROSSING);
+            assertEquals(List.of(crossing), FillBridgeExtender.refineFinalFillBridgeSpans(
+                    List.of(), order, rising, level, cache));
+            assertEquals(List.of(), FillBridgeExtender.refineFinalFillBridgeSpans(
+                    List.of(), order, falling, level, cache));
+        }
+    }
+
     @Test
     void jointRepairKeepsDeepCutsAndConnectsBothShouldersToFixedEnds() {
         var profile = java.util.stream.IntStream.range(0, 41)

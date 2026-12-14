@@ -124,11 +124,7 @@ public final class SlopeContinuityEnforcer {
 
     /** 弧长模型关闭时不创建站距；开启时第i项为i-1到i的水平距离，高度不计入坡度分母。 */
     public static double[] configuredStationSpacing(java.util.List<BlockPos> positions) {
-        try {
-            if (!ConfigService.routeSettings().slopeByArcLength()) return null;
-        } catch (Throwable ignored) {
-            return null;
-        }
+        if (!ConfigService.routeSettings().slopeByArcLength()) return null;
         return stationSpacing(positions);
     }
 

@@ -12,6 +12,7 @@ import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
@@ -114,7 +115,7 @@ final class ProfileFootprintHeightRepair {
         private final Budget budget;
         private final boolean continueIndependentClashes;
         private final int context;
-        private final Set<Integer> triedHeights = new HashSet<>();
+        private boolean platformBlockedByPin;
 
         PlatformRecovery(RoadProfileRecovery.Profile before, int width, ProfileConflict conflict,
                 Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> profiles,
@@ -135,23 +136,46 @@ final class ProfileFootprintHeightRepair {
             if (a < 0 || b < 0 || a >= count || b >= count || a == b) return null;
             int low = Math.min(before.heights().get(a), before.heights().get(b));
             int high = Math.max(before.heights().get(a), before.heights().get(b));
-            int[] heights = {low, low + (high - low) / 2, high};
+            var result = tryHeights(Math.min(a, b), Math.max(a, b), low, low + (high - low) / 2, high);
+            if (result.status() != AttemptStatus.NEXT_HEIGHT || !platformBlockedByPin
+                    || low == high || conflict.repairCenter() == null) {
+                return result.profile();
+            }
+            return tryPavingOwners(a, b, high, low);
+        }
+
+        /** 两中心之间铺平可能吃掉入口坡长。普通路共列由别站铺设时，把平台移到实际取高区间再试。 */
+        private RoadProfileRecovery.Profile tryPavingOwners(int a, int b, int high, int low) {
+            var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+            // 纵坡草稿可能只改了站高，跨度仍挂在原来的 Y 上。按施工归属排除特殊站，保留原跨度约束。
+            var masks = ConstructionSpanMasks.forSpans(centers, before.spans(), 0);
+            if (masks.fixedGradeAt(a) || masks.fixedGradeAt(b)) return null;
+            int[] profile = before.heights().stream().mapToInt(Integer::intValue).toArray();
+            var column = conflict.repairCenter();
+            int left = RoadHeightInterpolator.stationPavingOwner(column, before.segments().get(a).positions(), a, centers, profile);
+            int right = RoadHeightInterpolator.stationPavingOwner(column, before.segments().get(b).positions(), b, centers, profile);
+            if (left < 0 || right < 0 || Math.abs((long) profile[left] - profile[right]) < 2) return null;
+            int first = Math.min(left, right), last = Math.max(left, right);
+            if (first == Math.min(a, b) && last == Math.max(a, b)) return null;
+            return tryHeights(first, last, high, low).profile();
+        }
+
+        private AttemptResult tryHeights(int first, int last, int... heights) {
+            var triedHeights = new HashSet<Integer>();
             for (int attempt = 0; attempt < heights.length; attempt++) {
                 int height = heights[attempt];
                 // 两中心等高仍可能因邻站插值争用洞壳，同高平台只保留一个高度候选。
                 if (!triedHeights.add(height)) continue;
-                var result = tryHeight(attempt + 1, height);
-                if (result.status() == AttemptStatus.ACCEPTED) return result.profile();
-                if (result.status() == AttemptStatus.BUDGET_EXHAUSTED) return null;
+                var result = tryHeight(attempt + 1, height, first, last, triedHeights);
+                if (result.status() != AttemptStatus.NEXT_HEIGHT) return result;
             }
-            return null;
+            return new AttemptResult(AttemptStatus.NEXT_HEIGHT, null);
         }
 
         /** 当前高度只在邻接见证实际扩大核心时重算，锁高见证可以在同案中补试高度。 */
-        private AttemptResult tryHeight(int attempt, int height) {
+        private AttemptResult tryHeight(int attempt, int height, int first, int last, Set<Integer> triedHeights) {
             int a = conflict.station(), b = conflict.limitingStation();
             int count = before.segments().size();
-            int first = Math.min(a, b), last = Math.max(a, b);
             var window = new PlatformWindow(first, last, Math.max(0, first - context),
                     Math.min(count - 1, last + context));
             while (true) {
@@ -192,9 +216,8 @@ final class ProfileFootprintHeightRepair {
                         height = nextHeight;
                         continue;
                     }
-                } catch (java.util.concurrent.CancellationException cancelled) {
-                    throw cancelled;
                 } catch (RuntimeException rejected) {
+                    TaskFailures.rethrowIfCancelledOrFatal(rejected);
                     // 普通重算失败按当前候选拒绝处理，取消与致命错误仍沿原异常出口传播。
                     Road.LOGGER.info("【同走廊平台调坡重算失败】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint attempt={} platform={}..{} repairWindow={}..{} platformY={} result=evaluation_rejected cause={} elapsedMs={}",
                             attempt, window.first(), window.last(), window.repairFirst(), window.repairLast(),
@@ -317,12 +340,19 @@ final class ProfileFootprintHeightRepair {
         }
 
         private Integer guidedHeight(int height, PlatformWindow window, boolean continuing, ProfileConflict blocked) {
-            boolean touchesCore = blocked.station() >= window.first() && blocked.station() <= window.last()
-                    || blocked.limitingStation() >= window.first() && blocked.limitingStation() <= window.last();
-            if (continuing || blocked.reason() != ProfileConflict.Reason.LOCKED_HEIGHT || !touchesCore) return null;
+            if (continuing || blocked.reason() != ProfileConflict.Reason.LOCKED_HEIGHT) return null;
+            boolean pinnedInCore = blocked.station() >= window.first() && blocked.station() <= window.last();
+            boolean limitInCore = blocked.limitingStation() >= window.first() && blocked.limitingStation() <= window.last();
+            if (!pinnedInCore && !limitInCore) return null;
+            platformBlockedByPin = true;
+            if (!pinnedInCore && blocked.hasGradeDeficit()) {
+                // 平台限制了远端锁高时，可达上界已经包含接坡能爬升的高度。只把缺口补回平台再重算。
+                long next = (long) height + blocked.requiredMinY() - blocked.reachableMaxY();
+                return next <= Integer.MAX_VALUE ? (int) next : null;
+            }
             int next = height == blocked.requiredMinY() ? blocked.reachableMaxY()
                     : height == blocked.reachableMaxY() ? blocked.requiredMinY() : height;
-            return next == height || triedHeights.contains(next) ? null : next;
+            return next == height ? null : next;
         }
     }
 

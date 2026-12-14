@@ -8,6 +8,7 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 水体观察与施工预算共用同一份判据，临时缺列保留调度语义。 */
 record ConstructionWaterObservation(int surfaceY, int depth, int topY) {
@@ -51,7 +52,8 @@ record ConstructionWaterObservation(int surfaceY, int depth, int topY) {
         } catch (net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred unavailable) {
             // 缺列需要等待重入，不能当作无水后继续挖填。
             throw unavailable;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             return NONE;
         }
     }

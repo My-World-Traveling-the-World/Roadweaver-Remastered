@@ -79,6 +79,7 @@ public final class BridgeSegmentPlannerNew {
     public record PlacementRequest(ChunkPos chunk, RoadData road, Line line, RoadSegmentPlacement segment,
                                    BlockPos middle, BlockPos previous, int deckY, boolean landingStation) {}
 
+    /** 兼容入口沿用本路配置，独立调用时才复制当前全局配置。 */
     public static PlacementResult processSegment(
             WorldGenLevel world,
             ChunkPos currentChunk,
@@ -90,7 +91,7 @@ public final class BridgeSegmentPlannerNew {
             int deckY,
             boolean landingStation) {
         return processSegment(world, currentChunk, road, line, segment, middle, previous,
-                deckY, landingStation, ConfigService.get().snapshot());
+                deckY, landingStation, ConfigService.captureRouteSettings());
     }
 
     /** 施工入口传入本片段的配置快照，净空、灯距和桥墩共同消费这份配置。 */
@@ -304,7 +305,7 @@ public final class BridgeSegmentPlannerNew {
     /** 只暴露正式允许替换为灯的准确格，现场保护、已有邻灯和完整承托继续由施工检查。 */
     public static List<BlockPos> plannedCenterLightPositions(Line line, ChunkPos chunk, int deckY,
                                                             List<PlannedBlock> cells) {
-        return plannedCenterLightPositions(line, chunk, deckY, cells, ConfigService.get());
+        return plannedCenterLightPositions(line, chunk, deckY, cells, ConfigService.routeSettings());
     }
 
     public static List<BlockPos> plannedCenterLightPositions(Line line, ChunkPos chunk, int deckY,

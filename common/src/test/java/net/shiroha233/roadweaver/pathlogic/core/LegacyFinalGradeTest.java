@@ -150,6 +150,67 @@ class LegacyFinalGradeTest {
         }
     }
 
+    /** 圆头外沿碰水时，原位收边应保留干岸锁高和真正横跨河道的桥面。 */
+    @Test
+    void dryLandingKeepsItsLockedCenterAndRebuildsTheWaterSpansInBothDirections() throws Exception {
+        try (var fixture = terrainWithDepth(57, station -> 64,
+                (station, z) -> station == -1 && z == 20 || station >= 20 && station <= 36 ? 1 : 0)) {
+            var water = new BlockPos(7, 0, 20);
+            var centers = fixture.segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+            for (int width : List.of(9, 11, 13, 15)) {
+                var line = PathWidthRasterizer.rasterizeStations(centers, width);
+                assertTrue(line.getFirst().positions().contains(water));
+                for (boolean forward : List.of(true, false)) {
+                    var input = forward ? line : line.reversed();
+                    var first = input.getFirst().middlePos();
+                    var last = input.getLast().middlePos();
+                    var registry = UnknownEndpointHeightRegistry.forLevel(fixture.level);
+                    registry.preplan(PlanningUtils.pos2dKey(first), 64);
+                    registry.preplan(PlanningUtils.pos2dKey(last), 64);
+                    var config = ConfigService.get().snapshot();
+                    config.roadAppearance().setRoadWidth(width);
+                    var owner = new Road(fixture.level, new StructureConnection(first, last), null,
+                            RoadGenerationConfig.from(config));
+                    var raw = new RoadData(width, 0, List.of(), List.of(), input, List.of(), List.of(),
+                            PlanningUtils.pos2dKey(first), PlanningUtils.pos2dKey(last));
+                    RoadData actual;
+                    try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(fixture.level, raw)) {
+                        actual = SavedRoadProfileStages.initial(owner, raw, fixture.cache, fixture.field,
+                                StreamsReflowingCompat.openSession(null));
+                    }
+                    assertEquals(input.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                            actual.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                    assertEquals(64, actual.targetY().getFirst());
+                    assertEquals(64, actual.targetY().getLast());
+                    var endpoint = actual.roadSegmentList().get(forward ? 0 : input.size() - 1);
+                    assertEquals(line.getFirst().positions().size() - 1, endpoint.positions().size());
+                    assertFalse(endpoint.positions().contains(water));
+                    assertTrue(line.getFirst().positions().contains(water), "初稿仍可交给其他候选");
+                    assertEquals(1, actual.spans().size());
+                    assertEquals(SpanType.BRIDGE, actual.spans().getFirst().type());
+                    assertTrue(actual.targetY().get(28) >= 66, "主河道继续保留桥面净空");
+                    assertGentle(actual.targetY());
+                }
+            }
+        }
+    }
+
+    @Test
+    void aWetCenterOrAnUnknownEntranceCannotBeCutBackToForceAConnection() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 16).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var line = PathWidthRasterizer.rasterizeStations(centers, 9);
+        for (var sample : List.of(Water.wet(64, 62), Water.unavailable())) {
+            assertSame(line, EndpointProfileOps.dryBankShoulders(line, 9, (x, z) -> x == 0 && z == 0
+                    ? sample : Water.wet(64, 62), 0));
+        }
+        var clipped = EndpointProfileOps.dryBankShoulders(line, 9, (x, z) ->
+                z > 0 || x == 2 ? Water.wet(64, 62) : Water.dry(), 0);
+        assertTrue(clipped.getFirst().positions().contains(new BlockPos(0, 0, 1)), "保留中心通行带的涉水证据");
+        assertFalse(clipped.getFirst().positions().contains(new BlockPos(0, 0, 4)));
+        assertSame(line.get(2), clipped.get(2), "河道中心需要完整路幅");
+        assertSame(line.get(3), clipped.get(3), "收边不得跨过主河道");
+    }
+
     @Test
     void selectedTunnelRetainsItsCoveredCoreAfterTheSurfaceWindowsAreClosed() throws Exception {
         try (var fixture = terrain(43, station -> station >= 18 && station <= 24 ? 80 : 64,

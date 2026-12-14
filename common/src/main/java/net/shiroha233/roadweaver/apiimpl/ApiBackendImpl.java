@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.apiimpl;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -20,6 +19,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
+import net.shiroha233.roadweaver.generation.InitialGenerationEvents;
 import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
 import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.shiroha233.roadweaver.map.MapPatchService;
@@ -31,13 +31,9 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.AsyncPlanningOps;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** 平台初始化时安装的道路后端。端点登记与连接状态发布统一在服务端线程执行。 */
 public final class ApiBackendImpl implements RoadWeaverBackend {
-
-    private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/api");
 
     /** 单例。由 mod 初始化注入到 {@link RoadWeaverApi#installBackend}。 */
     public static final ApiBackendImpl INSTANCE = new ApiBackendImpl();
@@ -47,8 +43,6 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             RoadWeaverApi.CAP_PLANNING_LIFECYCLE,
             RoadWeaverApi.CAP_PLANNING_READINESS,
             RoadWeaverApi.CAP_LOAD_SIGNALS);
-
-    private final CopyOnWriteArrayList<PlanningLifecycleListener> listeners = new CopyOnWriteArrayList<>();
 
     private ApiBackendImpl() {
     }
@@ -103,57 +97,27 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
 
     @Override
     public void addLifecycleListener(PlanningLifecycleListener listener) {
-        if (listener != null) {
-            listeners.add(listener);
-            LOGGER.info("【生命周期监听器注册完成】 " + "RoadWeaver api: lifecycle listener registered (total={})",
-                    listeners.size());
-        }
+        InitialGenerationEvents.addListener(listener);
     }
 
     @Override
     public void removeLifecycleListener(PlanningLifecycleListener listener) {
-        if (listener != null) {
-            listeners.remove(listener);
-        }
+        InitialGenerationEvents.removeListener(listener);
     }
 
-    /**
-     * 触发「河流预热完成」。由道路内部的河流预热阶段在结束时调用。
-     *
-     * <p>单个监听器抛异常只记日志并继续 —— 外部 mod 的 bug 不能拖垮道路生成。</p>
-     */
+    /** 保留原有三个通知入口，与开局生成共用同一组监听器。 */
     public static void fireRiversPrewarmed() {
-        for (PlanningLifecycleListener l : INSTANCE.listeners) {
-            try {
-                l.onRiversPrewarmed();
-            } catch (RuntimeException | LinkageError e) {
-                LOGGER.warn("【河流预热完成回调失败】 " + "RoadWeaver api: onRiversPrewarmed listener failed: {}", e.toString());
-            }
-        }
+        InitialGenerationEvents.fireRiversPrewarmed();
     }
 
     /** 触发「初始生成开始」。 */
     public static void fireInitialGenerationStart() {
-        for (PlanningLifecycleListener l : INSTANCE.listeners) {
-            try {
-                l.onInitialGenerationStart();
-            } catch (RuntimeException | LinkageError e) {
-                LOGGER.warn("【道路初始生成开始回调失败】 " + "RoadWeaver api: onInitialGenerationStart listener failed: {}", e.toString());
-            }
-        }
+        InitialGenerationEvents.fireInitialGenerationStart();
     }
 
     /** 触发「初始生成结束」。 */
     public static void fireInitialGenerationEnd(int requested, int built, int failed, long elapsedMillis) {
-        PlanningLifecycleListener.InitialGenerationSummary summary =
-                new PlanningLifecycleListener.InitialGenerationSummary(requested, built, failed, elapsedMillis);
-        for (PlanningLifecycleListener l : INSTANCE.listeners) {
-            try {
-                l.onInitialGenerationEnd(summary);
-            } catch (RuntimeException | LinkageError e) {
-                LOGGER.warn("【道路初始生成结束回调失败】 " + "RoadWeaver api: onInitialGenerationEnd listener failed: {}", e.toString());
-            }
-        }
+        InitialGenerationEvents.fireInitialGenerationEnd(requested, built, failed, elapsedMillis);
     }
 
     // ── 规划就绪 ─────────────────────────────────────────────────────────
@@ -396,16 +360,16 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
 
     /** 供诊断：外部注册了几个生命周期监听器。 */
     public static int listenerCount() {
-        return INSTANCE.listeners.size();
+        return InitialGenerationEvents.listenerCount();
     }
 
     /** 已注册监听器快照，供测试断言。 */
     public static List<PlanningLifecycleListener> listenersSnapshot() {
-        return List.copyOf(INSTANCE.listeners);
+        return InitialGenerationEvents.listenersSnapshot();
     }
 
     /** 供测试重置。 */
     public static void clearListenersForTest() {
-        INSTANCE.listeners.clear();
+        InitialGenerationEvents.clearListenersForTest();
     }
 }

@@ -25,7 +25,6 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
@@ -161,8 +160,7 @@ final class RoadStructureFinalizer {
             // 结构绕行重建了全线剖面，后续水域和保护判断使用将要写盘的路线。
             PathFinalizeOps.refreshPlanningSnapshot(level, connection,
                     rebuilt.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
-            rebuilt = RoadPlanConsistencyService.reconcile(
-                    level, rebuilt, cache, terrain, streams, owner.routeBridgeMinWaterDepth());
+            rebuilt = owner.reconcileSpans(rebuilt, cache, terrain, streams);
             if (rebuilt == null) return null;
             rebuilt = buildIntent.apply(rebuilt);
             var rebuiltGeometry = RoadDataValidator.validateFinalRoad(rebuilt);

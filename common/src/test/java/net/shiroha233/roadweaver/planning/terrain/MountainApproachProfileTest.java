@@ -4,17 +4,62 @@ package net.shiroha233.roadweaver.planning.terrain;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.AccurateRegionBounds;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.AccurateTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MountainApproachProfileTest {
+    @Test
+    void shortMountainApproachKeepsBothPinsAndEnoughSpaceForTheWideBend() {
+        var high = new BlockPos(0, 206, 0);
+        var low = new BlockPos(48, 188, 64);
+        var bounds = AccurateRegionBounds.aligned(-16, -32, 64, 80, 1);
+        int size = (int) bounds.sampleCount();
+        var flags = new byte[size];
+        var terrain = new AccurateTerrainRegion(bounds, 63, new short[size], new short[size], flags,
+                new net.minecraft.core.Holder[size]);
+        var line = MountainApproachBend.proposal(high, low, 15, 7, terrain);
+        assertEquals(high, line.getFirst());
+        assertEquals(low, line.getLast());
+        assertEquals(line.reversed(), MountainApproachBend.proposal(low, high, 15, 7, terrain));
+        assertTrue(line.size() > 18 * 7);
+        for (int i = 7; i < line.size(); i++) {
+            assertTrue(line.get(i - 7).getY() - line.get(i).getY() <= 1);
+        }
+        assertTrue(MountainApproachBend.proposal(high, low.atY(200), 15, 7, terrain).isEmpty());
+        // 第一条路腿的外肩涉水时，应交回桥涵和常规绕行。
+        flags[bounds.indexOf(-7, -6)] = 1;
+        assertTrue(MountainApproachBend.proposal(high, low, 15, 7, terrain).isEmpty());
+    }
+
+    @Test
+    void pavementFallbackReusesTheWindowHeights() {
+        var line = IntStream.rangeClosed(0, 140).mapToObj(i -> new BlockPos(i, 64 + i / 7, i)).toList();
+        var settings = new ModConfig();
+        settings.roadAppearance().setRoadWidth(7);
+        try (var ignored = ConfigService.useRouteSettings(settings)) {
+            // 第 70 站的方窗外角有深坑，只有按真实铺面复算才能接回高端。
+            var reads = new AtomicInteger();
+            var result = solve(line, 7, null, null, new BlockPos(67, 54, 73), column -> {
+                reads.incrementAndGet();
+                return column.motionBlockingNoLeaves();
+            });
+            assertNotNull(result);
+            assertEquals(solve(line, 7, null), result);
+            assertTrue(reads.get() <= line.size() * 7 * 7, () -> "方窗复读了铺面列，读取次数为 " + reads.get());
+        }
+    }
+
     @Test
     void dryCliffOutsideTheDiagonalRoadDoesNotConsumeTheGradeBudget() {
         var line = IntStream.rangeClosed(0, 140)
@@ -98,6 +143,11 @@ final class MountainApproachProfileTest {
     }
 
     private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet, BlockPos missing, BlockPos cliff) {
+        return solve(line, width, wet, missing, cliff, AccurateHeightSample::motionBlockingNoLeaves);
+    }
+
+    private static List<BlockPos> solve(List<BlockPos> line, int width, BlockPos wet, BlockPos missing, BlockPos cliff,
+                                        ToIntFunction<AccurateHeightSample> height) {
         var terrain = new PinnedMountainDetour.Terrain(96, width, points -> {
             var samples = new HashMap<Long, AccurateHeightSample>();
             for (var point : points) {
@@ -109,7 +159,7 @@ final class MountainApproachProfileTest {
                 samples.put(key, new AccurateHeightSample(ground, isWet ? ground - 2 : ground, ground));
             }
             return Map.copyOf(samples);
-        }, AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+        }, height, SurfaceGradeLimits.capture());
         return MountainApproachProfile.solve(line, 1, 7, 84, terrain);
     }
 }

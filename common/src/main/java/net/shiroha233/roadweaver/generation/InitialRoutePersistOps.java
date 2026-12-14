@@ -150,11 +150,19 @@ public final class InitialRoutePersistOps {
                         road -> timedFinalStructureValidation(level, road, roadsideCache, streams)), automatic);
     }
 
-    // 四项检查交给单路发布处理器按实际施工次序执行，离线回归可替换结果来源。
+    // 单路发布处理器按实际施工次序执行检查，离线回归可记录各次发布校验的输入。
     record FinalChecks(java.util.function.UnaryOperator<RoadData> repair,
                        java.util.function.UnaryOperator<RoadData> reconcile,
                        java.util.function.Function<RoadData, FinalRoadWaterValidator.ValidationResult> water,
-                       java.util.function.Function<RoadData, FinalRoadStructureValidator.ValidationResult> structure) {}
+                       java.util.function.Function<RoadData, FinalRoadStructureValidator.ValidationResult> structure,
+                       java.util.function.Function<RoadData, RoadDataValidator.ValidationResult> publication) {
+        FinalChecks(java.util.function.UnaryOperator<RoadData> repair,
+                    java.util.function.UnaryOperator<RoadData> reconcile,
+                    java.util.function.Function<RoadData, FinalRoadWaterValidator.ValidationResult> water,
+                    java.util.function.Function<RoadData, FinalRoadStructureValidator.ValidationResult> structure) {
+            this(repair, reconcile, water, structure, RoadDataValidator::validateForPublication);
+        }
+    }
 
     static FinalRoadWork processFinalRoad(ServerLevel level,
                                           RoadData connectedRoad,

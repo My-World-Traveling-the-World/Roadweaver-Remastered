@@ -60,21 +60,7 @@ public final class InitialGenManager {
 
     public static boolean isActive() { return active; }
 
-    /**
-     * **跨世界复位**（由 SERVER_STOPPING 调用）。
-     *
-     * <p>背景（审计 + 源码复核 2026-09-11）：{@code active} 此前**只在正常完成路径**被清
-     * （{@code blockUntilDone} 的空列表分支与收尾、{@code update} 收尾），
-     * 而 11 个停服清理点**无一复位它**。后果是：异常关机 / 强退后残留 {@code active=true}，
-     * 下一个世界 {@code begin()} 会在 {@code if (active) return;} 处**静默早退**
-     * —— 表现为「新世界道路完全不生成」，且**没有任何日志**。</p>
-     *
-     * <p>反向风险：{@code blockUntilDone} 在 {@code MinecraftServerMixin.prepareLevels}
-     * 的 HEAD 同步调用（即加载界面），其中 {@code planning.join()} 无超时；
-     * 若残留状态下真的进入该路径，加载界面可能长时间卡住。</p>
-     *
-     * <p>本方法同时清计数，避免新世界开局显示上一个世界的残留进度。</p>
-     */
+    /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
         active = false;
         roadGenerationWorkersActive = false;
@@ -203,13 +189,7 @@ public final class InitialGenManager {
         return !RoadShardStorage.hasAnyRoad(level);
     }
 
-    /**
-     * 解析崩溃断点。**只在上一个进程异常退出后才有意义** ——
-     * 本进程正在跑时（{@link #active}）走的是正常流程，不能把内存里的进度
-     * 误当断点，否则同一次会话内重入会错误跳阶段。
-     *
-     * @return 可用的断点；无断点 / 旧 schema / 本进程在跑时返回 {@code Optional.empty()}
-     */
+    /** 仅在开始新批次前读取存档中仍处于活动状态且带有阶段的断点，防止同次开局重复续接。 */
     static java.util.Optional<InitialGenerationCheckpointStore.ResumePoint> resolveResumePoint(ServerLevel level) {
         if (active) return java.util.Optional.empty();
         java.util.Optional<InitialGenerationCheckpointStore.ResumePoint> point =
@@ -234,15 +214,7 @@ public final class InitialGenManager {
         }
     }
 
-    /**
-     * 把崩溃瞬间残留的 {@code GENERATING} 连接降级为 {@code PLANNED}。
-     *
-     * <p>为什么必须做：{@code filterPlanned()} 只挑 {@code PLANNED}，而
-     * {@code ConnectionTopologyReconciler.statusPriority} 给 {@code GENERATING}=3（高于
-     * PLANNED=2），所以残留的 GENERATING **既不会被生成、也不会被重置**，会永久卡住。</p>
-     *
-     * @return 被降级的连接数
-     */
+    /** 把上轮中断时仍在生成的连接改回待规划，供本次按 {@code PLANNED} 筛选。返回重置的连接数。 */
     static int downgradeStaleGenerating(WorldDataProvider provider, ServerLevel level) {
         List<StructureConnection> current = provider.getStructureConnections(level);
         if (current == null || current.isEmpty()) return 0;
@@ -287,14 +259,7 @@ public final class InitialGenManager {
         return road.targetY().size();
     }
 
-    /**
-     * 把「哪些阶段的成果直接从磁盘复用了」明确写进日志。
-     *
-     * <p>背景：这条路原本只打 `memoryHits/diskHits` 的聚合数字，玩家看到
-     * `diskHits=0` 会误以为「全部重算」。实际上结构扫描（{@code scanTiles}）、
-     * 粗地形瓦片（{@code terrain/}）、已完成连接（{@code state.json}）都是跨会话复用的，
-     * 需要在进入各阶段之前把它讲清楚。</p>
-     */
+    /** 汇总读档时已有的连接状态，区分历史成果与本轮待生成任务。 */
     static void logPersistedReuse(ServerLevel level, int plannedRoutes) {
         try {
             int completed = 0;
@@ -329,34 +294,17 @@ public final class InitialGenManager {
         }
     }
 
-    /**
-     * 阻塞到初始生成结束。
-     *
-     * <p><b>本方法是 {@code roadweaver-api} 的生命周期回调触发点</b>，替代原先
-     * streams-reflowing 往这里打的 {@code @Pseudo @Mixin}：</p>
-     * <pre>
-     * streams  RoadWeaverInitialGenerationStreamsBoostMixin
-     *   &#64;Inject(method = "blockUntilDone", at = &#64;At("HEAD"))    → 进入采样加强档
-     *   &#64;Inject(method = "blockUntilDone", at = &#64;At("RETURN"))  → 退出采样加强档
-     * </pre>
-     *
-     * <p>行为等价性：原 mixin 的 HEAD + RETURN 与这里的 try/finally 一一对应 ——
-     * 无论 body 从哪个 {@code return} 退出，{@code onInitialGenerationEnd} 都恰好触发一次。</p>
-     *
-     * <p>body 原样保留在 {@link #blockUntilDoneInternal} 里（609 行，不做重缩进）。</p>
-     */
+    /** 同步等待开局生成。协调器提前返回或抛出异常时，仍向监听器发送本轮计数和耗时。 */
     public static void blockUntilDone(ServerLevel level) {
-        net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireInitialGenerationStart();
+        InitialGenerationEvents.fireInitialGenerationStart();
         long startedAt = System.nanoTime();
         try {
             InitialPlanWaiter.blockUntilDoneInternal(level);
         } finally {
-            net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireInitialGenerationEnd(
+            InitialGenerationEvents.fireInitialGenerationEnd(
                     total.get(), done.get(), failed.get(), InitialRoutePersistOps.elapsedMs(startedAt));
         }
     }
-
-    // ==================== 提取的通用辅助方法 ====================
 
     static List<StructureConnection> filterPlanned(List<StructureConnection> list) {
         List<StructureConnection> out = new ArrayList<>();
@@ -395,11 +343,8 @@ public final class InitialGenManager {
         if (changed) provider.setStructureConnections(level, updated);
     }
 
-    /** 该兼容等待仅显示长城等待阶段；入口严格前置门负责确认就绪，兼容层放行或异常不能作为长城完成证据。 */
+    /** 在进度面板标记长城等待阶段。前置检查负责确认就绪，兼容等待只将明确的终态失败交回开局流程。 */
     static void awaitGreatWallPrewarm(ServerLevel level) {
-        // ⑤ 2026-10-15：把等待说清楚。长城预热期间道路什么都不做，卡面若还写着
-        // "generating_roads"，玩家看到的就是「进度条卡住了」。enterStage 只改阶段与
-        // operation 文本（不动任何计数器），等待结束后立刻恢复。
         SamplingTelemetry.enterStage(
                 InitialGenerationStage.ROAD_GENERATION, "waiting_for_wall_prewarm");
         try {

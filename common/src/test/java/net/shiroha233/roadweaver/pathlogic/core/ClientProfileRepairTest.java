@@ -62,6 +62,41 @@ class ClientProfileRepairTest {
                 fixed, options).orElseThrow(), "过水与接入固定点都保留原高");
     }
 
+    @Test void temporaryBoreBelowReachableApproachDoesNotLockAnOpenCut() {
+        int[] terrain = new int[15];
+        Arrays.fill(terrain, 64);
+        int[] seed = terrain.clone();
+        terrain[7] = 69;
+        seed[7] = 60;
+        var centers = IntStream.range(0, terrain.length).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var grade = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+        boolean[] fixed = new boolean[terrain.length];
+        fixed[0] = fixed[terrain.length - 1] = true;
+        var options = new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> {
+            var selected = new boolean[terrain.length];
+            selected[7] = terrain[7] - preview.get(7) >= 8;
+            return selected;
+        }, centers, seed);
+        var constraints = new ProfileDpSource.Constraints(terrain, null, 8, null, fixed, grade);
+        var profile = TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, constraints, options).orElseThrow();
+        assertEquals(64, profile[0]);
+        assertEquals(64, profile[14]);
+        assertTrue(profile[7] >= 63, "两端七格内必须接回锁高");
+        assertEquals(60, seed[7], "选洞试算不能改写原始偏好");
+
+        boolean[] required = new boolean[terrain.length];
+        required[7] = true;
+        var bore = new ProfileDpSource.Constraints(terrain, required, 8, null, fixed, grade);
+        assertThrows(ProfileConflict.Rejected.class, () ->
+                TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, bore, options), "已定洞身仍保留覆土");
+        int[] ceiling = new int[terrain.length];
+        Arrays.fill(ceiling, Integer.MAX_VALUE);
+        ceiling[7] = 61;
+        var rock = new ProfileDpSource.Constraints(terrain, null, 8, null, fixed, grade, ceiling);
+        assertThrows(ProfileConflict.Rejected.class, () ->
+                TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, rock, options), "物理洞顶仍限制接坡");
+    }
+
     @Test void tunnelOnlyProtectsItsOwnStationsWhenLevelingAnApproach() {
         int[] terrain = {78, 78, 78, 78, 78, 78, 90, 90, 78, 78, 78};
         int[] seed = {78, 79, 79, 78, 78, 78, 77, 77, 78, 78, 78};

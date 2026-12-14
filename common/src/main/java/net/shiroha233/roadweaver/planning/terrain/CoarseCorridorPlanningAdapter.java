@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,6 +67,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var terrainIdentity = startup == null ? null : terrain.solveTerrain();
         String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding());
         long pathfindingStartedAt = System.nanoTime();
+        var planning = ConfigService.routeSettings().planning();
         var progress = new FirstPassProgress(connections, request.initialSolvePass(), cancelled);
         var pathFutures = new LinkedHashMap<StructureConnection, Future<RouteProfileTendency.Draft<RawPathSearch.Draft>>>();
         CoarsePathTasks.Batch<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>> batch;
@@ -83,8 +85,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     return candidate;
                 }));
             }
-            batch = CoarsePathTasks.collectInitialPass(pathFutures, coarsePathWaitTimeoutMs(), request.initialSolvePass(),
-                    parallelWaitEnabled(), progress::timeout);
+            batch = CoarsePathTasks.collectInitialPass(pathFutures, planning.coarsePathWaitTimeoutMs(), request.initialSolvePass(),
+                    planning.pathfindingParallelWait(), progress::timeout);
         } catch (RuntimeException failure) {
             CoarsePathTasks.cancelAll(pathFutures);
             throw failure;
@@ -364,6 +366,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                                          LinkedHashMap<StructureConnection, List<BlockPos>> paths,
                                          Map<StructureConnection, RawPathSearch.Draft> firstDrafts,
                                          Map<StructureConnection, RouteProfileTendency.Tendency> tendencies) {
+        var planning = ConfigService.routeSettings().planning();
         var futures = new LinkedHashMap<StructureConnection, Future<RouteProfileTendency.Draft<List<BlockPos>>>>();
         try {
             for (StructureConnection connection : firstDrafts.keySet()) {
@@ -388,8 +391,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         CoarsePathTasks.Batch<StructureConnection, RouteProfileTendency.Draft<List<BlockPos>>> batch;
         try {
             // 共桥已有独立路线可用，任何阶段的单路超时都继续使用该条独立结果。
-            batch = CoarsePathTasks.collect(futures, coarsePathWaitTimeoutMs(), true, parallelWaitEnabled(), ignored -> {});
+            batch = CoarsePathTasks.collect(futures, planning.coarsePathWaitTimeoutMs(), true,
+                    planning.pathfindingParallelWait(), ignored -> {});
         } catch (IllegalStateException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 可选的共桥优化抛错时沿用独立搜索，生命周期取消继续向上传播。
             LOGGER.warn("【道路复用第二轮已中止，保留首轮路径】 " + "[PATH-REUSE] second pass aborted, keeping first-pass paths", failure);
             return;
@@ -412,28 +417,4 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 stats.roads(), stats.attractedStations(), stats.totalStations(),
                 String.format("%.3f", stats.ratio()));
     }
-
-    /** 两个历史配置共用收集入口，直接取消时仍各自保留原有中断标记。 */
-    private static boolean parallelWaitEnabled() {
-        try {
-            return net.shiroha233.roadweaver.config.ConfigService.get()
-                    .planning().pathfindingParallelWait();
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /**
-     * 粗规划路径等待超时（毫秒）。读配置失败时给一个保守默认值
-     * （3 分钟 ≈ 正常耗时 2 倍余量），绝不因为读配置异常而退化成"无限等"。
-     */
-    private static long coarsePathWaitTimeoutMs() {
-        try {
-            return net.shiroha233.roadweaver.config.ConfigService.get()
-                    .planning().coarsePathWaitTimeoutMs();
-        } catch (Throwable ignored) {
-            return 180_000L;
-        }
-    }
-
 }

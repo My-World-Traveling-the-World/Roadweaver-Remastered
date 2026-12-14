@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
  * {@code Holder<Biome>}），{@code sampleBundle()} 覆写为直接计算并把水柱标记为 {@code waterBiome=true}，
  * 对齐生产里河流/海洋群系对水柱额外收费的行为。
  */
-public final class RealTerrainField implements PathTerrainField {
+public class RealTerrainField implements PathTerrainField {
 
     private final RealTerrain terrain;
     private final int step;

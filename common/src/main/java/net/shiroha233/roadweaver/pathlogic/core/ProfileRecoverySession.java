@@ -49,10 +49,22 @@ final class ProfileRecoverySession {
             // 保留原始冲突坐标供外层局部拼接。短接坡在这里扩大采样会越过已精采的走廊。
             if (deferInitialFootprint && !ProfileSurfaceRepair.needsMountainDetour(
                     segments.stream().map(RoadSegmentPlacement::middlePos).toList(), failure.conflict())) {
+                // 同站锁高与桥面冲突时，外层绕行仍会落回同一圆头。先尝试岸边接入，跨站短坡仍交给原有拼接。
+                var conflict = failure.conflict();
+                if (conflict.station() == conflict.limitingStation()) {
+                    var landingResult = tryLanding(segments, conflict);
+                    if (landingResult != null) return landingResult;
+                }
                 throw failure;
             }
             return new RecoveryAttempt(segments, repairsRemaining, initial, steepApproach, failure).run();
         }
+    }
+
+    private Profile tryLanding(List<RoadSegmentPlacement> segments, ProfileConflict conflict) {
+        return RoadProfileRecovery.tryLandings(segments,
+                candidate -> RoadProfileRecovery.checkedProfile(profiles.apply(candidate), width),
+                landing, conflict, profile -> true);
     }
 
     /** 单次拒绝后的阶段状态集中在这里，递归恢复仍由外层会话复用共享依赖。 */
@@ -83,15 +95,13 @@ final class ProfileRecoverySession {
         }
 
         private Profile run() {
-            Function<List<RoadSegmentPlacement>, Profile> checkedProfiles = candidate ->
-                    RoadProfileRecovery.checkedProfile(profiles.apply(candidate), width);
             if (before != null && repairsRemaining == 0) {
                 Road.LOGGER.info("【整条路的多处路幅修复已达轮次上限】 [ROAD-PROFILE-FOOTPRINT] result=repair_limit pos={}",
                         conflict.repairCenter());
                 RoadProfileRecovery.recordFootprintFailure(failureOutput, before, conflict);
                 throw failure;
             }
-            var landingResult = RoadProfileRecovery.tryLandings(segments, checkedProfiles, landing, conflict, profile -> true);
+            var landingResult = tryLanding(segments, conflict);
             if (landingResult != null) return landingResult;
             footprintClash = before == null ? null : RoadProfileRecovery.clashAtNewFootprint(List.of(), before, width);
             lateralCandidates = ProfileLateralDetour.candidates(before, width, footprintClash);

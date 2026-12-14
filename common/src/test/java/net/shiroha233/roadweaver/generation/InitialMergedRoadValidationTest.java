@@ -127,6 +127,40 @@ class InitialMergedRoadValidationTest {
     }
 
     @Test
+    void publicationChecksEachCandidateOncePerFinalizationAndRechecksGaps() {
+        var original = road(0);
+        var merged = road(1);
+        var originals = Map.of(InitialPlanLifecycleOps.ownerKey(original), original);
+        var visited = new ArrayList<RoadData>();
+        var checks = new InitialRoutePersistOps.FinalChecks(road -> road, road -> road,
+                road -> FinalRoadWaterValidator.ValidationResult.success(),
+                road -> FinalRoadStructureValidator.ValidationResult.success(), road -> {
+                    visited.add(road);
+                    return RoadDataValidator.validateForPublication(road);
+                });
+        var processor = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(), checks, true);
+        assertSame(original, processor.process(original, originals, Set.of()).road());
+        assertSame(merged, processor.process(merged, originals, Set.of()).road());
+        assertSame(merged, processor.process(merged, originals, Set.of()).road());
+        assertEquals(List.of(original, merged, merged), visited, "原稿按需验收，结果只在单次定稿内复用");
+
+        visited.clear();
+        var waterChecks = new InitialRoutePersistOps.FinalChecks(checks.repair(), checks.reconcile(), road -> {
+            if (road.hasProtectedGap()) return FinalRoadWaterValidator.ValidationResult.success();
+            var collision = new FinalRoadWaterValidator.Collision(2, road.roadSegmentList().get(2).middlePos(),
+                    64, 66, 62, null, "fixture");
+            return new FinalRoadWaterValidator.ValidationResult(false, "ordinary_construction_in_water", collision);
+        }, checks.structure(), checks.publication());
+        var fallback = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(), waterChecks, true);
+        assertSame(original, fallback.process(merged, originals, Set.of()).road());
+        assertEquals(List.of(merged, original), visited);
+        visited.clear();
+        var gapped = fallback.process(merged, Map.of(), Set.of()).road();
+        assertTrue(gapped.hasProtectedGap());
+        assertEquals(List.of(merged, gapped), visited, "留缺口改变了道路数据，角色终验须检查新实例");
+    }
+
+    @Test
     void mergedFullWidthClashKeepsThePreviouslyValidatedOriginal() {
         var original = tightReturn(true);
         var merged = tightReturn(false);

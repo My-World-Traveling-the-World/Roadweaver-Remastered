@@ -72,10 +72,13 @@ class LocalSurfaceProfilePrefilterTest {
                 registry.preplan(template.ownerB2dKey(), path.getLast().getY());
                 var owner = new Road(access.level, connection, null, config);
                 var streams = StreamsReflowingCompat.openSession(null);
-                var field = new RealTerrainField(terrain, 1);
+                var field = new CountedTerrain(terrain);
                 // 同一条跨断坎走线已能在挖填预算内求成缓坡，预筛不能先把原地表当作固定高程。
                 var reference = SavedRoadProfileStages.initial(owner, template, access.cache, field, streams);
                 assertUsable(reference, access, path.getFirst(), path.getLast());
+                assertEquals(columns(template), field.columns);
+                SavedRoadProfileStages.reconcile(owner, reference, access.cache, field, streams);
+                assertEquals(columns(template), field.columns, "同一首稿仅提取一次物理跨度");
                 var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 24, 23,
                         74, 74 - drop, path.get(24));
                 boolean found = ProfileSurfaceRepair.trySurface(path, 24, conflict, 5, access.level,
@@ -83,8 +86,18 @@ class LocalSurfaceProfilePrefilterTest {
                             // 本例只接纳地表提示，隧道层候选不能替代地表预筛的回归证据。
                             if (candidate.stream().anyMatch(point -> point.getY()
                                     != terrain.surfaceY(point.getX(), point.getZ()))) return false;
-                            var repaired = SavedRoadProfileStages.initial(owner, road(candidate), access.cache, field, streams);
+                            var rerouted = road(candidate);
+                            assertNotEquals(template.roadSegmentList(), rerouted.roadSegmentList());
+                            var repaired = SavedRoadProfileStages.initial(owner, rerouted, access.cache, field, streams);
                             assertUsable(repaired, access, path.getFirst(), path.getLast());
+                            int visited = columns(template) + columns(rerouted);
+                            assertEquals(visited, field.columns, "局部改线须完整提取一次新路幅");
+                            var reconciled = SavedRoadProfileStages.reconcile(owner, repaired, access.cache, field, streams);
+                            assertUsable(reconciled, access, path.getFirst(), path.getLast());
+                            assertEquals(visited, field.columns, "定稿沿用改线后的物理跨度");
+                            var changed = new CountedTerrain(terrain);
+                            SavedRoadProfileStages.reconcile(owner, repaired, access.cache, changed, streams);
+                            assertEquals(columns(repaired), changed.columns, "更换地形场后须重新采样");
                             acceptedSurfaceCandidates.incrementAndGet();
                             return true;
                         });
@@ -95,6 +108,30 @@ class LocalSurfaceProfilePrefilterTest {
             prediction.setStructureAvoidanceEnabled(previousAvoidance);
             restoreProperty("roadweaver.profileSolver", previousMode);
             restoreProperty(RoadConstants.GRADE_CAP_PROPERTY, previousGrade);
+        }
+    }
+
+    private static int columns(RoadData road) {
+        return road.roadSegmentList().stream().mapToInt(segment -> segment.positions().size()).sum();
+    }
+
+    /** 干地夹具逐站统计路幅水柱读取次数，覆盖整路提取和定稿复用两条路径。 */
+    private static final class CountedTerrain extends RealTerrainField {
+        int columns;
+
+        CountedTerrain(RealTerrain terrain) {
+            super(terrain, 1);
+        }
+
+        @Override
+        public boolean hasAccurateSample(int x, int z) {
+            return contains(x, z);
+        }
+
+        @Override
+        public SampleBundle sampleBundle(int x, int z) {
+            columns++;
+            return super.sampleBundle(x, z);
         }
     }
 

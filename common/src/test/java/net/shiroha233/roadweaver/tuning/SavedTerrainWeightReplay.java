@@ -49,14 +49,15 @@ public final class SavedTerrainWeightReplay {
             new Sample("oblique", "lake-29", -14752, 8272, -14496, 8368));
 
     public static void main(String[] args) throws Exception {
-        boolean both = args.length == 7 && args[2].equals("--both-directions");
+        boolean allWidths = args.length == 7 && args[2].equals("--all-widths");
+        boolean both = allWidths || args.length == 7 && args[2].equals("--both-directions");
         boolean extra = args.length == 3 && args[2].equals("--extra-terrain");
         boolean check = args.length == 3 && args[2].equals("--check-defaults");
         boolean repair = check || args.length == 3 && args[2].equals("--repair");
         boolean compareFill = args.length == 3 && args[2].equals("--compare-fill");
         if (args.length != 2 && !repair && !compareFill && !extra && !both) throw new IllegalArgumentException(
                 "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill。"
-                        + "--extra-terrain 首参数为主世界 region 目录。单份 CSV 可用 --both-directions x z endX endZ");
+                        + "--extra-terrain 首参数为主世界 region 目录。单份 CSV 可用 --both-directions 或 --all-widths，后接 x z endX endZ");
         SavedRouteProfileReplay.prepareOutput(Path.of(args[1]), args);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -64,7 +65,7 @@ public final class SavedTerrainWeightReplay {
             var terrain = RealTerrain.load(args[0]);
             var start = point(terrain, Integer.parseInt(args[3]), Integer.parseInt(args[4]));
             var end = point(terrain, Integer.parseInt(args[5]), Integer.parseInt(args[6]));
-            compareDirections(Path.of(args[0]), terrain, Path.of(args[1]), start, end);
+            compareDirections(Path.of(args[0]), terrain, Path.of(args[1]), start, end, allWidths);
             return;
         }
         var failed = new ArrayList<String>();
@@ -111,16 +112,25 @@ public final class SavedTerrainWeightReplay {
         if (!failed.isEmpty()) throw new IllegalStateException("搜索、默认定稿或质量回归失败：" + failed);
     }
 
-    /** 对调锁高端点后重新寻路，保留每个方向和路宽各自的首轮、局修和定稿证据。 */
+    /** 三档对照沿用同一方向的粗稿。全宽对照从粗搜起绑定实际路宽，路肩代价随之变化。 */
     private static void compareDirections(Path csv, RealTerrain terrain, Path output,
-                                          BlockPos a, BlockPos b) throws Exception {
+                                          BlockPos a, BlockPos b, boolean allWidths) throws Exception {
+        int[] widths = allWidths ? new int[]{1, 3, 5, 7, 9, 11, 13, 15} : new int[]{3, 5, 7};
         var failures = new ArrayList<String>();
         for (var endpoints : List.of(new ProfileReplayMetrics.Endpoints(a, b), new ProfileReplayMetrics.Endpoints(b, a))) {
             String direction = endpoints.start().equals(a) ? "forward" : "reverse";
             var group = Files.createDirectories(output.resolve(direction));
-            var raw = search(new RealTerrainField(terrain, 8), endpoints.start(), endpoints.end(), 1, 36, group);
-            for (int width : new int[]{3, 5, 7}) {
-                var result = replayDefault(csv, terrain, group.resolve("width-" + width), endpoints, raw, width);
+            var field = new RealTerrainField(terrain, 8);
+            var shared = allWidths ? null : search(field, endpoints.start(), endpoints.end(), 1, 36, group);
+            for (int width : widths) {
+                var outputForWidth = Files.createDirectories(group.resolve("width-" + width));
+                Map<String, Object> result;
+                try (var scope = SavedRouteProfileReplay.bindSettings(width)) {
+                    var raw = allWidths
+                            ? search(field, endpoints.start(), endpoints.end(), 1, 36, outputForWidth)
+                            : shared;
+                    result = replayWithRepairs(csv, terrain, outputForWidth, endpoints, raw, width);
+                }
                 if (!"offline-candidate-valid".equals(result.get("result"))) {
                     failures.add(direction + "/" + width + " " + result.get("result"));
                     continue;
@@ -151,18 +161,16 @@ public final class SavedTerrainWeightReplay {
     /** 各宽度复用同一折线与锁高端点。默认预算允许局修，加填组只比较首轮。 */
     private static boolean compareFill(Path csv, RealTerrain terrain, Path output,
                                     ProfileReplayMetrics.Endpoints endpoints, Input raw) throws Exception {
-        var config = ConfigService.get().terrainProfile();
-        int original = config.plainSurfaceFillMaxBlocks();
         boolean passed = true;
-        try {
-            for (int width : new int[]{3, 5, 7}) {
-                Path group = output.resolve("width-" + width);
-                config.setPlainSurfaceFillMaxBlocks(original);
-                var baseline = replayDefault(csv, terrain, group.resolve("default"), endpoints, raw, width);
-                passed &= "offline-candidate-valid".equals(baseline.get("result"));
-                if (raw.searchFailed()) return false;
-                for (int fill : new int[]{4, 5}) {
-                    config.setPlainSurfaceFillMaxBlocks(fill);
+        for (int width : new int[]{3, 5, 7}) {
+            Path group = output.resolve("width-" + width);
+            var baseline = replayDefault(csv, terrain, group.resolve("default"), endpoints, raw, width);
+            passed &= "offline-candidate-valid".equals(baseline.get("result"));
+            if (raw.searchFailed()) return false;
+            for (int fill : new int[]{3, 4, 5}) {
+                var settings = ConfigService.routeSettings().snapshot();
+                settings.terrainProfile().setPlainSurfaceFillMaxBlocks(fill);
+                try (var scope = ConfigService.useRouteSettings(settings)) {
                     var row = SavedRouteProfileReplay.run(csv, terrain, group.resolve("fill-" + fill),
                             endpoints, width, List.of(raw)).getFirst();
                     summarize(row, terrain);
@@ -170,8 +178,6 @@ public final class SavedTerrainWeightReplay {
                             || "profile-rejected".equals(row.get("result"));
                 }
             }
-        } finally {
-            config.setPlainSurfaceFillMaxBlocks(original);
         }
         return passed;
     }
@@ -179,12 +185,7 @@ public final class SavedTerrainWeightReplay {
     /** 单独保留首轮和局修的复算输入，避免修复后的结果覆盖原始拒绝见证。 */
     private static Map<String, Object> replayDefault(Path csv, RealTerrain terrain, Path output,
                                          ProfileReplayMetrics.Endpoints endpoints, Input raw, int width) throws Exception {
-        // 同一粗稿按三档路宽复算。局部绕行、接坡与施工定稿都读取本档快照。
-        var settings = ConfigService.captureRouteSettings().snapshot();
-        settings.roadAppearance().setRoadWidth(width);
-        // 这个回放只提供地形和空建筑快照，局修和定稿共用相同的预测开关。
-        settings.structurePrediction().setStructureAvoidanceEnabled(false);
-        try (var scope = ConfigService.useRouteSettings(settings)) {
+        try (var scope = SavedRouteProfileReplay.bindSettings(width)) {
             return replayWithRepairs(csv, terrain, output, endpoints, raw, width);
         }
     }

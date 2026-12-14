@@ -106,6 +106,11 @@ final class RawPathSearch {
             if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (localSplice) {
+                // 短陡坡先试一条能容纳整幅路面的折返。逐格重搜保留另一条选线机会。
+                if (step > 1) {
+                    var bend = MountainApproachBend.find(start, end, terrain, config, level, rivers);
+                    if (bend != null) return restoreSpliceHeights(exportSketch(bend), start, end);
+                }
                 var path = solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
                 return restoreSpliceHeights(path, start, end);
             }

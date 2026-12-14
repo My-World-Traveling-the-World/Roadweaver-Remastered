@@ -27,11 +27,14 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.core.SavedRoadProfileStages;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -103,11 +106,7 @@ public final class SavedRouteProfileReplay {
         var buildRange = SavedTerrainExport.BuildRange.read(terrainFile, terrainHash);
         memory("terrain");
         var results = new ArrayList<Map<String, Object>>();
-        var prediction = ConfigService.get().structurePrediction();
-        boolean previousAvoidance = prediction.structureAvoidanceEnabled();
-        // 列高模型已声明没有建筑；刷新走廊继续经过正式关闭分支，避免启动世界结构预测。
-        prediction.setStructureAvoidanceEnabled(false);
-        try {
+        try (var scope = bindSettings(width)) {
             for (var input : paths) {
                 if (input.searchFailed()) {
                     results.add(Map.of("input", input.file().toString(), "terrainSha256", terrainHash,
@@ -127,12 +126,8 @@ public final class SavedRouteProfileReplay {
                 memory("route-end");
             }
         } finally {
-            try {
-                try (var writer = Files.newBufferedWriter(output.resolve("summary.json"))) {
-                    new GsonBuilder().setPrettyPrinting().create().toJson(results, writer);
-                }
-            } finally {
-                prediction.setStructureAvoidanceEnabled(previousAvoidance);
+            try (var writer = Files.newBufferedWriter(output.resolve("summary.json"))) {
+                new GsonBuilder().setPrettyPrinting().create().toJson(results, writer);
             }
         }
         memory("summary");
@@ -152,14 +147,13 @@ public final class SavedRouteProfileReplay {
         report.put("endpointMode", endpoints == null ? "unbound" : "strict-preplanned-profile");
         report.put("recoveryModel", endpoints == null
                 ? "production-physical-selection-unbound-profile-reconcile-improve-footprint"
-                : "production-initial-profile-reconcile-improve-footprint");
+                : "production-initial-profile-reconcile-height-repair-improve-footprint");
         report.put("omittedProductionStages", List.of("prepareRoadForStructureFinalization",
                 "RoadStructureFinalizer", "publication", "chunk-construction"));
         report.put("profileMode", System.getProperty("roadweaver.profileSolver", "LEGACY"));
         report.put("gradeCap", GradeCap.label(GradeCap.current()));
         report.put("postprocessSource", PathFinalizeOps.class.getProtectionDomain().getCodeSource().getLocation().toString());
-        var settings = ConfigService.captureRouteSettings().snapshot();
-        settings.roadAppearance().setRoadWidth(width);
+        var settings = ConfigService.routeSettings();
         report.put("config", settings);
         var stages = new ArrayList<Map<String, Object>>();
         report.put("stages", stages);
@@ -233,6 +227,22 @@ public final class SavedRouteProfileReplay {
         }
         stage(stages, "reconciled", road, endpoints);
         road = RoadDataValidator.repairFinalHeightSteps(road, access.level, access.cache);
+        // 接坡后普通路肩可能超出填方上限。与正式生成一样，先尝试施工修复再评价整路。
+        if (endpoints != null && !RoadPathCalculator.hasBuildableConstructionHeight(road, access.level, access.cache)) {
+            try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
+                var repaired = RoadPathCalculator.repairFinalHeightConflict(road, access.level, access.cache, connection);
+                if (repaired == null || !RoadPathCalculator.hasBuildableConstructionHeight(repaired, access.level, access.cache)) {
+                    report.put("result", "construction-height-rejected");
+                    report.put("constructionHeightValid", false);
+                    report.put("earthwork", earthwork(road, access));
+                    return report;
+                }
+                road = repaired;
+                stage(stages, "construction-height-repaired", road, endpoints);
+            } finally {
+                RoadPathCalculator.consumeConstructionConflictHint(connection);
+            }
+        }
         FootprintRecovery recovery;
         try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
             road = SavedRoadProfileStages.improve(owner, road, access.cache, streams);
@@ -269,6 +279,7 @@ public final class SavedRouteProfileReplay {
                 && finalProfile.getLast().equals(endpoints.end());
         report.put("endpointValid", endpointValid);
         report.put("pavement", pavement(road));
+        report.put("earthwork", earthwork(road, access));
         report.put("result", !recovery.complete() ? recovery.failureResult()
                 : validation.valid() && buildable && clash == null
                 && endpointValid
@@ -313,6 +324,45 @@ public final class SavedRouteProfileReplay {
     private static String clash(RoadData road) {
         var clash = RoadDataValidator.findFootprintClash(road, List.of(), i -> false);
         return clash == null ? null : clash.toString();
+    }
+
+    /** 列高回放提供空结构快照。局修、跨度提取和铺面测量使用同一档路宽与调用方挖填设置。 */
+    static ConfigService.RouteScope bindSettings(int width) {
+        var settings = ConfigService.routeSettings().snapshot();
+        settings.roadAppearance().setRoadWidth(width);
+        settings.structurePrediction().setStructureAvoidanceEnabled(false);
+        return ConfigService.useRouteSettings(settings);
+    }
+
+    /** 按施工断面逐列量取挖深。普通路填方只统计未锁高的旱地，排除桥下谷底和河床。 */
+    private static Map<String, Integer> earthwork(RoadData road, SavedTerrainAccess access) {
+        var segments = road.roadSegmentList();
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
+        int maxCut = 0, maxFill = 0, deepStations = 0, deepWithoutTunnel = 0;
+        for (int i = 0; i < centers.size(); i++) {
+            int cut = 0;
+            var columns = segments.get(i).positions();
+            int[] surface = masks.tunnelAt(i)
+                    ? RoadHeightInterpolator.batchInterpolate(columns, i, centers, heights)
+                    : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, heights, masks, segments.get(i), i);
+            for (int j = 0; j < columns.size(); j++) {
+                int x = columns.get(j).getX(), z = columns.get(j).getZ();
+                int depth = access.surface(x, z) - surface[j];
+                cut = Math.max(cut, depth);
+                if (!masks.fixedGradeAt(i) && !access.terrain.isWater(x, z)) {
+                    maxFill = Math.max(maxFill, -depth);
+                }
+            }
+            maxCut = Math.max(maxCut, cut);
+            if (cut > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
+                deepStations++;
+                if (!masks.tunnelAt(i)) deepWithoutTunnel++;
+            }
+        }
+        return Map.of("maxCut", maxCut, "maxDryFill", maxFill, "deepStations", deepStations,
+                "deepWithoutTunnel", deepWithoutTunnel);
     }
 
     /** 使用正式铺面几何；没有半砖材料的人工路仍按整砖顶面计算。 */

@@ -25,6 +25,40 @@ import static org.junit.jupiter.api.Assertions.*;
 /** .307封存横断面配离线回放高程，验证普通列取高支撑；原服地形与整路可行性另验。 */
 final class OrdinaryPavingSupportTest {
     @Test
+    void conflictingApproachPinsStillAllowAPlatformOnThePavingOwners() {
+        // 两站共用一列，但分别从第 22、28 站取高。第 15、16 站的原生接坡不能整体压成平台。
+        var column = new BlockPos(28, 0, 1);
+        var heights = new ArrayList<Integer>();
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 46; i++) {
+            int height = i <= 15 ? 344 : i <= 22 ? 343 : i <= 24 ? 342 : 341;
+            heights.add(height);
+            var center = new BlockPos(i, height, 0);
+            var positions = new ArrayList<>(List.of(center));
+            if (i == 15 || i == 22) {
+                for (int z = 1; z <= 5; z++) positions.add(center.offset(0, 0, z));
+                positions.add(column);
+            }
+            segments.add(new RoadSegmentPlacement(center, positions));
+        }
+        for (boolean reverse : List.of(false, true)) {
+            var before = new RoadProfileRecovery.Profile(reverse ? segments.reversed() : segments, List.of(),
+                    reverse ? heights.reversed() : heights);
+            int a = reverse ? 30 : 15, b = reverse ? 23 : 22;
+            var solver = new ProfileFootprintPropagationTest.Projection(before,
+                    java.util.Map.of(a, 344, reverse ? 29 : 16, 343));
+            var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, b, a, 343, 344, column);
+            var result = ProfileFootprintHeightRepair.tryCandidates(before, 15, conflict, solver);
+            assertNotNull(result);
+            var profile = reverse ? result.heights().reversed() : result.heights();
+            assertEquals(344, profile.get(15));
+            assertEquals(343, profile.get(16));
+            assertEquals(profile.get(22), profile.get(28));
+            assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 15));
+        }
+    }
+
+    @Test
     void theObservedOrdinaryColumnsUseDifferentOwnersBeyondTheProjectionWindow() throws Exception {
         var road = fixture();
         var centers = centers(road);

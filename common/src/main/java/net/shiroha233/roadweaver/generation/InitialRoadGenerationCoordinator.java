@@ -109,8 +109,7 @@ final class InitialRoadGenerationCoordinator {
 
         InitialGenManager.awaitGreatWallPrewarm(level);
         List<BlockPos> prewarmedRoutePositions = InitialGenManager.prewarmInitialRiverPlates(level, roadTasks);
-        // 河流预热完成后通过公开生命周期通知关联模组。
-        net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireRiversPrewarmed();
+        InitialGenerationEvents.fireRiversPrewarmed();
         DetailedRoadGenerationStats.reset();
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating_original_routes");

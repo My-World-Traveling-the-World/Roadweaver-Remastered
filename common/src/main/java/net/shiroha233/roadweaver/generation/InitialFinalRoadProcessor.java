@@ -1,6 +1,7 @@
 /* 文件职责：完成开局单路发布前的合并修复、水域与结构复核以及桥隧角色收尾。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.server.level.ServerLevel;
@@ -47,11 +48,11 @@ final class InitialFinalRoadProcessor {
             RoadData road = connectedRoad;
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
             road = repairMergedRoad(road, original, connectedRoad, refinedRoadFingerprints);
-            PublicationCandidate candidate = publicationCandidate(road, original);
-            if (candidate == null) return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), null);
-            road = acceptWater(candidate.road(), original, candidate.originalValidation());
-            if (road != null) road = acceptStructures(road, original, candidate.originalValidation());
-            if (road != null) road = finalizeRoles(road, original, candidate.originalValidation(), connectedRoad);
+            var publication = new PublicationChecks(original);
+            road = publicationCandidate(road, publication);
+            if (road != null) road = acceptWater(road, publication);
+            if (road != null) road = acceptStructures(road, publication);
+            if (road != null) road = finalizeRoles(road, publication, connectedRoad);
             return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road == null ? connectedRoad : road), road);
         } finally {
             roadsideCache.clear();
@@ -86,29 +87,43 @@ final class InitialFinalRoadProcessor {
         return road;
     }
 
-    /** 交接已通过发布几何检查的候选，并保留原路校验供后续回退决策使用。 */
-    private record PublicationCandidate(RoadData road, RoadDataValidator.ValidationResult originalValidation) {}
+    /** 仅在本次定稿的配置快照内复用同一实例的几何检查。改高、留缺口和角色改写均产生新实例。 */
+    private final class PublicationChecks {
+        private final RoadData original;
+        private final Map<RoadData, RoadDataValidator.ValidationResult> results = new IdentityHashMap<>(4);
 
-    private PublicationCandidate publicationCandidate(RoadData road, RoadData original) {
-        RoadDataValidator.ValidationResult validation = RoadDataValidator.validateForPublication(road);
+        PublicationChecks(RoadData original) {
+            this.original = original;
+        }
+
+        RoadDataValidator.ValidationResult validate(RoadData road) {
+            return results.computeIfAbsent(road, checks.publication());
+        }
+
+        boolean canFallback(RoadData road) {
+            return original != null && original != road && validate(original).valid();
+        }
+    }
+
+    private RoadData publicationCandidate(RoadData road, PublicationChecks publication) {
+        RoadDataValidator.ValidationResult validation = publication.validate(road);
         if (!validation.valid() && RoadDataValidator.isRepairableHeightStep(validation)) {
             int repairedIndex = validation.index();
             RoadData smoothed = RoadDataValidator.repairFinalHeightSteps(road, level, roadsideCache);
             if (smoothed != road && net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator
                     .hasBuildableConstructionHeight(smoothed, level, roadsideCache)) {
                 road = smoothed;
-                validation = RoadDataValidator.validateForPublication(road);
+                validation = publication.validate(road);
                 InitialGenManager.LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), repairedIndex);
             }
         }
-        var originalValidation = original == road ? validation : RoadDataValidator.validateForPublication(original);
-        if (!validation.valid() && original != road && originalValidation.valid()) {
+        if (!validation.valid() && publication.canFallback(road)) {
+            RoadData original = publication.original;
             InitialGenManager.LOGGER.warn("【合并结果未通过发布检查，沿用已终验原路】 [ROAD-PUBLISH-FALLBACK] owners={}->{} reason={} station={} pos={} detail={}",
                     original.ownerA2dKey(), original.ownerB2dKey(), validation.reason(),
                     validation.index(), validation.position(), validation.detail());
-            road = original;
-            validation = originalValidation;
+            return original;
         }
         if (!validation.valid()) {
             InitialGenManager.LOGGER.error("【最终道路数据无效，拒绝写入】 " + "RoadWeaver rejected invalid finalized initial road owners={} -> {} "
@@ -122,17 +137,18 @@ final class InitialFinalRoadProcessor {
                     road == null ? "null" : road.ownerB2dKey());
             return null;
         }
-        return new PublicationCandidate(road, originalValidation);
+        return road;
     }
 
     /** 合并入水时优先采用已验收原路，其余候选按真实碰撞保留保护缺口。 */
-    private RoadData acceptWater(RoadData road, RoadData original, RoadDataValidator.ValidationResult originalValidation) {
+    private RoadData acceptWater(RoadData road, PublicationChecks publication) {
+        RoadData original = publication.original;
         FinalRoadWaterValidator.ValidationResult waterValidation =
                 road == original ? FinalRoadWaterValidator.ValidationResult.success()
                         : checks.water().apply(road);
         if (!waterValidation.safe()) {
             // 原稿来自本批成功生成结果，水域和结构已经验过，回退沿用同一实例。
-            if (original != road && originalValidation.valid()) {
+            if (publication.canFallback(road)) {
                 InitialGenManager.LOGGER.warn("【路口改写导致入水，保留已通过校验的原路】 " + "RoadWeaver discarded underwater initial junction rewrite and retained the "
                                 + "validated original road owners={} -> {} collision={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), waterValidation.collision());
@@ -175,11 +191,12 @@ final class InitialFinalRoadProcessor {
     }
 
     /** 结构改写复核后仍需核对缺口的水域安全，保持本路发布前的实际断面一致。 */
-    private RoadData acceptStructures(RoadData road, RoadData original, RoadDataValidator.ValidationResult originalValidation) {
+    private RoadData acceptStructures(RoadData road, PublicationChecks publication) {
+        RoadData original = publication.original;
         FinalRoadStructureValidator.ValidationResult structureValidation =
                 road == original ? FinalRoadStructureValidator.ValidationResult.success()
                         : checks.structure().apply(road);
-        if (!structureValidation.safe() && original != road && originalValidation.valid()) {
+        if (!structureValidation.safe() && publication.canFallback(road)) {
             InitialGenManager.LOGGER.warn("【路口改写不安全，保留已通过校验的原路】 " + "RoadWeaver discarded unsafe initial junction rewrite and retained the "
                             + "validated original road owners={} -> {} collision={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
@@ -216,8 +233,7 @@ final class InitialFinalRoadProcessor {
     }
 
     /** 角色改写只接收终验结果，最终几何不成立时退回改写前的已验收候选。 */
-    private RoadData finalizeRoles(RoadData road, RoadData original,
-            RoadDataValidator.ValidationResult originalValidation, RoadData connectedRoad) {
+    private RoadData finalizeRoles(RoadData road, PublicationChecks publication, RoadData connectedRoad) {
         // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
         var appearance = settings.roadAppearance();
         var beforeRoles = road;
@@ -225,19 +241,19 @@ final class InitialFinalRoadProcessor {
                 level, road, roadsideCache, streams,
                 automatic ? candidate -> checks.structure().apply(candidate).safe() : null,
                 appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
-        var finalValidation = RoadDataValidator.validateForPublication(road);
+        var finalValidation = publication.validate(road);
         if (!finalValidation.valid()) {
             InitialGenManager.LOGGER.warn("【桥隧断面调整未通过最终发布检查，沿用已终验方案】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), finalValidation.reason(), finalValidation.index(),
                     finalValidation.position(), finalValidation.detail());
             road = beforeRoles;
-            if (!RoadDataValidator.validateForPublication(road).valid()) {
-                if (!originalValidation.valid()) {
+            if (!publication.validate(road).valid()) {
+                if (!publication.canFallback(road)) {
                     InitialGenManager.LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
                             connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
                     return null;
                 }
-                road = original;
+                road = publication.original;
             }
         }
         if (road.spans().stream().noneMatch(span -> span.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL)) {

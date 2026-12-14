@@ -127,6 +127,10 @@ class BridgeTemplatePlacementTest {
                 assertEquals(expectedLights, lights);
                 assertEquals(expectedLights, new HashSet<>(BridgeSegmentPlannerNew.plannedCenterLightPositions(
                         line, CHUNK, DECK, plan.cells(), site.config)));
+                try (var ignored = net.shiroha233.roadweaver.config.ConfigService.useRouteSettings(site.config)) {
+                    assertEquals(expectedLights, new HashSet<>(BridgeSegmentPlannerNew.plannedCenterLightPositions(
+                            line, CHUNK, DECK, plan.cells())), "兼容入口也须使用本路绑定的灯距");
+                }
                 var expectedPiers = new HashSet<BlockPos>();
                 if (enabled) {
                     for (int x : new int[]{3, 9, 15}) {

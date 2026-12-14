@@ -3,7 +3,9 @@ package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,11 +73,21 @@ public final class ProfileAbObserver {
     public static void observe(int[] legacyProfile, int[] terrainY, boolean[] crossing,
             int maxCut, int maxFill, int maxStep, int maxStepPerTwo, String tag,
             ProfileDpSource.Constraints constraints) {
+        observeWithSolver(legacyProfile, terrainY, crossing, maxCut, maxFill, maxStep, tag,
+                () -> ProfileDpSource.solve(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints));
+    }
+
+    /**
+     * 正式调用传入同一施工窗口下的求解动作，只有开启观测时才执行。
+     * 跨越掩码用于两臂的台阶统计，长桥弦线及洞身约束由求解动作持有。
+     */
+    public static void observeWithSolver(int[] legacyProfile, int[] terrainY, boolean[] crossing,
+            int maxCut, int maxFill, int maxStep, String tag, Supplier<Optional<int[]>> solve) {
         if (!enabled()) return;
         if (legacyProfile == null || terrainY == null || legacyProfile.length != terrainY.length) return;
         try {
-            Optional<int[]> dp = ProfileDpSource.solve(terrainY, crossing, maxCut, maxFill,
-                    maxStep, maxStepPerTwo, constraints);
+            TaskFailures.throwIfInterrupted();
+            Optional<int[]> dp = solve.get();
             int call = CALLS.incrementAndGet();
             if (dp.isEmpty()) {
                 int bad = INFEASIBLE.incrementAndGet();
@@ -107,7 +119,7 @@ public final class ProfileAbObserver {
                 LOGGER.info("【新旧纵断面对照汇总】 " + "[PROFILE-AB-SUMMARY] {}", summarize());
             }
         } catch (Throwable t) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            TaskFailures.rethrowIfCancelledOrFatal(t);
             // 普通观测失败只影响统计，任务取消与致命错误继续向上传播。
             int bad = FAILED.incrementAndGet();
             if (bad <= 3) {
@@ -167,7 +179,7 @@ public final class ProfileAbObserver {
                         String.format("%.1f", s.totalCost()));
             }
         } catch (Throwable t) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            TaskFailures.rethrowIfCancelledOrFatal(t);
             int bad = MODE_FAILED.incrementAndGet();
             if (bad <= 3) {
                 LOGGER.warn("[PROFILE-AB-MODE] 观察失败（已忽略，不影响主流程）：{}", t.toString());

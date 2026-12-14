@@ -42,24 +42,26 @@ public final class PathWidthRasterizer {
         double halfWidth = width / 2.0D;
         double halfWidthSquared = halfWidth * halfWidth;
         int reach = projectionReach(width);
+        var center = stations.get(station);
         // 投影边的两个端点都可能成为归属站，向前取边时还要包含以本站为终点的边。
         for (int edge = Math.max(0, station - reach - 1); edge <= Math.min(stations.size() - 2, station + reach); edge++) {
             var from = stations.get(edge);
             var to = stations.get(edge + 1);
             var a = new Vec2d(from.getX(), from.getZ());
             var b = new Vec2d(to.getX(), to.getZ());
-            int minX = (int) Math.floor(Math.min(a.x(), b.x()) - halfWidth - 1);
-            int maxX = (int) Math.ceil(Math.max(a.x(), b.x()) + halfWidth + 1);
-            int minZ = (int) Math.floor(Math.min(a.z(), b.z()) - halfWidth - 1);
-            int maxZ = (int) Math.ceil(Math.max(a.z(), b.z()) + halfWidth + 1);
+            int minX = (int) Math.ceil(Math.min(a.x(), b.x()) - halfWidth);
+            int maxX = (int) Math.floor(Math.max(a.x(), b.x()) + halfWidth);
+            int minZ = (int) Math.ceil(Math.min(a.z(), b.z()) - halfWidth);
+            int maxZ = (int) Math.floor(Math.max(a.z(), b.z()) + halfWidth);
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     if (distToSegmentSq(x, z, a, b) <= halfWidthSquared
-                            && nearestCenter(x, z, stations, edge, reach) == station) columns.add(new BlockPos(x, 0, z));
+                            && nearestCenter(x, z, stations, edge, reach, station) == station) {
+                        columns.add(new BlockPos(x, 0, z));
+                    }
                 }
             }
         }
-        var center = stations.get(station);
         if (columns.isEmpty()) columns.add(new BlockPos(center.getX(), 0, center.getZ()));
         return new RoadSegmentPlacement(center, new ArrayList<>(columns));
     }
@@ -126,7 +128,16 @@ public final class PathWidthRasterizer {
         return Math.max(2, width / 2);
     }
 
+    /** 本站能接收后方第 reach 条边的列，该边还会与再后方 reach 条边比较归属。 */
+    public static int followingStationsForOwnership(int width) {
+        return 2 * projectionReach(width) + 1;
+    }
+
     private static int nearestCenter(int x, int z, List<BlockPos> centers, int hint, int reach) {
+        return nearestCenter(x, z, centers, hint, reach, -1);
+    }
+
+    private static int nearestCenter(int x, int z, List<BlockPos> centers, int hint, int reach, int requestedStation) {
         int bestIdx = hint;
         double bestDistSq = Double.MAX_VALUE;
         int searchStart = Math.max(0, hint - reach);
@@ -149,6 +160,8 @@ public final class PathWidthRasterizer {
                 bestDistSq = dSq;
                 bestIdx = candidateIndex;
             }
+            // 单站重建只关心本站是否获列。扫过其两侧的边后，后续投影只能把列分给更晚的站。
+            if (requestedStation >= 0 && seg >= requestedStation && bestIdx != requestedStation) return -1;
         }
         return bestIdx;
     }

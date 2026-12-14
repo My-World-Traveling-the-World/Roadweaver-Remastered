@@ -14,6 +14,24 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PathWidthRasterizerContractTest {
+    @Test
+    void growingWideBendOnlyChecksStationsWhoseOwnershipHasSettled() {
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 16; i++) centers.add(new BlockPos(i, 63, i));
+        for (int i = 1; i <= 16; i++) centers.add(new BlockPos(16 - i, 64, 16 + i));
+        for (int i = 1; i <= 16; i++) centers.add(new BlockPos(i, 65, 32 - i));
+        for (int width : new int[]{1, 5, 7, 9, 11, 13, 15}) {
+            var complete = PathWidthRasterizer.rasterizeStations(centers, width);
+            int tail = PathWidthRasterizer.followingStationsForOwnership(width);
+            for (int station = 0; station + tail < centers.size(); station++) {
+                var prefix = centers.subList(0, station + tail + 1);
+                var placement = PathWidthRasterizer.rasterizeStation(prefix, width, station);
+                assertEquals(Set.copyOf(complete.get(station).positions()), Set.copyOf(placement.positions()),
+                        "折返后续站不应再改变已核对的列，路宽=" + width + " 站=" + station);
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {3, 5, 7, 9, 11, 13, 15})
     void eachStraightColumnHasOneOwnerAndLocalRebuildAgrees(int width) {

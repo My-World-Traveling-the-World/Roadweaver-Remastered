@@ -10,7 +10,6 @@ import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -43,6 +42,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /**
  * 提供路径指纹、有界快照等待和单路精确规划入口。
@@ -58,11 +58,7 @@ public final class PathMetricsOps {
 
     /** 结构预测保持有界等待，具体预算与圆窗共用同一派生值。 */
     public static long snapshotWaitTimeoutMs() {
-        try {
-            return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
-        } catch (Throwable ignored) {
-            return 90_000L;
-        }
+        return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
     }
 
     public static void awaitPlanningSnapshot(CompletableFuture<Void> future) {
@@ -95,9 +91,9 @@ public final class PathMetricsOps {
             throw new CancellationException("Road structure-corridor wait interrupted");
         } catch (ExecutionException failure) {
             result = "failed";
-            Throwable cause = failure.getCause();
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            Throwable cause = TaskFailures.unwrap(failure);
             if (cause instanceof RuntimeException runtime) throw runtime;
-            if (cause instanceof Error error) throw error;
             throw new IllegalStateException("Road structure-corridor preparation failed", cause);
         } catch (CancellationException cancelled) {
             result = "cancelled";
@@ -360,11 +356,7 @@ public final class PathMetricsOps {
 
     /** 平滑路径出现保护缺口时，是否先试未平滑版本并择优。 */
     public static boolean preferUnsmoothedOnProtectionGap() {
-        try {
-            return ConfigService.routeSettings().planning().preferUnsmoothedOnProtectionGap();
-        } catch (Throwable ignored) {
-            return true;
-        }
+        return ConfigService.routeSettings().planning().preferUnsmoothedOnProtectionGap();
     }
 
     public static int searchMargin(BlockPos start, BlockPos end) {
@@ -374,14 +366,9 @@ public final class PathMetricsOps {
 
     /**
      * 搜索外扩上限跟随「主连边长度上限」配置（默认 2048，与出厂常量一致）。
-     * 读不到配置（离线/测试环境）时回落到常量，不抛异常。
      */
     public static int configuredPlanMaxEdgeLenBlocks() {
-        try {
-            return ConfigService.routeSettings().planning().planMaxEdgeLenBlocks();
-        } catch (Throwable ignored) {
-            return RoadConstants.DEFAULT_PLAN_MAX_EDGE_LEN_BLOCKS;
-        }
+        return ConfigService.routeSettings().planning().planMaxEdgeLenBlocks();
     }
 
     public static double horizontalDistance(BlockPos a, BlockPos b) {
@@ -478,7 +465,7 @@ public final class PathMetricsOps {
                     List.of(planningConnection),
                     pathCfg));
         } catch (RuntimeException failure) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             RoadPathCalculator.LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
                     ownerConnection.from(), ownerConnection.to(), dGrid, failure);
             return null;
@@ -493,7 +480,7 @@ public final class PathMetricsOps {
             awaitPlanningSnapshot(
                     SnapshotOrchestrator.ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());
         } catch (RuntimeException snapshotFailure) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(snapshotFailure);
+            TaskFailures.rethrowIfCancelledOrFatal(snapshotFailure);
             RoadPathCalculator.LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
                     ownerConnection.from(), ownerConnection.to(), snapshotFailure);
             return null;
@@ -526,6 +513,11 @@ public final class PathMetricsOps {
 
     private record LocalSection(Map<Long, Integer> heights, String deferredReason) { }
 
+    /** 洞身覆土要连同下一站的洞壳一起核对，最远依赖比单站铺面再远一站。 */
+    public static int localFoldTail(int width) {
+        return PathWidthRasterizer.followingStationsForOwnership(width) + 1;
+    }
+
     /** 只检查本次延伸后已稳定的断面，未定尾部继续交给整条候选终验。 */
     public static LocalFoldClash findStableLocalFold(List<BlockPos> raw, int width, boolean[] rawTunnel) {
         return findStableLocalFold(raw, width, rawTunnel, null, null);
@@ -537,9 +529,8 @@ public final class PathMetricsOps {
         if (raw == null || raw.size() < 2) return null;
         var centers = PathPostProcessor.densifyStationGaps(raw, 1);
         int lastParts = horizontalParts(raw.get(raw.size() - 2), raw.get(raw.size() - 1));
-        // 本壳最远依赖 k+5 中心，三站核心还要确认右邻壳，因此再留一个未来单位站。
-        int last = centers.size() - 7;
-        int first = Math.max(0, centers.size() - lastParts - 6);
+        int last = centers.size() - 1 - localFoldTail(width);
+        int first = Math.max(0, last - lastParts + 1);
         if (first > last) return null;
         int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
         boolean[] tunnel = new boolean[centers.size()];

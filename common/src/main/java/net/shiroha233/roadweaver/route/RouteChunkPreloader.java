@@ -1,9 +1,4 @@
-/* 文件职责：手绘路线提交施工后，强制加载它经过的区块并立即施工。
- *
- * ⚠ 这是对「不做强制加载」策略的**显式例外**：只为玩家自己画的路线强制加载，
- * 且严格限定在路线经过的区块（仅扩 1 圈以覆盖路宽边界溢出）。
- * 请求在服务端发出，分 tick 消费，避免同步等待区块生成。
- */
+/* 文件职责：按手绘路线登记预加载请求，分批申请区块票据并在服务端逐刻推进施工。 */
 package net.shiroha233.roadweaver.route;
 
 import java.util.ArrayList;
@@ -26,28 +21,15 @@ public final class RouteChunkPreloader {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
-    /** 保留原来 32 块的上限；跨 tick 也不能无限堆积区块票据。 */
+    /** 单批最多持有 32 个区块请求，跨刻等待时仍受此上限约束。 */
     private static final int BATCH_SIZE = 32;
-    /** 单块最多重试几次（与开局预热一致）。 */
+    /** 单块允许的尝试总次数，含首次请求。 */
     private static final int MAX_CHUNK_ATTEMPTS = 3;
 
     private RouteChunkPreloader() {
     }
 
-    /**
-     * **已预加载过的路线**（按 level + routeId 去重）。
-     *
-     * <h2>为什么必须去重</h2>
-     * 手绘路线 A-B-C-D-E 会被拆成 **4 条独立连接**，每条完成后各自触发一次
-     * {@code reconcileSavedRoadsAndBackfill} ⇒ 若不去重，同一条路线会被
-     * 预加载 **4 遍**（每遍都拉整条路线的区块），白白浪费几分钟。
-     *
-     * <p>用 {@code routeId} 而不是连接做键 —— 因为预加载本来就是**整条路线级别**
-     * 的操作（一次把所有区块拉完），跟"是哪条连接完成的"无关。</p>
-     *
-     * <p>⚠️ 用 {@code WeakHashMap<ServerLevel, ...>} 与登记表同风格：
-     * level 被 GC 后分区自动消失，不会泄漏。</p>
-     */
+    /** 同一手绘路线可拆成多条连接，按世界和路线标记完成或停止，防止晚到的分段回调重复启动。 */
     private static final java.util.Map<ServerLevel, java.util.Set<java.util.UUID>> PRELOADED =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
@@ -56,48 +38,13 @@ public final class RouteChunkPreloader {
                 k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
     }
 
-    // ═══════════════════ tick 驱动的预加载兜底═══════════════════
-    //
-    // 【要解决什么】
-    // 0.8.391 起，预加载的**唯一自动触发点**是 RoadGenerationService 里
-    // 实际生成得到道路后，再提交该手绘路线的区块预加载。
-    // 那段。而它埋在一条 **4 跳异步**链路里：
-    //
-    //   ① worker 生成完成
-    //   ② 主线程 executeOnMainThread 里取 RouteBuildRegistry.routeFor(conn)
-    //   ③ RoadSnapService.snapAroundConnectionAsync 的 future
-    // 完成回调切到对应代次的服务端线程。
-    //
-    // ④ 的 wrapper 会在 `ThreadPoolManager.isEpoch(epoch)` 为假时**静默丢弃**
-    // 整个动作 —— 不打任何日志。真机取证：
-    //
-    //   21:06:18 手绘路线已提交施工 route=9a711f3c 分段=4 新增连接=4
-    //   21:06:23~27 applied player-route overrides ×4（路确实建好了）
-    //   但**全日志 0 条「手绘路线预加载开始」**
-    // 仅普通加载块补建仍不足以完成手绘预加载请求。
-    //
-    // 也就是说：路建好了，但**区块强制加载一次都没跑**，玩家走过去仍是空地，
-    // 只能靠被动回填每次 8 块地慢慢补。
-    //
-    // 【为什么改成 tick 驱动】
-    // 这是同一处第三次翻车，
-    // 根因始终是同一个：**让一条脆弱的异步链承担一个「必须完成」的责任**。
-    //
-    // 用户口径本来就是「不设超时、必须全部加载完成」。所以这里改成
-    // **服务端 tick 驱动的待办队列**：提交时登记意图，之后每个 tick 检查
-    // 「该路线的连接是否都已结算」，结算完就强制执行预加载。
-    // 不碰 future、不碰 epoch —— 那 4 跳无论哪里断了，兜底都照样生效。
-    //
-    // 1 tick = 50ms（20TPS），所以结算后的触发延迟 ≤0.05 秒，开销可忽略
-    // （无待办时是 `map == null || isEmpty()` 一次判空，零成本）。
-
     /** 单条待预加载路线的重试状态。 */
     private static final class PendingState {
-        /** 已尝试强制预加载的次数（用于封顶，避免病态情况下无限阻塞 tick）。 */
+        /** 本路线已启动的预加载轮数。 */
         int attempts;
-        /** 下一次允许尝试的游戏刻（冷却，避免每 tick 都 managedBlock）。 */
+        /** 失败后等到此游戏刻才能启动下一轮。 */
         long nextAttemptAt;
-        /** 入队时的游戏刻（用于「登记迟迟不出现」的宽容期）。 */
+        /** 从入队时刻起计算等待连接登记的期限。 */
         final long enqueuedAt;
 
         PendingState(long now) {
@@ -110,29 +57,14 @@ public final class RouteChunkPreloader {
     private static final java.util.Map<ServerLevel, java.util.Map<java.util.UUID, PendingState>> PENDING =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    /** 连接登记迟迟不出现的宽容期（10 秒）——超过就放弃，避免永久占位。 */
+    /** 入队超过 200 个游戏刻仍未登记连接时，在下一次待办扫描中移除。 */
     private static final long REGISTRATION_GRACE_TICKS = 200L;
-    /** 每次强制预加载失败后的冷却（5 秒），避免每 tick 都 managedBlock。 */
+    /** 整条路线重试前等待 100 个游戏刻。 */
     private static final long RETRY_COOLDOWN_TICKS = 100L;
-    /** 最多尝试几次强制预加载；用尽后放弃并告警（不影响已提交的连接）。 */
+    /** 主动预加载耗尽尝试次数后，剩余区块交给被动回填。 */
     private static final int MAX_PRELOAD_ATTEMPTS = 3;
 
-    /**
-     * **检测间隔：10 tick = 0.5 秒**。
-     *
-     * <p>1 tick = 50ms（20 TPS），故 0.5 秒 = 10 tick。</p>
-     *
-     * <h2>为什么不是每 tick</h2>
-     * 用户明确要求「改成 0.5 秒，不要给太多性能压力」。
-     * 结算检测本身要走
-     * {@code RouteBuildProgress.snapshot} → 遍历全部连接 + 登记表查找，
-     * 在连接数上百时并非零成本。10 tick 一次把这份开销直接降到 1/10，
-     * 而代价只是「结算后最坏 0.5 秒才触发加载」—— 对一条要铺几秒到几分
-     * 钟的路线完全无感。</p>
-     *
-     * <p>无待办时仍然走 {@code map == null || isEmpty()} 的零成本快路径，
-     * 所以空闲期（绝大多数时间）没有任何额外开销。</p>
-     */
+    /** 没有活动路线时，每十个游戏刻检查一次待办连接是否结算，减少对整条路线的重复扫描。 */
     private static final long DRAIN_INTERVAL_TICKS = 10L;
 
     /** 每个 level 下一次允许检测的游戏刻（节流用）。 */
@@ -145,15 +77,8 @@ public final class RouteChunkPreloader {
     }
 
     /**
-     * **登记一条「提交后待强制加载」的路线**。
-     *
-     * <p>由 {@code RouteBuildService.submit()} 在提交成功后调用。
-     * 之所以不在这里直接加载：提交时 RoadData 还没生成（连接才刚写成
-     * PLANNED），此时强加载会拿到空计划并把区块误标成「终态无需施工」
-     * （这正是 0.8.391 的原始事故）。所以只登记意图，等 tick 观察到
-     * 「连接全部结算」再执行。</p>
-     *
-     * <p>幂等：同一 routeId 重复登记不会重置已累计的尝试次数与冷却。</p>
+     * 提交或读档时只登记意图，等连接结算后再按施工台账筛选区块，以免把尚未生成的道路跳过。
+     * 同一路线重复登记时保留已用次数和冷却时间。
      */
     public static void enqueuePending(ServerLevel level, java.util.UUID routeId) {
         if (level == null || routeId == null || !level.getServer().isRunning()) {
@@ -412,20 +337,7 @@ public final class RouteChunkPreloader {
         return work.failureKeys().stream().map(ChunkPos::new).toList();
     }
 
-    /**
-     * 统计其中有多少区块**当前不在内存里**（★ UX-3 警告依据）。
-     *
-     * <p>⚠️ <b>2026-09-26 更正（WorkBuddy R-14）</b>：原先本方法名与文案都叫
-     * "unexplored（未探索）"，但判据是 {@code getChunkNow == null} ——
-     * 那**同时包含**"确实没生成过"与"已生成但当前没加载"两种。
-     * 后者加载很快，却被算进"要生成地形，会很慢"的警告里 ⇒
-     * <b>警告数字虚高、几乎恒触发</b>，玩家会逐渐忽略它。</p>
-     *
-     * <p>代码层面无法廉价区分这两者（项目里没有"区块是否已在磁盘"的查询接口）。
-     * 所以这里**保留计数**（它仍是"需要 I/O 的区块数"这个有意义的上界），
-     * 但把 UI 文案改为**不谎称"未探索"** —— 改成"需要从磁盘读取或生成"，
-     * 这样数字准确、警告不误导。</p>
-     */
+    /** 统计可能需要读盘或生成的区块。只查询当前内存，查询失败的区块跳过计数。 */
     private static int countNotInMemory(ServerLevel level, List<Long> ordered) {
         int n = 0;
         for (long key : ordered) {
@@ -478,7 +390,7 @@ public final class RouteChunkPreloader {
         return dx * dx + dz * dz;
     }
 
-    /** 世界退出 / 重置时清掉去重标记（由 {@code RouteBuildService.clearPreloadState} 转发）。 */
+    /** 离开世界时撤销区块票据并清除该世界的活动路线、待办和进度，重进后按持久化记录恢复。 */
     public static void clearRuntime(ServerLevel level) {
         if (level == null) {
             return;
@@ -493,22 +405,11 @@ public final class RouteChunkPreloader {
         if (active != null) active.work().stop();
         RoutePreloadStatus.onWorldLeave(level);
         PRELOADED.remove(level);
-        // 待办队列一并清掉 —— 否则重进世界后会拿旧 routeId
-        //   反复尝试加载（路线登记已被 RouteBuildRegistry.onWorldLeave 清空）。
         PENDING.remove(level);
         NEXT_DRAIN.remove(level);
     }
 
-    /**
-     * 忘掉某条路线的预加载标记。     *
-     * <h2>为什么需要</h2>
-     * {@code RouteEditorSession.reopenForEdit()} 把路线退回 DRAFT 时
-     * **UUID 不变**。玩家「施工 → 重新编辑 → 改路线 → 再提交」时，
-     * 去重标记还留着旧值 ⇒ 新一轮的区块被直接跳过，**新改的区域不会被强制加载**。
-     *
-     * <p>修法：{@code RouteBuildService.submit()} 每次提交都调本方法 ——
-     * 让下一轮预加载重新走一遍（预加载自身还有"就绪判定"，不会重复劳动）。</p>
-     */
+    /** 重新编辑或重试可沿用路线编号，提交时须先清除上一次完成或停止的标记。 */
     public static void forgetPreloaded(ServerLevel level, java.util.UUID routeId) {
         if (level == null || routeId == null) {
             return;

@@ -29,10 +29,13 @@ final class MountainTerrainSamplesTest {
             return result;
         });
 
-        var first = samples.sample(List.of(a, b));
+        var first = samples.sample(List.of(a, b, b.atY(10)));
         assertEquals(1, first.size());
+        assertFalse(first.containsKey(AccurateHeightSample.key(b.getX(), b.getZ())));
         var second = samples.sample(List.of(a, b));
         assertEquals(2, second.size());
+        assertEquals(1, first.size());
+        assertEquals(1, samples.sample(List.of(b)).size());
         assertEquals(List.of(List.of(a, b), List.of(b)), requests);
         assertEquals(2, calls.get());
 

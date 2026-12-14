@@ -160,21 +160,13 @@ final class SearchBudgetPolicy {
     }
 
     static int repairWindowStateLimit() {
-        try {
-            return Math.max(20_000, Math.min(500_000,
-                    ConfigService.routeSettings().planning().gradeRepairWindowStateLimit()));
-        } catch (Throwable ignored) {
-            return AccurateGradeRepairPlanner.MAX_EXPANDED_STATES;
-        }
+        return Math.max(20_000, Math.min(500_000,
+                ConfigService.routeSettings().planning().gradeRepairWindowStateLimit()));
     }
 
     /** 每个局部窗口开启时读取一次墙钟预算，窗口内两趟搜索共用同一截止时间。 */
     static long repairWindowBudgetNanos() {
-        try {
-            return Math.max(1_000L, Math.min(600_000L,
-                    ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis())) * 1_000_000L;
-        } catch (Throwable ignored) {
-            return AccurateGradeRepairPlanner.DEFAULT_LOCAL_SEARCH_BUDGET_NANOS;
-        }
+        return Math.max(1_000L, Math.min(600_000L,
+                ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis())) * 1_000_000L;
     }
 }

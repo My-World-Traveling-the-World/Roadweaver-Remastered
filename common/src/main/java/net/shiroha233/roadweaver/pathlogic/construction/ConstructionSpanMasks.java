@@ -22,13 +22,17 @@ public final class ConstructionSpanMasks {
         var centers=road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         Masks masks=build(centers,road,ramps);CACHE.put(road,new Cached(ramps,masks));return masks;
     }
-    /** 单次只建一个XZ索引；近站按类型需要求解，桥头保高仍严格精确匹配。 */
     public static Masks build(List<BlockPos> centers,RoadData road,int rampSegments) {
+        return forSpans(centers, road == null ? List.of() : road.spans(), rampSegments);
+    }
+
+    /** 定稿前的桥涵分类与施工共用同一套站点定位和桥头保高规则。 */
+    public static Masks forSpans(List<BlockPos> centers, List<RoadSpan> spans, int rampSegments) {
         byte[] flags=new byte[centers.size()];int unmatched=0;
-        if(road==null || road.spans().isEmpty())return new Masks(flags,0);
+        if(spans.isEmpty())return new Masks(flags,0);
         var indices = RoadSpanStationIndex.lastMatch(centers);
         int ramps=Math.max(0,rampSegments);
-        for(var span:road.spans()) {
+        for(var span:spans) {
             if(span==null)continue;
             // 涵洞与短跨都按规划路面落块，防止实时高度复算重新跟随水底。
             if(span.type()==SpanType.BRIDGE || span.type()==SpanType.ROAD_CROSSING || span.type()==SpanType.CULVERT) {

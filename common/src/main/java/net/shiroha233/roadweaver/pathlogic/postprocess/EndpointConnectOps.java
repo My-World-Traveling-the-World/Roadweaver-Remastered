@@ -203,18 +203,15 @@ public final class EndpointConnectOps {
             if (candidate == null) return null;
             JunctionCandidate junction = candidate.junction();
             boolean increasingTargets = candidate.increasingTargets();
-            boolean heightTransitionJoin = candidate.heightTransitionJoin();
             List<RoadSegmentPlacement> secSegs = secondary.roadSegmentList();
             List<RoadSegmentPlacement> priSegs = primary.roadSegmentList();
 
             JunctionTrimOps.logJunctionConnection(primary, secondary, junction, sharedAtStart);
 
-            boolean tunnelGradeJoin = RoadSnapService.isTunnelJunctionPair(
-                    primary, junction.primaryIndex(), secondary, junction.secondaryIndex());
-            boolean oneSidedTunnelJoin = !tunnelGradeJoin
-                    && RoadSnapService.isTunnelGradeTransitionPair(primary, junction.primaryIndex(), secondary,
-                    junction.secondaryIndex());
-            boolean gradeJoin = tunnelGradeJoin || oneSidedTunnelJoin || heightTransitionJoin;
+            boolean primaryTunnel = RoadSnapService.isTunnelAt(primary, junction.primaryIndex());
+            boolean secondaryTunnel = RoadSnapService.isTunnelAt(secondary, junction.secondaryIndex());
+            boolean tunnelJunction = primaryTunnel || secondaryTunnel;
+            boolean gradeJoin = tunnelJunction || candidate.heightTransitionJoin();
             int tunnelGradeLimit = gradeJoin
                     ? RoadSnapService.tunnelGradeLimit(primary, junction.primaryIndex(), secondary, junction.secondaryIndex())
                     : RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA;
@@ -265,33 +262,12 @@ public final class EndpointConnectOps {
                 anchorTo = connectedSegments.size() - 1;
             }
 
-            if (tunnelGradeJoin) {
-                // 洞内接驳先选低位剖面，再做通用锚点对齐，防止通用抬高操作抬起低侧隧道。
-
+            // 支洞接地表主路时抬到开放洞口。主路在洞内或两条普通路高差较大时，沿低侧接坡。
+            boolean surfacePortal = !primaryTunnel && secondaryTunnel;
+            if (gradeJoin && !surfacePortal) {
                 EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
                         anchor.segments().size());
-            } else if (oneSidedTunnelJoin) {
-                boolean primaryTunnel = RoadSnapService.isTunnelAt(primary, junction.primaryIndex());
-                boolean secondaryTunnel = RoadSnapService.isTunnelAt(secondary, junction.secondaryIndex());
-                if (!primaryTunnel && secondaryTunnel) {
-                    // 普通主路以其地表高度为准，将支洞抬到开放洞口过渡。
-
-                    EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
-                } else {
-                    // 隧道主路作为高程所有者，由主路降高步骤传播本次较低接点。
-
-                    EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
-                            anchor.segments().size());
-                }
-            } else if (heightTransitionJoin) {
-                // 普通路有较大高差时也用有界低位过渡，类型仍为普通路口。
-
-                EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
-                        anchor.segments().size());
-            }
-            // 隧道路口由低位接坡处理，通用次路对齐会抬起低支洞，不能重复应用。
-
-            if (!gradeJoin) {
+            } else {
                 EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
             }
 
@@ -305,7 +281,6 @@ public final class EndpointConnectOps {
             NetworkReuseMerger.addNetworkReuse(connectedSpans, connectedSegments, anchorFrom, anchorTo);
             int boundaryA = sharedAtStart ? anchorTo : Math.max(0, anchorFrom - 1);
             int boundaryB = sharedAtStart ? Math.min(connectedSegments.size() - 1, anchorTo + 1) : anchorFrom;
-            boolean tunnelJunction = tunnelGradeJoin || oneSidedTunnelJoin;
             connectedSpans.add(new RoadSpan(
                     connectedSegments.get(boundaryA).middlePos(),
                     connectedSegments.get(boundaryB).middlePos(),
@@ -363,15 +338,9 @@ public final class EndpointConnectOps {
                         primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
                 heightTransitionJoin = junction != null;
             }
-            if (junction != null && increasingTargets == null) {
-                // 空间发现的接点没有吸附目标单调数组，接坡会尝试两个方向，使用中性默认即可。
-
-                increasingTargets = Boolean.TRUE;
-            }
-            if (junction == null || increasingTargets == null) {
-                return null;
-            }
-            return new EndpointCandidate(junction, increasingTargets, heightTransitionJoin);
+            if (junction == null) return null;
+            // 空间接点缺少吸附站序时先沿正向尝试锚段。
+            return new EndpointCandidate(junction, increasingTargets == null || increasingTargets, heightTransitionJoin);
         }
     }
 

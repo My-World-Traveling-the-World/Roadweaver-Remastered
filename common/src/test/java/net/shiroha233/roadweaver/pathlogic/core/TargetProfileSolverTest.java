@@ -5,10 +5,14 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -465,6 +469,83 @@ class TargetProfileSolverTest {
         assertEquals(71, result[0]);
         assertEquals(71, result[8]);
         assertTrue(result[4] <= 70);
+    }
+
+    @Test
+    void legacyObservationUsesTheSameLongGradeAndPhysicalCeilingWithoutResampling() {
+        observeLegacy(() -> {
+            int[] ground = new int[15], ceiling = new int[15];
+            Arrays.fill(ground, 64);
+            Arrays.fill(ceiling, Integer.MAX_VALUE);
+            ceiling[7] = 62;
+            var centers = java.util.stream.IntStream.range(0, ground.length)
+                    .mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+            boolean[] fixed = new boolean[15], bridge = new boolean[15];
+            fixed[0] = fixed[14] = true;
+            bridge[13] = true;
+            var request = new TargetProfileSolver.Request(null, centers, ground, ground, bridge, null, fixed,
+                    64, 64, config(true), LIMITS, null, bridge, ceiling);
+            var samples = new ArrayList<Integer>();
+            // 用独立的旧解隔离观测臂。只有同时保留长坡和洞顶上界，DP 才能发现七格内降两格不可行。
+            int[] legacy = ground.clone();
+            int[] result = TargetProfileSolver.closeLegacyProfile(request,
+                    (terrain, crossing, cut, fill, step, two, constraints) -> Optional.of(legacy),
+                    (station, clearance) -> {
+                        samples.add(station);
+                        return Integer.MIN_VALUE;
+                    }, null);
+            assertSame(legacy, result);
+            assertArrayEquals(ground, result);
+            assertEquals(List.of(13), samples, "对照必须复用正式窗口，避免重复采样桥面");
+            assertEquals(1, ProfileAbObserver.calls());
+            assertTrue(ProfileAbObserver.summarize().contains("不可行=1"), ProfileAbObserver::summarize);
+        });
+    }
+
+    @Test
+    void legacyObservationDoesNotLockAShortCrossingToThePreviousBridgeChord() {
+        observeLegacy(() -> {
+            int[] ground = {64, 67, 64, 64, 64, 64};
+            var centers = java.util.stream.IntStream.range(0, ground.length)
+                    .mapToObj(i -> new BlockPos(i, ground[i], 0)).toList();
+            var segments = centers.stream().map(pos -> new RoadSegmentPlacement(pos, List.of(pos))).toList();
+            var span = new RoadSpan(centers.get(1), centers.get(2), SpanType.ROAD_CROSSING);
+            var cfg = config(true);
+            var request = new TargetYComputation.Request(null, segments, List.of(span), null, null, cfg,
+                    null, null, cfg.bridgeMinWaterDepth());
+            boolean[] bridge = {false, true, true, false, false, false};
+            boolean[] pins = {true, false, false, false, false, true};
+            var profile = new TargetProfileSolver.Request(null, centers, ground, ground, bridge, null, pins,
+                    64, 64, cfg, LIMITS, null, bridge);
+            int[] water = new int[ground.length], ceilings = new int[ground.length];
+            Arrays.fill(water, Integer.MIN_VALUE);
+            Arrays.fill(ceilings, Integer.MAX_VALUE);
+            var prepared = new TargetYComputation.PreparedProfile(profile, List.of(), null, null, water, null);
+            var options = new TargetYComputation.Options(null, null, false, null);
+            // 首站锁在 64，短跨可削低 67 格的岸头。沿用旧长桥或把短跨当长桥都会强制首步上升三格。
+            int[] result = TargetYComputation.closeLegacyProfile(request, options, prepared, ground, ceilings, ground, null);
+            assertEquals(64, result[0]);
+            assertTrue(result[1] <= 66);
+            assertEquals(1, ProfileAbObserver.calls());
+            assertTrue(ProfileAbObserver.summarize().contains("不可行=0"), ProfileAbObserver::summarize);
+            assertEquals(1, ProfileAbObserver.modeCalls());
+        });
+    }
+
+    private static void observeLegacy(Runnable check) {
+        String oldAb = System.setProperty("roadweaver.profileAb", "on");
+        String oldGrade = System.setProperty(RoadConstants.GRADE_CAP_PROPERTY, "loose");
+        ProfileAbObserver.resetStats();
+        try {
+            System.setProperty(ProfileSolverMode.PROPERTY, "legacy");
+            check.run();
+        } finally {
+            ProfileAbObserver.resetStats();
+            if (oldGrade == null) System.clearProperty(RoadConstants.GRADE_CAP_PROPERTY);
+            else System.setProperty(RoadConstants.GRADE_CAP_PROPERTY, oldGrade);
+            if (oldAb == null) System.clearProperty("roadweaver.profileAb");
+            else System.setProperty("roadweaver.profileAb", oldAb);
+        }
     }
 
     @Test

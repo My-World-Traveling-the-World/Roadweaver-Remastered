@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -93,6 +94,32 @@ class EarlyTunnelProfileRecoveryTest {
                 () -> { throw rejected(); }, () -> { throw cancelled; }, v -> profile(), p -> p, () -> true)));
         assertSame(cancelled, assertThrows(CancellationException.class, () -> EarlyTunnelProfileRecovery.recover(
                 () -> { throw rejected(); }, () -> List.of(variant()), v -> { throw cancelled; }, p -> p, () -> true)));
+    }
+
+    @Test
+    void asynchronousFailuresCannotBeMistakenForRejectedTunnelVariants() {
+        var cancelled = new CancellationException("stop");
+        assertSame(cancelled, assertThrows(CancellationException.class, () -> EarlyTunnelProfileRecovery.recover(
+                () -> { throw rejected(); }, () -> { throw new CompletionException(cancelled); },
+                v -> profile(), p -> p, () -> true)));
+        var fatal = new AssertionError("terrain");
+        assertSame(fatal, assertThrows(AssertionError.class, () -> EarlyTunnelProfileRecovery.recover(
+                () -> { throw rejected(); }, () -> List.of(variant()),
+                v -> { throw new CompletionException(fatal); }, p -> p, () -> true)));
+    }
+
+    @Test
+    void interruptedSamplingStopsTheSearchAndRestoresTheInterruptFlag() {
+        var interrupted = new InterruptedException("sampling");
+        try {
+            var cancelled = assertThrows(CancellationException.class, () -> EarlyTunnelProfileRecovery.recover(
+                    () -> { throw rejected(); }, () -> { throw new CompletionException(interrupted); },
+                    v -> profile(), p -> p, () -> true));
+            assertSame(interrupted, cancelled.getCause());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

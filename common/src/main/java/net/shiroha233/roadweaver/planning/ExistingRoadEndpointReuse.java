@@ -12,6 +12,7 @@ import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -107,7 +108,8 @@ public final class ExistingRoadEndpointReuse {
                     TerrainSamplingSessions.forLevel(level).effectiveMode(),
                     config.pathfindingCost());
             return path.isPresent() && path.get().size() >= 4;
-        } catch (Throwable couldNotRead) {
+        } catch (RuntimeException couldNotRead) {
+            TaskFailures.rethrowIfCancelledOrFatal(couldNotRead);
             return false;
         }
     }

@@ -3,7 +3,6 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -38,6 +37,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.DryRoadCutStampSafety;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 final class EarlyTunnelProfileRecovery {
     record Variant(String source, RoadData before, RoadData selected, int[] reference) {}
@@ -99,9 +99,8 @@ final class EarlyTunnelProfileRecovery {
             List<Variant> choices;
             try {
                 choices = alternatives.get();
-            } catch (CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 Road.LOGGER.info("【早期断面补采失败，保留原纵断面见证】 [ROAD-EARLY-SECTION] source=enumeration variant=0 elapsedMs=0 failure={}", failure.toString());
                 throw original;
             }
@@ -123,9 +122,8 @@ final class EarlyTunnelProfileRecovery {
                     Road.LOGGER.info("【早期断面候选已完成正式求坡】 [ROAD-EARLY-SECTION] source={} variant={} elapsedMs={} result=profile_ready",
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L);
                     return result;
-                } catch (CancellationException cancelled) {
-                    throw cancelled;
                 } catch (RuntimeException rejected) {
+                    TaskFailures.rethrowIfCancelledOrFatal(rejected);
                     Road.LOGGER.info("【早期断面候选未通过，继续原恢复】 [ROAD-EARLY-SECTION] source={} variant={} elapsedMs={} result=rejected failure={}",
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L, rejected.toString());
                 }
@@ -231,9 +229,8 @@ final class EarlyTunnelProfileRecovery {
         List<RoadData> choices;
         try {
             choices = DryRoadCutFinalizer.sectionCandidates(context.level(), before, context.cache());
-        } catch (CancellationException cancelled) {
-            throw cancelled;
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             Road.LOGGER.info("【早期断面补采失败，继续原全幅恢复】 [ROAD-EARLY-SECTION] source=fixed_profile variant=0 elapsedMs=0 failure={}", failure.toString());
             return profile;
         }
@@ -244,9 +241,8 @@ final class EarlyTunnelProfileRecovery {
             DryRoadCutFinalizer.Rejection rejection;
             try {
                 rejection = check(context, before, candidate);
-            } catch (CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 rejection = new DryRoadCutFinalizer.Rejection(failure.toString(), null);
             }
             Road.LOGGER.info("【早期全幅争用比较已采断面】 [ROAD-EARLY-SECTION] source=fixed_profile variant=section budget=shared elapsedMs={} result={} failure={}",

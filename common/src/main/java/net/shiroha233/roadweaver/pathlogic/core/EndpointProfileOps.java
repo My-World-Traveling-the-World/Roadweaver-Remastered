@@ -1,4 +1,4 @@
-/* 文件职责：端点剖面 —— 端点日志、共用接近剖面、单侧/优先挖边界坡度。 */
+/* 文件职责：协调岸边接入、端点锁高和边界接坡。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.*;
@@ -18,13 +18,17 @@ import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
 /** 根据结构边界、未知端点共享剖面和主路接点，协调单侧接坡与锁高。 */
 public final class EndpointProfileOps {
-    /** 村界换口仍由原端点约束驱动，编排只负责交付当次候选。 */
+    /** 同站锁高先保留接点试算旱岸路肩，仍无法接坡再比较村界其他入口。 */
     static void tryVillageApproaches(Road owner, boolean automatic, List<RoadSegmentPlacement> segments, int width,
             CulvertPlanner.Probe water, AccurateHeightSampler accurate, ProfileConflict conflict,
             java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
         var level = owner.level;
         var connection = owner.connection;
         boolean fromStart = conflict.station() == 0;
+        if (automatic && conflict.station() == conflict.limitingStation()) {
+            var narrowed = dryBankShoulders(segments, width, water, conflict.station());
+            if (narrowed != segments && accept.test(narrowed)) return;
+        }
         boolean fixedEnd = TargetYComputation.plannedJunctionEnd(level, connection) != null;
         if (!fromStart && fixedEnd) return;
         var end = (fromStart ? segments.getFirst() : segments.getLast()).middlePos();
@@ -47,6 +51,35 @@ public final class EndpointProfileOps {
         if (selected == segments) {
             VillageDryApproach.tryEnd(segments, !fromStart, width, otherVillage, water, accurate::surfaceHeight, accept);
         }
+    }
+
+    /** 路端圆头半径内只收回碰水的外沿。中心和紧邻一圈按原宽跨水，接岸两端一起重算坡长和桥涵范围。 */
+    static List<RoadSegmentPlacement> dryBankShoulders(List<RoadSegmentPlacement> segments, int width,
+            CulvertPlanner.Probe water, int endpoint) {
+        int radius = width / 2;
+        if (radius < 2) return segments;
+        var result = new ArrayList<>(segments);
+        int last = segments.size() - 1;
+        for (int start : new int[]{endpoint, last - endpoint}) {
+            int direction = start == 0 ? 1 : -1;
+            for (int offset = 0; offset <= Math.min(radius, last / 2); offset++) {
+                int index = start + direction * offset;
+                var station = segments.get(index);
+                var center = station.middlePos();
+                var sample = water.at(center.getX(), center.getZ());
+                if (!sample.available() || sample.water()) break;
+                var kept = station.positions().stream().filter(column -> {
+                    int dx = Math.abs(column.getX() - center.getX());
+                    int dz = Math.abs(column.getZ() - center.getZ());
+                    return Math.max(dx, dz) <= 1 || !water.at(column.getX(), column.getZ()).water();
+                }).toList();
+                if (!kept.isEmpty() && kept.size() < station.positions().size()) {
+                    result.set(index, new RoadSegmentPlacement(center, kept, station.steepGrade(), station.openTunnelSide()));
+                }
+            }
+            if (result.get(endpoint) == segments.get(endpoint)) return segments;
+        }
+        return List.copyOf(result);
     }
 
     /** 先按实际结构交界与已发布主路锁高，再把相同边界交给各类剖面求解。 */

@@ -2,7 +2,6 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Map;
@@ -20,25 +19,28 @@ final class MountainTerrainSamples {
 
     /** 只保存本轮实际返回的值，缺列仍留给后续请求重新采样。 */
     Map<Long, AccurateHeightSample> sample(Collection<BlockPos> positions) {
-        var requested = new LongOpenHashSet();
+        // 本次结果同时记录已请求的列。空值只作批内占位，缺采时移除，其他候选可以再试。
+        var result = new Long2ObjectOpenHashMap<AccurateHeightSample>(positions.size());
         var missing = new ArrayList<BlockPos>();
         for (var pos : positions) {
             long key = AccurateHeightSample.key(pos.getX(), pos.getZ());
-            if (!cached.containsKey(key) && requested.add(key)) missing.add(pos);
+            if (result.containsKey(key)) continue;
+            var column = cached.get(key);
+            result.put(key, column);
+            if (column == null) missing.add(pos);
         }
         if (!missing.isEmpty()) {
             var sampled = source.apply(missing);
             for (var pos : missing) {
                 long key = AccurateHeightSample.key(pos.getX(), pos.getZ());
                 var column = sampled.get(key);
-                if (column != null) cached.put(key, column);
+                if (column == null) {
+                    result.remove(key);
+                } else {
+                    cached.put(key, column);
+                    result.put(key, column);
+                }
             }
-        }
-        var result = new Long2ObjectOpenHashMap<AccurateHeightSample>();
-        for (var pos : positions) {
-            long key = AccurateHeightSample.key(pos.getX(), pos.getZ());
-            var column = cached.get(key);
-            if (column != null) result.put(key, column);
         }
         return result;
     }

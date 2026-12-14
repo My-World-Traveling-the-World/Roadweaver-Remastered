@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -100,11 +101,7 @@ public final class StructureAvoidanceService {
                                                       int chunkX, int chunkZ) {
         if (!STRUCTURE_PREFILTER_ENABLED.get()) return true;
         if (level == null || structureSetHolder == null) return true;
-        try {
-            if (!ConfigService.routeSettings().planning().prefilterStructureStarts()) return true;
-        } catch (Throwable ignored) {
-            return true;
-        }
+        if (!ConfigService.routeSettings().planning().prefilterStructureStarts()) return true;
         StructurePlacement placement = structureSetHolder.value().placement();
         if (!(placement instanceof RandomSpreadStructurePlacement randomSpread)) return true;
         long seed = level.getChunkSource().getGeneratorState().getLevelSeed();
@@ -150,7 +147,8 @@ public final class StructureAvoidanceService {
                 LOGGER.warn("【包围盒数量不一致，禁用结构预筛】 " + "structure prefilter disabled: box count mismatch skipped={} checked={} boxes={}",
                         skipped.size(), checked, boxes);
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             STRUCTURE_PREFILTER_ENABLED.set(false);
             LOGGER.warn("【结构预筛守卫执行失败，禁用预筛】 " + "structure prefilter disabled: box count mismatch (guard failed: {})", failure.toString());
         }
@@ -162,11 +160,7 @@ public final class StructureAvoidanceService {
         if (level == null || connections == null || connections.isEmpty()) {
             return new EndpointFilterOutcome(connections == null ? List.of() : connections, List.of(), false, "");
         }
-        try {
-            if (!ConfigService.routeSettings().planning().filterUnknownEndpointInsideVillage()) {
-                return new EndpointFilterOutcome(connections, List.of(), false, "");
-            }
-        } catch (Throwable ignored) {
+        if (!ConfigService.routeSettings().planning().filterUnknownEndpointInsideVillage()) {
             return new EndpointFilterOutcome(connections, List.of(), false, "");
         }
         var storageSnapshot = StructureFileStorage.getStructureSnapshot(level);

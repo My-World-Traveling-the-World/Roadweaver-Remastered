@@ -1,10 +1,21 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `cd6f61f9` 继续，完成 A15–A19、A29 和 A32。主世界限定，隔离服暂停。
+更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `3f120ff9` 继续，完成 A20–A28、A30、A31、A33 和 A34 的离线修复与评估。主世界限定，隔离服暂停。
 
 ## 当前安排
 
 **主世界道路以平缓、连通和可施工为先，允许绕行。隔离服和 R7 保持暂停。** [任务清单](TASKS.md#当前剩余任务与推进顺序)保留两份审查的原编号及当前处理状态。
+
+### 本批结果
+
+- A23 的九组地形、八档路宽、两个方向由 126/144 提升至 144/144。`FillBridgeExtender` 与施工共用逐列铺面高度，补齐九格宽外肩及十五格宽洞口前的短跨。河岸同站锁高时，`EndpointProfileOps` 可收回旱岸端头触水的外肩，保留中心及相邻一圈，再按原端点复算桥涵。
+- `MountainApproachBend` 在局部接坡里程不足时尝试向外折返。种子 `9282026` 两端相差 18 格，八档双向均以 127 站接通。平台修复按远端实际缺口补高，锁高挡住平台时可按实际铺装归属调整位置。覆土不足保留原冲突。雪山正向 13、15 格宽原首轮起伏 34 格且失败，现均以 22 格通过。十五格宽比此前成功的局修多起伏 2 格，七格窗峰值均为 1/7。
+- A20 保留平原和山地默认填方 2、1 格。A21、A24–A26 复用单次几何验收、跨度提取和同批精采，方窗与真实铺面一次遍历。A22 保留规划中断、取消和致命错误。A27 分段拟合对照未改善通行，取消替换。A28 的八档施工分配量和对照指令见[全路宽回放](docs/J8-存档地形同输入对照-20261211.md#2026年12月14日全路宽回放)。
+- A30、A31、A33、A34 将开局事件移至 `InitialGenerationEvents`，生产双向包依赖由 23 对降至 22 对。复核 24 个超八参公开入口，统一模板桥、诊断约束和端点处理，核对中文注释。见[文件和依赖清单](docs/J9-逐文件整理清单.md)。
+
+**交接事项**　九组回放使用存档列高和空建筑快照。另从同种子 `server-natural-09219` 补 2048 列做对照，32 份道路哈希与原地形一致。外围区块 `(63,26)`、`(66,26)` 仅有 `carvers` 阶段数据，待有完整高度图再补。R7 恢复后检查超宽路岸口、回头弯、洞口、建筑边界更新及真实分块施工，见[实机清单](TASKS.md#r7实机待办)。
+
+### 前批记录
 
 1. 已取消普通修坡、绕建筑、绕湖和绕河候选仅因距离被否决的条件。陆路绕远时先尝试混合路线，失败后再验收已找到的陆路。搜索仍有时间、状态和距离预算。默认使用 LEGACY。DP 可通过 `-Droadweaver.profileSolver=dp` 选择。
 2. 旧路接驳使用定稿站高，优先接到岸上。已修复平地短折返和单站水域遗漏。预设刷新只补缺失文件，结构查询结果不确定时允许重试。
@@ -35,9 +46,19 @@
 18. A10 允许对端锁高启动山腰接坡。A11 按 `PathPostProcessor.rasterizeStations` 的真实铺面识别水体与缺采，排除方窗边角误拒，并让湿桥面维持 65 以上、干燥岸端可接至 64。A12 生产入口和历史回放共用 `MountainDetourCandidateFilter`。A13 末次定高按候选范围取平原或山地填方预算。A14 在一次折返搜索内复用成功精采结果，缺列仍可重采。E17、E18、1056 三档路宽双向回放 18/18 通过。七格宽正向采样请求由旧记录的 20802、75656、38072 降至 20609、22614、19397。
 19. K5 将配置项类别、层级与状态交给 `ConfigGroup`，七处列表绘制共用 `RoadWeaverSelectionList.Row`。超八参公开方法剩 24 个。`PathfinderFactory` 迁入 `solverbridge`，路口提交由 Fabric 绑定地图同步，双向包依赖剩 23 对。内部旧工厂的直接调用者需更新包名或改用 `ConfigKey` 构造器。197 项配置的字段、顺序、类型、默认值、范围、单位、分组和状态逐项一致。调整了局部修坡、AUTO 桥隧选择及山地绕行的文字说明。
 20. 山地接坡首轮方窗接不上时，复用同一批地形按真实铺面和中心列复算。五格与七格宽斜路四组坑岩反例通过，同一障碍进入实际路肩时仍限制接坡。后处理曲线与原线共用本轮桥梁水深，观测取消和中断继续上抛。详见 [K5](TASKS.md#k5-结构与注释) 和 [J9](docs/J9-逐文件整理清单.md)。
-21. 开局自动道路默认对内部缺口局修，按站序量取断开里程。短路用原端点接回，粗档无路时保留已拼接的路段再试逐格窗口。局修失败保留原稿并检查能否从同一网络分量补边。桥隧净空、接驳和定稿复用任务配置。下一批为 A20–A26、A28，详见[离线任务](TASKS.md#a15a34-离线任务)。
+21. 开局自动道路默认对内部缺口局修，按站序量取断开里程。短路用原端点接回，粗档无路时保留已拼接的路段再试逐格窗口。局修失败保留原稿并检查能否从同一网络分量补边。桥隧净空、接驳和定稿复用任务配置。详见[离线任务](TASKS.md#a15a34-离线任务)。
 
 ## 验证与产物
+
+### A20–A28、A30、A31、A33、A34
+
+`build/a23-final.log` 记录主回归 3204 项通过，跳过、中止、失败均为 0。首次整合发现覆土失败额外重试和 E18 改高后隧道端点失配。现仅在平台受锁高限制时试铺装取高区间，并按施工跨度掩码排除固定站。修复后重跑全量通过，含三条历史路线 18 组。Fabric 测试 8 项、Python 测试 26 项通过，GameTest 仅编译。旧仓契约 25 份 API 和 82 份资源通过。源码规模检查覆盖 1409 份维护文件，最大 993 有效行。
+
+`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8121778 字节，SHA-256 为 `FDDB32D9A3E0EA3A9F71E40E30D1E66C3798A5EA83022E33DBE7282346567A57`，ZIP 校验通过。开发包保存在本机构建目录。
+
+`build/a20-pinnedfinal-*` 记录原地形全宽回放，首轮 79 组、两格局修 37 组、逐格补搜 28 组。中心列无缺失，起终点均接回原高程，1820 个深切站次全有隧道。`build/a20-extendedfinal-*` 记录扩展地形对照。`build/verification-join9-a23final-*.log` 记录六组地形双向三档路宽 36/36、五条旧路线默认预算 15/15、默认对照 5/5 和堡垒村西路内存施工 1068 步。平原填方 3、4、5 格的首轮对照共通过 40/45，五组纵坡拒绝均来自斜路。
+
+### A15–A19、A29、A32 与 K5
 
 `build/a15-verified.log` 记录 3180 项离线回归通过，跳过、中止、失败均为 0，含 E17、E18、1056 双向三档路宽 18 组。首轮发现直线路例误加弯道断言和导入基线变化，已校正并全量复跑。Fabric 测试 8 项、Python 测试 26 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8111842 字节，SHA-256 为 `43DAE2B9EA4200D567ABCE6C0E7F037CBBDC0AE1CC2BB2D06CFAAC1AAB3ED84D`。
 
@@ -134,10 +155,11 @@ metric提供地形与障碍度量，topology在测地距离矩阵上选择连接
 
 ```powershell
 $env:JAVA_HOME='C:\Program Files\Java\jdk-21'
-& 'C:\Users\18364\.gradle\wrapper\dists\gradle-8.8-bin\4u0rgm4geyrm56fyhoco0c9in\gradle-8.8\bin\gradle.bat' :common:roadJUnitRegressionSuite :fabric:test :fabric:compileGametestJava :fabric:remapJar --offline --console=plain
+& 'C:\Users\18364\.gradle\wrapper\dists\gradle-8.8-bin\4u0rgm4geyrm56fyhoco0c9in\gradle-8.8\bin\gradle.bat' :fabric:test --rerun :fabric:compileGametestJava :fabric:remapJar --rerun :common:roadJUnitRegressionSuite --rerun --no-parallel --offline --console=plain --dependency-verification=off --stacktrace
 python -m unittest discover -s scripts/parity -v
 python -m unittest discover -s scripts/evidence -v
 python scripts/parity/verify_legacy_contract.py --api-root ../plaincraft-worldgen-api
+python scripts/audit/check_source_sizes.py
 ```
 
 `common:test` 依赖 `roadJUnitRegressionSuite`。`compileGametestJava` 只编译 GameTest 源码。实际运行归 R7。

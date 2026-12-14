@@ -6,7 +6,6 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -17,15 +16,23 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 final class MountainApproachProfile {
     private MountainApproachProfile() {}
 
-    private record Bounds(int[] upper, int[] ground, int[] shoulder) {}
+    private record Bounds(int[] upper, int[] ground, int[] shoulder) {
+        Bounds(int[] ground) {
+            this(new int[ground.length], ground, new int[ground.length]);
+        }
+
+        void land(int station, int min, int max, int fill) {
+            // 铺面插值可能比中心再高一格，给路肩填方留出这一格。
+            upper[station] = Math.min(ground[station] + fill,
+                    min + RoadConstructionSafety.crossSectionFillLimit(0, 0) - 1);
+            shoulder[station] = max;
+        }
+    }
 
     /** 站序由低端通向高端。路面先下谷再上山时，两端分别从谷底接坡。 */
     static List<BlockPos> solve(List<BlockPos> line, int start, int run, int goal,
             PinnedMountainDetour.Terrain terrain) {
         int n = line.size(), half = terrain.width() / 2;
-        var samples = terrain.sample().apply(footprint(line, half));
-        var pavement = pavementByStation(line, terrain.width());
-        int clearance = Math.max(1, ConfigService.routeSettings().bridgeDeckClearance());
         int[] from = new int[n], to = new int[n];
         for (int i = 0; i < n; i++) {
             from[i] = Math.max(0, i - run);
@@ -33,9 +40,7 @@ final class MountainApproachProfile {
         }
         limitTurns(line, start, 2 * half, from, to);
         // 方窗为弯内共享铺面预留余量。接不上时按实际铺面复算，避免斜路外的陡坎压低可达高度。
-        for (boolean pavementOnly : new boolean[]{false, true}) {
-            var bounds = bounds(line, start, terrain, samples, pavement, clearance, pavementOnly);
-            if (bounds == null) return null;
+        for (var bounds : approachBounds(line, start, terrain)) {
             if (!connect(bounds, goal, from, to, terrain.limits().tunnelCoreOverburden())) continue;
             var result = new ArrayList<BlockPos>(n);
             for (int i = 0; i < n; i++) result.add(line.get(i).atY(bounds.upper[i]));
@@ -44,59 +49,60 @@ final class MountainApproachProfile {
         return null;
     }
 
-    private static Bounds bounds(List<BlockPos> line, int start, PinnedMountainDetour.Terrain terrain,
-            Map<Long, AccurateHeightSample> samples, List<LongOpenHashSet> pavement, int clearance, boolean pavementOnly) {
+    /** 方窗和铺面共用中心地形与水位，分别保存会被接坡求解修改的高程上界。 */
+    private static List<Bounds> approachBounds(List<BlockPos> line, int start, PinnedMountainDetour.Terrain terrain) {
         int n = line.size(), half = terrain.width() / 2;
+        var samples = terrain.sample().apply(footprint(line, half));
+        var stations = PathPostProcessor.rasterizeStations(line, terrain.width());
+        var columns = new LongOpenHashSet();
+        int clearance = Math.max(1, ConfigService.routeSettings().bridgeDeckClearance());
         int fill = terrain.limits().mountainFill();
-        int[] upper = new int[n], ground = new int[n], shoulder = new int[n];
+        int[] ground = new int[n];
+        var window = new Bounds(ground);
+        var pavement = new Bounds(ground);
         for (int i = 0; i < n; i++) {
             if ((i & 63) == 0) TaskFailures.throwIfInterrupted();
             var center = line.get(i);
+            columns.clear();
+            for (var pos : stations.get(i).positions()) columns.add(AccurateHeightSample.key(pos.getX(), pos.getZ()));
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, water = Integer.MIN_VALUE;
+            int pavedMin = Integer.MAX_VALUE, pavedMax = Integer.MIN_VALUE;
             for (int x = -half; x <= half; x++) {
                 for (int z = -half; z <= half; z++) {
                     long key = AccurateHeightSample.key(center.getX() + x, center.getZ() + z);
-                    boolean paved = pavement.get(i).contains(key);
+                    boolean paved = columns.contains(key);
                     var column = samples.get(key);
                     if (column == null) {
                         // 改线站只要求真实铺面有样本，方窗外角不作为整条候选的拒绝条件。
-                        if (paved || x == 0 && z == 0) return null;
+                        if (paved || x == 0 && z == 0) return List.of();
                         continue;
                     }
                     if (column.worldSurfaceWg() > column.oceanFloorWg()) {
                         if (!paved) continue;
-                        if (i >= start) return null;
+                        if (i >= start) return List.of();
                         water = Math.max(water, column.worldSurfaceWg());
                     }
-                    if (pavementOnly && !paved && (x != 0 || z != 0)) continue;
                     int y = terrain.height().applyAsInt(column);
                     if (x == 0 && z == 0) ground[i] = y;
                     min = Math.min(min, y);
                     max = Math.max(max, y);
+                    if (paved || x == 0 && z == 0) {
+                        pavedMin = Math.min(pavedMin, y);
+                        pavedMax = Math.max(pavedMax, y);
+                    }
                 }
             }
             // 水面只为既有跨越提供甲板参考。正式桥位、岸高和净空仍由跨度重算决定。
             if (water != Integer.MIN_VALUE) {
-                upper[i] = ground[i] = water + clearance;
-                shoulder[i] = ground[i];
+                ground[i] = water + clearance;
+                window.upper[i] = window.shoulder[i] = ground[i];
+                pavement.upper[i] = pavement.shoulder[i] = ground[i];
             } else {
-                // 铺面插值可能比中心再高一格，给路肩填方留出这一格。
-                upper[i] = Math.min(ground[i] + fill, min + RoadConstructionSafety.crossSectionFillLimit(0, 0) - 1);
-                shoulder[i] = max;
+                window.land(i, min, max, fill);
+                pavement.land(i, pavedMin, pavedMax, fill);
             }
         }
-        return new Bounds(upper, ground, shoulder);
-    }
-
-    /** 水位判断和挖填复算共用施工落列归属，包含斜路与弯内路肩。 */
-    private static List<LongOpenHashSet> pavementByStation(List<BlockPos> line, int width) {
-        var stations = new ArrayList<LongOpenHashSet>(line.size());
-        for (var station : PathPostProcessor.rasterizeStations(line, width)) {
-            var columns = new LongOpenHashSet(station.positions().size());
-            for (var pos : station.positions()) columns.add(AccurateHeightSample.key(pos.getX(), pos.getZ()));
-            stations.add(columns);
-        }
-        return stations;
+        return List.of(window, pavement);
     }
 
     private static boolean connect(Bounds bounds, int goal, int[] from, int[] to, int cover) {

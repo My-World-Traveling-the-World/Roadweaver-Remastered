@@ -461,23 +461,6 @@ final class LocalRouteSearch {
                 footprintPruned++;
                 return;
             }
-            var foldClash = roadWidth > 0 && profilePerTwo >= 0 ? foldChecks.find(current, nextX, nextY, nextZ) : null;
-            double foldPenalty = 0.0D;
-            if (foldClash != null) {
-                if (foldClash.deferred()) {
-                    footprintDeferred++;
-                    // 未确认的洞壳只能影响比选代价，完整干燥覆土尚未采齐时不能宣告无路。
-                    foldPenalty = 90.0D * horizontal;
-                } else footprintPruned++;
-                if (foldClash.deferred() ? footprintDeferred <= 3 : footprintPruned <= 3) {
-                    AccurateGradeRepairPlanner.LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred=6",
-                            foldClash.deferred() ? "deferred" : "hard", foldClash.deferred() ? foldClash.deferredReason()
-                                    : foldClash.tunnel() ? "sampled_full_shell" : "surface_columns",
-                            foldClash.tunnel() ? "tunnel_proposal" : "surface", foldClash.earlier(), foldClash.later(),
-                            foldClash.column(), foldClash.separation());
-                }
-                if (!foldClash.deferred()) return;
-            }
             BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
             BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
             if (ConflictDetector.edgeIntersectsProtected(currentPos, nextPos,
@@ -498,13 +481,32 @@ final class LocalRouteSearch {
                     riverDistanceField, riverDistanceGridW, bounds, step, nextX, nextZ));
             double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
             double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
-            double nextCost = current.cost() + horizontal + rise * VERTICAL_COST + tunnelPenalty
-                    + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty
-                    + foldPenalty + obstacle.penalty(currentPos, nextPos, current.length());
+            double baseCost = current.cost() + horizontal + rise * VERTICAL_COST + tunnelPenalty
+                    + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty;
+            double obstaclePenalty = obstacle.penalty(currentPos, nextPos, current.length());
+            double nextCost = baseCost + obstaclePenalty;
             int incomingRise = profilePerTwo < 0 ? 0 : nextY - current.y()
                     - Math.round((float) (nextY - current.y()) * (stationParts - 1) / stationParts);
             StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
+            // 折返附加代价非负。连无惩罚下界都无法改善的状态，无需重建父链和洞壳。
             if (!frontiers.improves(state, nextCost, nextLength)) return;
+            var foldClash = roadWidth > 0 && profilePerTwo >= 0 ? foldChecks.find(current, nextX, nextY, nextZ) : null;
+            if (foldClash != null) {
+                if (foldClash.deferred()) {
+                    footprintDeferred++;
+                    // 未确认的洞壳只能影响比选代价，完整干燥覆土尚未采齐时不能宣告无路。
+                    nextCost = baseCost + 90.0D * horizontal + obstaclePenalty;
+                    if (!frontiers.improves(state, nextCost, nextLength)) return;
+                } else footprintPruned++;
+                if (foldClash.deferred() ? footprintDeferred <= 3 : footprintPruned <= 3) {
+                    AccurateGradeRepairPlanner.LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred={}",
+                            foldClash.deferred() ? "deferred" : "hard", foldClash.deferred() ? foldClash.deferredReason()
+                                    : foldClash.tunnel() ? "sampled_full_shell" : "surface_columns",
+                            foldClash.tunnel() ? "tunnel_proposal" : "surface", foldClash.earlier(), foldClash.later(),
+                            foldClash.column(), foldClash.separation(), PathMetricsOps.localFoldTail(roadWidth));
+                }
+                if (!foldClash.deferred()) return;
+            }
             double remainingHeuristic = allowTunnel && roadWidth > 0
                     ? pinnedTunnelHeuristic(remaining, nextY, goalY, step, profilePerTwo) : remaining;
             Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
@@ -602,15 +604,18 @@ final class LocalRouteSearch {
         int lowX = Math.min(current.x(), nextX), highX = Math.max(current.x(), nextX);
         int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
         int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
+        int stableTail = PathMetricsOps.localFoldTail(width);
         int tail = 0;
-        for (Node node = current; node.parent() != null && tail < 6; node = node.parent()) {
+        for (Node node = current; node.parent() != null && tail < stableTail; node = node.parent()) {
             var before = node.parent();
             tail += Math.max(Math.abs(node.x() - before.x()), Math.abs(node.z() - before.z()));
             lowX = Math.min(lowX, before.x()); highX = Math.max(highX, before.x());
             lowZ = Math.min(lowZ, before.z()); highZ = Math.max(highZ, before.z());
             lowY = Math.min(lowY, before.y()); highY = Math.max(highY, before.y());
         }
-        int reach = width + (tunnel ? 4 : 0) + 6;
+        int added = Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z()));
+        if (tail + added <= stableTail) return false;
+        int reach = width + (tunnel ? 4 : 0) + stableTail;
         double length = current.length() + Math.hypot(nextX - current.x(), nextZ - current.z());
         boolean nearBend = false;
         for (Node node = current.parent(); node != null; node = node.parent()) {

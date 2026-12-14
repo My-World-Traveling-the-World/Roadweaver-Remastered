@@ -232,6 +232,9 @@ class SavedRouteProfileReplayTest {
         var report = report(output);
         assertEquals("offline-candidate-valid", report.get("result").getAsString(), report.toString());
         assertTrue(report.get("footprintRecoveryComplete").getAsBoolean());
+        var earthwork = report.getAsJsonObject("earthwork");
+        assertTrue(earthwork.get("deepStations").getAsInt() > 0, "山脊应有超过明挖上限的站点");
+        assertEquals(0, earthwork.get("deepWithoutTunnel").getAsInt(), "深切站应全部落入洞段");
         var road = SharedRouteObjectiveReplay.readRoad(output.resolve("mountain.nbt"));
         assertTrue(road.spans().stream().anyMatch(span -> span.type()
                 == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL), "正式首稿须保留实际山体洞段");
@@ -301,6 +304,8 @@ class SavedRouteProfileReplayTest {
                 "--strict-endpoints", "16,83,16", "176,83,16", path.toString()});
         var result = report(output);
         assertEquals("offline-candidate-valid", result.get("result").getAsString());
+        assertEquals(0, result.getAsJsonObject("earthwork").get("maxDryFill").getAsInt(),
+                "桥下的干坡脚由桥身跨越，岸上普通路贴地");
         var road = SharedRouteObjectiveReplay.readRoad(output.resolve("banks.nbt"));
         assertEquals(1, road.spans().size());
         assertEquals(net.shiroha233.roadweaver.core.model.SpanType.BRIDGE, road.spans().getFirst().type());

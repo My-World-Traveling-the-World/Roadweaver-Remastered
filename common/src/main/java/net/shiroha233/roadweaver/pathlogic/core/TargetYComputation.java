@@ -1,7 +1,13 @@
 /* 文件职责：协调地形采样、端点高度和跨度处理，产出逐站目标高程。 */
 package net.shiroha233.roadweaver.pathlogic.core;
-import java.util.*;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.function.LongConsumer;
 
 import net.minecraft.core.BlockPos;
@@ -30,6 +36,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileTerrainRecorder;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 
 /**
@@ -53,8 +60,8 @@ public final class TargetYComputation {
      * 求解请求的isCrossing表示长桥锁直，gradeCrossing包括短跨和涵洞的完整跨越掩码。
      */
     record PreparedProfile(TargetProfileSolver.Request request, List<SpanRange> crossingRanges,
-                                   LegacyTargetProfile.BoundaryLocks boundaryLocks, int[] shortDeckFloors,
-                                   int[] waterSurface, Map<Long, AccurateHeightSample> footprintSamples) {}
+                           LegacyTargetProfile.BoundaryLocks boundaryLocks, int[] shortDeckFloors,
+                           int[] waterSurface, Map<Long, AccurateHeightSample> footprintSamples) {}
 
     static BlockPos plannedJunctionEnd(ServerLevel level, StructureConnection connection) {
         return net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
@@ -87,47 +94,42 @@ public final class TargetYComputation {
     }
 
     static List<Integer> computeTargetY(Request request, Options options) {
-        var level = request.level();
-        var segments = request.segments();
-        var spans = request.spans();
-        var cache = request.cache();
-        var terrain = request.terrain();
-        var cfg = request.cfg();
-        var streams = request.streams();
-        var connection = request.connection();
-        int bridgeMinWaterDepth = request.bridgeMinWaterDepth();
-        boolean[] plannedWholeStepPairs = options.allowSteepApproach() ? plannedWholeStepPairs(segments) : null;
+        boolean[] plannedWholeStepPairs = options.allowSteepApproach() ? plannedWholeStepPairs(request.segments()) : null;
         var prepared = prepare(request);
-        var profile = prepared.request();
-        var centers = profile.centers();
-        int n = centers.size();
-        int[] terrainY = profile.terrainY(), smoothed = profile.smoothed();
-        boolean[] isBridge = profile.isCrossing(), isCrossing = profile.gradeCrossing();
-        boolean[] tunnelMask = profile.tunnelMask(), pinnedMask = profile.pinnedMask();
-        int startBoundary = profile.startBoundary(), endBoundary = profile.endBoundary();
-        var gradeLimits = profile.gradeLimits();
-        var crossingRanges = prepared.crossingRanges();
-        var boundaryLocks = prepared.boundaryLocks();
-        var footprintSamples = prepared.footprintSamples();
-        int[] shortDeckFloors = prepared.shortDeckFloors();
-        java.util.function.IntUnaryOperator footprintWater = i -> prepared.waterSurface()[i];
-        java.util.Optional<int[]> dpProfile = java.util.Optional.empty();
-        if (ProfileSolverMode.fromProperty() != ProfileSolverMode.LEGACY && cfg.slopeLimitEnabled()) {
+        Optional<int[]> dpProfile = Optional.empty();
+        if (ProfileSolverMode.fromProperty() != ProfileSolverMode.LEGACY && request.cfg().slopeLimitEnabled()) {
             dpProfile = solveDp(request, options, prepared, plannedWholeStepPairs);
         }
-        final int[] legacySnapshot;
+        int[] heights = resolveProfile(request, options, prepared, plannedWholeStepPairs, dpProfile);
+        var result = RoadSpanProfileOps.toIntegerList(heights);
+        RoadSpanProfileOps.throwIfInterrupted();
+        return result;
+    }
+
+    /** DP 有解即交付。旧式调坡先应用桥涵水位，再允许海桥转洞，最后按实际跨度收拢施工窗口。 */
+    private static int[] resolveProfile(Request request, Options options, PreparedProfile prepared,
+            boolean[] plannedWholeStepPairs, Optional<int[]> dpProfile) {
+        var profile = prepared.request();
+        var crossingRanges = prepared.crossingRanges();
         if (dpProfile.isPresent()) {
-            // 成功的DP剖面直接交付，legacy快照留空。
-            smoothed = dpProfile.get();
-            legacySnapshot = null;
+            return finishProfile(request, profile, crossingRanges, dpProfile.get(), false);
         } else {
-            // 默认旧模式及关闭坡限的入口由连续调坡流程处理。
-            int[] lockedHeights = smoothed.clone();
-            int[] tunnelCeilings = new int[n];
+            var centers = profile.centers();
+            var cfg = request.cfg();
+            var level = request.level();
+            var segments = request.segments();
+            var spans = request.spans();
+            var cache = request.cache();
+            var footprintSamples = prepared.footprintSamples();
+            int[] shortDeckFloors = prepared.shortDeckFloors();
+            IntUnaryOperator footprintWater = i -> prepared.waterSurface()[i];
+            var stations = new LegacyTargetProfile.Stations(centers, profile.terrainY(), profile.gradeCrossing(),
+                    profile.tunnelMask(), profile.pinnedMask(), crossingRanges);
+            int[] lockedHeights = cfg.slopeLimitEnabled() ? profile.smoothed().clone() : null;
+            int[] tunnelCeilings = new int[centers.size()];
             Arrays.fill(tunnelCeilings, Integer.MAX_VALUE);
-            smoothed = LegacyTargetProfile.apply(smoothed,
-                    new LegacyTargetProfile.Stations(centers, terrainY, isCrossing, tunnelMask, pinnedMask, crossingRanges),
-                    spans, cfg, boundaryLocks, connection,
+            int[] smoothed = LegacyTargetProfile.apply(profile.smoothed(), stations, spans, cfg,
+                    prepared.boundaryLocks(), request.connection(),
                     new LegacyTargetProfile.WorldPasses() {
                         @Override
                         public void crossing(int[] profile) {
@@ -155,65 +157,68 @@ public final class TargetYComputation {
                         }
                     });
             if (cfg.slopeLimitEnabled()) {
-                smoothed = closeLegacyProfile(request, options, prepared, smoothed, tunnelCeilings,
+                return closeLegacyProfile(request, options, prepared, smoothed, tunnelCeilings,
                         lockedHeights, plannedWholeStepPairs);
             }
-            legacySnapshot = smoothed.clone();
+            return finishProfile(request, profile, crossingRanges, smoothed, true);
         }
+    }
 
-        // 默认连续调坡，显式DP完成后在此统一转换返回值。
-        List<Integer> out = RoadSpanProfileOps.toIntegerList(smoothed);
+    /** 统计与实验性桥隧选择读取最终剖面。调坡完成后没有写者，无需复制一份观测数组。 */
+    private static int[] finishProfile(Request request, TargetProfileSolver.Request profile,
+            List<SpanRange> ranges, int[] heights, boolean legacy) {
         RoadSpanProfileOps.throwIfInterrupted();
-        TargetProfileDiagnostics.logHeightSteps(centers, terrainY, smoothed, isCrossing, crossingRanges, connection);
-        EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
-        // 对照开关启用时使用真实旧剖面作为第一臂，挖填窗口与隔站坡限沿用本轮输入。
-        // DP直接成功的分支记录缺少旧剖面对照臂。
-        if (legacySnapshot != null && ProfileAbObserver.enabled()) {
-            int[] sharedPins = legacySnapshot.clone();
-            int[] floors = shortDeckFloors == null ? new int[n] : shortDeckFloors.clone();
-            if (shortDeckFloors == null) java.util.Arrays.fill(floors, Integer.MIN_VALUE);
-            for (int i = 0; i < n; i++) {
-                if (isBridge[i]) floors[i] = Math.max(floors[i], TargetProfileSolver.deckFloorFromWater(
-                        footprintWater.applyAsInt(i), cfg.bridgeDeckClearance()));
-            }
-            var comparisonConstraints = new net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource.Constraints(
-                    sharedPins, tunnelMask, Math.max(1, gradeLimits.tunnelCoreOverburden()), floors, pinnedMask);
-            boolean mountain = ProfileCandidateScope.isMountainDetour(centers);
-            ProfileAbObserver.observe(legacySnapshot, terrainY, isCrossing,
-                    gradeLimits.cut(mountain), gradeLimits.fill(mountain),
-                    Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2),
-                    cfg.maxSlopeStepPerTwoSegments(),
-                    connection == null ? "?" : connection.from() + "->" + connection.to(), comparisonConstraints);
-        } else if (ProfileAbObserver.enabled()) {
-            Road.LOGGER.info("RoadWeaver profile AB skipped: DP 已跳过旧 pass，无 legacy 臂可对比"
-                    + " stations={} connection={}->{}", n,
-                    connection == null ? "?" : connection.from(),
-                    connection == null ? "?" : connection.to());
+        var connection = request.connection();
+        boolean[] crossing = profile.gradeCrossing();
+        boolean[] tunnels = profile.tunnelMask();
+        // 关闭坡限时没有末次投影，海桥仍可能改成隧道。诊断按改桥后的跨度计数。
+        if (legacy && !request.cfg().slopeLimitEnabled() && !ranges.isEmpty()) {
+            var current = crossings(profile.centers(), request.spans());
+            crossing = current.all();
+            ranges = current.ranges();
+            tunnels = RoadSpanProfileOps.excavationMask(profile.centers(), request.spans());
         }
-        // 未开启对照或回写时，直接交付已完成的道路，不为诊断扫描既有道路和保护掩码。
-        if (!ProfileAbObserver.enabled() && ModeDpBridge.mode() == ModeDpBridge.Mode.OFF
-                && !ModeDpBridge.writebackEnabled()) return out;
+        TargetProfileDiagnostics.logHeightSteps(profile.centers(), profile.terrainY(), heights,
+                crossing, ranges, connection);
+        EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, heights, profile.terrainY(),
+                heights.length, profile.startBoundary(), profile.endBoundary());
+        boolean compare = ProfileAbObserver.enabled();
+        if (compare && (!legacy || !request.cfg().slopeLimitEnabled())) {
+            Road.LOGGER.info("【跳过纵断面对照】 原因={} 站数={} 连接={}",
+                    legacy ? "坡限关闭，缺少正式施工窗口" : "直接采用 DP，缺少旧式剖面", heights.length, connection);
+        }
+        if ((compare && legacy) || ModeDpBridge.mode() != ModeDpBridge.Mode.OFF || ModeDpBridge.writebackEnabled()) {
+            observeModes(request, profile, heights, crossing, legacy ? tunnels : null);
+        }
+        return heights;
+    }
 
-        // 对照与跨度回写共用水域、保护和既有道路约束，既有道路探针按端点所有者排除自身。
+    /** 仅在观测或回写启用时扫描地面禁区。既有道路探针按端点所有者排除本路。 */
+    private static void observeModes(Request request, TargetProfileSolver.Request profile,
+            int[] heights, boolean[] crossing, boolean[] legacyTunnels) {
+        var connection = request.connection();
+        var centers = profile.centers();
+        var cfg = request.cfg();
+        var terrainY = profile.terrainY();
+        var gradeLimits = profile.gradeLimits();
+        String tag = connection == null ? "?" : connection.from() + "->" + connection.to();
         GroundBanSources.RoadProbe existingRoad = null;
         if (connection != null && connection.from() != null && connection.to() != null) {
-            long ownerA2d = net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey(connection.from());
-            long ownerB2d = net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey(connection.to());
-            existingRoad = ExistingRoadProbe.forCorridor(
-                    level, centers, ownerA2d, ownerB2d);
+            long ownerA2d = PlanningUtils.pos2dKey(connection.from());
+            long ownerB2d = PlanningUtils.pos2dKey(connection.to());
+            existingRoad = ExistingRoadProbe.forCorridor(request.level(), centers, ownerA2d, ownerB2d);
         }
-        GroundBanSources.Result groundBans = GroundBanSources.collect(
-                terrain, existingRoad, centers, n, Math.max(1, bridgeMinWaterDepth));
-        if (legacySnapshot != null) {
-            ProfileAbObserver.observeModes(legacySnapshot, terrainY, groundBans.banned(), tunnelMask, Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2), connection == null ? "?" : connection.from() + "->" + connection.to());
+        var groundBans = GroundBanSources.collect(request.terrain(), existingRoad, centers, heights.length,
+                Math.max(1, request.bridgeMinWaterDepth()));
+        if (legacyTunnels != null) {
+            ProfileAbObserver.observeModes(heights, terrainY, groundBans.banned(), legacyTunnels,
+                    Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2), tag);
         }
-        // 独立开关控制跨度求解暂存与对照日志；spanWriteback启用时，Road消费暂存结果参与正式跨度定稿。
+        // 跨度回写与观测开关相互独立，Road 在正式定稿阶段读取暂存结果。
         ModeDpBridge.solveAndStash(terrainY, groundBans, gradeLimits, cfg, centers);
-        ModeDpBridge.observe(terrainY, groundBans, isCrossing,
-                gradeLimits, cfg, centers, spans,
-                connection == null ? "?" : connection.from() + "->" + connection.to());
+        ModeDpBridge.observe(terrainY, groundBans, crossing, gradeLimits, cfg, centers,
+                request.spans(), tag);
         RoadSpanProfileOps.throwIfInterrupted();
-        return out;
     }
 
     /** 本轮精采、跨越范围和边界锁高一次准备，旧式调坡与DP共用同一份输入。 */
@@ -248,13 +253,13 @@ public final class TargetYComputation {
         Map<Long, AccurateHeightSample> footprintSamples = inputs.footprintSamples();
         // 以路宽内同一批精确水样为准，桥面不等待未加载区块提供实地方块。
         int[] waterSurface = new int[n];
-        java.util.Arrays.fill(waterSurface, Integer.MIN_VALUE);
+        Arrays.fill(waterSurface, Integer.MIN_VALUE);
         for (int i = 0; i < n; i++) if (isCrossing[i]) {
             RoadSpanProfileOps.throwIfInterrupted();
             waterSurface[i] = PathSpanExtractor.footprintWaterSurfaceY(
                     segments.get(i), level, cache, terrain, accurate, footprintSamples, streams);
         }
-        java.util.function.IntUnaryOperator footprintWater = i -> waterSurface[i];
+        IntUnaryOperator footprintWater = i -> waterSurface[i];
         int[] shortDeckFloors = ShortCrossingFloors.calculate(crossingRanges, terrainY, isBridge, footprintWater);
 
         alignWetBridgeApproaches(crossingRanges, waterSurface, terrainY, base);
@@ -349,11 +354,11 @@ public final class TargetYComputation {
         var finalRequest = new TargetProfileSolver.Request(profile.level(), centers, lockedHeights,
                 profile.terrainY(), crossings.bridges(), core, profile.pinnedMask(), profile.startBoundary(),
                 profile.endBoundary(), profile.cfg(), profile.gradeLimits(), profile.connection(), crossings.all(), tunnelCeilings);
-        java.util.function.IntUnaryOperator water = i -> prepared.waterSurface()[i];
+        IntUnaryOperator water = i -> prepared.waterSurface()[i];
         int[] floors = ShortCrossingFloors.calculate(crossings.ranges(), profile.terrainY(), crossings.bridges(), water);
         Function<List<Integer>, boolean[]> tunnels = options.tunnelSelector() == null
                 ? ignored -> excavation.clone() : options.tunnelSelector();
-        return TargetProfileSolver.closeLegacyProfile(finalRequest,
+        int[] result = TargetProfileSolver.closeLegacyProfile(finalRequest,
                 (heights, bridge, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
                         heights, bridge, cut, fill, step, two, constraints,
                         new TargetProfileRepair.Options(options.windowTiming(), options.dpTiming(),
@@ -361,6 +366,7 @@ public final class TargetYComputation {
                                 tunnels, centers, reference)),
                 (station, clearance) -> TargetProfileSolver.deckFloorFromWater(water.applyAsInt(station), clearance),
                 floors);
+        return finishProfile(request, finalRequest, crossings.ranges(), result, true);
     }
 
     /** 优化失败时，旧式候选在取得正式约束后生成，洞身权限继续经调用方的物理选址确认。 */
@@ -383,7 +389,7 @@ public final class TargetYComputation {
         var boundaryLocks = prepared.boundaryLocks();
         var footprintSamples = prepared.footprintSamples();
         int[] shortDeckFloors = prepared.shortDeckFloors();
-        java.util.function.IntUnaryOperator footprintWater = i -> prepared.waterSurface()[i];
+        IntUnaryOperator footprintWater = i -> prepared.waterSurface()[i];
         var windowTiming = options.windowTiming();
         var dpTiming = options.dpTiming();
         boolean allowSteepApproach = options.allowSteepApproach();

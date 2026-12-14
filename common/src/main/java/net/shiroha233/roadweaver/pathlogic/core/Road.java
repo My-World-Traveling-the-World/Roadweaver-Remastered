@@ -9,7 +9,6 @@ import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
@@ -182,45 +181,42 @@ public final class Road {
         return tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null, accept);
     }
 
+    /** 同一对端点的所有备选共用选材规则，求坡前就能确定允许的半砖过渡。 */
+    private RoadData profileTemplate(long ownerA, long ownerB) {
+        var random = RandomSource.create(RoadCrossingOps.deterministicRoadSeed(level.getSeed(), ownerA, ownerB));
+        int width = genConfig.effectiveRoadWidth(0);
+        boolean artificial = genConfig.allowArtificial() && (!genConfig.allowNatural() || random.nextBoolean());
+        if (!artificial) {
+            return new RoadData(width, 1, List.of(), List.of(), List.of(), List.of(), List.of(), ownerA, ownerB);
+        }
+        var preset = PresetService.choosePreset(random, PresetService.RoadType.ARTIFICIAL);
+        return new RoadData(width, 0, PresetService.toBlockStatesFromIds(preset.materials()),
+                PresetService.toBlockStatesFromIds(preset.slabMaterials()), List.of(), List.of(), List.of(), ownerA, ownerB);
+    }
+
     private RoadData tryGenerateRoadCandidate(boolean persistImmediately,
             List<BlockPos> planned, long roadStartedAt, RuntimeRoadJunction junction,
             java.util.function.Predicate<RoadData> accept) {
         boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
         // 每次候选生成先清除线程内的跨度暂存，避免消费上一候选的求解结果。
         ModeDpBridge.clearStash();
-        // 逐路计时：本线程一条路一份，阶段代码写、finally 打一行。
         DetailedRoadGenerationStats.beginRouteTiming(connection.from() + "->" + connection.to());
         boolean completed = false;
         BlockPos rawStart = connection.from();
         BlockPos rawEnd = connection.to();
         long ownerA2d = PlanningUtils.pos2dKey(rawStart);
         long ownerB2d = PlanningUtils.pos2dKey(rawEnd);
-        RandomSource random = RandomSource.create(RoadCrossingOps.deterministicRoadSeed(
-                level.getSeed(), ownerA2d, ownerB2d));
-        int width = genConfig.effectiveRoadWidth(0);
-        boolean allowA = genConfig.allowArtificial();
-        boolean allowN = genConfig.allowNatural();
-
-        int type = allowA && allowN ? (random.nextBoolean() ? 0 : 1) : (allowA ? 0 : 1);
-        List<BlockState> materials;
-        List<BlockState> slabMaterials;
-        PresetService.RoadType presetType = (type == 0) ? PresetService.RoadType.ARTIFICIAL : PresetService.RoadType.NATURAL;
-        if (presetType == PresetService.RoadType.ARTIFICIAL) {
-            PresetService.PresetDef preset = PresetService.choosePreset(random, presetType);
-            materials = PresetService.toBlockStatesFromIds(preset.materials());
-            slabMaterials = PresetService.toBlockStatesFromIds(preset.slabMaterials());
-        } else {
-            materials = List.of();
-            slabMaterials = List.of();
-        }
-        var pavementMode = SegmentPaver.pavementMode(type, slabMaterials);
-
         TerrainSamplingCache cache = new TerrainSamplingCache();
         PathTerrainField terrain = null;
         RoadData publishedRoad = null;
         try {
+            var profileTemplate = profileTemplate(ownerA2d, ownerB2d);
+            int width = profileTemplate.width();
+            var pavementMode = SegmentPaver.pavementMode(profileTemplate);
             PathCalculationResult pathResult = PathFinalizeOps.calculateFromPlannedPath(
                     planned, width, level, cache, genConfig, connection);
+            // 取消、裁短和空候选也由本次生成负责释放地形。
+            terrain = pathResult.terrain();
             List<RoadSegmentPlacement> rawSegments = pathResult.segments();
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (rawSegments == null || rawSegments.size() < 2) return null;
@@ -239,36 +235,26 @@ public final class Road {
             }
             // 稀疏控制点不足五个时，补齐后的实际施工站仍可能足够。
             if (segments.size() < RoadConstants.MIN_ROAD_STATIONS) return null;
-            if (pathResult.terrain() != null) {
-                terrain = pathResult.terrain();
-            }
             StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             // 开局发布道路任务前已等河流预热完毕，单路工人不能重复占用道路队列预热。
             if (InitialGenManager.isActive()) {
                 SamplingTelemetry.advanceCurrentRoadTask(420, "road_span_extraction");
             }
-            var profileTemplate = new RoadData(width, type, materials, slabMaterials, List.of(), List.of(), List.of(), ownerA2d, ownerB2d);
             var preparation = prepareInitialRoadProfile(
                     segments, cache, terrain, streams, pavementMode, profileTemplate, legacyProfile);
             if (preparation == null) return null;
             segments = preparation.segments();
-            List<RoadSpan> spans = preparation.spans();
-            List<Integer> targetY = preparation.heights();
-            // 收尾计时覆盖冲突修复、连续性整理及施工体积检查。
-
-            // 启用跨度回写时合并联合求坡的桥隧结果，保留保护缺口、借道及短浅滩涉水路面。
-            // 求坡未提供可用跨度时沿用当前分类。
-            spans = RoadSpanProfileOps.applySpanWriteback(spans, ownerA2d, ownerB2d, "main");
+            var spans = RoadSpanProfileOps.applySpanWriteback(preparation.spans(), ownerA2d, ownerB2d, "main");
             long planningRepairStartedAt = System.nanoTime();
-            RoadData rd = new RoadData(width, type, materials, slabMaterials, segments, spans, targetY, ownerA2d, ownerB2d);
+            RoadData rd = new RoadData(width, profileTemplate.roadType(), profileTemplate.materials(),
+                    profileTemplate.slabMaterials(), segments, spans, preparation.heights(), ownerA2d, ownerB2d);
             rd = prepareRoadForStructureFinalization(
                     rd, persistImmediately, junction, cache, terrain, streams, legacyProfile, planningRepairStartedAt);
             if (rd == null) return null;
             // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             rd = RoadStructureFinalizer.finish(this, rd, cache, terrain, streams, buildIntent);
             if (rd == null) return null;
-            long persistedFingerprint = 0L;
             // 局部拉直只比较备选，失败会交回原路，旧版调坡同样可以使用。
             if (automatic) rd = improveAutomaticRoute(rd, cache, streams);
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
@@ -303,27 +289,21 @@ public final class Road {
             }
             if (!accept.test(rd) || !RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
-                persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->
                         publishable(donorConnection, donor, cache, streams))
-                        : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
+                        : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads()
+                                .contains(RoadShardStorage.computeFingerprint(rd));
                 if (!published) return null;
                 publishedRoad = rd;
-                if (ConnectionDeletionService.shouldAbort(level, connection)) {
-                    return null;
-                }
+                if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+                PlannedPathCache.discard(level, connection);
             }
-            if (persistImmediately) PlannedPathCache.discard(level, connection);
-
-
             completed = true;
             // 规划通过仍未证明区块施工完成，后者由PathFeature单独发布结案。
             if (RoadBuildEvidence.enabled()) LOGGER.info("【路线终态校验通过；尚不代表方块竣工】 " + "{}", RoadBuildEvidence.validation(
                     level.dimension().location().toString(), level.getSeed(), rd, "validated", true, "accepted"));
             LOGGER.info("【道路计划已通过校验】 " + "RoadWeaver route PLANNED_OK connection={}->{} stations={} spans={} {}",
                     rawStart, rawEnd, rd.roadSegmentList().size(), rd.spans().size(), RoadSpanProfileOps.summarizeSpans(rd.spans()));
-            // 每条定稿道路记录质量指标，每十条输出一次会话汇总。
-
             RoadQualityMetrics.record(rd, rawStart, rawEnd);
             RoadBuildEvidence.logSpecIntegrity(rd, rawStart, rawEnd);
             return rd;
@@ -444,7 +424,7 @@ public final class Road {
             boolean legacyProfile) {
         long targetHeightStartedAt = System.nanoTime();
         int width = profileTemplate.width();
-        // 旧式自动路只在首稿遇到远端锁高时提前改线，成功后仍在定稿前处理路幅。
+        // 旧式自动路首稿遇同站锁高先试岸边接入，远端锁高可提前改线，定稿前再核对整幅路面。
         var preparation = legacyProfile && !automatic
                 ? solveInitialProfile(segments, level, cache, terrain, streams, false, pavementMode, profileTemplate)
                 : RoadProfileRecovery.solve(segments, width, legacyProfile,
@@ -582,8 +562,7 @@ public final class Road {
                 rebuilt.stream().map(RoadSegmentPlacement::middlePos).toList());
         boolean accepted = false;
         try {
-            List<RoadSpan> newSpans = PathSpanExtractor.extractSpans(
-                    rebuilt, level, cache, terrain, streams, routeBridgeMinWaterDepth());
+            List<RoadSpan> newSpans = extractPhysicalSpans(rebuilt, level, cache, terrain, streams);
             List<Integer> newTargetY = computeTargetY(rebuilt, newSpans, cache, terrain, streams);
             newSpans = PathSpanExtractor.refineTunnelSpans(newSpans, rebuilt, newTargetY, level, cache);
             RoadData candidate = new RoadData(road.width(), road.roadType(), road.materials(),

@@ -521,14 +521,9 @@ public final class RoadGradePlanner {
      * 供修复阶段复用，避免各处重复读取配置。
      */
     public static int[] planConfiguredGradeProfile(int[] targetY, boolean[] splitMask) {
-        boolean enabled = true;
-        int step2 = 2;
-        try {
-            enabled = ConfigService.routeSettings().slopeLimitEnabled();
-            step2 = ConfigService.routeSettings().maxSlopeStepPerTwoSegments();
-        } catch (Throwable ignored) {
-        }
-        return planAccurateGradeProfile(targetY, splitMask, step2, enabled);
+        var settings = ConfigService.routeSettings();
+        return planAccurateGradeProfile(targetY, splitMask, settings.maxSlopeStepPerTwoSegments(),
+                settings.slopeLimitEnabled());
     }
 
     /** 桥面下界通过坡度约束传到两侧，防止平滑把桥压进水里或把接坡切断。 */

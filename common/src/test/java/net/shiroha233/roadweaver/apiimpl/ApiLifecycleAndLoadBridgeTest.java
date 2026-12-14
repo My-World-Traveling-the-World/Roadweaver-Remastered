@@ -6,6 +6,7 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.api.RoadWeaverApi;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleApi;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleListener;
@@ -21,14 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 生命周期总线与「注册表优先」负载信号桥。
- *
- * <h2>为什么这两条必须钉住</h2>
- * <p>它们替代的是外部 mod 往道路内部打的两个 {@code @Pseudo @Mixin} 和 9 处硬编码反射。
- * 一旦这些路径静默失效，外部 mod 不会报错，只会「功能不生效」——
- * 这正是本次改造要根治的失效形态。所以这里必须有直接断言。</p>
- */
+/** 从公开后端核对开局通知、连接状态与外部负载信号。 */
 class ApiLifecycleAndLoadBridgeTest {
 
     @Test
@@ -138,6 +132,44 @@ class ApiLifecycleAndLoadBridgeTest {
 
         assertEquals(List.of("rivers", "start", "end:7/5/2/1234"), seen,
                 "三个事件必须按触发顺序、带正确摘要送达");
+    }
+
+    @Test
+    void generationAndBackendShareListenersAcrossWorldChanges() {
+        var seen = new ArrayList<String>();
+        var backend = ApiBackendImpl.INSTANCE;
+        var once = new PlanningLifecycleListener() {
+            @Override
+            public void onInitialGenerationStart() {
+                seen.add("once");
+                backend.removeLifecycleListener(this);
+                throw new NoSuchMethodError("外部模组调用了旧接口");
+            }
+        };
+        var persistent = new PlanningLifecycleListener() {
+            @Override
+            public void onInitialGenerationStart() {
+                seen.add("start");
+            }
+
+            @Override
+            public void onInitialGenerationEnd(InitialGenerationSummary summary) {
+                seen.add("end");
+            }
+        };
+        backend.addLifecycleListener(once);
+        backend.addLifecycleListener(persistent);
+        var before = ApiBackendImpl.listenersSnapshot();
+        // 空批次从正式入口提前返回，仍应成对发送开始和结束通知。
+        InitialGenManager.blockUntilDone(null);
+        assertEquals(List.of(once, persistent), before);
+        assertEquals(List.of(persistent), ApiBackendImpl.listenersSnapshot());
+        InitialGenManager.resetForServerStop();
+        InitialGenManager.blockUntilDone(null);
+        backend.removeLifecycleListener(persistent);
+        InitialGenManager.blockUntilDone(null);
+        assertEquals(List.of("once", "start", "end", "start", "end"), seen);
+        assertEquals(0, ApiBackendImpl.listenerCount());
     }
 
     @Test

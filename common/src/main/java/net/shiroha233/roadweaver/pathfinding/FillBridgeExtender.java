@@ -1,6 +1,8 @@
-/* 文件职责：填方桥跨度的补齐与延长 —— 让桥跨覆盖真正的岸到岸。 */
+/* 文件职责：按全幅实际填深补齐干沟跨度，沿已确认的河道延伸桥头。 */
 package net.shiroha233.roadweaver.pathfinding;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
@@ -11,27 +13,14 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.IntFunction;
 
-// 仍留在其它同包类里的常量与工具（包内可见）。
-
-/**
- * 填方桥跨度的补齐与延长。
- *
- * <h2>它解决什么</h2>
- * <p>跨度提取是按「水面列」判的，但桥要落在<b>两岸</b>上。如果只按水面判，
- * 桥跨会比实际的河道窄，桥头会悬空。所以这里把跨度向外补到实岸
- * （{@code extendBridgeBank} / {@code extendExistingBridgesIntoCorridor}）。</p>
- *
- * <h2>★ 补的时候要看「走廊是否恢复」</h2>
- * <p>允许穿过少量已确认的干列继续接岸。遇到查不到的列时停止延伸，因为无法证明前方还有河岸。</p>
- *
- */
 public final class FillBridgeExtender {
     public static List<RoadSpan> refineFinalFillBridgeSpans(List<RoadSpan> existing,
                                                              List<RoadSegmentPlacement> segments,
@@ -43,7 +32,7 @@ public final class FillBridgeExtender {
             return existing == null ? List.of() : List.copyOf(existing);
         }
         List<BlockPos> centers = new ArrayList<>(segments.size());
-        Set<Long> sampledKeys = new HashSet<>();
+        var sampledKeys = new LongOpenHashSet(segments.size());
         List<BlockPos> positions = new ArrayList<>();
         for (RoadSegmentPlacement segment : segments) {
             if (segment == null || segment.middlePos() == null) return existing == null ? List.of() : List.copyOf(existing);
@@ -55,20 +44,27 @@ public final class FillBridgeExtender {
                 }
             }
         }
-        Map<Long, AccurateHeightSample> samples = cache.getAccurateSampler(level).samplePositions(positions);
-        int[] lowest = new int[segments.size()];
-        java.util.Arrays.fill(lowest, Integer.MAX_VALUE);
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
+        Map<Long, AccurateHeightSample> samples = accurate.samplePositions(positions);
+        List<RoadSpan> spans = existing == null ? List.of() : existing;
+        var masks = ConstructionSpanMasks.forSpans(centers, spans, ConfigService.routeSettings().bridgeRampSegments());
+        boolean[] special = specialSpanMask(spans, centers);
+        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
+        int[] depths = new int[segments.size()];
         for (int index = 0; index < segments.size(); index++) {
-            List<BlockPos> footprint = segments.get(index).positions();
-            if (footprint == null) continue;
-            for (BlockPos position : footprint) {
-                if (position == null) continue;
+            if (special[index]) continue;
+            var segment = segments.get(index);
+            List<BlockPos> footprint = segment.positions();
+            if (footprint == null || footprint.isEmpty() || footprint.contains(null)) continue;
+            // 弯道外肩可沿用邻站高度，对角接坡也可能单独调高。填深必须在同一列上相减。
+            int[] paving = RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, masks, segment, index);
+            for (int column = 0; column < footprint.size(); column++) {
+                BlockPos position = footprint.get(column);
                 AccurateHeightSample sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
-                if (sample != null) lowest[index] = Math.min(lowest[index], accurate.surfaceHeight(sample));
+                if (sample != null) depths[index] = Math.max(depths[index], paving[column] - accurate.surfaceHeight(sample));
             }
         }
-        return refineFinalFillBridgeSpans(existing, centers, targetY, lowest);
+        return refineByDepth(spans, centers, targetY, depths, special);
     }
 
     /** 只延伸已选中的河流桥到实际雕刻河岸；干走廊本身不能创建新桥。 */
@@ -183,17 +179,30 @@ public final class FillBridgeExtender {
                 || centers.size() < 3) {
             return existing == null ? List.of() : List.copyOf(existing);
         }
-        List<RoadSpan> result = new ArrayList<>(existing == null ? List.of() : existing);
-        boolean[] special = specialSpanMask(result, centers);
-        // 干洼地成桥有独立阈值，普通填方上限继续读取统一坡度预算。
+        List<RoadSpan> spans = existing == null ? List.of() : existing;
+        return refineByDepth(spans, centers, targetY, fillDepths(targetY, lowestFootprintSurface),
+                specialSpanMask(spans, centers));
+    }
 
-        int dryBridgeDepth = PathSpanExtractor.dryDepressionBridgeDepth();
-        boolean[] unsafeFill = new boolean[targetY.size()];
-        for (int index = 0; index < targetY.size(); index++) {
-            if (special[index] || lowestFootprintSurface[index] == Integer.MAX_VALUE) continue;
-            unsafeFill[index] = targetY.get(index) - lowestFootprintSurface[index] >= dryBridgeDepth;
+    private static int[] fillDepths(List<Integer> targetY, int[] lowestFootprintSurface) {
+        int[] depths = new int[targetY.size()];
+        for (int index = 0; index < depths.length; index++) {
+            if (lowestFootprintSurface[index] != Integer.MAX_VALUE) {
+                depths[index] = targetY.get(index) - lowestFootprintSurface[index];
+            }
         }
-        appendFinalFillBridgeSpans(result, centers, targetY, lowestFootprintSurface, unsafeFill, special);
+        return depths;
+    }
+
+    private static List<RoadSpan> refineByDepth(List<RoadSpan> spans, List<BlockPos> centers,
+            List<Integer> targetY, int[] depths, boolean[] special) {
+        int dryBridgeDepth = PathSpanExtractor.dryDepressionBridgeDepth();
+        boolean[] unsafeFill = new boolean[depths.length];
+        for (int index = 0; index < depths.length; index++) {
+            unsafeFill[index] = !special[index] && depths[index] >= dryBridgeDepth;
+        }
+        List<RoadSpan> result = new ArrayList<>(spans);
+        appendByDepth(result, centers, targetY, depths, unsafeFill, special);
         return List.copyOf(result);
     }
 
@@ -227,6 +236,11 @@ public final class FillBridgeExtender {
                                                    int[] lowestFootprintSurface,
                                                    boolean[] unsafeFill,
                                                    boolean[] special) {
+        appendByDepth(spans, centers, targetY, fillDepths(targetY, lowestFootprintSurface), unsafeFill, special);
+    }
+
+    private static void appendByDepth(List<RoadSpan> spans, List<BlockPos> centers, List<Integer> targetY,
+            int[] depths, boolean[] unsafeFill, boolean[] special) {
         for (int index = 0; index < unsafeFill.length; ) {
             while (index < unsafeFill.length && !unsafeFill[index]) index++;
             if (index >= unsafeFill.length) return;
@@ -238,22 +252,19 @@ public final class FillBridgeExtender {
                     unsafeStart, -1, unsafeFill, special);
             int bridgeEnd = findDryDepressionBank(
                     unsafeEnd, 1, unsafeFill, special);
-            // 深填方延伸到路线边界时以端点本身接岸，避免缺少一侧普通岸地而漏掉整段分类。
-
+            // 路线边界本身可接岸，邻接的既有跨度则由各自的施工段接续。
             if (bridgeStart < 0 && unsafeStart == 0 && !special[0]) bridgeStart = 0;
             if (bridgeEnd < 0 && unsafeEnd == unsafeFill.length - 1
                     && !special[unsafeFill.length - 1]) bridgeEnd = unsafeFill.length - 1;
             if (bridgeStart < 0 || bridgeEnd < 0 || bridgeStart >= bridgeEnd) continue;
             int maximumDepth = 0;
             for (int candidate = unsafeStart; candidate <= unsafeEnd; candidate++) {
-                maximumDepth = Math.max(maximumDepth,
-                        targetY.get(candidate) - lowestFootprintSurface[candidate]);
+                maximumDepth = Math.max(maximumDepth, depths[candidate]);
             }
             int widthBlocks = PathSpanExtractor.crossingWidthBlocks(centers, bridgeStart, bridgeEnd);
             int bankHeightDelta = Math.abs(targetY.get(bridgeStart) - targetY.get(bridgeEnd));
             SpanType type = PathSpanExtractor.crossingTypeForWidth(widthBlocks);
-            // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理，避免作为普通高填方反复被下游拒绝。
-
+            // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理。
             if (maximumDepth >= PathSpanExtractor.DRY_DEPRESSION_FORCE_BRIDGE_DEPTH
                     || bankHeightDelta > PathSpanExtractor.MAX_DRY_CROSSING_ENDPOINT_DELTA) {
                 type = SpanType.BRIDGE;
@@ -274,7 +285,9 @@ public final class FillBridgeExtender {
         for (int distance = 1; distance <= PathSpanExtractor.DRY_DEPRESSION_BANK_SEARCH_STATIONS; distance++) {
             int index = start + direction * distance;
             if (index < 0 || index >= unsafeFill.length) return -1;
-            if (!unsafeFill[index] && !special[index]) return index;
+            // 紧邻洞口等既有跨度时，短跨止于最后一站普通路。越过洞口找岸会漏跨或覆盖洞身。
+            if (special[index]) return start;
+            if (!unsafeFill[index]) return index;
         }
         return -1;
     }

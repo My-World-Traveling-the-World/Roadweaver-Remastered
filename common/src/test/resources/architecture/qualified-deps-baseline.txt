@@ -16,7 +16,6 @@ config -> pathfinding 8
 decoration -> compat 16
 decoration -> core 1
 decoration -> util 5
-generation -> apiimpl 3
 generation -> core 2
 generation -> pathfinding 4
 generation -> pathlogic 7
@@ -44,16 +43,15 @@ pathlogic -> decoration 2
 pathlogic -> generation 2
 pathlogic -> pathfinding 3
 pathlogic -> persistence 2
-pathlogic -> planning 3
+pathlogic -> planning 1
 pathlogic -> runtime 5
 pathlogic -> search 1
-pathlogic -> util 15
+pathlogic -> util 11
 pathlogic -> worldgen 6
 persistence -> core 1
 persistence -> runtime 1
 persistence -> util 4
 planning -> compat 1
-planning -> config 2
 planning -> core 4
 planning -> generation 1
 planning -> pathfinding 5

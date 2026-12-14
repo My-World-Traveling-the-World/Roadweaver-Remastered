@@ -33,8 +33,6 @@ import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWat
 public final class PathSpanExtractor {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     static final int TUNNEL_RUN_MIN_LENGTH = 3;
-    /** 配置不可读取时使用明确的干凹地阈值默认值，不能跳过桥接判定。 */
-    static final int DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH = 6;
     static final int CANYON_BANK_SEARCH_SEGMENTS = 8;
     static final int CANYON_MIN_DEPTH_BLOCKS = 10;
     static final int CANYON_MIN_WIDTH_BLOCKS = 5;
@@ -157,12 +155,7 @@ public final class PathSpanExtractor {
             var appearance = config.roadAppearance();
             int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
                     planning.terrainProfileMode(), bridgeMinWaterDepth);
-            int dryDepth;
-            try {
-                dryDepth = Math.max(2, Math.min(16, planning.dryDepressionBridgeDepth()));
-            } catch (Throwable ignored) {
-                dryDepth = DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH;
-            }
+            int dryDepth = Math.clamp(planning.dryDepressionBridgeDepth(), 2, 16);
             return new InputSettings(effectiveBridgeMinDepth,
                     appearance.culvertEnabled(), appearance.culvertMaxStations(),
                     appearance.culvertMaxWaterDepth(), planning.shortCrossingMaxWidthBlocks(), dryDepth);
@@ -527,14 +520,9 @@ public final class PathSpanExtractor {
         return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 
-    /** 干凹地桥判据按完整路面最低支撑列的填方深度计算，与普通填方上限分离。 */
+    /** 干凹地桥判据取完整路幅中最大的逐列填深，与普通填方上限分离。 */
     static int dryDepressionBridgeDepth() {
-        try {
-            return Math.max(2, Math.min(16,
-                    ConfigService.routeSettings().planning().dryDepressionBridgeDepth()));
-        } catch (Throwable ignored) {
-            return DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH;
-        }
+        return Math.clamp(ConfigService.routeSettings().planning().dryDepressionBridgeDepth(), 2, 16);
     }
 
     /** 同一条道路生命周期内的跨度结果，仅接受完全匹配的输入版本。 */

@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
@@ -133,15 +134,19 @@ final class TargetProfileRepair {
         boolean[] pairs = retained == null ? new boolean[planned.length] : retained.clone();
         boolean any = false;
         for (int i = 0; i < pairs.length; i++) {
-            // 跨越本体与桥头的净空下界仍按原规则验收，不能从高山许可取得水工陡坡。
-            boolean deck = crossing != null && (crossing[i] || crossing[i + 1] || crossing[i + 2])
-                    || constraints.deckFloor() != null && (constraints.deckFloor()[i] != Integer.MIN_VALUE
-                    || constraints.deckFloor()[i + 1] != Integer.MIN_VALUE
-                    || constraints.deckFloor()[i + 2] != Integer.MIN_VALUE);
-            pairs[i] = !deck && (pairs[i] || planned != null && planned[i]);
+            pairs[i] = (pairs[i] || planned != null && planned[i]) && !crossesDeck(i, crossing, constraints);
             any |= pairs[i];
         }
         return any ? pairs : null;
+    }
+
+    /** 两段共用三站，只要其中一站需要过水净空，就保留普通坡限。 */
+    private static boolean crossesDeck(int start, boolean[] crossing, ProfileDpSource.Constraints constraints) {
+        int[] deck = constraints.deckFloor();
+        for (int i = start; i <= start + 2; i++) {
+            if (crossing != null && crossing[i] || deck != null && deck[i] != Integer.MIN_VALUE) return true;
+        }
+        return false;
     }
 
     /** 本次修复共享的地形、施工预算和固定约束，走廊回退与接坡只交接变化的策略。 */
@@ -212,11 +217,7 @@ final class TargetProfileRepair {
             if (wholeStepPairs == null) wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
             int eligible = 0;
             for (int i = first; i + 2 <= last; i++) {
-                // 跨越和村口相邻的干地仍共用原窗口。水工站所在三站不能走陡坡豁免。
-                if (gradeCrossing != null && (gradeCrossing[i] || gradeCrossing[i + 1] || gradeCrossing[i + 2])
-                        || constraints.deckFloor() != null && (constraints.deckFloor()[i] != Integer.MIN_VALUE
-                        || constraints.deckFloor()[i + 1] != Integer.MIN_VALUE
-                        || constraints.deckFloor()[i + 2] != Integer.MIN_VALUE)) continue;
+                if (crossesDeck(i, gradeCrossing, constraints)) continue;
                 wholeStepPairs[i] = true;
                 eligible++;
             }
@@ -238,6 +239,17 @@ final class TargetProfileRepair {
             return solve(tunnels, rejected, dpTiming, wholeStepPairs, seed, true);
         }
 
+        /** 高度按位取反后沿同一坡限图传播上界，再取反即为能接回指定锁高站的最低路面。 */
+        private int[] pinnedFloor(ProfileSlopeLimits slopes, IntPredicate source) {
+            int[] inverse = new int[terrain.length];
+            for (int i = 0; i < inverse.length; i++) {
+                inverse[i] = source.test(i) ? ~constraints.pin()[i] : Integer.MAX_VALUE;
+            }
+            int[] floor = slopes.upperEnvelope(inverse);
+            for (int i = 0; i < floor.length; i++) floor[i] = ~floor[i];
+            return floor;
+        }
+
         /** 仅为固定路口接坡补足必需的路堤高度。低于普通填方标准的预算继续按原值执行。 */
         private int[] approachFloor(ProfileSlopeLimits slopes, ProfileDpSolver.Problem initial, int[] preview) {
             if (fill < RoadConstructionSafety.MAX_FILL_DEPTH || fill >= RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH
@@ -246,16 +258,10 @@ final class TargetProfileRepair {
             boolean startBlocked = constraints.pinned(0) && preview[0] < initial.pin()[0];
             boolean endBlocked = constraints.pinned(last) && preview[last] < initial.pin()[last];
             if (!startBlocked && !endBlocked) return null;
-            // 将高程按位取反，沿原坡限图传播两端所需的最低高度。仅低于该高度的站需要加填。
-            int[] inverse = new int[terrain.length];
-            Arrays.fill(inverse, Integer.MAX_VALUE);
-            if (startBlocked) inverse[0] = ~initial.pin()[0];
-            if (endBlocked) inverse[last] = ~initial.pin()[last];
-            var floor = slopes.upperEnvelope(inverse);
+            var floor = pinnedFloor(slopes, i -> startBlocked && i == 0 || endBlocked && i == last);
             int[] ceiling = constraints.ceilingY();
             boolean[] gradeCrossing = options == null ? null : options.gradeCrossing();
             for (int i = 0; i <= last; i++) {
-                floor[i] = ~floor[i];
                 if (floor[i] <= initial.hi()[i]) continue;
                 if (initial.pinned(i) || constraints.covered(i) || crossing != null && crossing[i]
                         || gradeCrossing != null && gradeCrossing[i]
@@ -288,6 +294,26 @@ final class TargetProfileRepair {
             return new Preview(preview, approach);
         }
 
+        /** 只修正选洞的试算高度。原剖面仍用作投影偏好，已有洞身和岩层上界由施工窗口独立约束。 */
+        private int[] tunnelPreview(int[] seed, int[] roof, ProfileSlopeLimits slopes) {
+            if (seed == null) return roof;
+            int[] trial = seed.clone();
+            boolean checkApproach = false;
+            for (int i = 0; i < terrain.length; i++) {
+                if ((long) terrain[i] - roof[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
+                    trial[i] = Math.min(seed[i], roof[i]);
+                }
+                // 初稿低于可行上界时可能凭空锁出一段深洞，迫使邻近的固定路口一起下沉。
+                if (!constraints.covered(i) && trial[i] < roof[i]
+                        && (long) terrain[i] - trial[i] >= constraints.minCover()) checkApproach = true;
+            }
+            if (checkApproach && constraints.pinnedStations() != null) {
+                int[] floor = pinnedFloor(slopes, constraints::pinned);
+                for (int i = 0; i < trial.length; i++) trial[i] = Math.max(trial[i], floor[i]);
+            }
+            return trial;
+        }
+
         private Optional<int[]> solve(Function<List<Integer>, boolean[]> tunnels, Consumer<ProfileConflict> rejected,
                 LongConsumer dpTiming, boolean[] wholeStepPairs, int[] seed, boolean optimize) {
             if (rejectPinnedRoof(terrain, constraints, rejected)) return Optional.empty();
@@ -305,15 +331,7 @@ final class TargetProfileRepair {
             var initial = preview(slopes, rejected);
             if (initial == null) return Optional.empty();
             var preview = initial.roof();
-            int[] tunnelPreview = seed == null ? preview : seed.clone();
-            // 接坡可能把原本浅挖的站压低到山体内，按实际所需挖深补选洞身。
-            if (seed != null) {
-                for (int i = 0; i < terrain.length; i++) {
-                    if ((long) terrain[i] - preview[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
-                        tunnelPreview[i] = Math.min(seed[i], preview[i]);
-                    }
-                }
-            }
+            int[] tunnelPreview = tunnelPreview(seed, preview, slopes);
             var excavation = tunnels.apply(Arrays.stream(tunnelPreview).boxed().toList());
             if (excavation.length != terrain.length) throw new IllegalArgumentException("隧道权限与站数不一致");
             var covered = new boolean[terrain.length];

@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import java.awt.geom.Line2D;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,7 +14,9 @@ import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -21,7 +24,10 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 用真实施工循环记录全部写块；只有外部墙查询和世界读写替换为可控边界。 */
@@ -419,6 +425,79 @@ class WallPavementProtectionTest {
             return pos.getY() * 2;
         }).toList();
         assertEquals(List.of(128, 129, 130, 130, 130, 129, 128), tops);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 7, 9, 11, 13, 15})
+    void curvedRoadKeepsBothShouldersAndWalkableHalfStepsInEitherPavingOrder(int width) {
+        // 两个弯之间斜穿区块。上坡和下坡分别经过直段与斜段，最高处需填两格。
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 48; i++) {
+            int distance = Math.min(i, 48 - i);
+            int y = distance >= 20 ? 66 : distance >= 8 ? 65 : 64;
+            centers.add(new BlockPos(Math.min(i - 16, 16), y, Math.max(0, i - 16)));
+        }
+        var road = new RoadData(width, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), PathPostProcessor.rasterizeStations(centers, width),
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1, 2);
+        var forward = paveCurve(road, centers, false);
+        var reverse = paveCurve(road, centers, true);
+        assertEquals(forward.writes, reverse.writes, "弯道共列和接坡半砖应与施工顺序无关");
+        assertCurveSurface(forward, centers, width);
+    }
+
+    private static Site paveCurve(RoadData road, List<BlockPos> centers, boolean reverse) {
+        var site = new Site(false);
+        var world = site.world();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var random = RandomSource.create(309);
+        var config = new ModConfig();
+        var refusals = new HashMap<Integer, String>();
+        for (int step = 0; step < centers.size(); step++) {
+            int station = reverse ? centers.size() - 1 - step : step;
+            var segment = road.roadSegmentList().get(station);
+            var grade = SegmentPaver.planGrade(world, segment, station, centers, profile, false);
+            var request = new SegmentPaver.PaveRequest(road, segment, station, centers, profile, grade,
+                    road.roadType(), road.materials(), road.slabMaterials(), random, config, refusals, false, false, null);
+            assertTrue(SegmentPaver.paveSegment(world, request), () -> "拒建站 " + station + " 原因 " + refusals);
+        }
+        assertTrue(refusals.isEmpty(), refusals::toString);
+        return site;
+    }
+
+    private static void assertCurveSurface(Site site, List<BlockPos> centers, int width) {
+        var tops = new HashMap<BlockPos, Integer>();
+        for (var entry : site.writes.entrySet()) {
+            if (!entry.getValue().is(Blocks.STONE_BRICKS)) continue;
+            var base = entry.getKey();
+            assertTrue(site.state(base.below()).blocksMotion(), () -> "路基悬空 " + base);
+            var surface = base.above();
+            boolean slab = site.state(surface).is(Blocks.STONE_BRICK_SLAB);
+            if (slab) assertEquals(SlabType.BOTTOM, site.state(surface).getValue(SlabBlock.TYPE));
+            var feet = slab ? surface.above() : surface;
+            assertTrue(site.state(feet).isAir() && site.state(feet.above()).isAir(), () -> "净空受阻 " + feet);
+            assertNull(tops.put(base.atY(0), 2 * surface.getY() + (slab ? 1 : 0)), () -> "重复铺面 " + base);
+        }
+        // 直接量三条线段到方块中心的距离，避免栅格化漏列时仍用同一份缺列清单验收。
+        int expected = 0;
+        for (int x = -16 - width / 2; x <= 16 + width / 2; x++) {
+            for (int z = -width / 2; z <= 32 + width / 2; z++) {
+                double distance = Math.min(Line2D.ptSegDistSq(-16, 0, 0, 0, x, z),
+                        Math.min(Line2D.ptSegDistSq(0, 0, 16, 16, x, z), Line2D.ptSegDistSq(16, 16, 16, 32, x, z)));
+                if (distance > width * width / 4.0) continue;
+                var column = new BlockPos(x, 0, z);
+                assertTrue(tops.containsKey(column), () -> "弯道路幅缺列 " + column);
+                expected++;
+            }
+        }
+        assertEquals(expected, tops.size(), "路幅外多铺了方块");
+        int previous = centers.getFirst().getY() * 2;
+        for (var center : centers) {
+            int top = tops.get(center.atY(0));
+            assertTrue(top == center.getY() * 2 || top == center.getY() * 2 + 1, () -> "偏离定稿 " + center);
+            assertTrue(Math.abs(top - previous) <= 1, () -> "中心线出现整格台阶 " + center);
+            previous = top;
+        }
     }
 
     @Test void clippedDiagonalNeighborUsesTheColumnThatWillActuallyBePaved() {

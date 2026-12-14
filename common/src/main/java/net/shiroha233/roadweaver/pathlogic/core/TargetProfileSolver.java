@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFallback;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
@@ -61,20 +62,32 @@ final class TargetProfileSolver {
 
     static Optional<int[]> applyProfileSolver(Request request, Solver repair,
             DeckFloorSampler deckSampler, int[] shortDeckFloors) {
-        return solve(request, deckSampler,
-                (heights, crossing, cut, fill, step, two, constraints) -> ProfileDpSource.solve(
-                        heights, crossing, cut, fill, step, two, constraints,
-                        tunnelReference(request.centers(), heights.length, constraints)),
-                repair, request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot),
+        return solve(request, deckSampler, optimizer(request), repair,
+                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot),
                 shortDeckFloors);
+    }
+
+    /** 正式求坡与对照使用同一洞内参考线，避免比较时重新追随山顶地表。 */
+    private static Solver optimizer(Request request) {
+        return (heights, crossing, cut, fill, step, two, constraints) -> ProfileDpSource.solve(
+                heights, crossing, cut, fill, step, two, constraints,
+                tunnelReference(request.centers(), heights.length, constraints));
     }
 
     /** 旧式世界处理完成后，固定端点、水位、覆土与长坡共同进入正式施工窗口。 */
     static int[] closeLegacyProfile(Request request, Solver repair,
             DeckFloorSampler deckSampler, int[] shortDeckFloors) {
         var window = profileWindow(request, deckSampler, shortDeckFloors);
-        return repair(request, window, repair,
+        int[] legacy = repair(request, window, repair,
                 request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot));
+        if (ProfileAbObserver.enabled()) {
+            // 重建窗口会再采桥面并重新选择复用锁。这里直接沿用改桥为洞后的全部硬约束。
+            var connection = request.connection();
+            String tag = connection == null ? "?" : connection.from() + "->" + connection.to();
+            ProfileAbObserver.observeWithSolver(legacy, request.terrainY(), request.gradeCrossing(),
+                    window.cut(), window.fill(), window.step(), tag, () -> window.solve(request, optimizer(request)));
+        }
+        return legacy;
     }
 
     static int[] tunnelReference(List<BlockPos> centers, int size, ProfileDpSource.Constraints constraints) {
@@ -114,8 +127,6 @@ final class TargetProfileSolver {
     static Optional<int[]> solve(Request request, DeckFloorSampler deckSampler, Solver solver, Solver repair,
             java.util.function.Consumer<ProfileFailureSnapshot> rejected, int[] shortDeckFloors) {
         var centers = request.centers();
-        var terrainY = request.terrainY();
-        var isCrossing = request.isCrossing();
         var cfg = request.cfg();
         var connection = request.connection();
         if (repair == null) repair = DEFAULT_REPAIR;
@@ -140,7 +151,7 @@ final class TargetProfileSolver {
             // 统一二阶坡限的DP不能表示旧整格段的局部许可，交给同约束的逐段可行性求解。
             solved = ProfileCandidateScope.requested(centers)
                     || perTwo == 1 && RoadProfileRecovery.retainedWholeStepPairs(centers) != null ? Optional.empty()
-                    : solver.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
+                    : window.solve(request, solver);
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 不捕获虚拟机错误；数学窗口修复放到 catch 外，真正无解不能再被当作求解器异常兜一遍。
@@ -170,8 +181,7 @@ final class TargetProfileSolver {
             java.util.function.Consumer<ProfileFailureSnapshot> rejected) {
         Optional<int[]> repaired;
         try {
-            repaired = repair.solve(request.terrainY(), request.isCrossing(), window.cut(), window.fill(),
-                    window.step(), window.two(), window.constraints());
+            repaired = window.solve(request, repair);
         } catch (RuntimeException failure) {
             var witness = TargetProfileRepair.failureWitness(failure);
             if (witness != null) recordFailure(request, window, witness, rejected);
@@ -186,7 +196,11 @@ final class TargetProfileSolver {
     }
 
     /** 求解、修复和失败快照共用本轮固定高度、覆土、水位与挖填坡限。 */
-    private record ProfileWindow(ProfileDpSource.Constraints constraints, int cut, int fill, int step, int two) {}
+    private record ProfileWindow(ProfileDpSource.Constraints constraints, int cut, int fill, int step, int two) {
+        Optional<int[]> solve(Request request, Solver solver) {
+            return solver.solve(request.terrainY(), request.isCrossing(), cut, fill, step, two, constraints);
+        }
+    }
 
     /** 在优化前形成完整施工窗口，优化异常和无解回落均沿用同一份约束。 */
     private static ProfileWindow profileWindow(Request request, DeckFloorSampler deckSampler, int[] shortDeckFloors) {
