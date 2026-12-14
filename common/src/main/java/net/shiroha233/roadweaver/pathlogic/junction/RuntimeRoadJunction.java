@@ -40,7 +40,7 @@ public final class RuntimeRoadJunction {
             var donorConnection = ParallelOverlapResolver.connectionOf(lowered);
             if (donorConnection == null) return false;
             // 重进存档后可能只有道路数据，按主路所有者和完整走廊准备它自己的结构证据。
-            if (ConfigService.get().structureAvoidanceEnabled()) {
+            if (ConfigService.routeSettings().structureAvoidanceEnabled()) {
                 PathFinalizeOps.refreshPlanningSnapshot(level, donorConnection,
                         lowered.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
             }

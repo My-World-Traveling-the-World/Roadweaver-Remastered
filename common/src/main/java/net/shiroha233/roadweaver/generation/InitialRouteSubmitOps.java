@@ -50,7 +50,8 @@ public final class InitialRouteSubmitOps {
         ThreadPoolManager.setSharedRuntimeThreads(Math.max(
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
-        try {
+        var settings = ConfigService.captureRouteSettings();
+        try (var scope = ConfigService.useRouteSettings(settings)) {
             prefetchInitialRoadHeights(level, tasks, step, prefetchedRoutePositions);
             List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), index -> {
                 StructureConnection task = tasks.get(index);
@@ -61,7 +62,7 @@ public final class InitialRouteSubmitOps {
                     SamplingTelemetry.setCurrentSamplingStep(step);
                     SamplingTelemetry.updateConnections(
                             InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                    try {
+                    try (var worker = ConfigService.useRouteSettings(settings)) {
                         long taskStartedAt = System.nanoTime();
                         RoadGenerationService.InitialGenerationResult generated =
                                 RoadGenerationService.generateInitialRoadAtStep(level, task, step, localOnly);
@@ -110,6 +111,7 @@ public final class InitialRouteSubmitOps {
         if (!reusePrewarm && (tasks == null || tasks.isEmpty())) return;
         LinkedHashSet<Long> seen = new LinkedHashSet<>();
         List<BlockPos> positions = new ArrayList<>();
+        ModConfig config = ConfigService.captureRouteSettings();
         int routes = 0;
         if (reusePrewarm) {
             routes = tasks == null ? 0 : tasks.size();
@@ -120,7 +122,6 @@ public final class InitialRouteSubmitOps {
                 if (seen.add(key)) positions.add(new BlockPos(position.getX(), 0, position.getZ()));
             }
         } else {
-            ModConfig config = ConfigService.get();
             var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
             var pathConfig = step != null && step > 0
                     ? config.pathfindingCost().withPathGridStep(step) : config.pathfindingCost();
@@ -158,18 +159,20 @@ public final class InitialRouteSubmitOps {
             int end = Math.min(prefetchPositions.size(), offset + InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS);
             List<BlockPos> slice = prefetchPositions.subList(offset, end);
             return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
-                long batchStarted = System.nanoTime();
-                sampler.samplePositions(slice, progress -> InitialGenManager.LOGGER.info(
-                        "【初始精确高度预取批次进度】 " + "RoadWeaver initial precise height prefetch batch progress: step={} batch={}/{} columns={} "
-                                + "elapsedMs={} backend={} device={}",
-                        prefetchStep, batchNumber, batchCount, progress.completedColumns(),
-                        (System.nanoTime() - batchStarted) / 1_000_000L,
-                        sampler.backendName(), sampler.deviceName()));
-                InitialGenManager.LOGGER.info("【初始精确高度预取批次完成】 " + "RoadWeaver initial precise height prefetch batch complete: step={} batch={}/{} "
-                                + "batchColumns={} elapsedMs={} backend={} device={}",
-                        prefetchStep, batchNumber, batchCount, slice.size(),
-                        (System.nanoTime() - batchStarted) / 1_000_000L,
-                        sampler.backendName(), sampler.deviceName());
+                try (var worker = ConfigService.useRouteSettings(config)) {
+                    long batchStarted = System.nanoTime();
+                    sampler.samplePositions(slice, progress -> InitialGenManager.LOGGER.info(
+                            "【初始精确高度预取批次进度】 " + "RoadWeaver initial precise height prefetch batch progress: step={} batch={}/{} columns={} "
+                                    + "elapsedMs={} backend={} device={}",
+                            prefetchStep, batchNumber, batchCount, progress.completedColumns(),
+                            (System.nanoTime() - batchStarted) / 1_000_000L,
+                            sampler.backendName(), sampler.deviceName()));
+                    InitialGenManager.LOGGER.info("【初始精确高度预取批次完成】 " + "RoadWeaver initial precise height prefetch batch complete: step={} batch={}/{} "
+                                    + "batchColumns={} elapsedMs={} backend={} device={}",
+                            prefetchStep, batchNumber, batchCount, slice.size(),
+                            (System.nanoTime() - batchStarted) / 1_000_000L,
+                            sampler.backendName(), sampler.deviceName());
+                }
             });
         });
         int missed = awaitHeightPrefetch(prefetchFutures, future -> InitialGenManager.awaitInitialFuture(level, future),

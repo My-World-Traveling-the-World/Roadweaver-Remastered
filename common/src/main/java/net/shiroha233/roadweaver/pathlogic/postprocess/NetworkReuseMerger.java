@@ -443,6 +443,7 @@ final class NetworkReuseMerger {
         // 但会把不同物理位置的站点比在一起（真机实测 91.9% 的点相距 12~22 格）。
         int outliers = 0;
         int checked = 0;
+        double minDot = ConfigService.routeSettings().pathfindingCost().braidMinDirectionDot();
         int parallelVotes = 0;
         int votes = 0;
         double worstDot = 1.0D;
@@ -476,7 +477,6 @@ final class NetworkReuseMerger {
                     votes++;
                     double dot = Math.abs(aDir[0] * bDir[0] + aDir[1] * bDir[1]);
                     worstDot = Math.min(worstDot, dot);
-                    double minDot = ConfigService.get().pathfindingCost().braidMinDirectionDot();
                     if (dot >= minDot) parallelVotes++;
                 }
             }
@@ -526,7 +526,7 @@ final class NetworkReuseMerger {
         if (primary == null || secondary == null || targets == null || runs == null || runs.isEmpty()) {
             return false;
         }
-        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        PathfindingCostConfig cfg = ConfigService.routeSettings().pathfindingCost();
         double minDot = cfg.braidMinDirectionDot();
         double nearParallelDot = cfg.braidNearParallelDot();
         List<RoadSegmentPlacement> sec = secondary.roadSegmentList();

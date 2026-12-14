@@ -24,7 +24,7 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 /** 一次单路终验持有自己的采样缓存和检查入口，批次存储及结果回写由调用方处理。 */
 final class InitialFinalRoadProcessor {
     private final ServerLevel level;
-    private final ModConfig appearanceSnapshot = ConfigService.get().snapshot();
+    private final ModConfig settings = ConfigService.captureRouteSettings();
     private final StreamsReflowingCompat.SamplingSession streams;
     private final TerrainSamplingCache roadsideCache;
     private final FinalChecks checks;
@@ -43,7 +43,7 @@ final class InitialFinalRoadProcessor {
     FinalRoadWork process(RoadData connectedRoad, Map<PlannedPathKey, RoadData> originalsByEdge,
             Set<Long> refinedRoadFingerprints) {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
-        try {
+        try (var scope = ConfigService.useRouteSettings(settings)) {
             RoadData road = connectedRoad;
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
             road = repairMergedRoad(road, original, connectedRoad, refinedRoadFingerprints);
@@ -219,7 +219,7 @@ final class InitialFinalRoadProcessor {
     private RoadData finalizeRoles(RoadData road, RoadData original,
             RoadDataValidator.ValidationResult originalValidation, RoadData connectedRoad) {
         // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
-        var appearance = appearanceSnapshot.roadAppearance();
+        var appearance = settings.roadAppearance();
         var beforeRoles = road;
         road = RoadPlanConsistencyService.finalizeTunnelRoles(
                 level, road, roadsideCache, streams,

@@ -44,7 +44,7 @@ import java.util.concurrent.ExecutorService;
  */
 public final class WorldgenAvoidance {
     public static boolean shouldAvoid(WorldGenLevel world, BlockPos pos) {
-        if (!ConfigService.get().structureAvoidanceEnabled()) {
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) {
             return false;
         }
         if (world == null || pos == null) return false;
@@ -97,7 +97,7 @@ public final class WorldgenAvoidance {
 
     /** 施工复用规划时的端点结构归属，避免端点在两个阶段得到不同豁免。 */
     public static boolean shouldAvoidConstruction(WorldGenLevel world, BlockPos pos, RoadData road) {
-        if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         if (entry == null || !entry.ready) return shouldAvoid(world, pos);
         return intersectsPrepared(entry, world, pos, road, false);
@@ -105,14 +105,14 @@ public final class WorldgenAvoidance {
 
     /** 全路隧道准入只查结构快照，不触发区块加载。 */
     public static boolean shouldAvoidPrepared(WorldGenLevel world, BlockPos pos, RoadData road) {
-        if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         return intersectsPrepared(entry, world, pos, road, false);
     }
 
     /** 精确施工体积按所属端点查询，不叠加旧的垂直结构安全带。 */
     public static boolean shouldAvoidPreparedExact(WorldGenLevel world, BlockPos pos, RoadData road) {
-        if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         return intersectsPrepared(entry, world, pos, road, true);
     }
@@ -139,7 +139,7 @@ public final class WorldgenAvoidance {
                                                             BlockPos pos,
                                                             RoadData road) {
         if (world == null || pos == null || road == null
-                || !ConfigService.get().structureAvoidanceEnabled()) return false;
+                || !ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(world.getLevel(), road));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return false;
         return isVerifiedBuilding(snapshot.findConstructionCollision(
@@ -196,7 +196,7 @@ public final class WorldgenAvoidance {
     }
 
     public static void prepareConstructionChunk(WorldGenLevel world, ChunkPos chunkPos) {
-        if (world == null || chunkPos == null || !ConfigService.get().structureAvoidanceEnabled()) return;
+        if (world == null || chunkPos == null || !ConfigService.routeSettings().structureAvoidanceEnabled()) return;
         if (!Level.OVERWORLD.equals(world.getLevel().dimension())) return;
         ChunkEntry resolved = resolveWorldgenEntry(world, chunkPos.x, chunkPos.z);
         if (resolved == null) return;

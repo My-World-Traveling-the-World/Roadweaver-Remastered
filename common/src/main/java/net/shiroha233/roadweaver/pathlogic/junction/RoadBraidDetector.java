@@ -72,7 +72,7 @@ public final class RoadBraidDetector {
 
     /** 用当前配置的 {@code braidMinDirectionDot} 与 {@code ROAD_SNAP_THRESHOLD} 判定。 */
     public static Report compare(RoadData primary, RoadData secondary) {
-        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        PathfindingCostConfig cfg = ConfigService.routeSettings().pathfindingCost();
         return compare(primary, secondary, cfg.braidMinDirectionDot(), MAX_DISTANCE);
     }
 
@@ -86,7 +86,7 @@ public final class RoadBraidDetector {
     /** 规划期尚无纵断面时，以路径点本身的高度参与判定。 */
     public static Report comparePaths(List<BlockPos> primaryPath, List<BlockPos> secondaryPath) {
         return compareStations(toStations(primaryPath), toStations(secondaryPath),
-                ConfigService.get().pathfindingCost().braidMinDirectionDot(), MAX_DISTANCE);
+                ConfigService.routeSettings().pathfindingCost().braidMinDirectionDot(), MAX_DISTANCE);
     }
 
     /** 路径点序列 → 只带 middlePos 的站点序列（positions 填单点，判定不读它）。 */

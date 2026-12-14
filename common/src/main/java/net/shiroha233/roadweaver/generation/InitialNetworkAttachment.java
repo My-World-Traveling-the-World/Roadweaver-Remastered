@@ -273,7 +273,7 @@ final class InitialNetworkAttachment {
         if (!road.containsOwner(PlanningUtils.pos2dKey(goal)) || road.containsOwner(PlanningUtils.pos2dKey(source))) return;
         var stations = road.roadSegmentList();
         // 按施工配置保留桥头，再按实际路宽检查接坡，避免固定八站隔离带封死两跨之间的陆地。
-        var mask = ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments());
+        var mask = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
         // 站序方向以实测两端判定，存档所有者的顺序不能代替施工站序。
         boolean goalAtStart = distance(stations.getFirst().middlePos(), goal) < distance(stations.getLast().middlePos(), goal);
         double remaining = 0;
@@ -309,7 +309,7 @@ final class InitialNetworkAttachment {
 
     private static int donorStation(RoadData road, Candidate candidate) {
         if (!usableDonor(road) || !ownerKey(road).equals(candidate.donor())) return -1;
-        var mask = ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments());
+        var mask = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
         for (int i = 2; i + 2 < road.roadSegmentList().size(); i++) {
             if (matchesStation(road, i, candidate.anchor())
                     && AttachmentSeamProfile.donorHasFullApproach(road, i, mask)) return i;

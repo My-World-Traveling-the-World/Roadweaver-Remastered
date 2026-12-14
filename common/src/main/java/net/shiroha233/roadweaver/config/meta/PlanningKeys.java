@@ -248,8 +248,8 @@ public final class PlanningKeys {
                     "比例"),
 
             ConfigCategory.PROFILE.expert().bool("localRepairOnlyOnUnavoidable", false,
-                    "仅在不可避免时局部修复", "Local repair only when unavoidable",
-                    "开启后只有整条路都绕不过去时才做局部修复，减少无谓的截断"),
+                    "仅修复较大保护缺口", "Limit repairs to larger protected gaps",
+                    "默认关闭，开局尝试修复自动道路的内部保护缺口。开启后仅修复多段内部缺口或长度达到路宽的单段内部缺口。仅端点接入的缺口保留。"),
 
             ConfigCategory.STRUCTURE.advanced().bool("filterUnknownEndpointInsideVillage", true,
                     "过滤村内未知端点", "Filter unknown endpoints inside villages",

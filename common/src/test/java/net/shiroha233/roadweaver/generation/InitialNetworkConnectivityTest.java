@@ -75,6 +75,62 @@ final class InitialNetworkConnectivityTest {
     }
 
     @Test
+    void 已保留的内部缺口在局修队列清空后仍需查补边() {
+        var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(200));
+        var routes = new InitialRouteBatch(null, List.of(edge), List.of());
+        var original = gapResult(edge, 5, 110);
+        routes.resolved.put(original.originalKey(), original);
+        routes.generatedRoads.add(original.road());
+        routes.remaining = List.of();
+
+        assertEquals(List.of(edge), InitialConnectivityRepair.supplementTargets(null, routes));
+        var detour = edge.from().north(40);
+        var topology = InitialNetworkConnectivity.from(List.of(
+                new StructureConnection(edge.from(), edge.to(), ConnectionStatus.PROTECTED_GAP),
+                new StructureConnection(edge.from(), detour, ConnectionStatus.COMPLETED)));
+        assertTrue(InitialConnectivityRepair.needsSupplement(edge, topology));
+        topology.join(new StructureConnection(detour, edge.to()));
+        assertFalse(InitialConnectivityRepair.needsSupplement(edge, topology));
+        assertSame(original, routes.resolved.get(original.originalKey()));
+        assertEquals(List.of(original.road()), routes.generatedRoads);
+        assertTrue(routes.remaining.isEmpty());
+    }
+
+    @Test
+    void 先补失败原边再查缺口并跳过端点接入和成功借道() {
+        var gap = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(200));
+        var endpoint = new StructureConnection(gap.to(), gap.to().east(200));
+        var attached = new StructureConnection(endpoint.to(), endpoint.to().east(200));
+        var failed = new StructureConnection(attached.to(), attached.to().east(200));
+        var routes = new InitialRouteBatch(null, List.of(gap, endpoint, attached, failed), List.of());
+        routes.remaining = List.of(failed);
+        routes.resolved.put(PlannedPathKey.of(gap), gapResult(gap, 65, 75));
+        routes.resolved.put(PlannedPathKey.of(endpoint), gapResult(endpoint, 0, 10));
+        var branch = new StructureConnection(attached.from(), attached.to().west(20));
+        var key = PlannedPathKey.of(attached);
+        routes.protectedGapFallbacks.put(key, gapResult(attached, 65, 75));
+        routes.resolved.put(key, new InitialGenManager.GenResult(key, branch,
+                RoadGenerationService.InitialTaskResult.COMPLETED, road(branch, List.of())));
+
+        assertEquals(List.of(failed, gap), InitialConnectivityRepair.supplementTargets(null, routes));
+    }
+
+    private static InitialGenManager.GenResult gapResult(StructureConnection edge, int from, int to) {
+        var gap = new RoadSpan(edge.from().east(from), edge.from().east(to), SpanType.PROTECTED_GAP);
+        return new InitialGenManager.GenResult(PlannedPathKey.of(edge), edge,
+                RoadGenerationService.InitialTaskResult.COMPLETED, road(edge, List.of(gap)));
+    }
+
+    private static RoadData road(StructureConnection edge, List<RoadSpan> spans) {
+        var stations = IntStream.rangeClosed(edge.from().getX(), edge.to().getX()).mapToObj(x -> {
+            var center = new BlockPos(x, 0, 0);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        return new RoadData(1, 0, List.of(), List.of(), stations, spans, Collections.nCopies(stations.size(), 0),
+                PlanningUtils.pos2dKey(edge.from()), PlanningUtils.pos2dKey(edge.to()));
+    }
+
+    @Test
     void repairWillOnlySubmitTheCandidateItActuallyGeneratedWithoutAGap() {
         var edge = new StructureConnection(new BlockPos(-4, 0, 0), new BlockPos(5, 0, 0));
         var key = PlannedPathKey.of(edge);

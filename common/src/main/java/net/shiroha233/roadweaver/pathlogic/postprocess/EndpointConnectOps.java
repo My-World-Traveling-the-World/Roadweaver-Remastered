@@ -22,7 +22,7 @@ import java.util.List;
 public final class EndpointConnectOps {
     /** 接驳和并排改线统一按较大的施工净空区分上下层。 */
     public static int layerSeparation() {
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         return Math.max(config.roadClearHeight(), config.tunnelClearHeight());
     }
 

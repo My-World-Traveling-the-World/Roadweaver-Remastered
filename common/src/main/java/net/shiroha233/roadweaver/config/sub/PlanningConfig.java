@@ -112,7 +112,7 @@ public final class PlanningConfig implements SubConfig {
     /** 粗搜索等待期限，单位毫秒，零值不限。排队和搜索分别计时，主动让路暂停不计入搜索期限。 */
     private int coarsePathWaitTimeoutMs = 180_000;
 
-    /** 控制局部修复是否仅处理已确认不可施工的冲突。 */
+    /** 开启后仅修复多段内部保护缺口，或长度达到路宽的单段内部保护缺口。 */
     private boolean localRepairOnlyOnUnavoidable = false;
     /** 过滤结构归属未知、位于对端村庄聚合盒内部的连接，避免在同一村庄内部重复开路。 */
     private boolean filterUnknownEndpointInsideVillage = true;

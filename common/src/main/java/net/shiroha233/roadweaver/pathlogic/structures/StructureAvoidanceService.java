@@ -101,7 +101,7 @@ public final class StructureAvoidanceService {
         if (!STRUCTURE_PREFILTER_ENABLED.get()) return true;
         if (level == null || structureSetHolder == null) return true;
         try {
-            if (!ConfigService.get().planning().prefilterStructureStarts()) return true;
+            if (!ConfigService.routeSettings().planning().prefilterStructureStarts()) return true;
         } catch (Throwable ignored) {
             return true;
         }
@@ -163,7 +163,7 @@ public final class StructureAvoidanceService {
             return new EndpointFilterOutcome(connections == null ? List.of() : connections, List.of(), false, "");
         }
         try {
-            if (!ConfigService.get().planning().filterUnknownEndpointInsideVillage()) {
+            if (!ConfigService.routeSettings().planning().filterUnknownEndpointInsideVillage()) {
                 return new EndpointFilterOutcome(connections, List.of(), false, "");
             }
         } catch (Throwable ignored) {

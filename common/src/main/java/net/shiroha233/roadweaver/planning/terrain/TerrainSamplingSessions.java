@@ -59,11 +59,6 @@ public final class TerrainSamplingSessions {
     }
 
     private static TerrainSamplingMode configuredModeFromConfig() {
-        try {
-            TerrainSamplingMode configured = ConfigService.get().planning().terrainSamplingMode();
-            return configured == null ? TerrainSamplingMode.LEGACY_DIRECT : configured;
-        } catch (Throwable ignored) {
-            return TerrainSamplingMode.LEGACY_DIRECT;
-        }
+        return ConfigService.routeSettings().planning().terrainSamplingMode();
     }
 }

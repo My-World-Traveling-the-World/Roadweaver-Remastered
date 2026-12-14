@@ -11,8 +11,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
@@ -62,7 +61,7 @@ public final class RoadPlanningService {
         }
         if (byEndpoint.isEmpty()) return;
         TerrainSamplingMode mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        PathfindingCostConfig cfg = ConfigService.routeSettings().pathfindingCost();
         AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
         for (Map.Entry<Long, List<StructureConnection>> entry : byEndpoint.entrySet()) {
             BlockPos ep = endpointPos.get(entry.getKey());
@@ -106,33 +105,32 @@ public final class RoadPlanningService {
         }
         return "topology-only";
     }
-    public static void rememberProtectedGapHints(ServerLevel level, StructureConnection connection, RoadData road) {
-        if (connection == null || road == null || road.spans() == null || road.spans().isEmpty()) return;
-        List<BlockPos> centers = new ArrayList<>();
-        for (RoadSpan span : road.spans()) {
-            if (span == null || span.type() != SpanType.PROTECTED_GAP) continue;
-            BlockPos start = span.start();
-            BlockPos end = span.end();
-            if (start != null) centers.add(start);
-            if (end != null) centers.add(end);
-            if (start != null && end != null) {
-                centers.add(new BlockPos(
-                        Math.floorDiv(start.getX() + end.getX(), 2),
-                        Math.floorDiv(start.getY() + end.getY(), 2),
-                        Math.floorDiv(start.getZ() + end.getZ(), 2)));
+
+    /** 沿实际站序分窗，保证弯路上的修复中心落在缺口内。端点接入段不参与重搜。 */
+    public static void rememberProtectedGapHints(ServerLevel level, StructureConnection connection,
+                                                 RoadData road, ProtectedGapMetrics gaps) {
+        int span = Math.max(1, ConfigService.routeSettings().planning().localConflictRadiusBlocks() - 8);
+        var stations = road.roadSegmentList();
+        var centers = new LinkedHashSet<BlockPos>();
+        for (var gap : gaps.ranges()) {
+            if (gap.endpoint()) continue;
+            int first = gap.from();
+            double distance = 0;
+            for (int i = first + 1; i <= gap.to(); i++) {
+                var previous = stations.get(i - 1).middlePos();
+                var current = stations.get(i).middlePos();
+                double step = Math.sqrt(horizontalDistanceSquared(previous, current));
+                if (distance + step > span) {
+                    centers.add(stations.get((first + i - 1) / 2).middlePos());
+                    first = i;
+                    distance = 0;
+                } else {
+                    distance += step;
+                }
             }
+            centers.add(stations.get((first + gap.to()) / 2).middlePos());
         }
-        if (centers.isEmpty()) return;
-        LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
-        for (BlockPos center : centers) {
-            if (center != null) unique.putIfAbsent(center.asLong(), center);
-        }
-        if (!unique.isEmpty()) {
-            PlanningWorkState.forLevel(level).protectedGapHints.put(PlannedPathKey.of(connection), List.copyOf(unique.values()));
-            LOGGER.info("【保护缺口局部提示已持久化】 " + "RoadWeaver persisted protected-gap local hints centers={} radius={} connection={}->{}",
-                    unique.size(), ConfigService.get().planning().localConflictRadiusBlocks(),
-                    connection.from(), connection.to());
-        }
+        PlanningWorkState.forLevel(level).protectedGapHints.put(PlannedPathKey.of(connection), List.copyOf(centers));
     }
 
     static List<BlockPos> consumeProtectedGapHints(ServerLevel level, StructureConnection connection) {
@@ -270,7 +268,7 @@ public final class RoadPlanningService {
 
     public static CompletableFuture<Void> initialPlanAsync(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return CompletableFuture.completedFuture(null);
-        ModConfig cfg = ConfigService.get();
+        ModConfig cfg = ConfigService.routeSettings();
         int radiusChunks = Math.max(1, cfg.planning().initialPlanRadiusChunks());
         BlockPos spawn = level.getSharedSpawnPos();
         int cx = spawn.getX() >> 4;
@@ -314,7 +312,7 @@ public final class RoadPlanningService {
     }
 
     static List<LocalRouteSlice> localRouteSlices(List<BlockPos> path, BlockPos center, int radius,
-                                                  boolean profileConflict) {
+                                                  boolean allowWholePath) {
         if (path == null || path.size() < 3 || center == null) return List.of();
         int usableRadius = Math.max(8, radius - 8);
         long limit = (long) usableRadius * usableRadius;
@@ -324,9 +322,9 @@ public final class RoadPlanningService {
             if (point != null && horizontalDistanceSquared(point, center) <= limit) inside.add(index);
         }
         if (inside.size() < 2) return List.of();
-        // 精确求坡已失败，短路两端都在采样圆内时可用同一批精采重接一次。
+        // 已定位缺口或纵坡冲突时，短路两端都在采样圆内也能按原端点重接。
         if (inside.size() == path.size()) {
-            return profileConflict ? List.of(new LocalRouteSlice(0, path.size() - 1, path)) : List.of();
+            return allowWholePath ? List.of(new LocalRouteSlice(0, path.size() - 1, path)) : List.of();
         }
         List<int[]> runs = new ArrayList<>();
         int runStart = inside.getFirst();
@@ -376,7 +374,10 @@ public final class RoadPlanningService {
     }
 
     /** 按连续结构碰撞段提取窗口，避免长失败路把小修复变成百万格扫描。 */
-    record LocalSamplingWindow(int[] bounds, BlockPos center, int radius) {
+    record LocalSamplingWindow(int[] bounds, BlockPos center, int radius, boolean protectedGap) {
+        LocalSamplingWindow(int[] bounds, BlockPos center, int radius) {
+            this(bounds, center, radius, false);
+        }
     }
 
 }

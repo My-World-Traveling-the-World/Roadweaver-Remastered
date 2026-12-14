@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
@@ -46,6 +47,13 @@ final class InitialRoadBatchPublisher {
     }
 
     PersistedBatch publish(List<RoadData> roads) {
+        // 合路、并行定稿与失主回退必须沿用同一组桥涵和坡度参数。
+        try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
+            return publishBatch(roads);
+        }
+    }
+
+    private PersistedBatch publishBatch(List<RoadData> roads) {
         long startedAt = System.nanoTime();
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "merging_final_network");
         SamplingTelemetry.setConstructionChunkPlan(Math.max(1, roads.size()), "merging_final_network");
@@ -143,8 +151,13 @@ final class InitialRoadBatchPublisher {
         long startedAt = System.nanoTime();
         SamplingTelemetry.setConstructionChunkPlan(Math.max(1, connected.size()), "processing_final_roads");
         List<RoadData> roadsToPersist = new ArrayList<>();
+        var settings = ConfigService.captureRouteSettings();
         var work = collectFinalRoads(connected, road -> ThreadPoolManager.supplyAsync(
-                ThreadPoolManager.TaskRole.POSTPROCESS, () -> processRoad(road, mergeBatch.refinedRoadFingerprints())),
+                ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
+                    try (var scope = ConfigService.useRouteSettings(settings)) {
+                        return processRoad(road, mergeBatch.refinedRoadFingerprints());
+                    }
+                }),
                 InitialRoadWait.forLevel(level));
         for (FinalRoadWork result : work) {
             if (result.road() != null) roadsToPersist.add(result.road());

@@ -313,7 +313,7 @@ public final class RoadGenerationService {
     public static boolean hasLocalRepairReboundPath(ServerLevel level, StructureConnection conn, int step) {
         if (level == null || conn == null) return false;
         try {
-            ModConfig cfg = ConfigService.get();
+            ModConfig cfg = ConfigService.routeSettings();
             int safeStep = Math.max(RoadConstants.PATH_GRID_STEP_MIN, step);
             return PlannedPathCache.find(level, conn,
                     TerrainSamplingSessions.forLevel(level).effectiveMode(),

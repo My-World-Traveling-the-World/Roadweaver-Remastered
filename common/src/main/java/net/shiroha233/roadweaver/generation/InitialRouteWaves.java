@@ -15,7 +15,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationRes
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -77,26 +77,25 @@ final class InitialRouteWaves {
             next.add(task);
             return result == null ? "PENDING(no result)" : "PENDING(retry)";
         }
-        boolean endpointOnly = ProtectedGapEvaluator.hasOnlyEndpointProtectedGaps(level, task, result.road());
-        if (!result.road().hasProtectedGap() || endpointOnly) {
+        var gaps = ProtectedGapMetrics.of(result.road());
+        if (gaps.internalRuns() == 0) {
             routes.resolved.put(result.originalKey(), result);
-            return endpointOnly ? "COMPLETED(endpoint-only gap)" : "COMPLETED";
+            return gaps.ranges().isEmpty() ? "COMPLETED" : "COMPLETED(endpoint-only gap)";
         }
         SamplingTelemetry.routePhaseRetained();
-        int gapRuns = InitialRoutePersistOps.protectedGapRuns(result.road());
-        if (!ConfigService.get().planning().localRepairOnlyOnUnavoidable()
-                || gapRuns < InitialGenManager.MIN_LOCAL_REPAIR_GAP_RUNS) {
+        // 限制局修时只跳过单个短于路宽的内部缺口，长缺口即使只有一段也可能断路。
+        boolean skipSmallGap = ConfigService.routeSettings().planning().localRepairOnlyOnUnavoidable()
+                && gaps.internalRuns() == 1 && gaps.longestInternal() < result.road().width();
+        if (skipSmallGap || (level != null && !InitialNetworkAttachment.allowsAutomaticReplacement(level, task))) {
             routes.resolved.put(result.originalKey(), result);
-            InitialGenManager.LOGGER.info("【按缺口修复策略保留首轮路线】 gapRuns={} localRepairOnlyOnUnavoidable={} connection={}->{}",
-                    gapRuns, ConfigService.get().planning().localRepairOnlyOnUnavoidable(), task.from(), task.to());
             return "PROTECTED_GAP(retained)";
         }
-        RoadPlanningService.rememberProtectedGapHints(level, task, result.road());
+        RoadPlanningService.rememberProtectedGapHints(level, task, result.road(), gaps);
         RoadPlanningService.rebindGeneratedRouteForRetry(level, task, result.road(), routes.localRepairStep);
         routes.protectedGapFallbacks.put(result.originalKey(), result);
         InitialPlanLifecycleOps.removeGeneratedRoad(routes.generatedRoads, result.road());
         next.add(task);
-        InitialGenManager.LOGGER.info("【保护缺口路线已交给精细重算】 gapRuns={} connection={}->{}", gapRuns, task.from(), task.to());
+        InitialGenManager.LOGGER.info("【保护缺口路线已交给精细重算】 gapRuns={} connection={}->{}", gaps.internalRuns(), task.from(), task.to());
         return "PROTECTED_GAP(handed to local repair)";
     }
 
@@ -115,10 +114,11 @@ final class InitialRouteWaves {
         var conflicts = new HashMap<PlannedPathKey, ProfileConflict>();
         for (var task : routes.remaining) {
             var key = PlannedPathKey.of(task);
-            var conflict = unitRetryConflict(key, batch.results().get(key), drafts.contains(key));
-            if (conflict != null) {
+            boolean hasDraft = drafts.contains(key);
+            var conflict = unitRetryConflict(key, batch.results().get(key), hasDraft);
+            if (conflict != null || hasDraft) {
                 retry.add(task);
-                conflicts.put(key, conflict);
+                if (conflict != null) conflicts.put(key, conflict);
             }
         }
         if (!retry.isEmpty()) {
@@ -137,8 +137,11 @@ final class InitialRouteWaves {
 
     /** 未拼成时沿用原冲突；已有新稿时只按本次定稿的实测冲突选窗。 */
     ProfileConflict unitRetryConflict(PlannedPathKey key, GenResult result, boolean retainedDraft) {
-        if (routes.protectedGapFallbacks.containsKey(key)) return null;
-        if (result == null) return retainedDraft ? routes.profileFailures.get(key) : null;
+        if (routes.localRepairStep <= 1) return null;
+        if (result == null) {
+            var first = routes.profileFailures.get(key);
+            return retainedDraft && first != null && first.allowsUnitRepair() ? first : null;
+        }
         return needsUnitGrid(result, routes.localRepairStep) ? result.profileConflict() : null;
     }
 
@@ -260,7 +263,7 @@ final class InitialRouteWaves {
             routes.resolved.put(key, direct);
             if (!direct.road().hasProtectedGap()) return "COMPLETED";
             SamplingTelemetry.routePhaseRetained();
-            InitialGenManager.LOGGER.info("【局部修复已有可保留路线，停止候补替换】 connection={}->{}", task.from(), task.to());
+            InitialGenManager.LOGGER.info("【保留带缺口路线，继续检查路网连通】 connection={}->{}", task.from(), task.to());
             return "COMPLETED(protected gap retained)";
         }
         next.add(task);
@@ -274,12 +277,15 @@ final class InitialRouteWaves {
     /** 修复稿仍带缺口时比较原稿，只有确实更少的缺口才恢复原稿。 */
     private GenResult preferOriginalGap(StructureConnection task, GenResult repaired) {
         GenResult original = routes.protectedGapFallbacks.get(PlannedPathKey.of(task));
-        if (original == null || !InitialRoutePersistOps.leavesFewerGaps(original.road(), repaired.road())) return repaired;
+        if (original == null) return repaired;
+        var first = ProtectedGapMetrics.of(original.road());
+        var second = ProtectedGapMetrics.of(repaired.road());
+        if (!first.leavesFewerGapsThan(second)) return repaired;
         InitialPlanLifecycleOps.removeGeneratedRoad(routes.generatedRoads, repaired.road());
         routes.generatedRoads.add(original.road());
         InitialGenManager.LOGGER.info("【修复结果未更优，保留首轮保护缺口路线】 firstRuns={} firstBlocks={} repairedRuns={} repairedBlocks={} connection={}->{}",
-                InitialRoutePersistOps.protectedGapRuns(original.road()), Math.round(InitialRoutePersistOps.protectedGapBlocks(original.road())),
-                InitialRoutePersistOps.protectedGapRuns(repaired.road()), Math.round(InitialRoutePersistOps.protectedGapBlocks(repaired.road())),
+                first.ranges().size(), Math.round(first.totalBlocks()),
+                second.ranges().size(), Math.round(second.totalBlocks()),
                 task.from(), task.to());
         return original;
     }

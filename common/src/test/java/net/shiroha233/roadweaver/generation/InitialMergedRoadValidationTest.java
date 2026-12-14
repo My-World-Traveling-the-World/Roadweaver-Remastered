@@ -1,8 +1,12 @@
 package net.shiroha233.roadweaver.generation;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -92,6 +96,34 @@ class InitialMergedRoadValidationTest {
             assertEquals(RoadChunkStore.GapOutcome.APPLIED, committed.outcome());
             assertTrue(reopened.loadAll().getFirst().hasProtectedGap());
         }
+    }
+
+    @Test
+    void finalSpanRebuildUsesTheSubmittersSnapshotAndRestoresWorkerSettings() {
+        var task = ConfigService.routeSettings().snapshot();
+        task.bridge().setMinWaterDepth(8);
+        var worker = task.snapshot();
+        worker.bridge().setMinWaterDepth(2);
+        var original = tightReturn(true);
+        var merged = tightReturn(false);
+        var depths = new ArrayList<Integer>();
+        InitialFinalRoadProcessor processor;
+        try (var scope = ConfigService.useRouteSettings(task)) {
+            processor = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(),
+                    new InitialRoutePersistOps.FinalChecks(road -> road, road -> {
+                        depths.add(ConfigService.routeSettings().bridgeMinWaterDepth());
+                        return road;
+                    }, road -> new FinalRoadWaterValidator.ValidationResult(true, "", null),
+                    road -> FinalRoadStructureValidator.ValidationResult.success()), true);
+        }
+        CompletableFuture.runAsync(() -> {
+            try (var scope = ConfigService.useRouteSettings(worker)) {
+                var result = processor.process(merged, Map.of(InitialPlanLifecycleOps.ownerKey(original), original), Set.of());
+                assertSame(original, result.road());
+                assertSame(worker, ConfigService.routeSettings());
+            }
+        }).join();
+        assertEquals(List.of(8), depths);
     }
 
     @Test
@@ -331,6 +363,50 @@ class InitialMergedRoadValidationTest {
                         }), true);
         assertNull(result.road(), "没有可用原稿时，水域或结构碰撞仍应终止该改写");
         assertEquals(rejectedStage.equals("water") ? List.of("water") : List.of("water", "structure"), visited);
+    }
+
+    @Test
+    void 保护缺口按沿途里程比较并优先减小最长断口() {
+        var line = new ArrayList<BlockPos>();
+        for (int x = 0; x <= 200; x++) line.add(new BlockPos(x, 64, 0));
+        var bend = new ArrayList<>(line.subList(0, 61));
+        for (int z = 1; z <= 30; z++) bend.add(new BlockPos(60, 64, z));
+        for (int x = 61; x <= 70; x++) bend.add(new BlockPos(x, 64, 30));
+        for (int z = 29; z >= 0; z--) bend.add(new BlockPos(70, 64, z));
+        bend.addAll(line.subList(71, line.size()));
+        var curved = withGaps(bend, 60, 130, 200, 202);
+        var straight = withGaps(line, 60, 80, 140, 142);
+        assertEquals(72, InitialRoutePersistOps.protectedGapBlocks(curved));
+        assertEquals(22, InitialRoutePersistOps.protectedGapBlocks(straight));
+        assertTrue(InitialRoutePersistOps.leavesFewerGaps(straight, curved));
+        assertFalse(InitialRoutePersistOps.leavesFewerGaps(curved, straight));
+        assertTrue(InitialRoutePersistOps.leavesFewerGaps(straight, withGaps(line, 50, 73)));
+        assertTrue(InitialRoutePersistOps.leavesFewerGaps(withGaps(line, 50, 61, 100, 111), straight));
+    }
+
+    @Test
+    void 保护缺口在同列分层后合并重叠与相邻站并保留单站() {
+        var start = new BlockPos(0, 64, 0);
+        var line = List.of(start, start.east(40), start.east(43), start.east(45), start.east(50),
+                start.east(60), start.east(40).above(12), start.east(40).above(12).south(50));
+        var road = withGaps(line, 2, 1, 2, 3, 4, 4, 6, 6);
+        var gaps = ProtectedGapMetrics.of(road);
+        assertEquals(List.of(new ProtectedGapMetrics.Range(1, 4, 10, false),
+                new ProtectedGapMetrics.Range(6, 6, 1, false)), gaps.ranges());
+        assertEquals(2, InitialRoutePersistOps.protectedGapRuns(road));
+        assertEquals(2, gaps.internalRuns());
+        assertEquals(10, gaps.longestInternal());
+        assertEquals(11, gaps.totalBlocks());
+    }
+
+    private static RoadData withGaps(List<BlockPos> line, int... indices) {
+        var spans = new ArrayList<RoadSpan>();
+        for (int i = 0; i < indices.length; i += 2) {
+            spans.add(new RoadSpan(line.get(indices[i]), line.get(indices[i + 1]), SpanType.PROTECTED_GAP));
+        }
+        var stations = line.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        return new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                line.stream().map(BlockPos::getY).toList(), 1, 2);
     }
 
     private static RoadData road(int z) {

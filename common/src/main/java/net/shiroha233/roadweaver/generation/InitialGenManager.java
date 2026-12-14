@@ -421,7 +421,7 @@ public final class InitialGenManager {
     static List<BlockPos> prewarmInitialRiverPlates(ServerLevel level,
                                                   List<StructureConnection> tasks) {
         if (!StreamsReflowingCompat.isAvailable() || tasks == null || tasks.isEmpty()) return null;
-        ModConfig config = ConfigService.get();
+        ModConfig config = ConfigService.routeSettings();
         List<BlockPos> allPlannedPositions = new ArrayList<>();
         int plannedPaths = 0;
         for (StructureConnection task : tasks) {
@@ -476,9 +476,6 @@ public final class InitialGenManager {
         }
         return future.get();
     }
-
-    /** 启用保护缺口局修时，首轮至少两个缺口区间才移交，较少区间按现行策略保留。 */
-    static final int MIN_LOCAL_REPAIR_GAP_RUNS = 2;
 
     /** 携带最终待验证道路及原连接键，避免改线后丢失任务归属。 */
     record FinalRoadWork(PlannedPathKey owner, RoadData road) {}

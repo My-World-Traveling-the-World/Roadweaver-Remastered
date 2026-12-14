@@ -23,7 +23,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,8 +71,8 @@ class InitialRouteWavesTest {
         assertSame(latest, waves.unitRetryConflict(KEY, failed, false));
         assertNull(waves.unitRetryConflict(KEY, completed(road(0)), false));
         routes.protectedGapFallbacks.put(KEY, completed(road(2)));
-        assertNull(waves.unitRetryConflict(KEY, null, true));
-        assertNull(waves.unitRetryConflict(KEY, failed, false));
+        assertSame(first, waves.unitRetryConflict(KEY, null, true));
+        assertSame(latest, waves.unitRetryConflict(KEY, failed, false));
     }
 
     @Test
@@ -135,26 +134,59 @@ class InitialRouteWavesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void originalGapPolicyHandsOffOnlyWhenConfigured(boolean repairEnabled) throws Exception {
-        boolean previous = ConfigService.get().planning().localRepairOnlyOnUnavoidable();
-        var routes = routes();
-        var original = completed(road(2));
-        try {
-            ConfigService.get().planning().setLocalRepairOnlyOnUnavoidable(repairEnabled);
+    @CsvSource({"false,40,41,true", "true,40,41,false", "true,40,43,true", "false,5,65,true",
+            "true,5,65,true", "false,0,32,false", "false,40,40,true", "true,40,40,false", "true,0,100,true"})
+    void originalGapPolicyUsesInternalLengthAndRouteSettings(boolean limited, int from, int to,
+                                                              boolean handoff) throws Exception {
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setLocalRepairOnlyOnUnavoidable(limited);
+        var stations = road(0).roadSegmentList();
+        var gap = new RoadSpan(stations.get(from).middlePos(), stations.get(to).middlePos(), SpanType.PROTECTED_GAP);
+        var original = completed(new RoadData(3, 0, List.of(), List.of(), stations, List.of(gap),
+                java.util.Collections.nCopies(stations.size(), 64),
+                CoordKeys.blockXz(CONNECTION.from()), CoordKeys.blockXz(CONNECTION.to())));
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var routes = routes();
             new InitialRouteWaves(null, routes).collectOriginalResults(
                     new BatchGenerationResult(Map.of(KEY, original), List.of(original.road())));
-            assertEquals(repairEnabled ? List.of(CONNECTION) : List.of(), routes.remaining);
-            assertEquals(repairEnabled ? Map.of(KEY, original) : Map.of(), routes.protectedGapFallbacks);
-            assertEquals(repairEnabled ? List.of() : List.of(original.road()), routes.generatedRoads);
-            assertEquals(repairEnabled ? Map.of() : Map.of(KEY, original), routes.resolved);
+            assertEquals(handoff ? List.of(CONNECTION) : List.of(), routes.remaining);
+            assertEquals(handoff ? Map.of(KEY, original) : Map.of(), routes.protectedGapFallbacks);
+            assertEquals(handoff ? List.of() : List.of(original.road()), routes.generatedRoads);
+            assertEquals(handoff ? Map.of() : Map.of(KEY, original), routes.resolved);
         } finally {
-            ConfigService.get().planning().setLocalRepairOnlyOnUnavoidable(previous);
             // 离线夹具共用空世界键，回收本用例写入的实际缺口提示。
             var consume = net.shiroha233.roadweaver.planning.RoadPlanningService.class.getDeclaredMethod(
                     "consumeProtectedGapHints", net.minecraft.server.level.ServerLevel.class, StructureConnection.class);
             consume.setAccessible(true);
             consume.invoke(null, null, CONNECTION);
+        }
+    }
+
+    @Test
+    void limitedRepairHandsOffMultipleShortInternalGapsOnTheActualBend() throws Exception {
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setLocalRepairOnlyOnUnavoidable(true);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i <= 100; i++) {
+            var center = new BlockPos(i, 64, Math.min(i, 100 - i));
+            stations.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var gaps = List.of(new RoadSpan(stations.get(0).middlePos(), stations.get(2).middlePos(), SpanType.PROTECTED_GAP),
+                new RoadSpan(stations.get(49).middlePos(), stations.get(51).middlePos(), SpanType.PROTECTED_GAP),
+                new RoadSpan(stations.get(64).middlePos(), stations.get(65).middlePos(), SpanType.PROTECTED_GAP));
+        var original = completed(new RoadData(3, 0, List.of(), List.of(), stations, gaps,
+                java.util.Collections.nCopies(stations.size(), 64),
+                CoordKeys.blockXz(CONNECTION.from()), CoordKeys.blockXz(CONNECTION.to())));
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var routes = routes();
+            new InitialRouteWaves(null, routes).collectOriginalResults(
+                    new BatchGenerationResult(Map.of(KEY, original), List.of(original.road())));
+            var consume = net.shiroha233.roadweaver.planning.RoadPlanningService.class.getDeclaredMethod(
+                    "consumeProtectedGapHints", net.minecraft.server.level.ServerLevel.class, StructureConnection.class);
+            consume.setAccessible(true);
+            assertEquals(List.of(stations.get(50).middlePos(), stations.get(64).middlePos()),
+                    consume.invoke(null, null, CONNECTION));
+            assertEquals(List.of(CONNECTION), routes.remaining);
         }
     }
 

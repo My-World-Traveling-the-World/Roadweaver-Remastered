@@ -7,6 +7,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
@@ -112,24 +114,29 @@ public final class StructureAvoidanceServiceTest {
     }
 
     private static void testEndpointOnlyGapDoesNotRequireCandidate() {
-        List<BlockPos> placements = new ArrayList<>();
-        for (int i = 0; i < 12; i++) {
-            BlockPos pos = new BlockPos(i * 8, 64, 0);
-            placements.add(pos);
-        }
-        StructureConnection connection = new StructureConnection(
-                placements.get(0), placements.get(11));
-        require(endpointOnlyProtectedGapPattern(
-                        List.of(placements.get(0), placements.get(11)),
-                        List.of(new RoadSpan(placements.get(11), placements.get(11),
-                                SpanType.PROTECTED_GAP))),
-                "endpoint-only protected gap was incorrectly sent to topology fallback");
+        var line = path(201);
+        require(endpointGaps(line, 0, 32, 200, 200), "首尾各自的短缺口可保留");
+        require(!endpointGaps(line, 5, 110, 177, 183), "伸入道路中部的长缺口应参加修复");
+        require(!endpointGaps(line, 100, 100), "道路中部单站仍需修复");
+        require(!endpointGaps(path(51), 15, 35), "跨两端的同一缺口须完整归属一端");
+        require(!endpointGaps(path(20), 0, 19), "整条短路均未施工时不能视为端点接入");
 
-        require(!endpointOnlyProtectedGapPattern(
-                        List.of(placements.get(0), placements.get(11)),
-                        List.of(new RoadSpan(placements.get(6), placements.get(6),
-                                SpanType.PROTECTED_GAP))),
-                "internal protected gap bypassed topology fallback");
+        // 折返后与起点水平距离只有一格，按沿线里程已在道路中部。
+        var bend = List.of(line.get(0), line.get(1), line.get(40), line.get(40).south(),
+                line.get(1).south(), line.get(1).south(80));
+        require(!endpointGaps(bend, 1, 4), "两端都靠近起点的弯道仍须检查中间站");
+        require(!endpointGaps(bend, 4, 4), "折返后路过起点的单站不能取得端点豁免");
+    }
+
+    private static boolean endpointGaps(List<BlockPos> line, int... indices) {
+        var spans = new ArrayList<RoadSpan>();
+        for (int i = 0; i < indices.length; i += 2) {
+            spans.add(new RoadSpan(line.get(indices[i]), line.get(indices[i + 1]), SpanType.PROTECTED_GAP));
+        }
+        var stations = line.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                line.stream().map(BlockPos::getY).toList(), 1, 2);
+        return hasOnlyEndpointProtectedGaps(null, new StructureConnection(line.getFirst(), line.getLast()), road);
     }
 
     private static OwnedStructureBox box(

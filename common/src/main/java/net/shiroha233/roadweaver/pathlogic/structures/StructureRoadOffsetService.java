@@ -170,7 +170,7 @@ public final class StructureRoadOffsetService {
 
     public static int getOffsetBlocksForEndpoint(ServerLevel level, BlockPos endpoint) {
         StructureCategory cat = detectCategory(level, endpoint);
-        var cfg = ConfigService.get();
+        var cfg = ConfigService.routeSettings();
         return switch (cat) {
             // 道路在村界交点落地并锁定该处实测高度，之后仍按建筑栅格检查路幅。
 
@@ -186,7 +186,7 @@ public final class StructureRoadOffsetService {
         int cx = endpoint.getX() >> 4;
         int cz = endpoint.getZ() >> 4;
         int searchRadius = 1;
-        int tolerance = Math.max(MATCH_TOLERANCE_BLOCKS, ConfigService.get().pathGridStep() + 8);
+        int tolerance = Math.max(MATCH_TOLERANCE_BLOCKS, ConfigService.routeSettings().pathGridStep() + 8);
         long tol2 = (long) tolerance * (long) tolerance;
 
         List<StructureInfo> villageInfos = StructurePredictor.predictOverworldStructuresInRect(
@@ -208,7 +208,7 @@ public final class StructureRoadOffsetService {
             }
         }
 
-        var cfg = ConfigService.get();
+        var cfg = ConfigService.routeSettings();
         List<String> whitelist = cfg.structureWhitelist();
         if (whitelist != null && !whitelist.isEmpty()) {
             List<StructureInfo> otherInfos = StructurePredictor.predictOverworldStructuresInRect(

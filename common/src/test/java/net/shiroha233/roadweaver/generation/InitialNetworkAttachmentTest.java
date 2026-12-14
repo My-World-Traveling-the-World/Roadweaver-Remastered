@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -40,6 +41,14 @@ class InitialNetworkAttachmentTest {
         assertEquals(7, branch.roadSegmentList().size());
         assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateForPublication(branch).valid());
         assertTrue(InitialNetworkAttachment.rejectUnconnected(List.of(donor, branch), options, id -> null).isEmpty());
+        // 伸长桥头引坡后，原接点已在引坡内。选点与发布复核必须使用相同的范围。
+        var settings = ConfigService.routeSettings().snapshot();
+        settings.bridge().setRampSegments(8);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            assertTrue(InitialNetworkAttachment.candidates(edge, List.of(donor), Set.of(), 10).isEmpty());
+            assertFalse(InitialNetworkAttachment.matchesDonor(donor, option));
+        }
+        assertTrue(InitialNetworkAttachment.matchesDonor(donor, option));
     }
 
     @Test void sameBatchRoadSuppliesSeparatedAnchorsAndUsesThePublishedHeight() {

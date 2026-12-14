@@ -31,30 +31,38 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 public final class RouteRefinementOps {
     /** 同一批次内，粗档所有切片均无路时保留最后一份有效底稿，供逐格拼接取用。 */
     public static final class UnitRetryDrafts {
-        private final Map<PlannedPathKey, List<BlockPos>> paths = new ConcurrentHashMap<>();
+        record Draft(List<BlockPos> path, List<LocalSamplingWindow> pending) {}
 
-        boolean retain(PlannedPathKey key, List<BlockPos> path, int step, ProfileConflict conflict) {
-            if (step <= 1 || conflict == null || !conflict.allowsUnitRepair()) return false;
-            paths.put(key, PlannedRoute.freeze(path));
+        private final Map<PlannedPathKey, Draft> drafts = new ConcurrentHashMap<>();
+
+        boolean retain(PlannedPathKey key, List<BlockPos> path, int step, ProfileConflict conflict,
+                       List<LocalSamplingWindow> pending) {
+            if (step <= 1 || pending.isEmpty()) return false;
+            if (!pending.getFirst().protectedGap() && (conflict == null || !conflict.allowsUnitRepair())) {
+                return false;
+            }
+            drafts.put(key, new Draft(PlannedRoute.freeze(path), List.copyOf(pending)));
             return true;
         }
 
         public boolean contains(PlannedPathKey key) {
-            return paths.containsKey(key);
+            return drafts.containsKey(key);
         }
 
-        List<BlockPos> take(PlannedPathKey key) {
-            return paths.remove(key);
+        Draft take(PlannedPathKey key) {
+            return drafts.remove(key);
         }
     }
 
     /** 只有实际搜完所有切片才有这个结果，缺少出入口、采样失败和任务异常不重试。 */
     private static final class NoSplicePath extends IllegalStateException {
         final ProfileConflict conflict;
+        final LocalSamplingWindow window;
 
-        NoSplicePath(ProfileConflict conflict, String message) {
+        NoSplicePath(ProfileConflict conflict, LocalSamplingWindow window, String message) {
             super(message);
             this.conflict = conflict;
+            this.window = window;
         }
     }
 
@@ -101,16 +109,19 @@ public final class RouteRefinementOps {
             if (connection == null) continue;
             var key = PlannedPathKey.of(connection);
             var retained = step == 1 && drafts != null ? drafts.take(key) : null;
-            List<BlockPos> originalPath = retained != null ? retained : repairSourcePath(sourceConfig, repairConfig,
+            List<BlockPos> originalPath = retained != null ? retained.path() : repairSourcePath(sourceConfig, repairConfig,
                     fingerprintConfig -> PlannedPathCache.find(level, connection, mode, fingerprintConfig));
             if (originalPath.size() < 3) {
+                RoadPlanningService.consumeProtectedGapHints(level, connection);
                 RoadPlanningService.LOGGER.warn("【缺少持久化路径，跳过局部路线精修】 " + "RoadWeaver local route refinement skipped: missing persisted route path "
                                 + "connection={}->{}", connection.from(), connection.to());
                 continue;
             }
             var failure = profileFailures.get(key);
-            List<LocalSamplingWindow> localWindows = ConflictWindowOps.conflictSamplingWindows(level, connection, padding,
-                    originalPath, failure == null ? null : failure.repairCenter());
+            // 提示只消费一次。逐格重试从失败窗接续，保留先前窗口已经拼好的路段。
+            List<LocalSamplingWindow> localWindows = retained != null ? retained.pending()
+                    : ConflictWindowOps.conflictSamplingWindows(level, connection, padding,
+                            originalPath, failure == null ? null : failure.repairCenter());
             if (localWindows.isEmpty()) {
                 RoadPlanningService.LOGGER.warn("【没有识别出局部冲突，跳过大范围端点扫描】 " + "RoadWeaver local route refinement skipped broad endpoint scan: "
                                 + "no local conflict was identified connection={}->{}",
@@ -155,16 +166,20 @@ public final class RouteRefinementOps {
                 boolean profileWindow = profileFailure != null && profileFailure.repairCenter() != null
                         && RoadPlanningService.horizontalDistanceSquared(profileFailure.repairCenter(), localWindow.center())
                         <= (long) localWindow.radius() * localWindow.radius();
-                routeRefinement = routeRefinement.thenCompose(ignored ->
-                        refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
-                                profileWindow ? profileFailure : null, config));
+                routeRefinement = routeRefinement.thenCompose(ignored -> {
+                    try (var scope = ConfigService.useRouteSettings(config)) {
+                        return refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
+                                profileWindow ? profileFailure : null, config);
+                    }
+                });
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
             refinements.add(routeRefinement.exceptionally(failure -> {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
                 if (drafts != null && TaskFailures.unwrap(failure) instanceof NoSplicePath miss
-                        && drafts.retain(key, currentPath.get(), step, miss.conflict)) {
+                        && drafts.retain(key, currentPath.get(), step, miss.conflict,
+                                localWindows.subList(localWindows.indexOf(miss.window), localWindows.size()))) {
                     RoadPlanningService.LOGGER.info("【局部拼接无路，保留底稿逐格重试】 step={} connection={}->{}",
                             step, connection.from(), connection.to());
                     return null;
@@ -204,6 +219,17 @@ public final class RouteRefinementOps {
                 ? PathfindingCostConfig.GradeGuide.FOOTPRINT : PathfindingCostConfig.GradeGuide.CENTER);
     }
 
+    /** 回头弯可能多次经过同一圆窗，只重接包含缺口站的那一段。 */
+    static List<LocalRouteSlice> slicesForWindow(List<BlockPos> path, LocalSamplingWindow window,
+                                                 ProfileConflict failure) {
+        var slices = RoadPlanningService.localRouteSlices(path, window.center(), window.radius(),
+                failure != null || window.protectedGap());
+        if (!window.protectedGap()) return slices;
+        int station = path.indexOf(window.center());
+        if (station < 0) return slices;
+        return slices.stream().filter(slice -> slice.startIndex() <= station && station <= slice.endIndex()).toList();
+    }
+
     private static CompletableFuture<Void> refineLocalRouteWindowAsync(
             ServerLevel level,
             StructureConnection connection,
@@ -211,8 +237,7 @@ public final class RouteRefinementOps {
             LocalSamplingWindow window,
             int step, ProfileConflict profileFailure, ModConfig config) {
         List<BlockPos> originalPath = currentPath.get();
-        List<LocalRouteSlice> slices = RoadPlanningService.localRouteSlices(
-                originalPath, window.center(), window.radius(), profileFailure != null);
+        List<LocalRouteSlice> slices = slicesForWindow(originalPath, window, profileFailure);
         if (slices.isEmpty()) {
             RoadPlanningService.LOGGER.warn("【冲突在当前半径内没有内部出入口，跳过局部拼接】 " + "RoadWeaver local route splice skipped: conflict has no interior entry/exit "
                             + "within radius={} connection={}->{}",
@@ -227,7 +252,7 @@ public final class RouteRefinementOps {
 
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
-        return prepared.thenCompose(ignored -> submitLocalSplice(config, () -> {
+        return prepared.thenCompose(ignored -> submitLocalWork(config, () -> {
             RoadTerrainPlanningPort.Bounds localBounds =
                     new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
             int candidateIndex = 0;
@@ -275,7 +300,7 @@ public final class RouteRefinementOps {
                         connection.from(), connection.to());
                 return;
             }
-            throw new NoSplicePath(profileFailure, "local splice planner returned no usable candidate path"
+            throw new NoSplicePath(profileFailure, window, "local splice planner returned no usable candidate path"
                     + " center=" + window.center() + " radius=" + window.radius()
                     + " bounds=" + java.util.Arrays.toString(bounds)
                     + " connection=" + connection.from() + "->" + connection.to());
@@ -285,16 +310,16 @@ public final class RouteRefinementOps {
             try (var scope = ConfigService.useRouteSettings(config)) {
                 merged = PlannedPathCache.find(level, connection, RoadPlanningService.resultMode(level), pathfinding)
                         .orElse(List.of());
+                return merged.isEmpty()
+                        ? CompletableFuture.completedFuture(null)
+                        : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
+                                level, Map.of(connection, merged), ThreadPoolManager.TaskRole.INITIAL);
             }
-            return merged.isEmpty()
-                    ? CompletableFuture.completedFuture(null)
-                    : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
-                            level, Map.of(connection, merged), ThreadPoolManager.TaskRole.INITIAL);
         });
     }
 
     /** 同一路的窗口依次排队，后续窗口仍沿用读取底稿时的配置。 */
-    private static CompletableFuture<Void> submitLocalSplice(ModConfig settings, Runnable splice) {
+    private static CompletableFuture<Void> submitLocalWork(ModConfig settings, Runnable splice) {
         return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
             try (var scope = ConfigService.useRouteSettings(settings)) {
                 splice.run();
@@ -347,7 +372,8 @@ public final class RouteRefinementOps {
         if (unique.isEmpty()) return CompletableFuture.completedFuture(null);
         List<BlockPos> positions = List.copyOf(unique.values());
         long epoch = ThreadPoolManager.currentEpoch();
-        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
+        var config = ConfigService.captureRouteSettings();
+        return submitLocalWork(config, () -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
             AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
             long started = System.nanoTime();
@@ -360,7 +386,6 @@ public final class RouteRefinementOps {
                     windowsByConnection.values().stream().mapToInt(List::size).sum(),
                     positions.size(), localStep, (System.nanoTime() - started) / 1_000_000L,
                     sampler.backendName(), sampler.deviceName());
-            return null;
         });
     }
 
@@ -411,9 +436,11 @@ public final class RouteRefinementOps {
             return result;
         }).thenCompose(result -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
-            return result == null || result.paths().isEmpty()
-                    ? CompletableFuture.completedFuture(null)
-                    : RoadPlanningService.prepareLocalSnapshotsAndPaths(level, result, null, 0);
+            try (var scope = ConfigService.useRouteSettings(config)) {
+                return result == null || result.paths().isEmpty()
+                        ? CompletableFuture.completedFuture(null)
+                        : RoadPlanningService.prepareLocalSnapshotsAndPaths(level, result, null, 0);
+            }
         });
     }
 }

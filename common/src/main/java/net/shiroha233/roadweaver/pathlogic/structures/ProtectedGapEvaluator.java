@@ -102,41 +102,13 @@ public final class ProtectedGapEvaluator {
         return crossings;
     }
 
-    /** 保护跨度的最近边界落在道路端点邻域时，按端点接入缺口处理。 */
+    /** 每个连续缺口必须完整落在同一侧接入段内，折返后靠近端点的内段仍须重试。 */
     public static boolean hasOnlyEndpointProtectedGaps(ServerLevel level,
                                                         StructureConnection connection,
                                                         RoadData road) {
-        if (road == null || connection == null || !road.hasProtectedGap()
-                || road.roadSegmentList() == null || road.roadSegmentList().size() < 2) {
-            return false;
-        }
-        BlockPos first = road.roadSegmentList().getFirst().middlePos();
-        BlockPos last = road.roadSegmentList().getLast().middlePos();
-        if (first == null || last == null) return false;
-        return endpointOnlyProtectedGapPattern(
-                List.of(first, last), road.spans());
-    }
-
-    static boolean endpointOnlyProtectedGapPattern(List<BlockPos> endpoints,
-                                                            List<RoadSpan> spans) {
-        if (endpoints == null || endpoints.size() < 2 || spans == null || spans.isEmpty()) return false;
-        BlockPos first = endpoints.getFirst();
-        BlockPos last = endpoints.getLast();
-        if (first == null || last == null) return false;
-        for (RoadSpan span : spans) {
-            if (span == null || span.type() != SpanType.PROTECTED_GAP) continue;
-            BlockPos start = span.start();
-            BlockPos end = span.end();
-            if (start == null && end == null) return false;
-            long nearest = Math.min(
-                    Math.min(StructureAvoidanceService.horizontalDistanceSquared(start, first), StructureAvoidanceService.horizontalDistanceSquared(start, last)),
-                    Math.min(StructureAvoidanceService.horizontalDistanceSquared(end, first), StructureAvoidanceService.horizontalDistanceSquared(end, last)));
-            if (nearest > (long) StructureAvoidanceService.ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS
-    * StructureAvoidanceService.ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS) {
-                return false;
-            }
-        }
-        return true;
+        if (connection == null || road == null || road.roadSegmentList().size() < 2) return false;
+        var gaps = ProtectedGapMetrics.of(road);
+        return !gaps.ranges().isEmpty() && gaps.internalRuns() == 0;
     }
 
     /** 沿路径扫掠准备快照的建筑占地，站间按格插值，避免稀疏中心站漏查碰撞。 */

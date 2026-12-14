@@ -37,7 +37,7 @@ public final class JunctionTrimOps {
         List<ConnectionOption> options = new ArrayList<>();
 
         // 配置禁止并排缠绕时，跳过无法形成共用走廊的并行接驳。
-        if (!ConfigService.get().pathfindingCost().braidAllowParallelOverlap()
+        if (!ConfigService.routeSettings().pathfindingCost().braidAllowParallelOverlap()
                 && NetworkReuseMerger.detectsBraid(primary, secondary, snapTarget, runs)) {
             RoadSnapService.LOGGER.info("【已抑制主次道路并行缠绕】 " + "RoadWeaver braid suppressed primary={} secondary={}",
                     RoadShardStorage.computeFingerprint(primary),

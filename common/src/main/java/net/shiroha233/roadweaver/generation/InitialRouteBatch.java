@@ -33,7 +33,7 @@ final class InitialRouteBatch {
     InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks, List<BlockPos> prewarmedPositions) {
         this.tasks = List.copyOf(tasks);
         this.prewarmedPositions = prewarmedPositions;
-        var pathfinding = ConfigService.get().pathfindingCost();
+        var pathfinding = ConfigService.routeSettings().pathfindingCost();
         configuredStep = RoutePrecisionRetryPolicy.initialBatchSteps(pathfinding.effectivePathGridStep()).getFirst();
         localRepairStep = pathfinding.localRepairGridStep();
         bounds = ConflictWindowOps.initialSamplingBounds(level, tasks);

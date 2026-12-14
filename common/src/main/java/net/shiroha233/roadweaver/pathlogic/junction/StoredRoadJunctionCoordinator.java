@@ -66,6 +66,7 @@ public final class StoredRoadJunctionCoordinator {
         int maxX = Math.max(from.getX(), to.getX());
         int maxZ = Math.max(from.getZ(), to.getZ());
         int margin = RoadConstants.ROAD_SNAP_SPLIT_THRESHOLD * 2;
+        var settings = ConfigService.captureRouteSettings();
         long epoch = ThreadPoolManager.currentEpoch();
         return RoadShardStorage.queryRectAsync(level,
                 minX - margin, minZ - margin, maxX + margin, maxZ + margin)
@@ -73,7 +74,9 @@ public final class StoredRoadJunctionCoordinator {
                     // 跟踪真正的落地任务，前置读取完成后停服也能结束整条完成链。
                     if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
                     // 同步入口串行完成当前世界的重新查询、终验和提交。
-                    snapAroundConnection(level, from, to);
+                    try (var scope = ConfigService.useRouteSettings(settings)) {
+                        snapAroundConnection(level, from, to);
+                    }
                 }));
     }
 
@@ -83,7 +86,7 @@ public final class StoredRoadJunctionCoordinator {
         var published = new LinkedHashMap<Long, RoadData>();
         var cache = new TerrainSamplingCache();
         var streams = StreamsReflowingCompat.openSession(level);
-        try {
+        try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
             for (int first = 0; first < current.size(); first++) {
                 for (int second = first + 1; second < current.size(); second++) {
                     TaskFailures.throwIfInterrupted();
@@ -140,7 +143,7 @@ public final class StoredRoadJunctionCoordinator {
         }
         var connection = ParallelOverlapResolver.connectionOf(road);
         if (connection == null) return null;
-        if (ConfigService.get().structureAvoidanceEnabled()) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+        if (ConfigService.routeSettings().structureAvoidanceEnabled()) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
                 road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
         return FinalRoadStructureValidator.validate(level, connection, road, cache, streams).safe() ? road : null;
     }

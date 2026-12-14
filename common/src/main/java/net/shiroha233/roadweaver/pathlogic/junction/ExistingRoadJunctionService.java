@@ -1,5 +1,6 @@
 /* 文件职责：选择已建主路，裁切次路并在固定站高约束下接坡。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
@@ -36,16 +37,7 @@ import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 /** 新路接入已完成路网时复用既有走廊，避免重复施工。 */
 public final class ExistingRoadJunctionService {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /**
-     * 合并接口精修的等待上限（毫秒）。
-     *
-     * <p>审计 P2-3：这些子任务提交到 {@code TaskRole.POSTPROCESS}，
-     * 而 POSTPROCESS 在 {@code executorFor()} 里落到 {@code default -> sharedExecutor()}
-     * —— 与等待方**同池**。加超时后即使将来有人在运行期复用这条路径，
-     * 也不会出现「占住线程等一个排不上队的同池任务」的自锁。</p>
-     *
-     * <p>取 120 秒：单次精修正常是秒级，120 秒足以区分「慢」与「卡死」。</p>
-     */
+    /** 精修任务与等待方可能共用线程池。等待超时后撤销精修，保留本路原稿。 */
     static final long JUNCTION_REFINE_TIMEOUT_MS = 120_000L;
 
     static long junctionRefineTimeoutMs() {
@@ -79,13 +71,18 @@ public final class ExistingRoadJunctionService {
         }
 
         public BatchRefinement openRefinement() {
-            // 缓存和水系会话仍只在批量入口创建；精修子任务继续使用自己的缓存。
+            // 选主和并行精修沿用本批配置，各精修任务独立采样。
+            var settings = ConfigService.captureRouteSettings();
             TerrainSamplingCache cache = new TerrainSamplingCache();
             return new BatchRefinement() {
                 public CompletableFuture<MergeResult> refine(MergeWork item) {
                     // 让精修结果在排队/闸门取消时也结束，避免批量 join 永久等待。
                     return ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS,
-                            () -> ParallelOverlapResolver.refineMergedCandidate(level, item));
+                            () -> {
+                                try (var scope = ConfigService.useRouteSettings(settings)) {
+                                    return ParallelOverlapResolver.refineMergedCandidate(level, item);
+                                }
+                            });
                 }
 
                 public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
@@ -152,7 +149,9 @@ public final class ExistingRoadJunctionService {
 
     /** 保留既有入口，批次顺序与提交责任交给专用编排器。 */
     static MergeBatchResult connectPlannedBatchWithAccess(BatchAccess access, List<RoadData> roads) {
-        return JunctionBatchCoordinator.connect(access, roads);
+        try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
+            return JunctionBatchCoordinator.connect(access, roads);
+        }
     }
 
     /** 重叠段两侧各多禁几站，避免改道只是把重叠往后挪两站。 */

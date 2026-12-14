@@ -3,11 +3,13 @@ package net.shiroha233.roadweaver.pathlogic.junction;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
+import net.shiroha233.roadweaver.pathlogic.postprocess.EndpointConnectOps;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -74,6 +76,32 @@ final class RoadBraidDetectorTest {
             stations.add(new int[]{x, 64, -i});
         }
         return road(stations);
+    }
+
+    @Test
+    void pathAndRoadChecksUseTheSameLayerClearanceForTheCurrentTask() {
+        var lower = straightAlongZ(100);
+        var base = straightAlongZ(106);
+        var upper = new RoadData(base.width(), base.roadType(), List.of(), List.of(),
+                base.roadSegmentList(), List.of(), java.util.Collections.nCopies(41, 71), 3, 4);
+        var lowPath = lower.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var highPath = upper.roadSegmentList().stream().map(p -> p.middlePos().atY(71)).toList();
+        var narrow = ConfigService.routeSettings().snapshot();
+        narrow.roadAppearance().setRoadClearHeight(4);
+        narrow.roadAppearance().setTunnelClearHeight(5);
+        var wide = narrow.snapshot();
+        wide.roadAppearance().setTunnelClearHeight(12);
+        try (var first = ConfigService.useRouteSettings(narrow)) {
+            assertEquals(5, EndpointConnectOps.layerSeparation());
+            assertFalse(RoadBraidDetector.comparePaths(lowPath, highPath).braided());
+            assertFalse(RoadBraidDetector.compare(lower, upper).braided());
+            try (var second = ConfigService.useRouteSettings(wide)) {
+                assertEquals(12, EndpointConnectOps.layerSeparation());
+                assertTrue(RoadBraidDetector.comparePaths(lowPath, highPath).braided());
+                assertTrue(RoadBraidDetector.compare(lower, upper).braided());
+            }
+            assertFalse(RoadBraidDetector.compare(lower, upper).braided());
+        }
     }
 
     @Test

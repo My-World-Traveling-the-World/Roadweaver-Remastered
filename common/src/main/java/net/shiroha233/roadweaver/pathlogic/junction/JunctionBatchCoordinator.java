@@ -227,7 +227,7 @@ final class JunctionBatchCoordinator {
 
         private void recordBatchSummary(BraidPrecheck braid) {
             var bridgeShare = BridgeShareService.inspect(current,
-                    net.shiroha233.roadweaver.config.ConfigService.get().bridgeShareRadius());
+                    net.shiroha233.roadweaver.config.ConfigService.routeSettings().bridgeShareRadius());
             ExistingRoadJunctionService.LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
                             + "refineMs={} commitMs={} totalMs={} braidPairs={} braidRerouted={} "
                             + "braidRejected={} braidScanMs={} braidRerouteMs={} "

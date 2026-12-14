@@ -12,8 +12,6 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
@@ -22,6 +20,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -87,60 +86,50 @@ public final class InitialRoutePersistOps {
 
     static CompletableFuture<Map<PlannedPathKey, GenResult>> checkAttachmentApproaches(ServerLevel level,
             List<InitialNetworkAttachment.Candidate> options, Map<PlannedPathKey, GenResult> drafts) {
+        var settings = ConfigService.captureRouteSettings();
         return ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
             var cache = new TerrainSamplingCache();
-            var streams = StreamsReflowingCompat.openSession(level);
-            var appearance = ConfigService.get().roadAppearance();
-            int risePerTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
-            return InitialNetworkAttachment.repairApproaches(options, drafts, risePerTwo, (road, option) -> {
-                try {
-                    // 接缝改高后按实地列重算跨度，并用与发布一致的挖填、水和保护体积判据。
-                    var reconciled = RoadPlanConsistencyService.reconcile(level, road, cache, null, streams,
-                            ConfigService.get().bridgeMinWaterDepth());
-                    if (reconciled == null || !RoadDataValidator.validateFinalRoad(reconciled).valid()
-                            || !RoadPathCalculator.hasBuildableConstructionHeight(reconciled, level, cache)
-                            || !FinalRoadWaterValidator.validate(level, reconciled, cache, streams).safe()
-                            || !FinalRoadStructureValidator.validate(level, option.branch(), reconciled, cache, streams).safe()) {
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                var streams = StreamsReflowingCompat.openSession(level);
+                var appearance = settings.roadAppearance();
+                int risePerTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
+                return InitialNetworkAttachment.repairApproaches(options, drafts, risePerTwo, (road, option) -> {
+                    try {
+                        // 接缝改高后按实地列重算跨度，并用与发布一致的挖填、水和保护体积判据。
+                        var reconciled = RoadPlanConsistencyService.reconcile(level, road, cache, null, streams,
+                                settings.bridgeMinWaterDepth());
+                        if (reconciled == null || !RoadDataValidator.validateFinalRoad(reconciled).valid()
+                                || !RoadPathCalculator.hasBuildableConstructionHeight(reconciled, level, cache)
+                                || !FinalRoadWaterValidator.validate(level, reconciled, cache, streams).safe()
+                                || !FinalRoadStructureValidator.validate(level, option.branch(), reconciled, cache, streams).safe()) {
+                            return null;
+                        }
+                        return reconciled;
+                    } catch (RuntimeException failure) {
+                        TaskFailures.rethrowIfCancelledOrFatal(failure);
+                        InitialGenManager.LOGGER.warn("【开局借道接缝复验异常，继续比较其余接点】 anchor={}", option.anchor(), failure);
                         return null;
                     }
-                    return reconciled;
-                } catch (RuntimeException failure) {
-                    TaskFailures.rethrowIfCancelledOrFatal(failure);
-                    InitialGenManager.LOGGER.warn("【开局借道接缝复验异常，继续比较其余接点】 anchor={}", option.anchor(), failure);
-                    return null;
-                }
-            });
+                });
+            } finally {
+                cache.clear();
+            }
         });
     }
 
     public static int protectedGapRuns(RoadData road) {
-        if (road == null || road.spans() == null) return 0;
-        int runs = 0;
-        for (RoadSpan span : road.spans()) {
-            if (span != null && span.type() == SpanType.PROTECTED_GAP) runs++;
-        }
-        return runs;
+        return ProtectedGapMetrics.of(road).ranges().size();
     }
 
     public static double protectedGapBlocks(RoadData road) {
-        if (road == null || road.spans() == null) return 0.0D;
-        double blocks = 0.0D;
-        for (RoadSpan span : road.spans()) {
-            if (span == null || span.type() != SpanType.PROTECTED_GAP) continue;
-            if (span.start() == null || span.end() == null) continue;
-            blocks += Math.hypot(span.end().getX() - span.start().getX(),
-                    span.end().getZ() - span.start().getZ());
-        }
-        return blocks;
+        return ProtectedGapMetrics.of(road).totalBlocks();
     }
 
+    /** 优先缩短总缺口，再缩短最长连续缺口，最后比较独立缺口数量。 */
     public static boolean leavesFewerGaps(RoadData candidate, RoadData reference) {
         if (candidate == null) return false;
         if (reference == null) return true;
-        int candidateRuns = protectedGapRuns(candidate);
-        int referenceRuns = protectedGapRuns(reference);
-        if (candidateRuns != referenceRuns) return candidateRuns < referenceRuns;
-        return protectedGapBlocks(candidate) < protectedGapBlocks(reference) - 0.5D;
+        return ProtectedGapMetrics.of(candidate).leavesFewerGapsThan(ProtectedGapMetrics.of(reference));
     }
 
     public static FinalRoadWork processFinalRoad(ServerLevel level,
@@ -156,7 +145,7 @@ public final class InitialRoutePersistOps {
                                 new StructureConnection(PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
                                         PlanningUtils.posFrom2dKey(road.ownerB2dKey()), ConnectionStatus.GENERATING)),
                         road -> RoadPlanConsistencyService.reconcile(level, road, roadsideCache, null, streams,
-                                ConfigService.get().bridgeMinWaterDepth()),
+                                ConfigService.routeSettings().bridgeMinWaterDepth()),
                         road -> timedFinalWaterValidation(level, road, roadsideCache, streams),
                         road -> timedFinalStructureValidation(level, road, roadsideCache, streams)), automatic);
     }

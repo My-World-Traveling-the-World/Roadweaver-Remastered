@@ -42,7 +42,7 @@ public final class ParallelOverlapResolver {
     static BraidPrecheck resolveParallelOverlaps(List<RoadData> batch, List<RoadData> persisted, boolean[] skip,
                                                 Function<StructureConnection, RoadData> regenerate) {
         if (batch == null || batch.isEmpty() || batch.size() == 1 && persisted.isEmpty()) return BraidPrecheck.none();
-        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        PathfindingCostConfig cfg = ConfigService.routeSettings().pathfindingCost();
         if (cfg.braidAllowParallelOverlap() || !cfg.braidRerouteOnOverlap()) return BraidPrecheck.none();
         double minDot = cfg.braidMinDirectionDot();
         int radius = cfg.braidRerouteRadius();

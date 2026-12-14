@@ -37,7 +37,7 @@ final class InitialRoadGenerationCoordinator {
 
     public static void blockUntilDoneInternal(ServerLevel level) {
         if (!InitialGenManager.active || level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        try {
+        try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
             new InitialRoadGenerationCoordinator(level).run();
         } catch (Throwable failure) {
             InitialPlanLifecycleOps.abort("blockUntilDone", failure);
@@ -128,8 +128,7 @@ final class InitialRoadGenerationCoordinator {
         var attachments = attach(routes, connections);
         if (!routes.remaining.isEmpty()) waves.runLocalRepair();
         var supplements = InitialConnectivityRepair.run(level, provider.getStructureConnections(level),
-                routes.remaining, routes.resolved, routes.configuredStep,
-                ConfigService.get().planning().planMaxEdgeLenBlocks(), routes.generatedRoads);
+                routes, ConfigService.routeSettings().planning().planMaxEdgeLenBlocks());
         BatchGenerationResult finalBatch = routes.finish();
         DetailedRoadGenerationStats.logSummary(System.nanoTime() - startedAt);
         PersistedBatch persisted = InitialRoutePersistOps.persistInitialRoadBatch(level, finalBatch, attachments.values());
@@ -160,7 +159,7 @@ final class InitialRoadGenerationCoordinator {
             InitialRouteBatch routes, List<StructureConnection> list) throws InterruptedException {
         try {
             return InitialNetworkAttachment.run(level, routes.remaining, routes.tasks, list, routes.generatedRoads, routes.resolved,
-                    routes.configuredStep, ConfigService.get().planning().attachToExistingRoadRadiusBlocks());
+                    routes.configuredStep, ConfigService.routeSettings().planning().attachToExistingRoadRadiusBlocks());
         } catch (ExecutionException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             InitialGenManager.LOGGER.warn("【借道批次未完成，未解决连接继续局部规划】 [ROAD-ATTACH-FAILED]", failure.getCause());

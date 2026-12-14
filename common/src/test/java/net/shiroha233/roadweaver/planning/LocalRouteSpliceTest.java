@@ -50,12 +50,13 @@ final class LocalRouteSpliceTest {
         var key = PlannedPathKey.of(path.getFirst(), path.getLast());
         var failure = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 69, 65, point(8, 0));
         var drafts = new RouteRefinementOps.UnitRetryDrafts();
+        var windows = List.of(ConflictWindowOps.windowForConflictCenter(point(8, 0), 32));
         // 两格网格只能采到偶数列，唯一通道的中心在 z=3。
         var coarse = new SavedRepairWindow(new NarrowPass(2), failure, 32);
         assertTrue(SavedRouteSplice.firstAvailable(path, coarse).isEmpty());
-        assertTrue(drafts.retain(key, path, 2, failure));
+        assertTrue(drafts.retain(key, path, 2, failure, windows));
         assertTrue(drafts.contains(key));
-        var retained = drafts.take(key);
+        var retained = drafts.take(key).path();
         assertSame(path, retained, "保留原站序和桥隧模式");
         assertFalse(drafts.contains(key));
         var fine = new SavedRepairWindow(new NarrowPass(1), failure, 32);
@@ -64,10 +65,30 @@ final class LocalRouteSpliceTest {
         assertEquals(path.getLast(), repaired.getLast());
         assertTrue(repaired.contains(point(8, 3)));
 
-        assertFalse(drafts.retain(key, path, 1, failure));
-        assertFalse(drafts.retain(key, path, 2, null));
+        assertFalse(drafts.retain(key, path, 1, failure, windows));
+        assertFalse(drafts.retain(key, path, 2, null, windows));
         assertFalse(drafts.retain(key, path, 2,
-                new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 69, 65, point(8, 0))));
+                new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 69, 65, point(8, 0)), windows));
+        assertFalse(drafts.contains(key));
+    }
+
+    @Test
+    void shortGapRouteUsesItsOwnEndpointsAndRetainsOnlyPendingWindows() {
+        var path = List.of(point(0, 0), point(8, 0), point(16, 0));
+        var route = new StructureConnection(path.getFirst(), path.getLast());
+        var key = PlannedPathKey.of(route);
+        PlanningWorkState.forLevel(null).protectedGapHints.put(key, List.of(point(8, 0), point(12, 0)));
+        var windows = ConflictWindowOps.conflictSamplingWindows(null, route, 32, path, null);
+        assertEquals(2, windows.size());
+        assertTrue(RoadPlanningService.localRouteSlices(path, point(8, 0), 32).isEmpty());
+        var slices = RouteRefinementOps.slicesForWindow(path, windows.getFirst(), null);
+        assertEquals(1, slices.size());
+        assertEquals(path, slices.getFirst().path());
+        var drafts = new RouteRefinementOps.UnitRetryDrafts();
+        var pending = windows.subList(1, windows.size());
+        assertTrue(drafts.retain(key, path, 2, null, pending));
+        assertEquals(pending, drafts.take(key).pending());
+        assertFalse(drafts.retain(key, path, 1, null, pending));
         assertFalse(drafts.contains(key));
     }
 
@@ -134,6 +155,12 @@ final class LocalRouteSpliceTest {
         for (int x = -24; x <= 24; x++) original.add(point(x, 0));
         for (int z = 1; z <= 4; z++) original.add(point(24, z));
         for (int x = 23; x >= -24; x--) original.add(point(x, 4));
+        var route = new StructureConnection(original.getFirst(), original.getLast());
+        PlanningWorkState.forLevel(null).protectedGapHints.put(PlannedPathKey.of(route), List.of(point(0, 4)));
+        var gap = ConflictWindowOps.conflictSamplingWindows(null, route, 16, original, null).getFirst();
+        var selected = RouteRefinementOps.slicesForWindow(original, gap, null);
+        assertFalse(selected.isEmpty());
+        assertTrue(selected.stream().allMatch(slice -> slice.path().contains(point(0, 4))));
         var slices = RoadPlanningService.localRouteSlices(original, point(0, 0), 16);
         assertTrue(slices.stream().anyMatch(slice -> slice.start().getZ() == 0 && slice.end().getZ() == 0));
         assertTrue(slices.stream().anyMatch(slice -> slice.start().getZ() == 4 && slice.end().getZ() == 4));

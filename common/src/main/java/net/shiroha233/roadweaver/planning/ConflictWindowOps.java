@@ -16,22 +16,12 @@ public final class ConflictWindowOps {
             int padding, List<BlockPos> path, BlockPos profileCenter) {
         List<LocalSamplingWindow> windows = new ArrayList<>();
         for (BlockPos hintedCenter : RoadPlanningService.consumeProtectedGapHints(level, connection)) {
-            windows.add(windowForConflictCenter(hintedCenter, padding));
+            var window = windowForConflictCenter(hintedCenter, padding);
+            windows.add(new LocalSamplingWindow(window.bounds(), hintedCenter, window.radius(), true));
         }
-        if (!windows.isEmpty()) {
-            RoadPlanningService.LOGGER.info("【局部精修使用已保存的保护缺口提示】 " + "RoadWeaver local refinement using persisted protected-gap hints "
-                            + "windows={} radius={} connection={}->{}",
-                    windows.size(), padding, connection.from(), connection.to());
-        }
-
-        // 精确纵断面已定位失败时，保留已有保护缺口，但不因粗采 Y 的假跳变扩大精采范围。
-        if (profileCenter != null) {
-            windows.add(windowForConflictCenter(profileCenter, padding));
-            return mergeNearbyWindows(windows, padding);
-        }
-        if (path.size() < 2) {
-            return mergeNearbyWindows(windows, padding);
-        }
+        // 缺口已沿站序分窗，再按直线距离聚类会把发夹弯两侧合并到山体内。
+        if (profileCenter != null) windows.add(windowForConflictCenter(profileCenter, padding));
+        if (!windows.isEmpty() || path.size() < 2) return List.copyOf(windows);
         int runStart = -1;
         int runEnd = -1;
         // 结构快照已包含道路实际宽度，地形查询半径不再叠加为建筑避让半径。
@@ -140,14 +130,7 @@ public final class ConflictWindowOps {
 
     public static List<LocalSamplingWindow> mergeNearbyWindows(List<LocalSamplingWindow> windows, int padding) {
         if (windows == null || windows.isEmpty()) return List.of();
-        // 同一建筑的起止、中点及相邻保护列靠得很近，合并这些窗口中心，独立建筑仍分开处理。
-
-        //
-        // 合并半径从 padding/4（=25）放大到 localRepairWindowClusterRadiusBlocks
-        // （默认 50）。同一条路的相邻冲突中心常相距 30~60 格，圆几乎完全重叠，却各自
-        // 跑一遍完整的局部重规划（step=2 圆内 A* + 粗地形预检 + 隧道重路由 + 走廊快照）。
-        // 圆内 A* 的节点数由半径决定、与圆里有几个冲突无关，所以合并成更少的圆是
-        // "单次成本不变、次数减少"。设 0/负数恢复旧阈值。
+        // 仅合并粗路径上的相邻冲突。半径设为零时按采样窗口的四分之一估算。
         int configuredClusterRadius = ConfigService.routeSettings().planning().localRepairWindowClusterRadiusBlocks();
         int clusterRadius = configuredClusterRadius > 0
                 ? configuredClusterRadius
