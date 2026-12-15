@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
+import net.shiroha233.roadweaver.persistence.WorldDataProvider.ConnectionSnapshot;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,21 +42,32 @@ public final class StructureFileStorage {
     private static final String CATEGORY = "structures";
     private static final String STATE_FILE = "state.json";
 
-    /** 快照按世界实例隔离，状态变化后递增版本并在下次读取时重建。 */
+    /** 连接发布推进版本。只有结构位置或来源变化时才需重建建筑快照。 */
     private static final VersionedSnapshotCache<ServerLevel, StructureSnapshot> SNAPSHOT_CACHE =
             new VersionedSnapshotCache<>();
 
-    static final class StateData {
-        transient boolean readFailed; // 本次读取的标志不得写入存档。
-        StructureLocationData structureLocations = new StructureLocationData(new ArrayList<>(), new ArrayList<>());
+    /** 连接、手绘归属和扫描进度共同提交，大型存档在同一份主文件中指定生效的结构表。 */
+    static class StateHeader {
+        String structureTable;
+        String structureSha256;
+        List<ConnectionPage> connectionPages;
         List<StructureConnection> connections = new ArrayList<>();
         Set<Long> plannedTileKeys = new HashSet<>();
         Map<Long, Long> plannedTileCenters = new HashMap<>();
-        Map<Long, Integer> structureSources = new HashMap<>();
         Map<String, String> meta = new HashMap<>();
         Map<Long, Long> scanTiles = new HashMap<>();
         Set<String> suppressedConnections = new HashSet<>();
         Set<String> failedFallbackAttempts = new HashSet<>();
+    }
+
+    static final class StateData extends StateHeader {
+        transient boolean readFailed; // 本次读取的标志不得写入存档。
+        transient boolean structuresChanged;
+        private transient ConnectionSnapshot connectionSnapshot;
+        // 旧档可能残留已撤销的归属。首次写回核对一次，之后仅增删或换端点时重查。
+        private transient boolean ownersChecked;
+        StructureLocationData structureLocations = new StructureLocationData(new ArrayList<>(), new ArrayList<>());
+        Map<Long, Integer> structureSources = new HashMap<>();
         /** 256格空间桶只驻留内存，结构变更后清空，下次查询按当前数据重建。 */
         private transient Map<Long, List<StructureInfo>> structureBuckets;
     }
@@ -84,12 +96,19 @@ public final class StructureFileStorage {
         Map<Long, Integer> previousSources = new HashMap<>(state.structureSources);
         state.structureLocations = data != null ? normalizeStructureLocations(data) : new StructureLocationData(new ArrayList<>(), new ArrayList<>());
         state.structureSources = rebuildSources(state.structureLocations, previousSources, SOURCE_MANUAL);
-        invalidateBuckets(state);
+        markStructuresChanged(state);
         save(level, state);
     }
 
     public static synchronized List<StructureConnection> getStructureConnections(ServerLevel level) {
         return new ArrayList<>(state(level).connections);
+    }
+
+    /** 同一版连接表只筛一次活动项，旧版视图可以安全地交给尚在计算的任务。 */
+    public static synchronized ConnectionSnapshot connectionSnapshot(ServerLevel level) {
+        var state = state(level);
+        if (state.connectionSnapshot == null) state.connectionSnapshot = ConnectionSnapshot.of(state.connections);
+        return state.connectionSnapshot;
     }
 
     /** 只有读取成功的连接表才能作为开局任务清空或整网就绪的证据。 */
@@ -106,11 +125,17 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites()) return;
         StateData state = state(level);
         var previous = state.connections;
-        state.connections = normalizeConnections(connections);
-        state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+        state.connectionSnapshot = null;
+        boolean sameEndpoints = StoredStructureConnections.sameEndpoints(previous, connections);
+        state.connections = sameEndpoints ? new ArrayList<>(connections) : normalizeConnections(connections);
+        if (!sameEndpoints && !state.suppressedConnections.isEmpty()) {
+            state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+        }
         if (!state.readFailed) {
             var migrated = state.meta.put("legacy_connections_migrated", "1");
-            boolean ownersChanged = PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+            boolean ownersChanged = (!sameEndpoints || !state.ownersChecked)
+                    && PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+            state.ownersChecked = true;
             // 内容相同时仍替换内存中的请求实例，待生成任务按对象身份识别取消后的重提。
             if ("1".equals(migrated) && !ownersChanged && previous.equals(state.connections)) return;
         }
@@ -188,21 +213,22 @@ public final class StructureFileStorage {
         for (var c : state.connections) occupied.add(PlannedPathKey.of(c));
         var accepted = new ArrayList<StructureConnection>();
         for (var c : proposed) {
-            if (!isSuppressed(state, c.from(), c.to()) && occupied.add(PlannedPathKey.of(c))) accepted.add(c);
+            if (!isSuppressed(state, c.from(), c.to()) && occupied.add(PlannedPathKey.of(c))) {
+                accepted.add(StoredStructureConnections.stable(c));
+            }
         }
         if (accepted.isEmpty()) return List.of();
         // 老版本取消可能只删连接；新边接纳前先裁旧所有权，再与本次接纳结果一起落盘。
-        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
-        if (!state.readFailed) state.meta.put("legacy_connections_migrated", "1");
+        if (!state.readFailed) {
+            if (!state.ownersChecked) PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+            state.meta.put("legacy_connections_migrated", "1");
+        }
         var acceptedEdges = new java.util.LinkedHashSet<String>();
         for (var connection : accepted) acceptedEdges.add(playerEdge(connection));
         // 同一 UUID 可多次提交，每一批只拥有本次实际接纳的边。
-        PlayerRouteSubmissions.append(state.meta, route, () -> {
-            Set<String> existingEdges = new HashSet<>();
-            for (var connection : state.connections) existingEdges.add(playerEdge(connection));
-            return existingEdges;
-        }, acceptedEdges, submittedRoute);
+        PlayerRouteSubmissions.append(state.meta, route, acceptedEdges, submittedRoute);
         state.connections.addAll(accepted);
+        state.ownersChecked = true;
         // 接纳连接与武装施工一起落盘，退出时只撤票，重进才能续建。
         updatePlayerPreload(state, route, true);
         return accepted;
@@ -253,41 +279,12 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites() || level == null) return 0;
         StateData state = state(level);
         BlockPos spawn = level.getSharedSpawnPos();
-        long spawnKey = spawn == null ? Long.MIN_VALUE : posKey(spawn);
-        Set<Long> removed = new HashSet<>();
-        List<StructureInfo> infos = state.structureLocations.structureInfos();
-        infos.removeIf(info -> {
-            if (info == null || info.pos() == null || StructureInfo.isKnownId(info.structureId())) {
-                return false;
-            }
-            long key = posKey(info.pos());
-            if (key == spawnKey) return false;
-            removed.add(key);
-            return true;
-        });
-        state.structureLocations.structureLocations().removeIf(pos -> {
-            if (pos == null) return false;
-            long key = posKey(pos);
-            if (key == spawnKey) return false;
-            boolean unknown = true;
-            for (StructureInfo info : infos) {
-                if (info != null && info.pos() != null && posKey(info.pos()) == key) {
-                    unknown = !StructureInfo.isKnownId(info.structureId());
-                    break;
-                }
-            }
-            if (unknown) removed.add(key);
-            return unknown;
-        });
+        var removed = StoredStructureLocations.pruneUnknown(state.structureLocations, spawn);
         if (removed.isEmpty()) return 0;
 
-        invalidateBuckets(state);
-        state.structureSources.keySet().removeIf(removed::contains);
-        state.connections.removeIf(connection -> {
-            return connection != null
-                    && (removed.contains(posKey(connection.from()))
-                    || removed.contains(posKey(connection.to())));
-        });
+        markStructuresChanged(state);
+        state.structureSources.keySet().removeIf(key -> removed.contains(key.longValue()));
+        removeEdges(state, connection -> removed.contains(posKey(connection.from())) || removed.contains(posKey(connection.to())));
         save(level, state);
         LOGGER.info("【已清理不属于出生点的未知端点】 " + "RoadWeaver pruned unknown non-spawn endpoints removed={} spawn={}",
                 removed.size(), spawn);
@@ -316,8 +313,16 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites() || level == null || from == null || to == null) return;
         StateData state = state(level);
         state.suppressedConnections.add(connectionKey(from, to));
-        state.connections.removeIf(connection -> sameEdge2d(connection, from, to));
+        removeEdges(state, connection -> sameEdge2d(connection, from, to));
         save(level, state);
+    }
+
+    /** 删边和撤销手绘归属必须同次发布，否则重开后同端点的自动补路会继承旧控制点。 */
+    private static void removeEdges(StateData state, Predicate<StructureConnection> removed) {
+        if (state.connections.removeIf(removed)) {
+            PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+            state.ownersChecked = true;
+        }
     }
 
     public static synchronized void allowConnection(ServerLevel level, BlockPos from, BlockPos to) {
@@ -366,10 +371,7 @@ public final class StructureFileStorage {
     public static synchronized void addStructures(ServerLevel level, List<StructureInfo> infos, int source) {
         if (!RoadLifecycle.allowsWrites() || level == null || infos == null || infos.isEmpty()) return;
         StateData state = state(level);
-        for (StructureInfo info : infos) {
-            if (info == null || info.pos() == null) continue;
-            putStructure(state, info, source);
-        }
+        if (StoredStructureLocations.merge(state, infos, source)) markStructuresChanged(state);
         save(level, state);
     }
 
@@ -380,12 +382,7 @@ public final class StructureFileStorage {
                                                                         int maxChunkX, int maxChunkZ) {
         if (!RoadLifecycle.allowsWrites() || level == null) return;
         StateData state = state(level);
-        if (infos != null) {
-            for (StructureInfo info : infos) {
-                if (info == null || info.pos() == null) continue;
-                putStructure(state, info, source);
-            }
-        }
+        if (StoredStructureLocations.merge(state, infos, source)) markStructuresChanged(state);
         state.scanTiles.put(StructureScanWindowTracker.windowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ),
                 System.currentTimeMillis() / 1000L);
         save(level, state);
@@ -409,8 +406,9 @@ public final class StructureFileStorage {
         return (bx << 32) ^ (bz & 0xffffffffL);
     }
 
-    /** 结构表任何改动后调用：把索引置空，下次 queryRect 懒重建。 */
-    private static void invalidateBuckets(StateData state) {
+    /** 位置或来源变更后，下次保存切换结构表，并在下一次矩形查询时重建分桶。 */
+    private static void markStructuresChanged(StateData state) {
+        state.structuresChanged = true;
         state.structureBuckets = null;
     }
 
@@ -664,7 +662,6 @@ public final class StructureFileStorage {
         if (state.structureSources.isEmpty()) {
             state.structureSources = rebuildSources(state.structureLocations, Map.of(), SOURCE_PREDICTED);
         }
-        invalidateBuckets(state);
         return state;
     }
 
@@ -703,59 +700,9 @@ public final class StructureFileStorage {
         return out;
     }
 
-    private static void putStructure(StateData state, StructureInfo info, int source) {
-        int x = info.pos().getX();
-        int z = info.pos().getZ();
-        long key = posKey(info.pos());
-        Integer existingSource = state.structureSources.get(key);
-        StructureInfo existingInfo = findStructureInfo(state.structureLocations.structureInfos(), x, z);
-        boolean incomingKnown = StructureInfo.isKnownId(info.structureId());
-        boolean existingKnown = existingInfo != null && StructureInfo.isKnownId(existingInfo.structureId());
-        if (source == SOURCE_PREDICTED && existingSource != null && existingSource == SOURCE_MANUAL) {
-            if (!incomingKnown || existingKnown) return;
-            source = SOURCE_MANUAL;
-        } else if (!incomingKnown && existingKnown) {
-            if (source == SOURCE_MANUAL) state.structureSources.put(key, SOURCE_MANUAL);
-            return;
-        }
-        state.structureLocations.structureInfos().removeIf(existing -> existing != null && samePos(existing.pos(), x, z));
-        state.structureLocations.structureLocations().removeIf(pos -> samePos(pos, x, z));
-        state.structureLocations.structureInfos().add(info);
-        state.structureLocations.structureLocations().add(info.pos());
-        state.structureSources.put(key, normalizeSource(source));
-        invalidateBuckets(state);
-    }
-
-    private static StructureInfo findStructureInfo(List<StructureInfo> infos, int x, int z) {
-        for (StructureInfo info : infos) {
-            if (info != null && samePos(info.pos(), x, z)) return info;
-        }
-        return null;
-    }
-
     private static void keepOnlyManualStructures(StateData state) {
-        ArrayList<StructureInfo> manualInfos = new ArrayList<>();
-        HashSet<Long> seen = new HashSet<>();
-        for (StructureInfo info : state.structureLocations.structureInfos()) {
-            if (info == null || info.pos() == null) continue;
-            long key = posKey(info.pos());
-            if (state.structureSources.getOrDefault(key, SOURCE_PREDICTED) == SOURCE_MANUAL && seen.add(key)) {
-                manualInfos.add(info);
-            }
-        }
-        for (BlockPos pos : state.structureLocations.structureLocations()) {
-            if (pos == null) continue;
-            long key = posKey(pos);
-            if (state.structureSources.getOrDefault(key, SOURCE_PREDICTED) == SOURCE_MANUAL && seen.add(key)) {
-                manualInfos.add(new StructureInfo(pos, "unknown"));
-            }
-        }
-
-        state.structureLocations = new StructureLocationData(new ArrayList<>(), new ArrayList<>());
-        state.structureSources.clear();
-        for (StructureInfo info : manualInfos) {
-            putStructure(state, info, SOURCE_MANUAL);
-        }
+        StoredStructureLocations.retainManual(state);
+        markStructuresChanged(state);
     }
 
     private static boolean isSuppressed(StateData state, BlockPos from, BlockPos to) {
@@ -783,28 +730,21 @@ public final class StructureFileStorage {
 
     private static void save(ServerLevel level, StateData state) {
         if (!RoadLifecycle.allowsWrites()) return;
+        state.connectionSnapshot = null;
+        boolean structuresChanged = state.structuresChanged;
         try {
             writeFileState(statePath(level), state);
-            bumpSnapshotVersion(level);
-        } catch (IOException e) {
+            SNAPSHOT_CACHE.bump(level, structuresChanged);
+        } catch (IOException | RuntimeException e) {
             // 修改的是缓存中的可变对象，落盘失败后必须丢弃它，下次以磁盘为准。
             STATE_CACHE.remove(level);
-            bumpSnapshotVersion(level);
+            SNAPSHOT_CACHE.bump(level);
             throw new IllegalStateException("failed to save structure state", e);
         }
     }
 
     static void writeFileState(Path path, StateData state) throws IOException {
         StructureFileCodec.write(path, state);
-    }
-
-    /**
-     * 修改成功或写入失败丢弃缓存时递增快照版本。
-     * 下次查询按当前世界状态重建不可变快照，健康状态沿用内存数据，失效状态重新读盘。
-     */
-    private static void bumpSnapshotVersion(ServerLevel level) {
-        if (level == null) return;
-        SNAPSHOT_CACHE.bump(level);
     }
 
     /**

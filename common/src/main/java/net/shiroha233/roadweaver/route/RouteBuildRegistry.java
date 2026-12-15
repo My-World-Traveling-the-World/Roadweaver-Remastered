@@ -178,6 +178,12 @@ public final class RouteBuildRegistry {
         return lookup(level, connection) != null;
     }
 
+    /** 只检查当前登记，历史提交计数在完工后仍会保留。 */
+    static boolean hasRegisteredConnections(ServerLevel level) {
+        var entries = BY_LEVEL.get(level);
+        return entries != null && !entries.isEmpty();
+    }
+
     /** 施工完成后清理单条（**不影响历史计数** —— 完成后才算"已结算"）。 */
     public static void clear(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) {

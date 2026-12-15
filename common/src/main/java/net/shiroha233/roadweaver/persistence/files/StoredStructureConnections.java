@@ -12,6 +12,29 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 final class StoredStructureConnections {
     private StoredStructureConnections() {}
 
+    /** 原表已去重且已过滤禁用边，只有三维端点和顺序都一致时才能直接替换请求。 */
+    static boolean sameEndpoints(List<StructureConnection> previous, List<StructureConnection> incoming) {
+        if (incoming == null || incoming.size() != previous.size()) return false;
+        var prior = previous.iterator();
+        for (var next : incoming) {
+            var old = prior.next();
+            if (old == next) continue;
+            if (!validConnection(next) || stable(next) != next
+                    || !old.from().equals(next.from()) || !old.to().equals(next.to())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 同步生成按实例识别请求。只有旧档缺状态或坐标可变时才创建新记录。 */
+    static StructureConnection stable(StructureConnection edge) {
+        var from = edge.from().immutable();
+        var to = edge.to().immutable();
+        if (edge.status() != null && from == edge.from() && to == edge.to()) return edge;
+        return new StructureConnection(from, to, edge.status() == null ? ConnectionStatus.PLANNED : edge.status());
+    }
+
     static void mergeConnections(List<StructureConnection> target, List<StructureConnection> incoming) {
         if (incoming == null || incoming.isEmpty()) return;
         LinkedHashMap<PlannedPathKey, StructureConnection> merged = new LinkedHashMap<>();
@@ -23,7 +46,7 @@ final class StoredStructureConnections {
             PlannedPathKey key = PlannedPathKey.of(connection);
             StructureConnection previous = merged.get(key);
             if (previous == null || ConnectionStatus.mergePriority(connection.status()) >= ConnectionStatus.mergePriority(previous.status())) {
-                merged.put(key, connection);
+                merged.put(key, stable(connection));
             }
         }
         target.clear();
@@ -35,15 +58,10 @@ final class StoredStructureConnections {
         LinkedHashMap<PlannedPathKey, StructureConnection> normalized = new LinkedHashMap<>();
         for (StructureConnection connection : connections) {
             if (!validConnection(connection)) continue;
-            ConnectionStatus status = connection.status() == null ? ConnectionStatus.PLANNED : connection.status();
-            // 同步生成按实例识别请求。只有旧档缺状态或坐标可变时才创建新记录。
-            var from = connection.from().immutable();
-            var to = connection.to().immutable();
-            StructureConnection safe = connection.status() == status && from == connection.from() && to == connection.to()
-                    ? connection : new StructureConnection(from, to, status);
+            var safe = stable(connection);
             PlannedPathKey key = PlannedPathKey.of(safe);
             StructureConnection previous = normalized.get(key);
-            if (previous == null || ConnectionStatus.mergePriority(status) >= ConnectionStatus.mergePriority(previous.status())) {
+            if (previous == null || ConnectionStatus.mergePriority(safe.status()) >= ConnectionStatus.mergePriority(previous.status())) {
                 normalized.put(key, safe);
             }
         }

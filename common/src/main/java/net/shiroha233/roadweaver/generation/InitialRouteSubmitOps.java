@@ -122,10 +122,10 @@ public final class InitialRouteSubmitOps {
             var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
             var pathConfig = step != null && step > 0
                     ? config.pathfindingCost().withPathGridStep(step) : config.pathfindingCost();
+            var readDraft = PlannedPathCache.batchReader(level, mode, pathConfig);
             for (StructureConnection task : tasks) {
-                if (task == null) continue;
-                List<BlockPos> path = PlannedPathCache.find(level, task, mode, pathConfig).orElse(null);
-                if (path == null || path.isEmpty()) continue;
+                var path = readDraft.apply(task);
+                if (path.isEmpty()) continue;
                 routes++;
                 addColumns(path, seen, positions);
             }

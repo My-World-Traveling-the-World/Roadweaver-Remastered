@@ -209,10 +209,8 @@ public final class RoadPlanningReadinessIndex {
         var area = InitialGenerationCheckpointStore.initialArea(level);
         if (area == null) return;
         // 初始规划已提交，整批共用同一份连接表。已取得路径的边对所有区域都满足就绪条件。
-        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (connections == null) return;
-        var unresolved = connections.stream().filter(RoadPlanningReadinessIndex::requiresPath)
-                .filter(edge -> plannedPath(level, edge) == null).toList();
+        var active = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+        var unresolved = active.stream().filter(edge -> plannedPath(level, edge) == null).toList();
         var world = worldKey(level);
         var regions = new ArrayList<Long>();
         for (int regionX = Math.floorDiv(area.minChunkX(), REGION_CHUNKS);
@@ -351,10 +349,8 @@ public final class RoadPlanningReadinessIndex {
         if (!StreamsReflowingCompat.isAvailable()) return CompletableFuture.completedFuture(null);
         List<BlockPos> positions = new ArrayList<>();
         var seen = new LongOpenHashSet();
-        List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (connections == null) return CompletableFuture.completedFuture(null);
-        for (StructureConnection connection : connections) {
-            if (connection == null) continue;
+        // 已结案的连接也可能保留穿过本区域的草稿，河流预热仍按完整表取路径。
+        for (var connection : WorldDataProvider.getInstance().connectionSnapshot(level).all()) {
             List<BlockPos> path = plannedPath(level, connection);
             if (path == null || !pathTouchesRegion(path, region)) continue;
             for (BlockPos position : path) {
@@ -404,9 +400,10 @@ public final class RoadPlanningReadinessIndex {
     }
 
     private static boolean regionPlanningDataReady(ServerLevel level, int regionX, int regionZ) {
-        List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
+        var active = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+        if (active.isEmpty()) return true;
         RegionKey key = key(level, regionX, regionZ);
-        return regionPlanningDataReady(connections,
+        return regionPlanningDataReady(active,
                 connection -> corridorTouchesRegion(connection, key),
                 connection -> plannedPath(level, connection) != null);
     }

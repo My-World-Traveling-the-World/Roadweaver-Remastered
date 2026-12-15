@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.generation;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.core.BlockPos;
@@ -13,12 +14,83 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.terrain.DeferredRouteBatch;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.Bounds;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.InitialSolvePass;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.Request;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeferredRoutePreparationTest {
+    @Test void batchReaderSeesReplacementsAndStopsAtMissingDraft(@TempDir Path root) throws Exception {
+        RoadCommitReplayTest.inTemporaryWorld(root, level -> {
+            var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+            var cost = ConfigService.routeSettings().pathfindingCost();
+            var first = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(80));
+            var next = new StructureConnection(first.to(), first.to().south(200));
+            var read = PlannedPathCache.batchReader(level, mode, cost);
+            assertTrue(read.apply(first).isEmpty());
+            PlannedPathCache.register(level, mode, cost, Map.of(first, List.of(first.from(), first.to())));
+            assertTrue(SpawnFirstRoutes.hasDrafts(level, List.of(first)));
+            assertFalse(SpawnFirstRoutes.hasDrafts(level, List.of(first, next)));
+            assertEquals(List.of(first.from(), first.to()), read.apply(first));
+            var changed = List.of(first.from(), first.from().south(4), first.to());
+            PlannedPathCache.register(level, mode, cost, Map.of(first, changed));
+            assertEquals(changed, read.apply(first));
+        });
+    }
+
+    @Test void missingDraftUsesSameReducedScopeTwiceUnlessSavedPathChanges(@TempDir Path root) throws Exception {
+        RoadCommitReplayTest.inTemporaryWorld(root, level -> {
+            var settings = ConfigService.routeSettings().snapshot();
+            var mode = TerrainSamplingMode.COARSE_CORRIDOR;
+            settings.planning().setTerrainSamplingMode(mode);
+            settings.structurePrediction().setStructureAvoidanceEnabled(false);
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                var cost = settings.pathfindingCost();
+                var edge = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(80, 64, 0));
+                var saved = new StructureConnection(new BlockPos(0, 64, 4096), new BlockPos(80, 64, 4096));
+                var tasks = List.of(saved, edge);
+                var drafts = Map.of(saved, List.of(saved.from(), saved.to()));
+                var bounds = new Bounds(-1000, -1000, 1000, 5096);
+                var capture = new Request(level, bounds, tasks, cost, null, 0, InitialSolvePass.CAPTURE);
+                var replay = new Request(level, bounds, tasks, cost, null, 0, InitialSolvePass.REPLAY);
+                PlannedPathCache.register(level, mode, cost, drafts);
+                var first = DeferredRouteBatch.select(capture);
+                assertEquals(List.of(edge), first.connections());
+                assertEquals(drafts, DeferredRouteBatch.includeRetainedForSnapshots(level, null).paths());
+                var second = DeferredRouteBatch.select(replay);
+                assertEquals(first.connections(), second.connections());
+                assertEquals(first.bounds(), second.bounds());
+                assertSame(replay, DeferredRouteBatch.select(replay));
+
+                assertEquals(List.of(edge), DeferredRouteBatch.select(capture).connections());
+                var changed = new Request(level, bounds, tasks, cost.withPathGridStep(
+                        cost.effectivePathGridStep() == 2 ? 1 : 2), null, 0, InitialSolvePass.REPLAY);
+                assertSame(changed, DeferredRouteBatch.select(changed));
+                assertEquals(List.of(edge), DeferredRouteBatch.select(capture).connections());
+                PlannedPathCache.register(level, mode, cost, drafts);
+                assertSame(replay, DeferredRouteBatch.select(replay));
+                assertEquals(List.of(edge), DeferredRouteBatch.select(capture).connections());
+                TerrainSamplingSessions.forLevel(level).clearInitialBand();
+                assertSame(replay, DeferredRouteBatch.select(replay));
+
+                var road = new RoadData(3, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
+                        PlanningUtils.pos2dKey(saved.from()), PlanningUtils.pos2dKey(saved.to()));
+                settings.structurePrediction().setStructureAvoidanceEnabled(true);
+                try (var snapshot = BenchmarkPlanningScope.bindWithoutStructures(level, road)) {
+                    assertEquals(List.of(edge), DeferredRouteBatch.select(capture).connections());
+                }
+                // 补查期间保护视图失效，复核须恢复到完整协商范围。
+                assertSame(replay, DeferredRouteBatch.select(replay));
+            }
+        });
+    }
+
     @Test void directSearchSkipsDraftLookupAndReadySnapshotsNeedNoServerWork(@TempDir Path root) throws Exception {
         RoadCommitReplayTest.inTemporaryWorld(root, level -> {
             var edge = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(80, 64, 0));

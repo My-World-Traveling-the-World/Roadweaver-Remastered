@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +40,7 @@ public final class PublishedPavement {
     private final Map<Long, List<RoadSnapshot.Entry>> byOwner = new HashMap<>();
     private final RoadSnapshot snapshot;
     private final Map<RoadData, RoadSnapshot.Entry> eligible = new IdentityHashMap<>();
+    private final Map<RoadSnapshot.Entry, List<RoadSnapshot.Entry>> neighbors = new HashMap<>();
     private final RoadPavementConnectivity pavement = new RoadPavementConnectivity();
     private final Set<RoadSnapshot.Entry> indexed = new HashSet<>();
 
@@ -136,7 +138,6 @@ public final class PublishedPavement {
         if (start == null || targets.stream().noneMatch(byOwner::containsKey)) return false;
         var pending = new ArrayDeque<>(start);
         var seen = new HashSet<>(start);
-        var checkedChunks = new LongOpenHashSet();
         var origins = new HashSet<BlockPos>();
         var ends = new HashSet<BlockPos>();
         while (!pending.isEmpty()) {
@@ -152,14 +153,19 @@ public final class PublishedPavement {
             for (var origin : origins) {
                 for (var end : ends) if (pavement.connects(origin, end)) return true;
             }
-            if (seen.size() < eligible.size()) enqueueNeighbors(entry, checkedChunks, seen, pending);
+            if (seen.size() < eligible.size()) {
+                for (var next : neighbors.computeIfAbsent(entry, this::findNeighbors)) {
+                    if (seen.add(next)) pending.addLast(next);
+                }
+            }
         }
         return false;
     }
 
-    /** 道路在区块边缘也可迈步相接。每块只查一次，最终由铺面的实际层高决定是否相通。 */
-    private void enqueueNeighbors(RoadSnapshot.Entry entry, LongOpenHashSet checkedChunks,
-                                  Set<RoadSnapshot.Entry> seen, ArrayDeque<RoadSnapshot.Entry> pending) {
+    /** 同批补边按需复用候选邻路。实际入口和层高仍随每次请求核对。 */
+    private List<RoadSnapshot.Entry> findNeighbors(RoadSnapshot.Entry entry) {
+        var checkedChunks = new LongOpenHashSet();
+        var adjacentRoads = new LinkedHashSet<RoadSnapshot.Entry>();
         for (long key : entry.footprint().chunkKeys()) {
             var chunk = RoadChunkKey.fromPacked(key);
             for (int dx = -1; dx <= 1; dx++) {
@@ -168,11 +174,12 @@ public final class PublishedPavement {
                     if (!checkedChunks.add(neighbor)) continue;
                     for (var adjacent : snapshot.queryChunk(neighbor)) {
                         var next = eligible.get(adjacent);
-                        if (next != null && seen.add(next)) pending.addLast(next);
+                        if (next != null && next != entry) adjacentRoads.add(next);
                     }
                 }
             }
         }
+        return List.copyOf(adjacentRoads);
     }
 
     private void addEntrances(Set<BlockPos> entries, BlockPos endpoint, RoadData road) {

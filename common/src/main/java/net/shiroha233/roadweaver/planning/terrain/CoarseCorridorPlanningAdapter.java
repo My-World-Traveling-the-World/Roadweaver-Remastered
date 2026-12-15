@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
@@ -42,7 +43,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final boolean DRAFT_TIMINGS = Boolean.getBoolean("roadweaver.draftTimings");
     private static final int FIRST_RADIUS = 256;
-    private static final int RETRY_RADIUS = 640;
+    static final int RETRY_RADIUS = 640;
     private static final int FINE_RETRY_RADIUS = 128;
     private static final int MAX_FRONTIER_TILES = 6;
 
@@ -65,13 +66,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         SamplingTelemetry.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
 
         boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
-        var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
+        var session = TerrainSamplingSessions.forLevel(request.level());
+        var startup = session.initialBand(request.initialSolvePass());
         // 批次共用地形与配置身份，避免每条连接重扫瓦片和序列化配置。
         var terrainIdentity = startup == null ? null : terrain.solveTerrain();
-        // 搜索边距、临时锁坡和地形的垂直量化不参与持久配置序列化，但会改变候选。
-        String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding())
-                + ":" + coarseConfig.coarseSearchPadding() + ":" + coarseConfig.gradeGuide()
-                + ":" + coarseConfig.obstacleGridRetry() + ":" + terrain.verticalSampleStep();
+        String replayInputs = startup == null ? null : replayInputs(request.pathfinding()) + ":" + terrain.verticalSampleStep();
         long pathfindingStartedAt = System.nanoTime();
         var planning = ConfigService.routeSettings().planning();
         var progress = new FirstPassProgress(connections, request.initialSolvePass(), cancelled);
@@ -116,8 +115,24 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 elapsedMillis(startedAt));
         // 粗稿和倾向同时交给精采。停服或换世界后，已经结束的候选也不能回写。
         checkActive(cancelled);
+        if (request.initialSolvePass() == InitialSolvePass.CAPTURE) {
+            batch.failed().forEach(session::requireReview);
+            batch.timedOut().forEach(session::requireReview);
+            batch.finished().forEach((edge, candidate) -> {
+                if (candidate.result().needsWiderSearch()
+                        || progress.checkpoints.get(edge).trace.decision() != InitialBandSolveReuse.Decision.SAVED) {
+                    session.requireReview(edge);
+                }
+            });
+        }
         selected.tendencies.forEach(RouteProfileTendency::set);
         return new Result(TerrainSamplingMode.COARSE_CORRIDOR, selected.paths);
+    }
+
+    /** 搜索边距、临时锁坡和细网格重试不参与持久配置序列化，但会改变候选。 */
+    static String replayInputs(PathfindingCostConfig cost) {
+        return ConfigService.coarseReplayInputs(cost) + ":" + cost.coarseSearchPadding()
+                + ":" + cost.gradeGuide() + ":" + cost.obstacleGridRetry();
     }
 
     private static CoarseTerrainRegion sampleCorridors(Request request, List<StructureConnection> connections) {

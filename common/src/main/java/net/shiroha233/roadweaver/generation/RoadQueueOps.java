@@ -9,7 +9,6 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
@@ -22,30 +21,23 @@ import java.util.concurrent.*;
 public final class RoadQueueOps {
     public static void refreshQueue(ServerLevel level) {
         WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> list = provider.getStructureConnections(level);
-        if (list == null) return;
-
-        ConnectionTopologyReconciler.Result topology = RoadGenerationService.reconcileConnections(level, list);
-        if (!topology.removed().isEmpty()) {
-            provider.setStructureConnections(level, topology.connections());
-            Set<PlannedPathKey> removedKeys = new HashSet<>();
-            for (StructureConnection removed : topology.removed()) {
-                PlannedPathKey key = PlannedPathKey.of(removed);
-                removedKeys.add(key);
-                RoadGenerationService.PROCESSED.remove(key);
-                MapPatchService.publishConnectionRemoval(level, removed);
-                RoadGenerationService.LOGGER.info("【已完工网络已覆盖该连接，移除冗余待处理项】 " + "RoadWeaver removed redundant pending connection already covered by completed network: {} -> {} status={}",
-                        removed.from(), removed.to(), removed.status());
+        var snapshot = provider.connectionSnapshot(level);
+        var active = snapshot.active();
+        if (active.isEmpty()) return;
+        // 只有待办时无需查旧路。移除冗余边前仍用完整连接表核对铺面与手绘归属。
+        if (active.size() < snapshot.all().size()) {
+            var topology = RoadGenerationService.reconcileConnections(level, snapshot.all());
+            if (!topology.removed().isEmpty()) {
+                provider.setStructureConnections(level, topology.connections());
+                removeCovered(level, topology.removed());
+                active = provider.connectionSnapshot(level).active();
             }
-            RoadGenerationService.QUEUE.removeIf(connection -> removedKeys.contains(PlannedPathKey.of(connection)));
-            list = topology.connections();
         }
 
         ConcurrentLinkedQueue<StructureConnection> q = RoadGenerationService.QUEUE;
         ConcurrentHashMap<PlannedPathKey, Boolean> proc = RoadGenerationService.PROCESSED;
 
-        for (StructureConnection c : list) {
-            if (c.status() != ConnectionStatus.PLANNED && c.status() != ConnectionStatus.GENERATING) continue;
+        for (StructureConnection c : active) {
             if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c)) {
                 continue;
             }
@@ -62,6 +54,19 @@ public final class RoadQueueOps {
                 q.add(c);
             }
         }
+    }
+
+    private static void removeCovered(ServerLevel level, List<StructureConnection> removed) {
+        Set<PlannedPathKey> removedKeys = new HashSet<>();
+        for (var connection : removed) {
+            var key = PlannedPathKey.of(connection);
+            removedKeys.add(key);
+            RoadGenerationService.PROCESSED.remove(key);
+            MapPatchService.publishConnectionRemoval(level, connection);
+            RoadGenerationService.LOGGER.info("【已完工网络已覆盖该连接，移除冗余待处理项】 " + "RoadWeaver removed redundant pending connection already covered by completed network: {} -> {} status={}",
+                    connection.from(), connection.to(), connection.status());
+        }
+        RoadGenerationService.QUEUE.removeIf(connection -> removedKeys.contains(PlannedPathKey.of(connection)));
     }
 
     public static StructureConnection pollNearest(ConcurrentLinkedQueue<StructureConnection> q,

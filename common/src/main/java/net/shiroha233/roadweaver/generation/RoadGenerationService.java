@@ -440,19 +440,17 @@ public final class RoadGenerationService {
 
     /** 重开后的粗路径预热走IO通道并使用相同模式指纹，避免首批tick逐文件冷读。 */
     static void prewarmPlannedPaths(ServerLevel level) {
-        if (level == null || RoadLifecycle.isStopping()) return;
+        if (level == null || !Level.OVERWORLD.equals(level.dimension()) || RoadLifecycle.isStopping()) return;
         long epoch = ThreadPoolManager.currentEpoch();
-        List<StructureConnection> list = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (list == null || list.isEmpty()) return;
+        var active = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+        if (active.isEmpty()) return;
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        var pathConfig = ConfigService.get().pathfindingCost();
+        var readDraft = PlannedPathCache.batchReader(level, mode, ConfigService.get().pathfindingCost());
         int warmed = 0;
-        for (StructureConnection connection : list) {
-            if (connection == null || !ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
-            if (connection.status() != ConnectionStatus.PLANNED
-                    && connection.status() != ConnectionStatus.GENERATING) continue;
+        for (StructureConnection connection : active) {
+            if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
             if (InitialGenManager.reservedForContinuation(level, connection)) continue;
-            PlannedPathCache.find(level, connection, mode, pathConfig);
+            readDraft.apply(connection);
             warmed++;
         }
         LOGGER.info("【已在服务端线程外预热规划路径】 " + "RoadWeaver prewarmed planned paths off the server thread: connections={}", warmed);
@@ -463,7 +461,7 @@ public final class RoadGenerationService {
         var roads = RoadFileStorage.peekSnapshot(level);
         long version = StructureFileStorage.snapshotVersion(level);
         if (level == reconciledLevel && roads == reconciledRoads && version == reconciledVersion
-                && list.equals(reconciledInput) && reconciledResult.removed().isEmpty()) {
+                && list == reconciledInput && reconciledResult.removed().isEmpty()) {
             return reconciledResult;
         }
         ConnectionTopologyReconciler.Result result = ConnectionTopologyReconciler.reconcile(level, list, List.of());

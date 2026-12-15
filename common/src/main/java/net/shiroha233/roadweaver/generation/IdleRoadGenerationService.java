@@ -216,8 +216,8 @@ public final class IdleRoadGenerationService {
             return;
         }
 
-        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (connections == null || connections.isEmpty()) return;
+        var connections = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+        if (connections.isEmpty()) return;
         reservePlannedEdges(level, connections);
         if (IDLE_OWNED.isEmpty()) return;
         List<ServerPlayer> players = collectPlayers(level);
@@ -446,15 +446,8 @@ public final class IdleRoadGenerationService {
     private static boolean isWindowFinished(ServerLevel level, IdleWindow window) {
         if (level == null || window == null) return false;
 
-        List<StructureConnection> conns = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (conns == null || conns.isEmpty()) return true;
-
-        for (StructureConnection c : conns) {
-            if (c == null) continue;
-            if (!isInsideWindow(window, c)) continue;
-            if (c.status() == ConnectionStatus.PLANNED || c.status() == ConnectionStatus.GENERATING) {
-                return false;
-            }
+        for (var connection : WorldDataProvider.getInstance().connectionSnapshot(level).active()) {
+            if (isInsideWindow(window, connection)) return false;
         }
         return true;
     }

@@ -28,6 +28,27 @@ public abstract class WorldDataProvider {
     public abstract List<StructureConnection> getStructureConnections(ServerLevel level);
     public abstract void setStructureConnections(ServerLevel level, List<StructureConnection> connections);
 
+    /** 同一版连接表的只读视图。恢复和调度都保留原请求对象及其顺序。 */
+    public record ConnectionSnapshot(List<StructureConnection> all, List<StructureConnection> active) {
+        public ConnectionSnapshot {
+            all = List.copyOf(all);
+            active = List.copyOf(active);
+        }
+
+        public static ConnectionSnapshot of(List<StructureConnection> connections) {
+            var all = connections == null ? List.<StructureConnection>of() : List.copyOf(connections);
+            var active = new ArrayList<StructureConnection>();
+            for (var edge : all) {
+                if (edge.status() != null && edge.status().requiresPlannedPath()) active.add(edge);
+            }
+            return new ConnectionSnapshot(all, active.size() == all.size() ? all : active);
+        }
+    }
+
+    public ConnectionSnapshot connectionSnapshot(ServerLevel level) {
+        return ConnectionSnapshot.of(getStructureConnections(level));
+    }
+
     public abstract Set<Long> getPlannedTileKeys(ServerLevel level);
     public abstract void setPlannedTileKeys(ServerLevel level, Set<Long> keys);
     public abstract Map<Long, Long> getPlannedTileCenters(ServerLevel level);

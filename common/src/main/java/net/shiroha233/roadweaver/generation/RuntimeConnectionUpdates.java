@@ -50,8 +50,8 @@ final class RuntimeConnectionUpdates {
     static void discard(ServerLevel level, GenerationAttempt attempt) {
         var road = attempt.outcome().road();
         if (road == null) return;
-        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (connections != null && connections.stream().anyMatch(connection ->
+        var connections = WorldDataProvider.getInstance().connectionSnapshot(level).all();
+        if (connections.stream().anyMatch(connection ->
                 PlanningUtils.sameEdge(connection, attempt.connection())
                         && (connection.status() == ConnectionStatus.COMPLETED
                         || connection.status() == ConnectionStatus.PROTECTED_GAP))) {
@@ -75,14 +75,13 @@ final class RuntimeConnectionUpdates {
     static boolean result(ServerLevel level, StructureConnection original, StructureConnection effective,
             ConnectionStatus status, ConnectionStatus... allowedFrom) {
         var provider = WorldDataProvider.getInstance();
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        if (current == null) return false;
-        var next = new ArrayList<>(current);
-        for (int i = 0; i < next.size(); i++) {
-            var previous = next.get(i);
+        var current = provider.connectionSnapshot(level).all();
+        for (int i = 0; i < current.size(); i++) {
+            var previous = current.get(i);
             if (!PlanningUtils.sameEdge(previous, original)) continue;
             if (allowedFrom.length > 0 && !List.of(allowedFrom).contains(previous.status())) return false;
             var updated = new StructureConnection(effective.from(), effective.to(), status);
+            var next = new ArrayList<>(current);
             next.set(i, updated);
             provider.setStructureConnections(level, next);
             if (PlanningUtils.sameEdge(original, updated)) MapPatchService.publishConnection(level, updated);

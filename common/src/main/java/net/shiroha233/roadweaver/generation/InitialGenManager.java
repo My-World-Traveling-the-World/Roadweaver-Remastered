@@ -359,13 +359,11 @@ public final class InitialGenManager {
         ModConfig config = ConfigService.routeSettings();
         List<BlockPos> allPlannedPositions = new ArrayList<>();
         int plannedPaths = 0;
+        var readDraft = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                config.pathfindingCost());
         for (StructureConnection task : tasks) {
-            List<BlockPos> path = PlannedPathCache.find(
-                    level,
-                    task,
-                    TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                    config.pathfindingCost()).orElse(null);
-            if (path == null || path.isEmpty()) continue;
+            var path = readDraft.apply(task);
+            if (path.isEmpty()) continue;
             allPlannedPositions.addAll(path);
             plannedPaths++;
         }

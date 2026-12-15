@@ -2,9 +2,14 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -15,6 +20,8 @@ public final class TerrainSamplingSession {
     private final AtomicReference<TerrainSamplingSessionSnapshot> snapshot;
     // 初次规划与初次精修只在同一个世界会话交接，防止命中更早存档或游玩期的路径。
     private final AtomicReference<InitialBandSolveReuse> initialBand = new AtomicReference<>();
+    private final AtomicReference<DeferredRouteBatch> deferred = new AtomicReference<>();
+    private final Set<StructureConnection> pendingReview = ConcurrentHashMap.newKeySet();
 
     public TerrainSamplingSession(TerrainSamplingMode configuredMode) {
         this.configuredMode = Objects.requireNonNullElse(configuredMode, TerrainSamplingMode.LEGACY_DIRECT);
@@ -59,7 +66,28 @@ public final class TerrainSamplingSession {
         };
     }
 
+    /** 超时检查点、待扩搜走廊和未比完的村口仍要参加下一次粗搜。 */
+    void requireReview(StructureConnection edge) { pendingReview.add(edge); }
+
+    boolean needsReview(StructureConnection edge, PlanningSnapshot snapshot, long trees,
+                        StreamsReflowingCompat.SamplingSession rivers) {
+        var startup = initialBand.get();
+        return pendingReview.contains(edge) || startup != null && !startup.retainedInputsMatch(
+                edge.from(), edge.to(), snapshot, trees,
+                water -> water instanceof StreamsReflowingCompat.SamplingSession.PlanningEvidence evidence
+                        && evidence.matches(rivers));
+    }
+
+    /** 开局、候补和后台续建按世界串行推进，每轮补稿只交接一次。 */
+    DeferredRouteBatch exchangeDeferred(DeferredRouteBatch batch) {
+        return deferred.getAndSet(batch);
+    }
+
+    DeferredRouteBatch deferred() { return deferred.get(); }
+
     public void clearInitialBand() {
+        pendingReview.clear();
+        deferred.set(null);
         initialBand.set(null);
     }
 

@@ -139,8 +139,9 @@ final class InitialRoadContinuation {
         boolean paused = RuntimeLoadPolicy.pauseScheduling() || !ConfigService.get().roadAppearance().roadsEnabled();
         if (paused && !completed) return;
         StructureFileStorage.requireReadableConnections(level);
-        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        pending = remaining(owned, connections, InitialNetworkAttachment.automaticEdges(level));
+        var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level);
+        pending = snapshot.active().isEmpty() ? List.of()
+                : remaining(owned, snapshot.active(), InitialNetworkAttachment.automaticEdges(level));
         if (pending.isEmpty()) {
             InitialPlanLifecycleOps.flushAndFinish(level, junctions);
             current = null;
@@ -170,7 +171,8 @@ final class InitialRoadContinuation {
                 ThreadPoolManager.requireCurrentEpoch(batchEpoch);
                 RuntimeLoadPolicy.beforeBackgroundUnit(false);
                 selected = SpawnFirstRoutes.nextBatch(level, ready, 1);
-                return coordinator.generate(selected, connections, batchEpoch);
+                // 借道和补边仍需看到同一版连接表中的既有道路。
+                return coordinator.generate(selected, snapshot.all(), batchEpoch);
             } finally {
                 TerrainSamplingSessions.forLevel(level).clearInitialBand();
             }

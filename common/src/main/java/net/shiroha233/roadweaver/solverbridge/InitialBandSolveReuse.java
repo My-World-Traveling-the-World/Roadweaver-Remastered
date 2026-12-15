@@ -62,6 +62,14 @@ public final class InitialBandSolveReuse {
     public long misses() { return misses.sum(); }
     public long draftHits() { return draftHits.sum(); }
 
+    /** 开局已有首稿时，补稿筛选也要核实它曾查过的水文列和建筑占地。 */
+    public boolean retainedInputsMatch(BlockPos from, BlockPos to, PlanningSnapshot snapshot, long trees,
+                                       Predicate<Object> waterMatches) {
+        var draft = drafts.get(new Endpoints(from, to));
+        return draft == null || draft.complete() != null && draft.trees() == trees
+                && draft.structures().sameRoutingObstacles(snapshot) && waterMatches.test(draft.water());
+    }
+
     /** 每次只记录第一个需要重算的原因。首轮未存稿与复核输入变化分开统计。 */
     public enum Decision {
         NO_SESSION, NO_ENDPOINT, LOCAL_SPLICE, CORRIDOR_BAN, PINNED_END, SHARED_CROSSING,

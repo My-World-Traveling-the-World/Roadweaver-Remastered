@@ -73,6 +73,27 @@ class PublishedTopologyTest {
     }
 
     @Test
+    void repeatedQueriesKeepStackedLayersLocalAcrossChunkBorders(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var start = new BlockPos(-25, 68, -17);
+            var overlap = start.east(8);
+            var end = overlap.east(33);
+            // 上层跨过负坐标区块边界，只有第一列和下层重合。两层高度的低十二位相同。
+            var bridge = overlap.above(4096);
+            var exit = end.above(4096);
+            RoadShardStorage.addRoads(level, List.of(road(start, overlap, start.getY()), road(bridge, exit, exit.getY())));
+            var published = new PublishedPavement(level, List.of(
+                    new StructureConnection(start, overlap, ConnectionStatus.COMPLETED),
+                    new StructureConnection(bridge, exit, ConnectionStatus.COMPLETED)));
+            assertFalse(published.connects(start, end.atY(0)));
+            assertTrue(published.connects(bridge, exit));
+            assertFalse(published.connects(end, start));
+            assertTrue(published.connects(overlap, start));
+            assertFalse(published.connects(bridge, end));
+        });
+    }
+
+    @Test
     void missingDonorKeepsBothLegsOfADetourUntilPavingExists(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             var first = road(SPAWN, MIDDLE, 68);

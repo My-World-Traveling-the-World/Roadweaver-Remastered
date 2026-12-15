@@ -86,39 +86,16 @@ public final class RouteBuildProgress {
         }
     }
 
-    /**
-     * **统计所有手绘路线中「还没结论」的连接数**。
-     *
-     * <h2>为什么需要它（而不是数 QUEUE）</h2>
-     * 原先 {@code RoadGenerationService.countPendingPlayerRouteConnections}
-     * 遍历的是调度队列 {@code QUEUE}，但 **QUEUE 只在
-     * {@code pauseScheduling() == false} 时才由 {@code refreshQueue} 填充** ——
-     * 于是形成死锁：
-     * <pre>
-     *   玩家点施工（确认框是 Screen）⇒ isScreenPauseActive() 真
-     *     ⇒ pauseScheduling() 真 ⇒ tick 在 refreshQueue 之前就 return
-     *     ⇒ QUEUE 永远空 ⇒ 计数 0 ⇒ 不豁免 ⇒ 循环
-     * </pre>
-     * 即「开着地图盯进度」恰恰让施工不动。
-     *
-     * <h2>为什么用 provider 口径</h2>
-     * {@code WorldDataProvider.getStructureConnections} 是**连接表的真源**，
-     * 与暂停状态**完全无关**。而且它天然包含状态为 {@code GENERATING} 的连接
-     * （已出队、正在建）—— 这正好补上了原先 javadoc 承诺却从未实现的
-     * 「把正在施工的也算进去」（W-3）。
-     *
-     * <h2>与 {@link #snapshot} 的关系</h2>
-     * 同一套遍历口径，只是不按 routeId 过滤（统计**全部**手绘路线的）。
-     * 这样「待施工数」只有一个真源，不会再出现两处口径不一致。
-     *
-     * @return 状态为 PLANNED 或 GENERATING 的手绘连接数
-     */
+    /** 暂停调度时队列可能为空，仍按已登记且在排队或施工的连接判断手绘优先级。 */
     public static int countActivePlayerRouteConnections(ServerLevel level) {
         if (level == null) {
             return 0;
         }
         try {
-            return countActivePlayerRouteConnections(WorldDataProvider.getInstance().getStructureConnections(level),
+            if (!RouteBuildRegistry.hasRegisteredConnections(level)) return 0;
+            var active = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+            if (active.isEmpty()) return 0;
+            return countActivePlayerRouteConnections(active,
                     connection -> RouteBuildRegistry.isPlayerRoute(level, connection));
         } catch (RuntimeException | LinkageError failure) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -152,21 +129,16 @@ public final class RouteBuildProgress {
         int planned = 0, generating = 0, completed = 0, failed = 0;
         int registered = 0;
 
-        var all = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (all != null) {
-            for (StructureConnection c : all) {
-                RouteBuildRegistry.Entry e = RouteBuildRegistry.lookup(level, c);
-                if (e == null || !routeId.equals(e.routeId())) {
-                    continue;
-                }
-                registered++;
-                switch (c.status()) {
-                    case PLANNED -> planned++;
-                    case GENERATING -> generating++;
-                    case COMPLETED -> completed++;
-                    case FAILED -> failed++;
-                    case PROTECTED_GAP, FILTERED -> completed++;   // 有结论，不再重试
-                }
+        for (var c : WorldDataProvider.getInstance().connectionSnapshot(level).all()) {
+            RouteBuildRegistry.Entry e = RouteBuildRegistry.lookup(level, c);
+            if (e == null || !routeId.equals(e.routeId())) continue;
+            registered++;
+            switch (c.status()) {
+                case PLANNED -> planned++;
+                case GENERATING -> generating++;
+                case COMPLETED -> completed++;
+                case FAILED -> failed++;
+                case PROTECTED_GAP, FILTERED -> completed++;   // 有结论，不再重试
             }
         }
 
@@ -202,20 +174,7 @@ public final class RouteBuildProgress {
      * </pre>
      */
 
-    // ─────────────────── 缓存───────────────────
-    //
-    // HUD 由 HudRenderCallback 每帧调用，而 snapshot() 会走
-    // 通过世界数据提供者读取持久结构连接。
-
-    // 该查询同步执行并复制完整结果，调用方应复用本轮快照。
-    //
-    // 也就是：客户端渲染线程每帧抢这把锁，而服务端线程在
-    // setStructureConnections 里还持有同一把锁做磁盘 save ——
-    // 提交施工的瞬间会造成明显的客户端卡顿。
-    //
-    // 这里加一层时间窗缓存：每 CACHE_TTL_MS 才真正汇总一次。
-    // 进度是给人看的，半秒延迟完全无感。
-
+    // 逐帧绘制时复用半秒内的进度，避免反复汇总整张连接表。
     private static final long CACHE_TTL_MS = 500L;
 
     private static volatile Snapshot cache = Snapshot.EMPTY;

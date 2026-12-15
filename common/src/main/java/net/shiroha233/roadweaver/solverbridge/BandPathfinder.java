@@ -62,6 +62,12 @@ public final class BandPathfinder implements Pathfinder {
     /** 包围盒在起终点外侧额外留的余量（格）—— 给绕行留空间。 */
     private static final int MIN_BOUNDS_PADDING = 128;
     private static final int MAX_BOUNDS_PADDING = 1024;
+
+    /** 补稿分组和正式搜索共用边距，长路即使不扩搜也可能超过短路的重试范围。 */
+    public static int searchPadding(BlockPos start, BlockPos end, int minimum) {
+        long distance = Math.abs((long) end.getX() - start.getX()) + Math.abs((long) end.getZ() - start.getZ());
+        return Math.max(minimum, (int) Math.clamp(distance / 3, MIN_BOUNDS_PADDING, MAX_BOUNDS_PADDING));
+    }
     /** 路幅净空已在采样时计入，额外的软避让沿用逐格网格的三格衰减距离。 */
     private static final double OBSTACLE_FALLOFF_BLOCKS = 3.0;
 
@@ -131,9 +137,7 @@ public final class BandPathfinder implements Pathfinder {
         }
 
         int step = Math.max(1, config.effectivePathGridStep());
-        long distance = Math.abs((long) end.getX() - start.getX()) + Math.abs((long) end.getZ() - start.getZ());
-        int padding = Math.max(config.coarseSearchPadding(),
-                (int) Math.clamp(distance / 3, MIN_BOUNDS_PADDING, MAX_BOUNDS_PADDING));
+        int padding = searchPadding(start, end, config.coarseSearchPadding());
         // 改道的 ThreadLocal 与快照显式字段都要兼容；空令不启动边检查或优惠查询。
         var ban = config.corridorBan();
         var attract = config.corridorAttract();

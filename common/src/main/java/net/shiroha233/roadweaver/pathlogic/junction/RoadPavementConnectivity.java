@@ -10,7 +10,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 /** 只索引本次改接涉及的道路。各层按完整高度存储，避免高世界中同列跨层相连。 */
 public final class RoadPavementConnectivity {
-    private final Long2ObjectOpenHashMap<Layer> columns = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<Layer[]> chunks = new Long2ObjectOpenHashMap<>();
 
     /** 端点裁到村界后，以独立原路的实际首尾为准，允许绕行主路。 */
     public static boolean retainsAccess(RoadData original, RoadData branch, RoadData donor) {
@@ -34,7 +34,9 @@ public final class RoadPavementConnectivity {
             // 借道站自己不落块，必须由真正施工的主路提供这部分铺面。
             if (masks.protectedGapAt(i) || masks.networkReuseAt(i)) continue;
             int height = height(road, i);
-            for (var point : road.roadSegmentList().get(i).positions()) {
+            var positions = road.roadSegmentList().get(i).positions();
+            for (int j = 0; j < positions.size(); j++) {
+                var point = positions.get(j);
                 addColumn(point.getX(), point.getZ(), height);
             }
         }
@@ -54,9 +56,9 @@ public final class RoadPavementConnectivity {
     }
 
     private boolean connects(BlockPos from, BlockPos to, boolean planning) {
-        var destination = columns.get(CoordKeys.blockXz(to));
+        var destination = column(to.getX(), to.getZ());
         if (destination == null) return false;
-        for (var a = columns.get(CoordKeys.blockXz(from)); a != null; a = a.next) {
+        for (var a = column(from.getX(), from.getZ()); a != null; a = a.next) {
             if (!(planning && from.getY() == 0) && !a.accessible(from.getY())) continue;
             for (var b = destination; b != null; b = b.next) {
                 if ((planning && to.getY() == 0 || b.accessible(to.getY())) && a.root() == b.root()) return true;
@@ -70,24 +72,42 @@ public final class RoadPavementConnectivity {
                 : road.roadSegmentList().get(index).middlePos().getY();
     }
 
+    private Layer column(int x, int z) {
+        var chunk = chunks.get(CoordKeys.blockXz(x >> 4, z >> 4));
+        return chunk == null ? null : chunk[(z & 15) * 16 + (x & 15)];
+    }
+
     private void addColumn(int x, int z, int height) {
-        long key = CoordKeys.blockXz(x, z);
-        var previous = columns.get(key);
+        var chunk = chunks.computeIfAbsent(CoordKeys.blockXz(x >> 4, z >> 4), ignored -> new Layer[256]);
+        int localX = x & 15, localZ = z & 15;
+        int index = localZ * 16 + localX;
+        var previous = chunk[index];
         for (var layer = previous; layer != null; layer = layer.next) {
             if (layer.height == height) return;
         }
-        var added = new Layer(height, previous);
-        // 只连可以迈步的相邻铺面，接入搜索半径和道路所有者都不能填补中间的空列。
+        Layer joined = null;
+        // 同区块的八邻域直接读列，只有跨过区块边界才另查索引。
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue;
-                var neighbor = columns.get(CoordKeys.blockXz(x + dx, z + dz));
+                int nx = localX + dx, nz = localZ + dz;
+                var neighbor = nx >= 0 && nx < 16 && nz >= 0 && nz < 16
+                        ? chunk[nz * 16 + nx] : column(x + dx, z + dz);
                 for (var layer = neighbor; layer != null; layer = layer.next) {
-                    if (layer.accessible(height)) added.join(layer);
+                    if (layer == joined || !layer.accessible(height)) continue;
+                    if (joined == null) joined = layer;
+                    else joined.join(layer);
                 }
             }
         }
-        columns.put(key, added);
+        // 已相接的同高单层列可共享节点。上下叠层的链表只属于本列。
+        if (previous == null && joined != null && joined.height == height && joined.next == null) {
+            chunk[index] = joined;
+        } else {
+            var added = new Layer(height, previous);
+            if (joined != null) added.join(joined);
+            chunk[index] = added;
+        }
     }
 
     private static final class Layer {

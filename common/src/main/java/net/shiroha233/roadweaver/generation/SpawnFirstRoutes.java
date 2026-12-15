@@ -46,10 +46,10 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     /** 只认可当前采样模式和配置下的有效粗稿，缺稿的批次要先准备结构与地形。 */
     static boolean hasDrafts(ServerLevel level, List<StructureConnection> tasks) {
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        var cost = ConfigService.routeSettings().pathfindingCost();
+        var readDraft = PlannedPathCache.batchReader(level, mode, ConfigService.routeSettings().pathfindingCost());
         for (var edge : tasks) {
             TaskFailures.throwIfInterrupted();
-            if (PlannedPathCache.find(level, edge, mode, cost).orElse(List.of()).size() < 2) return false;
+            if (readDraft.apply(edge).size() < 2) return false;
         }
         return true;
     }
@@ -61,7 +61,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
         return nextBatch(level.getSharedSpawnPos(), pending, limit, automatic(level, pending),
                 settings.roadAppearance().roadWidth(), shareRadius(settings),
-                edge -> PlannedPathCache.find(level, edge, mode, settings.pathfindingCost()).orElse(List.of()));
+                PlannedPathCache.batchReader(level, mode, settings.pathfindingCost()));
     }
 
     static List<StructureConnection> nextBatch(BlockPos spawn, List<StructureConnection> pending, int limit,
@@ -97,13 +97,13 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         if (villages.isEmpty()) return all(tasks);
         if (existing.reachesVillage()) return new SpawnFirstRoutes(List.of(), List.copyOf(tasks), true);
         var settings = ConfigService.routeSettings();
-        var mode = readCache ? TerrainSamplingSessions.forLevel(level).effectiveMode() : null;
+        Function<StructureConnection, List<BlockPos>> readDraft = readCache
+                ? PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(), settings.pathfindingCost())
+                : edge -> List.of();
         var paths = new HashMap<StructureConnection, List<BlockPos>>();
         for (var edge : automatic(level, tasks)) {
             TaskFailures.throwIfInterrupted();
-            var path = readCache ? PlannedPathCache.find(level, edge, mode, settings.pathfindingCost()).orElse(List.of())
-                    : List.<BlockPos>of();
-            paths.put(edge, path);
+            paths.put(edge, readDraft.apply(edge));
         }
         return choose(spawn, villages, tasks, existing.confirmed(), paths, settings.roadAppearance().roadWidth(),
                 readCache ? 0 : shareRadius(settings));

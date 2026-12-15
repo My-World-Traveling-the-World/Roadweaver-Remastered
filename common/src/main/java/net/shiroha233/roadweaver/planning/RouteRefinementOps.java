@@ -24,11 +24,13 @@ import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalRouteSlice;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalSamplingWindow;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.planning.terrain.DeferredRouteBatch;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.util.TaskFutures;
 
 /** 精修已规划路线并收集可交付结果，失败范围与取消由入口契约区分。 */
 public final class RouteRefinementOps {
@@ -79,13 +81,13 @@ public final class RouteRefinementOps {
         return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, missing, null, false);
     }
 
-    /** 逐路直搜跳过粗稿查询。其余模式缺稿时按整批地形范围交接，保留共桥与村口借道协商。 */
+    /** 逐路直搜跳过粗稿查询。粗采缺稿时只补相互影响的走廊，整区精采沿用完整范围。 */
     public static CompletableFuture<Void> prepareDeferredRoutes(ServerLevel level, List<StructureConnection> tasks,
                                                                 BooleanSupplier draftsReady) {
         var settings = ConfigService.captureRouteSettings();
         if (!usesBatchTerrain(settings) || draftsReady.getAsBoolean()) return prepareConnectivityCandidates(level, tasks);
         long epoch = ThreadPoolManager.currentEpoch();
-        return prepareConnectivityCandidates(level, tasks).thenCompose(ignored -> {
+        return TaskFutures.compose(prepareConnectivityCandidates(level, tasks), ignored -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
             try (var scope = ConfigService.useRouteSettings(settings)) {
                 return refineInitialBatchAsync(level, ConflictWindowOps.initialSamplingBounds(level, tasks), tasks,
@@ -443,26 +445,27 @@ public final class RouteRefinementOps {
         PathfindingCostConfig pathfinding = config.pathfindingCost().withPathGridStep(step);
         long epoch = ThreadPoolManager.currentEpoch();
         List<StructureConnection> tasks = List.copyOf(connectionsToPlan);
-        RoadPlanningService.LOGGER.info("【初始精修批次已调度】 " + "RoadWeaver initial refinement batch scheduled: step={} bounds=[{},{} -> {},{}] "
-                        + "samplingMask=false center=null radius=0 connections={} pass={}",
-                pathfinding.effectivePathGridStep(), bounds[0], bounds[1], bounds[2], bounds[3],
-                tasks.size(), pass);
-        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
+        var planned = ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
-            RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
-                    level,
-                    new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]),
-                    tasks,
-                    pathfinding,
-                    null,
-                    0,
-                    pass);
-            var result = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, config, epoch, null);
-            if (result == null || result.paths().isEmpty()) return result;
-            RoadPlanningService.LOGGER.info("【初始精修批次规划结束】 " + "RoadWeaver initial refinement batch planned: step={} requested={} resolvedPaths={}",
-                    pathfinding.effectivePathGridStep(), tasks.size(), result.paths().size());
-            return result;
-        }).thenCompose(result -> {
+            try (var scope = ConfigService.useRouteSettings(config)) {
+                var request = DeferredRouteBatch.select(new RoadTerrainPlanningPort.Request(level,
+                        new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]),
+                        tasks, pathfinding, null, 0, pass));
+                var area = request.bounds();
+                RoadPlanningService.LOGGER.info("【初始精修批次已调度】 RoadWeaver initial refinement batch scheduled: step={} bounds=[{},{} -> {},{}] "
+                                + "samplingMask=false center=null radius=0 connections={} pass={} retained={}",
+                        pathfinding.effectivePathGridStep(), area.minX(), area.minZ(), area.maxX(), area.maxZ(),
+                        request.connections().size(), pass, tasks.size() - request.connections().size());
+                var result = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, config, epoch, null);
+                if (result != null && !result.paths().isEmpty()) {
+                    RoadPlanningService.LOGGER.info("【初始精修批次规划结束】 RoadWeaver initial refinement batch planned: step={} requested={} resolvedPaths={}",
+                            pathfinding.effectivePathGridStep(), request.connections().size(), result.paths().size());
+                }
+                return pass == RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
+                        ? DeferredRouteBatch.includeRetainedForSnapshots(level, result) : result;
+            }
+        });
+        return TaskFutures.compose(planned, result -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
             try (var scope = ConfigService.useRouteSettings(config)) {
                 return result == null || result.paths().isEmpty()

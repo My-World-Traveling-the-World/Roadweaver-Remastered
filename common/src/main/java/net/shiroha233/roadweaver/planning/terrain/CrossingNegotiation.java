@@ -82,19 +82,21 @@ final class CrossingNegotiation {
         }
     }
 
-    /**
-     * 共享半径和吸引半径都为正、吸引倍率小于一时才协商。
-     * 配置缺失或关闭时返回空引用。开启后没有形成共享点时返回空的协商结果。
-     */
+    /** 补稿依赖与正式协商必须按同一条件和同一半径判断。 */
+    static int shareRadius(PathfindingCostConfig config) {
+        return config != null && config.corridorAttractRadius() > 0 && config.corridorAttractFactor() < 1
+                ? ConfigService.routeSettings().bridgeShareRadius() : 0;
+    }
+
+    /** 配置缺失或关闭时返回空引用。开启后没有形成共享点时返回空的协商结果。 */
     static Agreement agree(List<StructureConnection> connections,
                            Map<StructureConnection, List<BlockPos>> firstPass,
                            PathTerrainField terrain,
                            PathfindingCostConfig config) {
-        if (config == null) return null;
+        int shareRadius = shareRadius(config);
+        if (shareRadius <= 0) return null;
         int radius = config.corridorAttractRadius();
         double factor = config.corridorAttractFactor();
-        int shareRadius = ConfigService.routeSettings().bridgeShareRadius();
-        if (radius <= 0 || shareRadius <= 0 || !(factor < 1.0D)) return null;
         if (connections == null || connections.isEmpty() || firstPass == null || firstPass.isEmpty()) {
             return new Agreement(Map.of(), Map.of(), 0, 0);
         }

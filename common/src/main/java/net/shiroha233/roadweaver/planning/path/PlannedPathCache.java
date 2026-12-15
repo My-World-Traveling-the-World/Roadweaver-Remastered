@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -14,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -164,16 +166,45 @@ public final class PlannedPathCache {
                                                 TerrainSamplingMode effectiveMode,
                                                 PathfindingCostConfig config) {
         if (level == null || connection == null || effectiveMode == null || config == null) return Optional.empty();
-        PlannedPathKey key = PlannedPathKey.of(connection);
-        String computedFingerprint = fingerprintOrNull(level, effectiveMode, config);
+        var entry = findEntry(level, PlannedPathKey.of(connection), fingerprintOrNull(level, effectiveMode, config));
+        return entry == null ? Optional.empty() : Optional.of(entry.path());
+    }
+
+    /** 同一轮选路或预热共用配置指纹，逐路读取当前稿，遇到首条缺稿可以立即结束。 */
+    public static Function<StructureConnection, List<BlockPos>> batchReader(ServerLevel level,
+            TerrainSamplingMode mode, PathfindingCostConfig cost) {
+        var fingerprint = fingerprintOrNull(level, mode, cost);
+        return edge -> {
+            if (edge == null) return List.of();
+            var entry = findEntry(level, PlannedPathKey.of(edge), fingerprint);
+            return entry == null ? List.of() : entry.path();
+        };
+    }
+
+    /** 补稿时对整批只编码一次配置。路径与发布标记必须来自同一次缓存读取。 */
+    public static Map<StructureConnection, Draft> drafts(ServerLevel level, List<StructureConnection> tasks,
+            TerrainSamplingMode mode, PathfindingCostConfig cost) {
+        var fingerprint = fingerprintOrNull(level, mode, cost);
+        var found = new LinkedHashMap<StructureConnection, Draft>();
+        for (var edge : tasks) {
+            TaskFailures.throwIfInterrupted();
+            var entry = findEntry(level, PlannedPathKey.of(edge), fingerprint);
+            if (entry != null && entry.path().size() >= 2) found.put(edge, new Draft(entry.path(), entry.revision()));
+        }
+        return found;
+    }
+
+    public record Draft(List<BlockPos> path, Object revision) {}
+
+    private static Entry findEntry(ServerLevel level, PlannedPathKey key, String computedFingerprint) {
         boolean persistent = computedFingerprint != null;
         String fingerprint = persistent ? computedFingerprint : "";
         ConcurrentHashMap<PlannedPathKey, Entry> memory = memory(level);
         Entry cached = memory.get(key);
         if (cached != null && cached.fingerprint().equals(fingerprint)) {
-            return Optional.of(cached.path());
+            return cached;
         }
-        if (!persistent) return Optional.empty();
+        if (!persistent) return null;
         Entry loaded;
         PlannedPathStore store = store(level);
         try {
@@ -190,9 +221,9 @@ public final class PlannedPathCache {
             });
         } catch (IOException failure) {
             LOGGER.warn("读取待生成路径失败 dimension={} key={}", level.dimension().location(), key, failure);
-            return Optional.empty();
+            return null;
         }
-        return loaded == null || !loaded.fingerprint().equals(fingerprint) ? Optional.empty() : Optional.of(loaded.path());
+        return loaded != null && loaded.fingerprint().equals(fingerprint) ? loaded : null;
     }
 
     public static void discard(ServerLevel level, StructureConnection connection) {
@@ -483,6 +514,7 @@ public final class PlannedPathCache {
                     effectiveMode,
                     config);
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("计算待生成路径指纹失败 dimension={}，仅使用内存路径",
                     level.dimension().location(), failure);
             return null;

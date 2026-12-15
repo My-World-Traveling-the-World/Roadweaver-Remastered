@@ -32,7 +32,7 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
         if (roads.isEmpty()) return;
         StructureFileStorage.requireReadableConnections(level);
         boolean continuing = !InitialGenManager.active;
-        var pending = continuing ? StructureFileStorage.getStructureConnections(level) : List.<StructureConnection>of();
+        var pending = continuing ? StructureFileStorage.connectionSnapshot(level).active() : List.<StructureConnection>of();
         var indices = indexByEndpoints(pending);
         var automatic = InitialNetworkAttachment.automaticEdges(level);
         var byOwner = new HashMap<PlannedPathKey, Long>();

@@ -30,9 +30,9 @@ public final class InitialPlanLifecycleOps {
     static void batchUpdateConnectionStatus(WorldDataProvider provider, ServerLevel level,
                                             InitialRoadGenerationCoordinator.PublishedBatch batch) {
         if (batch.filtered().isEmpty() && batch.results().isEmpty() && batch.supplements().isEmpty()) return;
-        var current = provider.getStructureConnections(level);
-        if (current == null) return;
-        var updated = new ArrayList<>(current);
+        var snapshot = provider.connectionSnapshot(level);
+        if (snapshot.active().isEmpty() && batch.supplements().isEmpty()) return;
+        var updated = new ArrayList<>(snapshot.all());
         var changes = applyBatch(level, updated, batch);
         if (changes.isEmpty()) return;
         provider.setStructureConnections(level, updated);
@@ -172,13 +172,13 @@ public final class InitialPlanLifecycleOps {
 
     private static void logCompletionSummary(ServerLevel level, List<StructureConnection> publishedJunctions) {
         try {
-            List<StructureConnection> all = WorldDataProvider.getInstance().getStructureConnections(level);
+            var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level);
+            var all = snapshot.all();
             int completed = InitialGenManager.countByStatus(all, ConnectionStatus.COMPLETED);
             int protectedGap = InitialGenManager.countByStatus(all, ConnectionStatus.PROTECTED_GAP);
             int failed = InitialGenManager.countByStatus(all, ConnectionStatus.FAILED);
             int filtered = InitialGenManager.countByStatus(all, ConnectionStatus.FILTERED);
-            int stillPending = InitialGenManager.countByStatus(all, ConnectionStatus.PLANNED)
-                    + InitialGenManager.countByStatus(all, ConnectionStatus.GENERATING);
+            int stillPending = snapshot.active().size();
             InitialGenManager.LOGGER.info("【初始规划流程结束，连接状态已保存；不等同于全部方块竣工】 " + "RoadWeaver initial generation COMPLETED. Network status: total={} completed={} "
                             + "protectedGap={} failed={} filtered={} pending={}. "
                             + "checkpoint.txt is now state=COMPLETED, so the next world load skips initial "
@@ -214,17 +214,7 @@ public final class InitialPlanLifecycleOps {
     public static void update(ServerLevel level) {
         if (InitialGenManager.active) return;
 
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> conns = provider.getStructureConnections(level);
-
-        if (conns == null || conns.isEmpty()) {
-            InitialGenManager.total.set(0);
-            InitialGenManager.generating.set(0);
-            InitialGenManager.done.set(0);
-            InitialGenManager.failed.set(0);
-            return;
-        }
-
+        var conns = WorldDataProvider.getInstance().connectionSnapshot(level).all();
         int g = 0, c = 0, f = 0;
         for (StructureConnection sc : conns) {
             ConnectionStatus s = sc.status();

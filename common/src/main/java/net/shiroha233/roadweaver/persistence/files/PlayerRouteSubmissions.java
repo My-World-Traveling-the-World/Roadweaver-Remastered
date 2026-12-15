@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage.PlayerRouteSubmission;
 import org.slf4j.Logger;
@@ -76,19 +75,11 @@ final class PlayerRouteSubmissions {
                 ? Set.of() : new LinkedHashSet<>(List.of(edges.split(";")))));
     }
 
-    /** 只保留还存在的旧连接。被删除的边未来重新接纳时应从新控制点生成。 */
-    static void append(Map<String, String> meta, UUID route, Supplier<Set<String>> existing,
-                       Set<String> acceptedEdges, String snapshot) {
+    /** 调用方已经按现有连接清理归属。重提时沿用旧批次各自的控制点。 */
+    static void append(Map<String, String> meta, UUID route, Set<String> acceptedEdges, String snapshot) {
         List<PlayerRouteSubmission> next = new ArrayList<>();
         List<PlayerRouteSubmission> previous = read(meta, route);
-        if (previous != null) {
-            Set<String> existingEdges = existing.get();
-            for (var submission : previous) {
-                Set<String> retained = new LinkedHashSet<>(submission.edges());
-                retained.retainAll(existingEdges);
-                if (!retained.isEmpty()) next.add(new PlayerRouteSubmission(submission.snapshot(), retained));
-            }
-        }
+        if (previous != null) next.addAll(previous);
         next.add(new PlayerRouteSubmission(snapshot, acceptedEdges));
         meta.put("player_route_submissions:" + route, GSON.toJson(next));
         meta.remove("player_route_edges:" + route);
