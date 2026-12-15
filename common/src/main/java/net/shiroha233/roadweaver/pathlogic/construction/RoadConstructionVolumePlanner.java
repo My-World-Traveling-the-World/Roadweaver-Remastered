@@ -479,7 +479,7 @@ public final class RoadConstructionVolumePlanner {
         PlannedSection section = PlannedSectionBuilder.plannedSection(
                 segment, index, centers, profile, spanStart);
         if (section == null) return true;
-        boolean junction = masks.tunnelJunction[index];
+        boolean junction = masks.tunnelJunction[index] || isTunnelJunction(road, index);
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
         var settings = TunnelBuildSettings.from(context.config());
         int roof = settings.roofOffset();
@@ -498,7 +498,7 @@ public final class RoadConstructionVolumePlanner {
         for (BlockPos column : section.interior()) {
             int clearTo;
             if (junction) {
-                clearTo = settings.clearHeight();
+                clearTo = settings.roofOffset();
             } else if (portal) {
                 int terrain = context.terrain().sample(column.getX(), column.getZ());
                 clearTo = RoadTunnelBuilder.portalClearHeight(terrain, column.getY(), settings.clearHeight());
@@ -508,6 +508,14 @@ public final class RoadConstructionVolumePlanner {
             int minY = paved.contains(column.asLong()) ? column.getY() - 1 : column.getY() + 1;
             if (!visitor.visit(new ColumnVolume(index, kind, column.getX(), column.getZ(),
                     minY, column.getY() + clearTo))) return false;
+            if ((junction || portal) && !visitFallingCap(visitor, index, kind, column.getX(), column.getZ(),
+                    column.getY() + clearTo, 1)) return false;
+        }
+        if (junction) {
+            for (BlockPos wall : section.walls()) {
+                if (!visitor.visit(new ColumnVolume(index, kind, wall.getX(), wall.getZ(),
+                        wall.getY() - 1, wall.getY() + roof))) return false;
+            }
         }
         if (!portal && !junction) {
             for (BlockPos wall : section.walls()) {
@@ -519,6 +527,24 @@ public final class RoadConstructionVolumePlanner {
                 road, portal, junction, scenic, false, false, halfOpen, null, settings);
         return TunnelConstructionVolumes.visit(plan, context.blockAt(), position -> visitor.visit(new ColumnVolume(
                 index, kind, position.getX(), position.getZ(), position.getY(), position.getY())));
+    }
+
+    /** 路口角色沿用定稿跨度标签，施工与体积规划不能一个按 junction 一个按普通洞身处理。 */
+    private static boolean isTunnelJunction(RoadData road, int index) {
+        if (road == null || road.roadSegmentList() == null || index < 0 || index >= road.roadSegmentList().size()) {
+            return false;
+        }
+        var center = road.roadSegmentList().get(index).middlePos();
+        if (road.spans() == null || center == null) return false;
+        for (RoadSpan span : road.spans()) {
+            if (span == null || span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION) continue;
+            if (span.start() != null && span.end() != null
+                    && (span.start().equals(center) || span.end().equals(center))) {
+                // 端点列属于路口，洞身内部站仍按普通隧道检查。
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean visitFallingCap(VolumeVisitor visitor,

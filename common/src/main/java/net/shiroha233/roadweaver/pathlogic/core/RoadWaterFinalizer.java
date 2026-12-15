@@ -105,7 +105,8 @@ final class RoadWaterFinalizer {
             }
             if (crossed == rd) return;
             var crossedValidation = FinalRoadWaterValidator.validate(level, crossed, cache, streams);
-            if (!crossedValidation.safe() || !RoadDataValidator.validateFinalRoad(crossed).valid()) return;
+            if (!crossedValidation.safe() || !RoadDataValidator.validateFinalRoad(crossed).valid()
+                    || !RoadPathCalculator.hasBuildableConstructionHeight(crossed, level, cache)) return;
             SpanType promotedType = RoadCrossingOps.crossingTypeAtCollision(crossed, waterCollision.segmentIndex());
             rd = crossed;
             waterValidation = crossedValidation;
@@ -160,7 +161,8 @@ final class RoadWaterFinalizer {
                     roadCfg.culvertMaxStations(), roadCfg.culvertMaxWaterDepth(),
                     owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2,
                     FinalRoadWaterValidator.probe(level, cache, streams));
-            if (!culvert.changed() || !RoadDataValidator.validateFinalRoad(culvert.road()).valid()) return;
+            if (!culvert.changed() || !RoadDataValidator.validateFinalRoad(culvert.road()).valid()
+                    || !RoadPathCalculator.hasBuildableConstructionHeight(culvert.road(), level, cache)) return;
             rd = culvert.road();
             waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
             waterCollision = waterValidation.collision();
@@ -177,7 +179,7 @@ final class RoadWaterFinalizer {
             RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(
                     rd, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                     candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
-            if (gapped == null) return;
+            if (gapped == null || !RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache)) return;
             rd = gapped;
             waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
             waterCollision = waterValidation.collision();

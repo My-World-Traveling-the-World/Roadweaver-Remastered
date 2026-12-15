@@ -18,6 +18,7 @@ import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.TemplateStructurePiece;
 import net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement;
 import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.phys.AABB;
@@ -83,6 +84,8 @@ final class PieceOccupancy {
     private final Rotation rotation;
     private final BlockPos rotationPivot;
     private final boolean replaceJigsaws;
+    private final List<StructureProcessor> processors;
+    private final boolean terrainProjected;
     private volatile Map<Long, Byte> occupied;
     private volatile List<AABB> collisionBoxes;
     private volatile boolean resolved;
@@ -90,12 +93,26 @@ final class PieceOccupancy {
 
     PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
                    Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws) {
+        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, List.of(), false);
+    }
+
+    PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
+                   Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws,
+                   List<StructureProcessor> processors) {
+        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, processors, false);
+    }
+
+    PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
+                   Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws,
+                   List<StructureProcessor> processors, boolean terrainProjected) {
         this.templateResolver = templateResolver;
         this.origin = origin;
         this.mirror = mirror;
         this.rotation = rotation;
         this.rotationPivot = rotationPivot;
         this.replaceJigsaws = replaceJigsaws;
+        this.processors = processors == null ? List.of() : List.copyOf(processors);
+        this.terrainProjected = terrainProjected;
     }
 
     private PieceOccupancy(Map<Long, Byte> occupied) {
@@ -109,6 +126,8 @@ final class PieceOccupancy {
         this.rotation = Rotation.NONE;
         this.rotationPivot = BlockPos.ZERO;
         this.replaceJigsaws = false;
+        this.processors = List.of();
+        this.terrainProjected = false;
         this.occupied = Map.copyOf(occupied);
         if (suppliedCollisionBoxes == null) {
             List<AABB> boxes = new ArrayList<>(occupied.size());
@@ -153,7 +172,8 @@ final class PieceOccupancy {
                     () -> single instanceof SinglePoolElementTemplateAccess templateAccess
                             ? templateAccess.roadweaver$getTemplate(level.getStructureManager())
                             : null,
-                    pool.getPosition(), Mirror.NONE, pool.getRotation(), BlockPos.ZERO, true);
+                    pool.getPosition(), Mirror.NONE, pool.getRotation(), BlockPos.ZERO, true,
+                    List.of(), single.getProjection() == net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool.Projection.TERRAIN_MATCHING);
         }
         if (piece instanceof TemplateStructurePiece templatePiece) {
             StructurePlaceSettings settings = templatePiece.placeSettings();
@@ -164,7 +184,8 @@ final class PieceOccupancy {
                         settings.getMirror(),
                         settings.getRotation(),
                         settings.getRotationPivot(),
-                        settings.getProcessors().contains(JigsawReplacementProcessor.INSTANCE));
+                        settings.getProcessors().contains(JigsawReplacementProcessor.INSTANCE),
+                        settings.getProcessors());
             }
         }
         String className = piece.getClass().getName();
@@ -301,6 +322,24 @@ final class PieceOccupancy {
                         }
                         blocksRead++;
                         if (blocks.size() > MAX_CACHED_BLOCKS) { overflow = true; return; }
+                    }
+                }
+                // TERRAIN_MATCHING/GravityProcessor 会把结构件随坡面下移；缺少真实世界列时，
+                // 对整片范围做保守保护，避免只按模板固定 Y 判断而漏掉斜坡村屋与村道。
+                if (terrainProjected && !shapes.isEmpty()) {
+                    double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY;
+                    double minZ = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+                    double maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+                    for (AABB shape : shapes) {
+                        if (shape == null) continue;
+                        minX = Math.min(minX, shape.minX - 4); minY = Math.min(minY, shape.minY - 8);
+                        minZ = Math.min(minZ, shape.minZ - 4); maxX = Math.max(maxX, shape.maxX + 4);
+                        maxY = Math.max(maxY, shape.maxY); maxZ = Math.max(maxZ, shape.maxZ + 4);
+                    }
+                    if (Double.isFinite(minX) && Double.isFinite(maxX)) {
+                        var conservative = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+                        shapes = new ArrayList<>(shapes);
+                        shapes.add(conservative);
                     }
                 }
                 occupied = Map.copyOf(blocks);

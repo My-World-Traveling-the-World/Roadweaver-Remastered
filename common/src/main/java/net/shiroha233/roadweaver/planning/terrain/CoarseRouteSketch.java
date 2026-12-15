@@ -107,7 +107,7 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
                 if (reachable < upper[i]) upper[i] = reachable;
                 else source = i;
             }
-            if (depth[n - 1] == 0 && source > 0 && source < n - 1 && lower[n - 1] > upper[n - 1]) {
+            if (depth[n - 1] == 0 && source >= 0 && source < n - 1 && lower[n - 1] > upper[n - 1]) {
                 climb = new EndpointClimb(n - 1, source, lower[n - 1] - upper[n - 1]);
             }
             source = n - 1;
@@ -116,7 +116,7 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
                 if (reachable < upper[i]) upper[i] = reachable;
                 else source = i;
             }
-            if (depth[0] == 0 && source > 0 && source < n - 1 && lower[0] > upper[0]
+            if (depth[0] == 0 && source > 0 && source <= n - 1 && lower[0] > upper[0]
                     && (climb == null || lower[0] - upper[0] > climb.missingHeight())) {
                 climb = new EndpointClimb(0, source, lower[0] - upper[0]);
             }

@@ -48,7 +48,9 @@ final class AutomaticRouteLoops {
             }
             BlockPos start = path.get(i);
             int end = furthestNeighbor(start, reach, lastStation);
-            if (end > i + 1 && distance[end] - distance[i] > minimumLoop) next[i] = end;
+            // 同层三维自交环没有最小首尾间距，允许折回同一站；普通跨格接缝仍按最小环长。
+            boolean sameStationLoop = start.equals(path.get(end));
+            if (end > i + 1 && (sameStationLoop || distance[end] - distance[i] > minimumLoop)) next[i] = end;
             lastStation.putIfAbsent(start, i);
         }
         return join(path, width, level, ban, draft, next);

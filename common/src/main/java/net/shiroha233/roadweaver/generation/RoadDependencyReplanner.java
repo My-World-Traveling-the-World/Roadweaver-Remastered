@@ -15,7 +15,6 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 /** 供体删除事务完成后，撤销支路缓存并把失去实际路面的连接交回规划。 */
 final class RoadDependencyReplanner {
@@ -23,9 +22,8 @@ final class RoadDependencyReplanner {
 
     static void replan(ServerLevel level, List<RoadData> invalidated) {
         if (invalidated.isEmpty()) return;
-        long epoch = ThreadPoolManager.currentEpoch();
         Runnable replan = () -> {
-            if (!ThreadPoolManager.isEpoch(epoch) || !RoadLifecycle.allowsWrites()) return;
+            if (!RoadLifecycle.allowsWrites()) return;
             var provider = WorldDataProvider.getInstance();
             var current = provider.getStructureConnections(level);
             var connections = new ArrayList<>(current == null ? List.<StructureConnection>of() : current);

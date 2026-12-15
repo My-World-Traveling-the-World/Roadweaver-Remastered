@@ -238,7 +238,8 @@ public final class CoarseTerrainRegionSampler {
                                                                           List<CoarseTerrainTileKey> keys,
                                                                           CoarseTerrainSamplingProgress progress) {
         int parallelism = resolveTileLoadParallelism(keys.size());
-        if (parallelism <= 1) {
+        // 调用线程已持粗算许可时，子线程再申请同一单位会死锁；改走当前线程串行加载。
+        if (parallelism <= 1 || net.shiroha233.roadweaver.runtime.BackgroundCpuWork.isHoldingCoarseUnit()) {
             return loadTilesSequentially(level, keys, progress);
         }
         return loadTilesInParallel(level, keys, parallelism, progress);

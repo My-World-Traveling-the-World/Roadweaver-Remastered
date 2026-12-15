@@ -108,16 +108,32 @@ final class RoadUnitStations {
             // 单点路口锚标记同层共享位置。同提示坐标分属不同定稿路层时仍不能选代表站。
             // 物理跨度及跨站锚必须唯一，内部同层重合继续交给完整路幅恢复。
             if (pointJunction(span)) {
-                if (splitLayers.contains(span.start())) throw ambiguous(span.start(), indices[i][0]);
+                if (splitLayers.contains(span.start())) {
+                    throw ambiguous(span.start(), indices[i][0], otherFirst(indices[i][0], indices[i][1], actualCounts, result));
+                }
             } else {
-                if (actualCounts.get(start) > 1) throw ambiguous(start, indices[i][0]);
-                if (actualCounts.get(end) > 1) throw ambiguous(end, indices[i][1]);
+                if (actualCounts.get(start) > 1) {
+                    throw ambiguous(start, indices[i][0], otherFirst(indices[i][0], indices[i][1], actualCounts, result));
+                }
+                if (actualCounts.get(end) > 1) {
+                    throw ambiguous(end, indices[i][1], otherFirst(indices[i][1], indices[i][0], actualCounts, result));
+                }
             }
             changed |= !start.equals(span.start()) || !end.equals(span.end());
             rebound.add(start.equals(span.start()) && end.equals(span.end()) ? span
                     : new RoadSpan(start, end, span.type()));
         }
         return changed ? new Canonical(List.copyOf(result), List.copyOf(rebound)) : new Canonical(segments, spans);
+    }
+
+    private static int otherFirst(int station, int partner, Map<BlockPos, Integer> counts,
+            List<RoadSegmentPlacement> segments) {
+        var center = segments.get(station).middlePos();
+        if (counts.getOrDefault(center, 0) < 2) return -1;
+        for (int i = 0; i < segments.size(); i++) {
+            if (i != station && segments.get(i).middlePos().equals(center)) return i;
+        }
+        return partner >= 0 && partner != station ? partner : -1;
     }
 
     private static Set<Long> ambiguousColumns(List<RoadSegmentPlacement> segments) {
@@ -189,10 +205,14 @@ final class RoadUnitStations {
     }
 
     private static ProfileConflict.Rejected ambiguous(BlockPos center, int station) {
+        return ambiguous(center, station, -1);
+    }
+
+    private static ProfileConflict.Rejected ambiguous(BlockPos center, int station, int limitingStation) {
         Road.LOGGER.warn("【单位施工站路层无法用存档坐标唯一表示，拒绝候选】 [ROAD-PROFILE-UNIT] result=ambiguous_span station={} pos={}",
                 station, center);
         return new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE,
-                station, -1, center.getY(), center.getY(), center));
+                station, limitingStation, center.getY(), center.getY(), center));
     }
 
     private record Normalized(List<RoadSegmentPlacement> segments, int[] originalIndices) {}

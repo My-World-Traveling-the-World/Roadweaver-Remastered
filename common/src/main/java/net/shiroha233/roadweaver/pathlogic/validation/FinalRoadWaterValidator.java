@@ -295,8 +295,7 @@ public final class FinalRoadWaterValidator {
                 if (bridge[index] && !observed && targetY > column.bedY()) continue;
                 // 短跨用目标路面直接铺；只有跨度标签而甲板仍贴水，会在施工时盖住过水口。
                 int clearance = bridge[index] ? Math.max(1, bridgeClearance)
-                        : crossing[index] || culvert[index] || observed || column.source().startsWith("streams_")
-                        ? RoadConstants.SHALLOW_WATER_DECK_CLEARANCE : 0;
+                        : RoadConstants.SHALLOW_WATER_DECK_CLEARANCE;
                 int requiredY = column.waterSurfaceY() + clearance;
                 if (targetY >= requiredY) continue;
                 wetColumns++;

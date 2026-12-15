@@ -94,6 +94,8 @@ public final class ServerPlanningHooks {
             if (level == null) return;
 
             StructureDiscoveryService.discoverFromLevel(level);
+            // 服务端重载时也要重建手绘路线意图，不能依赖客户端 JOIN 回调。
+            net.shiroha233.roadweaver.route.RouteBuildService.rebuildRegistryFromStorage(level, java.util.List.of());
             // 与存档里的未完工区块取并集，保留本轮预热已进入队列的区块。
             DeferredInitialRoadConstructionService.recover(level);
             // 开局状态由prepareLevels混入入口管理，此处重置会抹除待交付路径和精确结构快照。

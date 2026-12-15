@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.tuning;
 
 import com.google.gson.GsonBuilder;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import com.google.gson.JsonParser;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -36,20 +38,25 @@ class RouteParityReplayTest {
                         + "0,0,64,64,false,0,minecraft:plains\n"
                         + "1,0,64,64,false,0,minecraft:plains\n"
                         + "2,0,64,64,false,0,minecraft:plains\n");
+        Path input = Files.writeString(directory.resolve("same.txt"), "0 0 0 64\n0 1 0 64\n0 2 0 64\n");
+        String hash = digest(input);
         Path legacyRoad = writeRoad(directory.resolve("legacy.nbt"), 64);
         Path nextRoad = writeRoad(directory.resolve("next.nbt"), 65);
-        Path legacySummary = summary(directory.resolve("legacy.json"), inputHash("same"), terrain, legacyRoad, "legacy-column-valid", 5);
-        Path nextSummary = summary(directory.resolve("next.json"), inputHash("same"), terrain, nextRoad, "offline-candidate-valid", 5);
+        Path legacySummary = summary(directory.resolve("legacy.json"), hash, input, terrain, legacyRoad, "legacy-column-valid", 5);
+        Path nextSummary = summary(directory.resolve("next.json"), hash, input, terrain, nextRoad, "offline-candidate-valid", 5);
         Path output = directory.resolve("parity.json");
         RouteParityReplay.main(new String[]{"--legacy-summary", legacySummary.toString(),
                 "--next-summary", nextSummary.toString(), "--out", output.toString()});
         var row = JsonParser.parseString(Files.readString(output)).getAsJsonObject()
                 .getAsJsonArray("pairs").get(0).getAsJsonObject();
-        assertEquals("same", row.get("inputSha256").getAsString());
+        assertEquals(hash, row.get("inputSha256").getAsString());
         assertEquals(2.0, row.getAsJsonObject("legacyMetrics").get("length").getAsDouble(), 0.0001);
+        assertTrue(row.getAsJsonObject("legacyMetrics").get("windowPeakSevenths").getAsInt() <= 1);
+        assertFalse(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
+        assertFalse(row.get("deltaComparable").getAsBoolean());
         assertEquals(1.0, row.getAsJsonObject("legacyMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertEquals(1.0, row.getAsJsonObject("nextMetrics").get("totalClimb").getAsDouble(), 0.0001);
-        assertEquals(0.0, row.getAsJsonObject("delta").get("totalClimb").getAsDouble(), 0.0001);
+        assertTrue(row.getAsJsonObject("delta").keySet().isEmpty());
         assertFalse(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
         assertFalse(row.getAsJsonObject("nextMetrics").get("volumesComplete").getAsBoolean());
         assertEquals(0L, row.getAsJsonObject("legacyMetrics").get("possibleBlocks").getAsLong());
@@ -66,8 +73,10 @@ class RouteParityReplayTest {
                         + "1,0,64,64,false,0,minecraft:plains\n"
                         + "2,0,64,64,false,0,minecraft:plains\n");
         Path road = writeRoad(directory.resolve("narrow.nbt"), 64);
-        Path left = summary(directory.resolve("left.json"), inputHash("same"), terrain, road, "legacy-column-valid", 5);
-        Path right = summary(directory.resolve("right.json"), inputHash("same"), terrain, road, "offline-candidate-valid", 5);
+        Path input = Files.writeString(directory.resolve("narrow.txt"), "0 0 0 64\n");
+        String hash = digest(input);
+        Path left = summary(directory.resolve("left.json"), hash, input, terrain, road, "legacy-column-valid", 5);
+        Path right = summary(directory.resolve("right.json"), hash, input, terrain, road, "offline-candidate-valid", 5);
         Path output = directory.resolve("narrow-parity.json");
         RouteParityReplay.main(new String[]{"--legacy-summary", left.toString(),
                 "--next-summary", right.toString(), "--out", output.toString()});
@@ -83,8 +92,10 @@ class RouteParityReplayTest {
         Path terrain = Files.writeString(directory.resolve("terrain.csv"),
                 "x,z,surfaceY,groundY,isWater,waterDepth,biome\n0,0,64,64,false,0,minecraft:plains\n");
         Path road = writeRoad(directory.resolve("road.nbt"), 64);
-        Path legacy = summary(directory.resolve("legacy.json"), inputHash("same"), terrain, road, "legacy-column-valid", 5);
-        Path next = summary(directory.resolve("next.json"), inputHash("same"), terrain, road, "offline-candidate-valid", 7);
+        Path input = Files.writeString(directory.resolve("same.txt"), "0 0 0 64\n");
+        String hash = digest(input);
+        Path legacy = summary(directory.resolve("legacy.json"), hash, input, terrain, road, "legacy-column-valid", 5);
+        Path next = summary(directory.resolve("next.json"), hash, input, terrain, road, "offline-candidate-valid", 7);
         assertThrows(IllegalStateException.class, () -> RouteParityReplay.main(
                 new String[]{"--legacy-summary", legacy.toString(), "--next-summary", next.toString()}));
     }
@@ -104,10 +115,11 @@ class RouteParityReplayTest {
         return file;
     }
 
-    private static Path summary(Path file, String hash, Path terrain, Path road, String result, int width) throws Exception {
+    private static Path summary(Path file, String hash, Path input, Path terrain, Path road, String result, int width) throws Exception {
         var row = new java.util.LinkedHashMap<String, Object>();
         row.put("inputSha256", hash);
-        row.put("terrainSha256", "terrain-hash");
+        row.put("input", input.toString());
+        row.put("terrainSha256", digest(terrain));
         row.put("terrainFile", terrain.toString());
         row.put("replayWidth", width);
         row.put("requestedStart", "0,64,0");
@@ -115,10 +127,14 @@ class RouteParityReplayTest {
         row.put("gradeCap", "loose");
         row.put("result", result);
         row.put("roadFile", road.toString());
-        row.put("roadSha256", "road-hash");
+        row.put("roadSha256", digest(road));
         row.put("buildRange", java.util.Map.of("minY", -64, "maxYExclusive", 320));
         Files.writeString(file, new GsonBuilder().create().toJson(List.of(row)));
         return file;
+    }
+
+    private static String digest(Path file) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
 
     private static String inputHash(String value) {

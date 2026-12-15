@@ -16,6 +16,11 @@ import java.util.function.IntConsumer;
 
 public final class BackgroundCpuWork {
     private static final ThreadLocal<Boolean> HOLDING = ThreadLocal.withInitial(() -> false);
+
+    /** 调用线程已持有粗算许可时，内部 tile 加载必须串行，避免再次排队等待同一许可。 */
+    public static boolean isHoldingCoarseUnit() {
+        return HOLDING.get();
+    }
     private BackgroundCpuWork() {}
 
     /** 协调线程交付整批产物时，仍按开始时捕获的服务端代次检查取消。 */

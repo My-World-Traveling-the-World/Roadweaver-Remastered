@@ -824,7 +824,10 @@ public final class StructureFileStorage {
     public static synchronized void clearForLevel(ServerLevel level) {
         STATE_CACHE.remove(level);
         RETRY_AT.remove(level);
-        SNAPSHOT_CACHE.reset();
+        // 只有主世界卸载/停服才失效快照；下界末地卸载不能连带清空主世界缓存。
+        if (level != null && net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())) {
+            SNAPSHOT_CACHE.reset();
+        }
     }
 
     private static Path statePath(ServerLevel level) {

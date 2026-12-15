@@ -275,7 +275,15 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         var connections = copyConnections(level, provider);
         for (var current : connections) {
             if (PlanningUtils.sameEdge(current, planned)) {
-                return !accepted(current) && current.status() != ConnectionStatus.GENERATING;
+                if (accepted(current) || current.status() == ConnectionStatus.GENERATING) return false;
+                // 失败或过滤后的旧边显式重试时必须恢复为待建，不能留在 FAILED/FILTERED。
+                if (current.status() != ConnectionStatus.PLANNED) {
+                    var retried = new StructureConnection(current.from(), current.to(), ConnectionStatus.PLANNED);
+                    connections.set(connections.indexOf(current), retried);
+                    provider.setStructureConnections(level, connections);
+                    MapPatchService.publishConnection(level, retried);
+                }
+                return true;
             }
         }
         connections.add(planned);

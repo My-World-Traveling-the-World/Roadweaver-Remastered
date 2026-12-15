@@ -61,7 +61,7 @@ public final class SpawnCabinPlacer {
         StructureFileStorage.addStructures(
                 level,
                 java.util.List.of(new StructureInfo(new BlockPos(anchor.getX(), 0, anchor.getZ()), STRUCTURE_ID.toString())),
-                StructureFileStorage.SOURCE_MANUAL
+                StructureFileStorage.SOURCE_PREDICTED
         );
 
         return true;

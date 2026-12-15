@@ -28,6 +28,12 @@
 | A71 结构与注释 | P2 | 生产 Java 836 份、109459 有效行，净增 185 行。超八参非构造方法 24 个，双向包依赖 22 对。3851 处附着文档和 951 处日志通过中文检查，详见 [J9](docs/J9-逐文件整理清单.md)。 |
 | A72 离线交付 | P1 | 主回归 3353 项、Fabric 8 项、Python 33 项通过，GameTest 已编译。冻结契约、千行检查、144 份道路与地形摘要、旧档副本和开发包已核对。[交接与校验值](HANDOFF.md#验证与产物) |
 
+### 2026-12-16 独立审查第一批修复与剩余项
+
+根据独立审查报告，已修复并纳入全量回归（`PASS tests=3361 skipped=0 aborted=0 failed=0`）：出生点不再被标成 `SOURCE_MANUAL` 从而解禁首村补接；路面凸起削平不再删除受保护方块；施工拒建原因仅对结构保护类缺口允许 `RESET` 重试；粗路端点高程允许 `source=0/n-1` 接坡，粗爬坡预算会为离网短边至少保留 1 格；运行期 `BackgroundCpuWork` 持有粗算许可时，粗瓦片改走串行避免 `ACTIVE_COARSE_UNITS` 跨线程死锁；粗瓦片超时边界先回读内存/future；服务端启动重建手绘意图；`RoadTaskExecutor` 跳过 Idle 接管/非 `PLANNED` 边并用状态前置条件保护；`RoadChunkConstruction` 仅结案后释放巨树预留；空载普通水列统一给施工净空，水修复/接坡候选补施工高度复核；`RouteParityReplay` 修正 7× 峰值单位、缺列/拒绝边不产体积差值、校验输入/地形/道路摘要并要求严格键集合。
+
+后续批次已补：`RoadUnitStations` 自交端点转为可恢复站号见证；`AutomaticRouteLoops` 可折叠同层短自交环；`StridedTerrainField` 按缺测掩码忽略越界零值；`RoadPlanConsistencyService` 合并后保留早期洞身并延伸 Streams 桥头；`RoadDataValidator.findFootprintClash` 允许深隧道下穿地表路；`PieceOccupancy` 对 TERRAIN_MATCHING 模板作保守斜面占地；`ApiBackendImpl` 失败/过滤边显式重试恢复 PLANNED；`RoadDependencyReplanner` 去掉跨维度丢重置的旧 epoch 拦截；`InitialRoadReceipt` 隔离坏 JSON；`StructureFileStorage.clearForLevel` 仅主世界清快照；`PublishedPavement` 仅在出生点与近端路面同层时保留容差入口。仍未完成：`RoadStartupGate` 异步跳过开局、`RoadFileStorage.STORES` 停服竞争、`RoadTaskExecutor` 与 Idle 的完整取消联动、装饰路灯登记与巨树保护区保护、客户端地图跨维度和删路分段、局部后置修高 `GradeCap` 全覆盖、客户端渲染线程采样、`RouteParityReplay` 配置/模板/体素口径与旧 JSON 重生成，以及 P2/P3 的边界项。所有剩余项继续按“先修直接断路、误拒和毁块，再做低收益整理”排序；R7 隔离服继续暂停。
+
 ### J8 完整后处理统一对照（2026年12月15日）
 
 已新增 `RouteParityReplay` 与 `RouteParityReplayTest`，并在冻结旧仓完整后处理回放中补出最终 NBT。west、east 各五条真实入口原始路线已完成同输入、同端点、路宽 5、空结构列高模型的旧/新完整后处理对照：west 旧版五路通过但五条最终 NBT 均存在深切站未入洞，新版四路通过、一条大批量路线 `profile-rejected`；east 旧版五路均被最终校验拒收，新版五路全部 `offline-candidate-valid`。结果显示两版差异主要在旧版跨度覆盖与实际起伏：例如 west `BAND` 旧版 333 站、累计起伏 24、七格峰值 3/7，对应新版 324 站、累计起伏 14、七格峰值 1/7。详见 [J8 对照](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。

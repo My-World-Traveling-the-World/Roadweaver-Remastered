@@ -132,8 +132,8 @@ public final class RoadDataValidator {
                     int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
                             column.getX(), column.getZ(), centers, profile, earlier, 2) : profile[earlier];
                     long separation = Math.abs((long) y - oldY);
-                    // 洞顶、上层路基之外至少留两格岩层，才允许不同路腿同列经过。
-                    boolean stackedTunnel = tunnel[i] && tunnel[earlier]
+                    // 只要下层是洞身且竖向间距足以留出洞顶保护层，就可让上层地表路或高架桥经过。
+                    boolean stackedTunnel = tunnel[earlier]
                             && separation >= RoadTunnelBuilder.roofOffset() + 4;
                     int sectionWidth = tunnel[i] || tunnel[earlier] ? candidate.width() + 4 : candidate.width();
                     if (separation >= 2 && !stackedTunnel
@@ -453,8 +453,11 @@ public final class RoadDataValidator {
             var sampler = cache.getAccurateSampler(level);
             var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
             var samples = sampler.samplePositions(centers);
-            return FinalRoadHeightRepair.repair(road, position -> sampler.surfaceHeight(samples.get(
-                    AccurateHeightSample.key(position.getX(), position.getZ()))));
+            return FinalRoadHeightRepair.repair(road, position -> {
+                var sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
+                // 缺样时保留当前站高，交由后续施工采样补采，不在工具里抛空指针。
+                return sample == null ? position.getY() : sampler.surfaceHeight(sample);
+            });
         } finally {
             net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats
                     .recordHeightStepRepair(System.nanoTime() - startedAt);

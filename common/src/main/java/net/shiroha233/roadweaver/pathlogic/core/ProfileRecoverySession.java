@@ -57,6 +57,7 @@ final class ProfileRecoverySession {
                 }
                 throw failure;
             }
+            // NO_FEASIBLE_PROFILE 若带有第二冲突站，表示同层自交端点可交给局修窗口绕开。
             return new RecoveryAttempt(segments, repairsRemaining, initial, steepApproach, failure).run();
         }
     }

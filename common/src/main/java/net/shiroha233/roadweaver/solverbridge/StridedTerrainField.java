@@ -34,15 +34,18 @@ public final class StridedTerrainField implements TerrainField {
     private final int rows;
     private final int step;
     private final int[] heights;
+    /** 缺测格不参与差分，避免越界默认 0 高度在边界制造假悬崖。 */
+    private final boolean[] outOfTerrain;
 
     private StridedTerrainField(int minX, int minZ, int columns, int rows,
-                                int step, int[] heights) {
+                                int step, int[] heights, boolean[] outOfTerrain) {
         this.minX = minX;
         this.minZ = minZ;
         this.columns = columns;
         this.rows = rows;
         this.step = step;
         this.heights = heights;
+        this.outOfTerrain = outOfTerrain;
     }
 
     /**
@@ -82,7 +85,7 @@ public final class StridedTerrainField implements TerrainField {
                 heights[ix + iz * columns] = full[(ix * safeStep) + (iz * safeStep) * gridWidth];
             }
         }
-        return new StridedTerrainField(minX, minZ, columns, rows, safeStep, heights);
+        return new StridedTerrainField(minX, minZ, columns, rows, safeStep, heights, null);
     }
 
     /** 用已采好的子采样数组构造（测试与已有网格复用）。 */
@@ -96,7 +99,19 @@ public final class StridedTerrainField implements TerrainField {
                     "高度数组长度必须是 " + (columns * rows) + "，实际 "
                             + (heights == null ? "null" : heights.length));
         }
-        return new StridedTerrainField(minX, minZ, columns, rows, Math.max(1, step), heights);
+        return new StridedTerrainField(minX, minZ, columns, rows, Math.max(1, step), heights, null);
+    }
+
+    /** 带缺测掩码的构造；局部窗或稀疏走廊边缘的越界列不参与差分。 */
+    public static StridedTerrainField of(int minX, int minZ, int columns, int rows,
+                                         int step, int[] heights, boolean[] outOfTerrain) {
+        if (outOfTerrain == null) return of(minX, minZ, columns, rows, step, heights);
+        StridedTerrainField base = of(minX, minZ, columns, rows, step, heights);
+        if (outOfTerrain.length != columns * rows) {
+            throw new IllegalArgumentException(
+                    "缺测掩码长度必须是 " + (columns * rows) + "，实际 " + outOfTerrain.length);
+        }
+        return new StridedTerrainField(minX, minZ, columns, rows, base.step, heights, outOfTerrain);
     }
 
     @Override
@@ -145,18 +160,34 @@ public final class StridedTerrainField implements TerrainField {
     public double[] gradient(int x, int z) {
         int ix = snapX(x);
         int iz = snapZ(z);
-        int ixm = Math.max(0, ix - 1);
-        int ixp = Math.min(columns - 1, ix + 1);
-        int izm = Math.max(0, iz - 1);
-        int izp = Math.min(rows - 1, iz + 1);
-
-        double gx = (ixp == ixm) ? 0.0
-                : (heights[ixp + iz * columns] - heights[ixm + iz * columns])
-                / ((double) (ixp - ixm) * step);
-        double gz = (izp == izm) ? 0.0
-                : (heights[ix + izp * columns] - heights[ix + izm * columns])
-                / ((double) (izp - izm) * step);
+        int left = ix > 0 && valid(ix - 1, iz) ? ix - 1 : -1;
+        int right = ix + 1 < columns && valid(ix + 1, iz) ? ix + 1 : -1;
+        int back = iz > 0 && valid(ix, iz - 1) ? iz - 1 : -1;
+        int front = iz + 1 < rows && valid(ix, iz + 1) ? iz + 1 : -1;
+        // 双侧缺测时退化为单侧差分，另一侧改用当前值；两侧都缺测则梯度取零。
+        double gx = slopeX(ix, iz, left, right);
+        double gz = slopeZ(ix, iz, back, front);
         return new double[]{gx, gz};
+    }
+
+    private double slopeX(int ix, int iz, int left, int right) {
+        if (left < 0 && right < 0) return 0.0;
+        int low = left < 0 ? ix : left;
+        int high = right < 0 ? ix : right;
+        return (heights[high + iz * columns] - heights[low + iz * columns])
+                / ((double) (high - low) * step);
+    }
+
+    private double slopeZ(int ix, int iz, int back, int front) {
+        if (back < 0 && front < 0) return 0.0;
+        int low = back < 0 ? iz : back;
+        int high = front < 0 ? iz : front;
+        return (heights[ix + high * columns] - heights[ix + low * columns])
+                / ((double) (high - low) * step);
+    }
+
+    private boolean valid(int ix, int iz) {
+        return outOfTerrain == null || !outOfTerrain[ix + iz * columns];
     }
 
     /** 方块坐标 → 列下标（就近吸附）。 */

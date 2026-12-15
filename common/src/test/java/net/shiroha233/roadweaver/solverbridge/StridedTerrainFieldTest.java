@@ -98,6 +98,23 @@ class StridedTerrainFieldTest {
     }
 
     @Test
+    void 缺测边缘不得把零高度当成悬崖梯度() {
+        // 9x9 平地为 100，仅中心格缺测；它的有效邻点应为单侧差分而不是 100-0。
+        int[] heights = new int[9 * 9];
+        java.util.Arrays.fill(heights, 100);
+        boolean[] missing = new boolean[9 * 9];
+        missing[4 + 4 * 9] = true;
+        TerrainField field = StridedTerrainField.of(0, 0, 9, 9, 1, heights, missing);
+        assertTrue(field.gradient(4, 4)[0] == 0.0);
+        assertTrue(field.gradient(4, 4)[1] == 0.0);
+        // 缺测格被跳过，另一侧仍有真实高度，不应出现 100 的假陡差。
+        assertEquals(0.0, field.gradient(3, 4)[0], 1e-9);
+        assertEquals(0.0, field.gradient(5, 4)[0], 1e-9);
+        assertEquals(0.0, field.gradient(4, 3)[1], 1e-9);
+        assertEquals(0.0, field.gradient(4, 5)[1], 1e-9);
+    }
+
+    @Test
     void 步长为1时行为必须与逐格完全一致() {
         TerrainField filed = StridedTerrainField.of(0, 0, 21, 21, 1,
                 new int[21 * 21]);

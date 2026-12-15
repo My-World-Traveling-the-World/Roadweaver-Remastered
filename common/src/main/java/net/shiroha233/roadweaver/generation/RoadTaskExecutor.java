@@ -89,7 +89,10 @@ public final class RoadTaskExecutor {
                 if (conn == null) {
                     continue;
                 }
-                if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, conn)) {
+                if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, conn)
+                        || IdleRoadGenerationService.isManagedByIdle(level, conn)
+                        || IdleRoadGenerationService.shouldReserveForIdle(level, conn)
+                        || conn.status() != ConnectionStatus.PLANNED) {
                     RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(conn));
                     continue;
                 }
@@ -134,7 +137,11 @@ public final class RoadTaskExecutor {
         long epoch = ThreadPoolManager.currentEpoch();
 
         try {
-            RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.GENERATING);
+            if (!RuntimeConnectionUpdates.status(level, task, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
+                RoadGenerationService.finishRunningTask(taskKey, runningTask);
+                RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
+                return;
+            }
             var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.GENERATION,
                     () -> safeGenerate(level, task, epoch));
             RoadGenerationService.registerRunningTask(taskKey, runningTask, future);
@@ -144,7 +151,7 @@ public final class RoadTaskExecutor {
         } catch (Throwable submitFailure) {
             RoadGenerationService.finishRunningTask(taskKey, runningTask);
             RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
-            RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.PLANNED);
+            RuntimeConnectionUpdates.status(level, task, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
             throw submitFailure;
         }
     }

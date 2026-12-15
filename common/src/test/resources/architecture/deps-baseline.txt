@@ -53,7 +53,7 @@ generation -> pathlogic 31
 generation -> persistence 48
 generation -> planning 45
 generation -> route 7
-generation -> runtime 43
+generation -> runtime 42
 generation -> structures 3
 generation -> util 16
 generation -> worldgen 1
@@ -89,7 +89,7 @@ pathfinding -> pathlogic 13
 pathfinding -> persistence 2
 pathfinding -> runtime 14
 pathfinding -> util 3
-pathlogic -> compat 23
+pathlogic -> compat 22
 pathlogic -> config 89
 pathlogic -> core 339
 pathlogic -> decoration 24

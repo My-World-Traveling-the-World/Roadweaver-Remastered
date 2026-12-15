@@ -116,7 +116,8 @@ public final class AboveColumnClearer {
                 surfacePos.getX(), surfacePos.getY(), surfacePos.getZ())) return 0;
         int maxCut = bumpCutMaxBlocks(cfg);
         if (maxCut <= 0) return 0;
-        boolean allowProtected = cfg != null && cfg.roadAppearance().forcedClearProtected();
+        // 路面凸起削平不得删除受保护方块；保护建筑、基岩、容器和巨树预留始终保留。
+        boolean allowProtected = false;
         // 只用非 _WG 的 MOTION_BLOCKING_NO_LEAVES。
         // ① 正确性：_WG 是 worldgen 专用"粗"高度图，它在 TOP_LAYER_MODIFICATION 阶段是否已随
         //    setBlock 刷新，无法在本仓内取证；MOTION_BLOCKING_NO_LEAVES 从 FEATURES 起就随每次

@@ -248,10 +248,9 @@ final class RoadSliceConstruction {
     private record PreparedSlice(ConstructionStationWork.Inputs inputs, int[] profile, boolean usePersisted) {}
 
     static boolean mustRemainUnbuilt(String reason) {
-        // 现场新增水、岩浆和超限填方都是真正的施工断口，终止补建时也不能冒充完工。
-        return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason)
-                || "scenic-seal-conflicts-planned-road".equals(reason)
-                || RoadFluidClearance.REFUSAL.equals(reason) || RoadFluidClearance.WATER_REFUSAL.equals(reason);
+        if (reason == null || reason.isBlank()) return false;
+        // 只有结构保护类缺口可在 RESET 重铺时重试；流体、深挖、填方入水和施工规则拒建必须保留。
+        return !reason.startsWith("protected-") && !reason.startsWith("protection-");
     }
 
     /** 道路切片含临时共用跨度，按冻结的存档输入合并拒建。 */

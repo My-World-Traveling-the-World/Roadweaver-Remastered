@@ -42,6 +42,10 @@
 - **写入与预热**　过滤、候补及生成结果共用一次写盘，成功后发布地图变化。内容相同的重提会替换内存请求。`LEGACY_DIRECT` 跳过粗稿查询，建筑预测只提交缺失快照。批量采样缺稿时保留整批地形范围和共桥协商。200 条自动边、32 条手绘路线的筛选中位耗时为 0.0945 毫秒。1 万处结构的模拟存档更新一条连接仍需 19.211 毫秒。见 [J8 离线对照](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日补路与首村连通)。
 - **施工计时**　`DEFERRED/paused=true` 表示暂停后还要续跑。`CHUNK-PHASE-TIMING` 的 `totalUs` 仅计活动耗时，汇总脚本在有 `waitUs` 时给出 `elapsedUs`。选块阶段和最终排空的结算数分别累计，避免重复计数。
 
+### 2026-12-16 独立审查第一批修复
+
+已按独立审查报告修复出生点来源、保护方块清理、施工拒建原因保留、粗路端点/离网坡预算、粗算许可跨线程死锁、粗瓦片超时回读、服务端手绘意图重建、运行期任务状态门控、巨树预留结案释放、普通水列施工净空和统一回放工具口径，并通过 `:common:roadJUnitRegressionSuite` 3361 项（0 skipped/aborted/failed）。`RouteParityReplay` 已修正 7× 峰值单位、缺列/被拒边不产出体积差值、输入文件摘要校验与严格配对；相关 JSON 需重新生成后再引用。后续收口已补：同列自交端点可恢复见证、StridedTerrainField 缺测边界梯度、RoadPlanConsistencyService 洞身/Streams 桥头保留、深隧道下穿地表路判定、PieceOccupancy 斜面保守占地、失败边重试恢复、坏回执隔离、主世界快照按维度清理、出生点同层近端入口容差；回归更新为 `PASS tests=3361 skipped=0 aborted=0 failed=0`。审查中剩余 P1/P2/P3 项继续保留跟踪，隔离服和 R7 保持暂停，不把离线结果当成实机通行。
+
 ### J8 完整后处理统一对照（2026年12月15日）
 
 冻结旧仓 `2c6547a6` 的 `LegacyProfileReplay` 已补出最终 NBT 和 `roadFile/roadSha256`；新版 `SavedRouteProfileReplay` 同步暴露同一地形文件字段。新增 `RouteParityReplay` 读取两版 `summary.json`，校验同输入、同地形、同端点、同路宽和坡档后，用同一 `RealTerrain` 对最终 NBT 计算站点、长度、累计起伏、七格峰值、统一地形代价、跨度、深切站和统一施工掩码下的未覆盖隧道计数。
@@ -267,3 +271,6 @@ python scripts/audit/check_source_sizes.py
 - [截至 6d780376 的完整交接](docs/archive/HANDOFF-2026-12-12.md)及[各批任务与验证记录](docs/archive/TASKS-2026-12-12.md)。
 - [截至0.9.319的完整交接](docs/archive/HANDOFF-2026-12-07.md)保存历版根因、坐标、回传及证据摘要。
 - [截至0.9.319的原任务记录](docs/archive/TASKS-2026-12-07.md)保存原任务表及未决实机范围。
+
+
+### 2026-12-16 独立审查收口验证本批开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8249454 字节，SHA-256 为 `EDE56E837BEC945A2A05DA5001C3849D1D646CB00EFDACE0804F016A9E13C418`；ZIP 校验通过。主回归 3361 项通过，Fabric 8 项通过，Python 证据 28 项、契约 5 项通过，GameTest 仅编译。源码规模检查 1426 份维护文件最大 993 有效行。隔离服和 R7 保持暂停。

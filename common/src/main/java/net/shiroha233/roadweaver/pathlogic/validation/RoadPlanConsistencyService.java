@@ -129,7 +129,17 @@ public final class RoadPlanConsistencyService {
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
         physical = FillBridgeExtender.refineFinalFillBridgeSpans(
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
-        return RoadDataValidator.repairFinalHeightSteps(mergeRecomputedSpans(road, physical), level, cache);
+        RoadData merged = mergeRecomputedSpans(road, physical);
+        // Streams 河岸外延在合并后保留原桥，再接岸；无模组时原流程不变。
+        merged = withSpans(merged, FillBridgeExtender.extendExistingStreamsBridgeApproaches(
+                merged.spans(), merged.roadSegmentList(), streams));
+        return RoadDataValidator.repairFinalHeightSteps(merged, level, cache);
+    }
+
+    private static RoadData withSpans(RoadData road, List<RoadSpan> spans) {
+        if (spans.equals(road.spans())) return road;
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /**
@@ -173,6 +183,17 @@ public final class RoadPlanConsistencyService {
                     continue;
                 }
             }
+            // 早期已选水底隧道优先于重算桥，避免同一区间被重建桥覆盖后误放行水下桥面。
+            if (span.type() == SpanType.TUNNEL) {
+                var tunnelRange = spanRange(stationIndex, span);
+                if (tunnelRange != null) {
+                    merged.removeIf(existing -> existing != null && existing.type() == SpanType.BRIDGE
+                            && overlapsRange(stationIndex, existing, tunnelRange[0], tunnelRange[1]));
+                    if (containsRange(merged, stationIndex, span)) continue;
+                    merged.add(span);
+                    continue;
+                }
+            }
             boolean duplicate = false;
             for (RoadSpan existing : merged) {
                 if (existing == null || existing.type() != span.type()
@@ -210,6 +231,30 @@ public final class RoadPlanConsistencyService {
                 road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 road.roadSegmentList(), merged, road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static int[] spanRange(RoadSpanStationIndex index, RoadSpan span) {
+        if (span == null || span.start() == null || span.end() == null) return null;
+        Integer first = index.find(span.start());
+        Integer last = index.find(span.end());
+        if (first == null || last == null) return null;
+        return new int[]{Math.min(first, last), Math.max(first, last)};
+    }
+
+    private static boolean overlapsRange(RoadSpanStationIndex index, RoadSpan span, int from, int to) {
+        var range = spanRange(index, span);
+        return range != null && range[1] >= from && range[0] <= to;
+    }
+
+    private static boolean containsRange(List<RoadSpan> spans, RoadSpanStationIndex index, RoadSpan target) {
+        var wanted = spanRange(index, target);
+        if (wanted == null) return false;
+        for (RoadSpan span : spans) {
+            if (span == null || span.type() != target.type()) continue;
+            var range = spanRange(index, span);
+            if (range != null && range[0] <= wanted[0] && range[1] >= wanted[1]) return true;
+        }
+        return false;
     }
 
     /** 检查各站点是否具备实际施工足迹。 */

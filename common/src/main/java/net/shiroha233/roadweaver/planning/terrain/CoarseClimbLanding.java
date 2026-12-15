@@ -38,8 +38,10 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
         var appearance = config.roadAppearance();
         var accurate = cache.getAccurateSampler(level);
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        int depth = CoarseHeightAwarePlanner.coarseClimbLayers(config.planning().tunnelDepthBlocks(),
+                config.planning().surfaceFillMaxBlocks(), 0.0, step).maxDepth();
         return check(terrain, goal, step, byArc, CoarseHeightAwarePlanner.surfaceGradeLimit(),
-                config.planning().tunnelDepthBlocks(), config.planning().surfaceFillMaxBlocks(),
+                depth, config.planning().surfaceFillMaxBlocks(),
                 point -> CoarseVillageLanding.sampleBoundary(point, accurate, streams));
     }
 

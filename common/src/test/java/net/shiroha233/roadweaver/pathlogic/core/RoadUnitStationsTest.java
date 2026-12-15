@@ -281,6 +281,19 @@ class RoadUnitStationsTest {
     }
 
     @Test
+    void sameLayerRepeatedSelfIntersectionSpanExposesARecoverableStationWitness() {
+        var source = stations(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0),
+                new BlockPos(2, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(3, 64, 0), new BlockPos(4, 64, 0)));
+        var input = road(source, List.of(new RoadSpan(source.get(1).middlePos(),
+                source.get(2).middlePos(), SpanType.TUNNEL)),
+                List.of(64, 64, 64, 64, 64, 64, 64));
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.normalize(input));
+        assertTrue(failure.conflict().limitingStation() >= 0,
+                "自交端点必须携带第二冲突站，交给外层局修绕开");
+    }
+
+    @Test
     void sharedPointJunctionStillEntersFullFootprintRecovery() {
         var source = stations(PathPostProcessor.densifyStationGaps(List.of(new BlockPos(0, 64, 0),
                 new BlockPos(4, 64, 0), new BlockPos(4, 64, 4), new BlockPos(0, 64, 4), new BlockPos(0, 64, 0)), 1));

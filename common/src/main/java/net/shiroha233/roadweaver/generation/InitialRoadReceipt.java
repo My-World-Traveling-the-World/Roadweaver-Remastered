@@ -90,7 +90,9 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
         var automatic = InitialNetworkAttachment.automaticEdges(level);
         boolean changed = false;
         try {
-            for (var entry : GSON.fromJson(Files.readString(file), Entry[].class)) {
+            Entry[] entries = GSON.fromJson(Files.readString(file), Entry[].class);
+            if (entries == null) entries = new Entry[0];
+            for (var entry : entries) {
                 var original = new StructureConnection(BlockPos.of(entry.from()), BlockPos.of(entry.to()));
                 var actual = new StructureConnection(BlockPos.of(entry.actualFrom()), BlockPos.of(entry.actualTo()));
                 var key = PlannedPathKey.of(original);
@@ -117,8 +119,16 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
             }
             if (changed) StructureFileStorage.setStructureConnections(level, connections);
             clear(level);
-        } catch (IOException failure) {
-            throw new UncheckedIOException("无法读取开局道路提交回执", failure);
+        } catch (IOException | com.google.gson.JsonParseException failure) {
+            // 坏 JSON 不能永久阻塞启动与续建；隔离坏回执，保留当前连接表后继续。
+            try {
+                Files.move(file, file.resolveSibling(file.getFileName() + ".corrupt-" + System.nanoTime()),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                RoadGenerationService.LOGGER.warn("【开局道路提交回执损坏，已隔离后继续】 file={} cause={}", file, failure);
+                return;
+            } catch (IOException quarantineFailure) {
+                throw new UncheckedIOException("无法隔离损坏的开局道路提交回执", quarantineFailure);
+            }
         }
     }
 

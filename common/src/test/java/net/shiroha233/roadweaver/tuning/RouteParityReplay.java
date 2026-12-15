@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +52,30 @@ public final class RouteParityReplay {
         JsonArray next = readArray(Path.of(args[3]));
         var pairs = new ArrayList<Map<String, Object>>();
         var errors = new ArrayList<String>();
-        for (JsonObject left : objects(legacy)) {
+        var legacyRows = objects(legacy);
+        var nextRows = objects(next);
+        var legacyHashes = new HashSet<String>();
+        var nextHashes = new HashSet<String>();
+        for (JsonObject row : legacyRows) {
+            String hash = string(row, "inputSha256");
+            if (hash.isBlank() || !legacyHashes.add(hash)) errors.add("旧版摘要缺少或重复 inputSha256：" + hash);
+        }
+        for (JsonObject row : nextRows) {
+            String hash = string(row, "inputSha256");
+            if (hash.isBlank() || !nextHashes.add(hash)) errors.add("新版摘要缺少或重复 inputSha256：" + hash);
+        }
+        if (!legacyHashes.equals(nextHashes)) errors.add("两版输入键集合不一致");
+        for (JsonObject row : legacyRows) {
+            verifyFileDigest(row, "input", "inputSha256", errors);
+            verifyFileDigest(row, "terrainFile", "terrainSha256", errors);
+            verifyFileDigest(row, "roadFile", "roadSha256", errors);
+        }
+        for (JsonObject row : nextRows) {
+            verifyFileDigest(row, "input", "inputSha256", errors);
+            verifyFileDigest(row, "terrainFile", "terrainSha256", errors);
+            verifyFileDigest(row, "roadFile", "roadSha256", errors);
+        }
+        for (JsonObject left : legacyRows) {
             String inputHash = string(left, "inputSha256");
             JsonObject right = find(next, inputHash);
             if (right == null) {
@@ -58,6 +84,10 @@ public final class RouteParityReplay {
             }
             if (!samePair(left, right)) {
                 errors.add("同输入配对字段不一致：" + inputHash);
+                continue;
+            }
+            if (!string(left, "terrainFile").equals(string(right, "terrainFile"))) {
+                errors.add("两版地形输入路径不一致：" + inputHash);
                 continue;
             }
             var row = new LinkedHashMap<String, Object>();
@@ -77,7 +107,12 @@ public final class RouteParityReplay {
             Map<String, Object> nextMetrics = metrics(right, terrain);
             row.put("legacyMetrics", legacyMetrics);
             row.put("nextMetrics", nextMetrics);
-            row.put("delta", delta(legacyMetrics, nextMetrics));
+            boolean bothValid = Boolean.TRUE.equals(legacyMetrics.get("volumesComplete"))
+                    && Boolean.TRUE.equals(nextMetrics.get("volumesComplete"))
+                    && !string(left, "result").contains("rejected")
+                    && !string(right, "result").contains("rejected");
+            row.put("deltaComparable", bothValid);
+            row.put("delta", bothValid ? delta(legacyMetrics, nextMetrics) : Map.of());
             pairs.add(row);
         }
         var report = new LinkedHashMap<String, Object>();
@@ -86,13 +121,25 @@ public final class RouteParityReplay {
         report.put("pairs", pairs);
         report.put("errors", errors);
         var json = new GsonBuilder().setPrettyPrinting().create().toJson(report);
+        if (!errors.isEmpty()) throw new IllegalStateException("配对失败：" + errors);
         if (output != null) {
             Path parent = output.toAbsolutePath().getParent();
             if (parent != null) Files.createDirectories(parent);
             Files.writeString(output, json, StandardOpenOption.CREATE_NEW);
         }
         System.out.println(json);
-        if (!errors.isEmpty()) throw new IllegalStateException("配对失败：" + errors);
+    }
+
+    private static void verifyFileDigest(JsonObject row, String fileKey, String hashKey, List<String> errors) {
+        if (!row.has(fileKey) || !row.has(hashKey)) return;
+        Path file = Path.of(string(row, fileKey));
+        if (!Files.isRegularFile(file)) { errors.add("缺少文件 " + file); return; }
+        try {
+            String actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+            if (!actual.equalsIgnoreCase(string(row, hashKey))) errors.add("文件摘要不符 " + file);
+        } catch (Exception failure) {
+            errors.add("无法校验文件 " + file + "：" + failure);
+        }
     }
 
     private static JsonArray readArray(Path file) throws IOException {
@@ -131,8 +178,14 @@ public final class RouteParityReplay {
         RoadData road = SharedRouteObjectiveReplay.readRoad(Path.of(string(report, "roadFile")));
         var profile = ProfileReplayMetrics.profile(road);
         var quality = RouteQualityMetrics.of(profile, terrain);
+        if (!terrain.contains(profile.getFirst().getX(), profile.getFirst().getZ())) {
+            throw new IllegalArgumentException("地形文件缺少路线端点列");
+        }
         TerrainField heightField = new TerrainField() {
-            @Override public int height(int x, int z) { return terrain.surfaceY(x, z); }
+            @Override public int height(int x, int z) {
+                if (!terrain.contains(x, z)) throw new IllegalArgumentException("地形文件缺少路幅列 " + x + "," + z);
+                return terrain.surfaceY(x, z);
+            }
             @Override public int minX() { return terrain.minX(); }
             @Override public int maxX() { return terrain.maxX(); }
             @Override public int minZ() { return terrain.minZ(); }
@@ -193,7 +246,7 @@ public final class RouteParityReplay {
         row.put("maxGrade", quality.maxGrade);
         row.put("terrainCost", terrainCost);
         row.put("maxWindowGrade", ProfileReplayMetrics.maxWindowGrade(profile));
-        row.put("windowPeakSevenths", Math.round(ProfileReplayMetrics.maxWindowGrade(profile) * 49.0));
+        row.put("windowPeakSevenths", Math.round(ProfileReplayMetrics.maxWindowGrade(profile) * 7.0));
         row.put("spanCount", spans.size());
         row.put("tunnelSpans", spans.stream().filter(s -> s.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL).count());
         row.put("bridgeSpans", spans.stream().filter(s -> s.type() == net.shiroha233.roadweaver.core.model.SpanType.BRIDGE).count());

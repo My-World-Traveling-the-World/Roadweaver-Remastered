@@ -184,7 +184,18 @@ public final class PublishedPavement {
 
     private void addEntrances(Set<BlockPos> entries, BlockPos endpoint, RoadData road) {
         long key = pos2dKey(endpoint);
-        entries.add(key == pos2dKey(spawn) ? spawn : endpoint);
+        if (key == pos2dKey(spawn)) {
+            entries.add(spawn);
+            // 仅当出生点实际落在最近站附近（同高/一层台阶内）时，才把近端站作为容差入口；
+            // 缺起点、悬空和另一层道路不能借此绕过连续铺面要求。
+            var nearSpawn = RoadTaskExecutor.nearestEnd(spawn, road);
+            if (nearSpawn != null && pos2dKey(nearSpawn) == key
+                    && Math.abs((long) nearSpawn.getY() - spawn.getY()) <= RoadConstants.MAX_HEIGHT_STEP) {
+                entries.add(nearSpawn);
+            }
+        } else {
+            entries.add(endpoint);
+        }
         if (!villages.contains(key)) return;
         var entrance = RoadTaskExecutor.nearestEnd(endpoint, road);
         if (entrance != null && (endpoint.getY() == 0

@@ -206,6 +206,7 @@ final class EarlyTunnelProfileRecovery {
                     return new RoadProfileRecovery.Profile(marked, refined, profile, context.mode());
                 }, current -> filter.apply(FillBridgeExtender.refineFinalFillBridgeSpans(
                         current.spans(), segments, current.heights(), context.level(), context.cache())));
+        // canonicalize 若报告同层自交端点，保留带第二冲突站的局修见证，由外层会话恢复。
         var canonical = RoadUnitStations.canonicalize(finished);
         if (canonical != finished) Road.LOGGER.info("【定稿高程消除同列路层端点歧义】 [ROAD-PROFILE-UNIT] stage=profile stations={}",
                 canonical.segments().size());

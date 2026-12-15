@@ -529,7 +529,9 @@ final class RoadProfileRecovery {
         return switch (conflict.reason()) {
             case LOCKED_HEIGHT -> limiter > 0 && limiter < size - 1 ? limiter : (station + limiter) / 2;
             case CUT_BUDGET, SLOPE_WINDOW -> station;
-            case COVER, NO_FEASIBLE_PROFILE -> -1;
+            case COVER -> -1;
+            // 同层自交/折返的端点歧义保留限制站，交给外层局修绕开中间站。
+            case NO_FEASIBLE_PROFILE -> limiter > 0 && limiter < size - 1 ? (station + limiter) / 2 : -1;
         };
     }
 

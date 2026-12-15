@@ -26,12 +26,11 @@ public interface BridgeConstructionWater {
 
     static BridgeConstructionWater originalTerrain(ServerLevel level) {
         var columns = originalColumns(level);
-        int seaLevel = level.getSeaLevel();
         return (column, deckY) -> {
-            // 常规河桥和跨海桥高于天然水面，不为这些站重采噪声柱。
-            if (deckY >= seaLevel) return false;
+            // 高原河湖和悬湖同样可能淹到桥面，按实际噪声柱检查甲板上下水体。
+            int maxY = deckY + ScenicBridgeShell.SIDE_REACH;
             var blocks = columns.get(column.getX(), column.getZ());
-            for (int y = deckY; y < seaLevel && y <= deckY + ScenicBridgeShell.SIDE_REACH; y++) {
+            for (int y = deckY; y <= maxY; y++) {
                 if (blocks.getBlock(y).getFluidState().is(FluidTags.WATER)) return true;
             }
             return false;

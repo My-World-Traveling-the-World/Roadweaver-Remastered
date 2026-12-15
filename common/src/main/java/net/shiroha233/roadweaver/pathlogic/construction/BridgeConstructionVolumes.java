@@ -8,7 +8,6 @@ import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
@@ -78,10 +77,7 @@ final class BridgeConstructionVolumes {
             if (!visitTemplateHeadroom(index, line, segment, templateChunks)) return false;
             if (pierSweeps != null) pierSweeps.visit(line, templateChunks, deckY, index);
         }
-        // 调用方已核对高程与站序等长。无河流规划源时沿用中心区块选择的整站工法。
-        boolean sharedDeck = context.level() == null || StreamsReflowingCompat.isAvailable();
-        if (!sharedDeck && templatePlan != null && templatePlan.centerChunkHandles()) return true;
-        if (!sharedDeck) templateChunks = null;
+        // 模板跨站由中心区块持有时，网络入口仍按站遍历，不能跳过非中心区块的程序桥/保护体积。
         var positions = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
         if (positions == null || positions.isEmpty()) return true;
         int deckBlockY = deckY - 1;

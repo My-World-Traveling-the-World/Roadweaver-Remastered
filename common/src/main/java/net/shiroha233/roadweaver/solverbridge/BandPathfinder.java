@@ -217,7 +217,7 @@ public final class BandPathfinder implements Pathfinder {
             int[] heights = samples.heights();
             boolean[] outOfTerrain = samples.outOfTerrain();
             StridedTerrainField terrainField = StridedTerrainField.of(
-                    minX, minZ, columns, rows, step, heights);
+                    minX, minZ, columns, rows, step, heights, outOfTerrain);
 
             // 建筑硬禁行服从降级模式，软势始终读取真实占用。树木与改道禁行保持硬约束。
             boolean[] blocked = new boolean[columns * rows];

@@ -182,8 +182,9 @@ class ConstructionBudgetWiringTest {
         assertFalse(finish.contains("RoadConstructionLedger.markComplete("));
         var release = compact(live.get("release").getFirst());
         assertTrue(release.contains(compact(notify)), "后续片段延后时也须刷新已落块的道路");
-        assertTrue(release.contains(compact("finally { HugeTreeReservation.releaseChunk(server,currentChunk); }")),
-                "刷新通知异常仍须释放本块树木预留");
+        assertTrue(release.contains(compact("if (settled) HugeTreeReservation.releaseChunk(server, currentChunk);")),
+                "只有区块结案后才允许释放本块巨树预留");
+        assertTrue(finish.contains(compact("settled = true;")), "finish 必须标记区块已结案");
     }
     @Test void realChunkEntryUsesPhaseObservedTransaction() throws Exception {
         // 计时组件行为测试不能替代真实入口；同时守住世界入口和事务包装两段接线。

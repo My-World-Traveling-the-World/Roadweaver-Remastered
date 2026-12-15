@@ -174,6 +174,12 @@ public final class CoarseTerrainTileCache {
             if (request.inFlight.remove(key, existing)) {
                 return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
             }
+            // 生产线程可能恰在超时边界完成并已从 inFlight 移除；先回读内存或 future，不能静默返回空洞。
+            CoarseTerrainTile finished = getMemory(request, key);
+            if (finished == null) {
+                try { finished = existing.getNow(null); } catch (RuntimeException ignored) { finished = null; }
+            }
+            if (finished != null) return new AwaitResult(AwaitOutcome.COMPLETED, finished);
             return new AwaitResult(AwaitOutcome.FAILED, null);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

@@ -34,11 +34,11 @@ network -> persistence 1
 pathfinding -> config 3
 pathfinding -> core 1
 pathfinding -> pathlogic 2
-pathfinding -> runtime 3
+pathfinding -> runtime 4
 pathfinding -> util 7
 pathlogic -> compat 18
 pathlogic -> config 6
-pathlogic -> core 28
+pathlogic -> core 29
 pathlogic -> decoration 2
 pathlogic -> generation 2
 pathlogic -> pathfinding 3
@@ -56,7 +56,7 @@ planning -> core 1
 planning -> generation 1
 planning -> pathfinding 5
 planning -> pathlogic 8
-planning -> route 2
+planning -> route 3
 planning -> runtime 3
 planning -> util 2
 route -> config 4

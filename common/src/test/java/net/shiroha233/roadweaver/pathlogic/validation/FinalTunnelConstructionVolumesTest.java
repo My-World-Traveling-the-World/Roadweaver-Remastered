@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePl
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionVolumes;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -79,6 +80,32 @@ final class FinalTunnelConstructionVolumesTest {
         var snapshot = FootprintStructureFixture.snapshot(crown);
         assertFalse(FinalRoadStructureValidator.validate(snapshot, road, context).safe());
         assertTrue(FinalRoadStructureValidator.validate(snapshot, road, context(Map.of(), true)).safe());
+    }
+
+    @Test
+    void tunnelJunctionVolumeCoversRoofLayerAndFallingCap() {
+        var road = road(SpanType.TUNNEL_JUNCTION, 0, null);
+        var context = context(Map.of(), false);
+        var volumes = collect(road, context);
+        int roofY = 64 + TunnelBuildSettings.from(context.config()).roofOffset();
+        // 洞内路口必须把顶板层和其上方落块纳入体积，否则规划放行、施工会在顶板拒建。
+        assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == RoadConstructionVolumePlanner.Kind.TUNNEL_JUNCTION
+                && volume.z() == 4 && volume.maxY() >= roofY && volume.minY() <= roofY));
+    }
+
+    @Test
+    void roadWaterValidatorUsesOneShallowDeckClearanceWithoutLoadedChunkProbe() {
+        var centers = List.of(new BlockPos(0, 63, 0), new BlockPos(1, 63, 0),
+                new BlockPos(2, 63, 0), new BlockPos(3, 63, 0), new BlockPos(4, 63, 0));
+        var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(),
+                java.util.Collections.nCopies(centers.size(), 63), 1L, 2L);
+        var columns = (FinalRoadWaterValidator.ColumnSource) (x, z) -> x == 2
+                ? FinalRoadWaterValidator.WaterColumn.wet(63, 50, "terrain_heightmap")
+                : FinalRoadWaterValidator.WaterColumn.dry();
+        var result = FinalRoadWaterValidator.validate(road, 3, columns);
+        assertFalse(result.safe());
+        assertTrue(result.reason().contains("water") || result.reason().contains("clearance"), result.reason());
     }
 
     @Test

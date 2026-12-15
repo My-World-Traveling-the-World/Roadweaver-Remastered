@@ -410,6 +410,7 @@ final class CoarseHeightAwarePlanner {
                 // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
                 double gradeDistance = byArc ? horizontal : Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z()));
                 int riseBudget = singleBlockStations ? 1 : (int) Math.floor(maxRisePerBlock * gradeDistance);
+                if (riseBudget == 0 && (nextX != current.x() || nextZ != current.z())) riseBudget = 1;
                 double length = current.length + horizontal;
                 // 保留固定入口及拼接点。避开的只有首稿中段周围几格，仍需遵守原有禁行和施工坡度。
                 if (dryApproach && (nextX != goalX || nextZ != goalZ) && pinned.blocksMiddle(nextX, nextZ)) continue;

@@ -177,6 +177,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             throw new RoadChunkPlan.Deferred();
     }
     @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
+        settled = true;
         // 有具体拒建原因且无法修复的道路片段持久记为未施工，防止重启后反复回填。
         // 同区块各路独立结案，缺少拒建原因的失败片段继续等待重试。
         Set<Long> abandoned = Set.of();
@@ -224,8 +225,12 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             // 后续切片延后时也刷新已经实际落块的部分，完成台账仍由提交阶段负责。
             if (!completedRoads.isEmpty()) net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi
                     .completed(server, currentChunk.x, currentChunk.z);
-        } finally { HugeTreeReservation.releaseChunk(server, currentChunk); }
+        } finally {
+            // 只有整个区块结案后才释放巨树预留；Deferred/取消/异常期间必须继续保护树体。
+            if (settled) HugeTreeReservation.releaseChunk(server, currentChunk);
+        }
     }
+    private boolean settled;
 
     /** 每轮复用已成功落块的共桥证据；重绘前重新收集，暂停期间保留原片段和随机源。 */
     @Override public boolean processSlice(RoadChunkPlan plan) {
