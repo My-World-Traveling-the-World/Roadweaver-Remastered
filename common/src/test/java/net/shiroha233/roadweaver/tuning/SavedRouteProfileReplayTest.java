@@ -241,6 +241,18 @@ class SavedRouteProfileReplayTest {
     }
 
     @Test
+    void terrainAccessProvidesRandomStateForBiomeLookupInStrictReplay() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Path terrain = Files.writeString(directory.resolve("biome-terrain.csv"),
+                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n0,0,64,64,false,0,minecraft:plains\n");
+        var real = RealTerrain.load(terrain.toString());
+        try (var access = new SavedTerrainAccess(real)) {
+            assertNotNull(access.cache.getBiome(access.level, 0, 0));
+        }
+    }
+
+    @Test
     void incompleteFootprintRecoveryKeepsTheCandidateAndReportsTheColumnAndStage() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();

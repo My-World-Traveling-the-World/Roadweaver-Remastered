@@ -13,6 +13,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.biome.FixedBiomeSource;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -64,6 +70,15 @@ final class SavedTerrainAccess implements AutoCloseable {
         replay.chunks.generator = allocate(ColumnGenerator.class);
         replay.chunks.generator.terrain = terrain;
         replay.chunks.state = allocate(ChunkGeneratorStructureState.class);
+        var registries = VanillaRegistries.createLookup();
+        var random = RandomState.create(NoiseGeneratorSettings.dummy(), registries.lookupOrThrow(Registries.NOISE), 0L);
+        var randomField = ChunkGeneratorStructureState.class.getDeclaredField("randomState");
+        randomField.setAccessible(true);
+        randomField.set(replay.chunks.state, random);
+        var biomeField = ColumnGenerator.class.getDeclaredField("biomeSource");
+        biomeField.setAccessible(true);
+        biomeField.set(replay.chunks.generator, new FixedBiomeSource(registries.lookupOrThrow(Registries.BIOME)
+                .getOrThrow(Biomes.PLAINS)));
         var server = allocate(ReplayServer.class);
         server.output = output;
         var thread = MinecraftServer.class.getDeclaredField("serverThread");
@@ -226,7 +241,9 @@ final class SavedTerrainAccess implements AutoCloseable {
     /** 原始地形查询同样读取 CSV，不能另用噪声地形给存档高度模型补洞口。 */
     private static final class ColumnGenerator extends FlatLevelSource {
         RealTerrain terrain;
+        net.minecraft.world.level.biome.BiomeSource biomeSource;
         private ColumnGenerator() { super(null); }
+        @Override public net.minecraft.world.level.biome.BiomeSource getBiomeSource() { return biomeSource; }
         @Override public int getBaseHeight(int x, int z, Heightmap.Types type, LevelHeightAccessor height, RandomState random) {
             if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少原始地形列 " + x + "," + z);
             return type == Heightmap.Types.OCEAN_FLOOR_WG ? terrain.floorY(x, z) : terrain.surfaceY(x, z);

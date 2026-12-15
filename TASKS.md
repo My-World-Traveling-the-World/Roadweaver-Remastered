@@ -32,7 +32,7 @@
 
 已新增 `RouteParityReplay` 与 `RouteParityReplayTest`，并在冻结旧仓完整后处理回放中补出最终 NBT。west、east 各五条真实入口原始路线已完成同输入、同端点、路宽 5、空结构列高模型的旧/新完整后处理对照：west 旧版五路通过但五条最终 NBT 均存在深切站未入洞，新版四路通过、一条大批量路线 `profile-rejected`；east 旧版五路均被最终校验拒收，新版五路全部 `offline-candidate-valid`。结果显示两版差异主要在旧版跨度覆盖与实际起伏：例如 west `BAND` 旧版 333 站、累计起伏 24、七格峰值 3/7，对应新版 324 站、累计起伏 14、七格峰值 1/7。详见 [J8 对照](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。
 
-**限制**　extreme 严格异常高度输入进入新版局部恢复时在离线夹具内触发 `TerrainSamplingCache.getBiome` 的 `RandomState` 空指针，当前尚不能完成新版 extreme 五路统一对照；lake 缺原始路线目录未重跑。两者均属于空结构离线夹具边界，不影响本轮 west/east 结论，也不替代 R7。隔离服和 R7 继续暂停。
+**补充结果**　离线回放夹具已为 `SavedTerrainAccess` 装配原版注册表生成的 `RandomState` 和固定群系源；extreme 五路新旧对照均已完成（旧版五路 `construction-repair-rejected`、新版五路 `profile-rejected`，异常高度下均不出最终 NBT）。lake 原始路线已从 `j8-lake-old`/`j8-lake-new` 归并，五路对照见 `build/j8-parity-full-lake-v3.json`。这些仍是空结构离线模型，隔离服和 R7 继续暂停。
 
 **后续工作**　隔离服暂停。R7 恢复后测冷启动、首路可走、整网落盘及施工跨刻尖峰，检查密集共桥、真实旧档首次迁移与中断续建。R8 发布等 R7 结果。旧档迁移与降级见[存档交接](HANDOFF.md#存档迁移与恢复)。
 
