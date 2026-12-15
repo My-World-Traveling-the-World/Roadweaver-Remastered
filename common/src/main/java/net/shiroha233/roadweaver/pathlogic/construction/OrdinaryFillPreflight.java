@@ -6,6 +6,7 @@ import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 
 /** 用已知旱地的实际铺面列检查侧坡，缺值和水列交给各自的终验。 */
 public final class OrdinaryFillPreflight {
@@ -15,19 +16,31 @@ public final class OrdinaryFillPreflight {
 
     /** 以上次可走剖面为上界，只向两侧传播降坡必须的改动。固定入口和物理跨度不能随坡下沉。 */
     public static int[] lowerNearConflicts(int[] plannedY, int[] sideCaps, boolean[] fixed, int step, int perTwo) {
+        return lowerNearConflicts(plannedY, sideCaps, fixed, step, perTwo, null);
+    }
+
+    public static int[] lowerNearConflicts(int[] plannedY, int[] sideCaps, boolean[] fixed, int step, int perTwo,
+                                            ProfileSlopeLimits slopes) {
         int[] caps = plannedY.clone();
         for (int i = 0; i < caps.length; i++) caps[i] = Math.min(caps[i], sideCaps[i]);
+        if (slopes != null) {
+            var gentle = preserveFixed(slopes.upperEnvelope(caps), plannedY, fixed);
+            if (gentle != null) return gentle;
+        }
         return preserveFixed(ProfileFeasibility.upperEnvelope(caps, step, perTwo), plannedY, fixed);
     }
 
     /** 负高程使用同一坡度包络，得到满足局部抬升的最低剖面。 */
-    public static int[] raiseNearConflict(int[] plannedY, int station, int lift, boolean[] fixed, int step, int perTwo) {
+    public static int[] raiseNearConflict(int[] plannedY, int station, int lift, boolean[] fixed, int step, int perTwo,
+                                          ProfileSlopeLimits slopes) {
         int[] negated = new int[plannedY.length];
         for (int i = 0; i < negated.length; i++) negated[i] = -plannedY[i];
-        negated[station] -= lift;
-        int[] profile = ProfileFeasibility.upperEnvelope(negated, step, perTwo);
+        int[] caps = negated.clone();
+        caps[station] -= lift;
+        int[] profile = lowerNearConflicts(negated, caps, fixed, step, perTwo, slopes);
+        if (profile == null) return null;
         for (int i = 0; i < profile.length; i++) profile[i] = -profile[i];
-        return preserveFixed(profile, plannedY, fixed);
+        return profile;
     }
 
     private static int[] preserveFixed(int[] profile, int[] plannedY, boolean[] fixed) {

@@ -52,6 +52,7 @@ class ReadinessCoverageFaultTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void unreadableOldFileCannotBeOverwrittenAndUnlockRetriesTheRead(@TempDir Path root) throws Exception {
         Path file = seed(root);
         byte[] original = Files.readAllBytes(file);

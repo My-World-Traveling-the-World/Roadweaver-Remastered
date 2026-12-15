@@ -69,14 +69,16 @@ public abstract class MinecraftServerMixin {
             }
             // 让当前注入返回，河流/长城自己的后续启动钩子才能运行，避免同线程相互等候。
             LOGGER.info("【初始道路异步等待前置条件，顺序为河流再长城】 " + "ROAD_INITIAL_GEN_WAIT path=async prerequisites=river-then-wall");
+            InitialGenManager.reserveStartup(level);
             prerequisites.whenComplete((ignored, failure) -> {
                 if (failure != null) {
+                    InitialGenManager.releaseStartup(level);
                     LOGGER.warn("【前置条件失败或取消，初始道路尚未启动】 " + "ROAD_INITIAL_GEN_NOT_STARTED reason=prerequisite-failed-or-cancelled", failure);
                     return;
                 }
                 server.execute(() -> {
                     // 完成通知可能排在停服之后，不能向旧服务端重新投放初始道路任务。
-                    if (server.isStopped() || prerequisites.isCancelled()
+                    if (!InitialGenManager.releaseStartup(level) || server.isStopped() || prerequisites.isCancelled()
                             || net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) return;
                     InitialGenManager.begin(level);
                     InitialGenManager.blockUntilDone(level);

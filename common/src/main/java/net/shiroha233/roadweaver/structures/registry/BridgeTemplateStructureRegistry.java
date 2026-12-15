@@ -54,15 +54,14 @@ public final class BridgeTemplateStructureRegistry {
                 if (template == null) {
                     return;
                 }
-                size = template.getSize();
-                voxelGrid = new BlockState[size.getX()][size.getY()][size.getZ()];
-
-                CompoundTag tag = template.save(new CompoundTag());
-                ListTag palette = tag.getList("palette", 10);
-                ListTag blocks = tag.getList("blocks", 10);
-
-                parseVoxel(palette, blocks);
+                loadVoxels(template.getSize(), template.save(new CompoundTag()));
             }
+        }
+
+        void loadVoxels(Vec3i dimensions, CompoundTag tag) {
+            size = dimensions;
+            voxelGrid = new BlockState[size.getX()][size.getY()][size.getZ()];
+            parseVoxel(tag.getList("palette", 10), tag.getList("blocks", 10));
         }
 
         public boolean isInVoxelGrid(double x, double y, double z) {
@@ -242,7 +241,7 @@ public final class BridgeTemplateStructureRegistry {
         return result;
     }
 
-    private static BridgeTemplate chooseFromList(List<BridgeTemplate> candidates, int seed) {
+    static BridgeTemplate chooseFromList(List<BridgeTemplate> candidates, int seed) {
         List<BridgeTemplate> ordered = new ArrayList<>(candidates);
         ordered.sort(Comparator.comparing(template -> template.id.toString()));
         Random random = new Random(seed * 10000L + 2025 + 1225);

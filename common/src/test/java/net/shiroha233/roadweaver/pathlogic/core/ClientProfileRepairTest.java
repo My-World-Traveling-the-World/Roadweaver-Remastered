@@ -29,6 +29,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class ClientProfileRepairTest {
     private String previousProfileMode;
 
+    @Test void unpinnedDeckMinimumKeepsTheApproachOutOfAnUnreachableBore() {
+        int[] terrain = new int[32];
+        Arrays.fill(terrain, 64);
+        int[] seed = terrain.clone();
+        terrain[15] = 69;
+        seed[15] = 60;
+        int[] deck = new int[terrain.length];
+        Arrays.fill(deck, Integer.MIN_VALUE);
+        deck[0] = 66;
+        var centers = IntStream.range(0, terrain.length).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var grade = ProfileGradeWindow.from(centers, null, deck, GradeCap.Mode.LOOSE);
+        var constraints = new ProfileDpSource.Constraints(null, null, 8, deck, null, grade);
+        var options = new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> {
+            assertTrue(preview.get(15) > 61, "从桥面出发时坡限应将试算洞身抬到覆土线以上");
+            var selected = new boolean[terrain.length];
+            selected[15] = terrain[15] - preview.get(15) >= 8;
+            return selected;
+        }, centers, seed);
+        var heights = TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, constraints, options).orElseThrow();
+        assertTrue(heights[0] >= 66);
+    }
+
     @org.junit.jupiter.api.BeforeEach
     void selectDpForDpRegression() {
         previousProfileMode = System.getProperty("roadweaver.profileSolver");

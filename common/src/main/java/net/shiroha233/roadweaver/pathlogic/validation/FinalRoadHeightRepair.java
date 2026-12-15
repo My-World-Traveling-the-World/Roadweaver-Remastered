@@ -67,7 +67,8 @@ final class FinalRoadHeightRepair {
                     upper[i] = Math.min(upper[i], terrainY + RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH);
                 }
             }
-            var repaired = ProfileFeasibility.project(preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, -1);
+            var repaired = ProfileFeasibility.projectRepair(centers.subList(start, end + 1),
+                    preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, -1);
             // 固定两端确需少量两格过渡时，线性分配最少跳变，仍由终验限制例外总数。
             int[] profile = repaired.orElseGet(() -> straightProfile(preferred));
             for (int i = 0; i < length; i++) {

@@ -70,6 +70,16 @@ public record MapSnapshotPatch(
         public RoadPolylinePatch {
             points = points != null ? List.copyOf(points) : List.of();
         }
+
+        /** 快照、改线和删路共用既有分段键。第一段沿用连接键。 */
+        public static long partKey(long edge, int part) {
+            if (part == 0) return edge;
+            long mixed = edge ^ (0x9E3779B97F4A7C15L * (part + 1L));
+            mixed ^= mixed >>> 30;
+            mixed *= 0xBF58476D1CE4E5B9L;
+            mixed ^= mixed >>> 27;
+            return mixed ^ (mixed >>> 31);
+        }
     }
 
     public record LoadedRect(MapLoadPhase phase, MapRequestRect rect) {}

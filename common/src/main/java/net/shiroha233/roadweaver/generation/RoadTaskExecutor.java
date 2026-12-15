@@ -345,7 +345,7 @@ public final class RoadTaskExecutor {
                     RoadGenerationService.removeProcessed(level, conn);
                     return;
                 }
-                RoadGenerationService.updateConnectionStatus(level, conn, ConnectionStatus.FAILED);
+                RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.FAILED, ConnectionStatus.GENERATING);
                 RoadGenerationService.removeProcessed(level, conn);
             });
         }
@@ -385,10 +385,7 @@ public final class RoadTaskExecutor {
                 genCfg.pathfinding().setPathGridStep(precisionStep);
                 genCfg.pathfinding().sanitize();
             }
-            RoadData generated = new Road(level, conn, cfg, genCfg,
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))
-                    .generateRoad(persistImmediately, accept);
+            RoadData generated = createRoad(level, conn, cfg, genCfg).generateRoad(persistImmediately, accept);
 
             return generated == null ? GenerationOutcome.failed() : GenerationOutcome.completed(generated);
         } catch (Throwable t) {
@@ -403,5 +400,12 @@ public final class RoadTaskExecutor {
                     t instanceof ProfileConflict.Rejected rejected
                             ? rejected.conflict() : null);
         }
+    }
+
+    /** 并排重算与正式施工都要带上登记的手绘路径和锁高。 */
+    static Road createRoad(ServerLevel level, StructureConnection conn, PathFeatureConfig cfg, RoadGenerationConfig genCfg) {
+        return new Road(level, conn, cfg, genCfg,
+                net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
+                net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn));
     }
 }

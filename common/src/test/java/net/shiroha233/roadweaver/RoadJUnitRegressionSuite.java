@@ -2,7 +2,7 @@ package net.shiroha233.roadweaver;
 
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.launcher.Launcher;
-import org.junit.platform.launcher.LauncherDiscoveryRequest;
+import org.junit.platform.launcher.TagFilter;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
 import org.junit.platform.launcher.core.LauncherFactory;
 import java.util.ArrayList;
@@ -17,7 +17,7 @@ public final class RoadJUnitRegressionSuite {
     private RoadJUnitRegressionSuite() {}
 
     public static void main(String[] args) {
-        LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request()
+        var request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.util.TaskFuturesTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.route.RouteStorageQueueTest"),
@@ -719,8 +719,17 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LegacyFinalGradeTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.VillageDryApproachTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputerTest"))
-                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.postprocess.EndpointConnectOpsTest"))
-                .build();
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.postprocess.EndpointConnectOpsTest"));
+        // NOSHARE 依赖 Windows 的文件共享语义。仅在发现阶段分组，执行阶段仍严格检查中止和跳过。
+        boolean portable = !System.getProperty("os.name").startsWith("Windows") || List.of(args).contains("--portable");
+        Launcher launcher = LauncherFactory.create();
+        if (portable) {
+            var plan = launcher.discover(request.build());
+            long excluded = plan.countTestIdentifiers(id -> id.isTest()
+                    && id.getTags().stream().anyMatch(tag -> tag.getName().equals("windows-file-lock")));
+            System.out.println("RoadJUnitRegressionSuite: portable excludedWindowsFileLocks=" + excluded);
+            request.filters(TagFilter.excludeTags("windows-file-lock"));
+        }
         SummaryGeneratingListener summary = new SummaryGeneratingListener();
         // 独立列出跳过用例；跳过或中止任一回归均判定整套验证失败。
         List<String> skipped = new ArrayList<>();
@@ -733,9 +742,8 @@ public final class RoadJUnitRegressionSuite {
                 skipped.add(cls + "   ← " + reason);
             }
         };
-        Launcher launcher = LauncherFactory.create();
         launcher.registerTestExecutionListeners(summary, skipCollector);
-        launcher.execute(request);
+        launcher.execute(request.build());
         if (summary.getSummary().getTotalFailureCount() > 0) {
             summary.getSummary().printFailuresTo(new java.io.PrintWriter(System.err, true));
             throw new AssertionError("JUnit regressions failed: " + summary.getSummary().getTotalFailureCount());

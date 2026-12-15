@@ -36,6 +36,7 @@ final class InitialRoadBatchPublisher {
     private final Set<PlannedPathKey> playerOwners;
     private final java.util.Collection<InitialNetworkAttachment.Candidate> attachments;
     private final Map<PlannedPathKey, RoadData> originalsByEdge = new HashMap<>();
+    private final Map<RoadData, RoadData> savedDonors = new java.util.IdentityHashMap<>();
     private final AtomicLong finalRoadTotalNanos = new AtomicLong();
     private final AtomicLong finalRoadSlowestNanos = new AtomicLong();
     private final AtomicInteger finalRoadChanged = new AtomicInteger();
@@ -92,12 +93,21 @@ final class InitialRoadBatchPublisher {
         }
         roads.removeIf(road -> excluded.contains(InitialPlanLifecycleOps.ownerKey(road))
                 || InitialNetworkAttachment.suppressed(level, road));
-        var discarded = InitialNetworkAttachment.discardAlternatives(level, roads, attachments, this::savedDonor);
+        var discarded = InitialNetworkAttachment.discardAlternatives(level, roads, attachments,
+                this::savedDonor, savedDonors::put);
         roads.removeIf(road -> discarded.contains(InitialPlanLifecycleOps.ownerKey(road)));
+        // 只保留最终入选的支路，旁路失败回退原路时，不因被淘汰主路的编辑而撤销整批。
+        var expected = new HashMap<Long, RoadData>();
+        for (var road : roads) {
+            var donor = savedDonors.get(road);
+            if (donor == null) continue;
+            var previous = expected.putIfAbsent(RoadShardStorage.computeFingerprint(donor), donor);
+            if (previous != null && !previous.equals(donor)) throw new CancellationException("终验期间借用的主路已改写");
+        }
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (receipt != null) receipt.stage(level, roads);
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        return commit(level, roads);
+        return commit(level, roads, expected);
     }
 
     private RoadData savedDonor(long fingerprint) {
@@ -181,7 +191,7 @@ final class InitialRoadBatchPublisher {
                 InitialGenManager.LOGGER.error("【主路变化后独立原路定稿失败】 owners={}->{}", original.ownerA2dKey(), original.ownerB2dKey(), failure);
                 return null;
             }
-        }, donor -> savedDonor(RoadShardStorage.computeFingerprint(donor)));
+        }, donor -> savedDonor(RoadShardStorage.computeFingerprint(donor)), savedDonors::put);
         int roadCount = Math.max(1, connected.size());
         InitialGenManager.LOGGER.info("【最终道路处理数量与耗时】 " + "RoadWeaver final road processing timing: roads={} changed={} rejected={} wallMs={} "
                         + "avgMs={} slowestMs={} threads={}",
@@ -248,7 +258,11 @@ final class InitialRoadBatchPublisher {
 
     /** 入库回执决定最终发布集合，调用方后续只为其中的道路生成沿路内容。 */
     static PersistedBatch commit(ServerLevel level, List<RoadData> roads) {
-        RoadChunkChanges committed = RoadShardStorage.addRoadsDetailed(level, roads);
+        return commit(level, roads, Map.of());
+    }
+
+    private static PersistedBatch commit(ServerLevel level, List<RoadData> roads, Map<Long, RoadData> expectedDonors) {
+        RoadChunkChanges committed = RoadShardStorage.addRoadsDetailed(level, roads, expectedDonors);
         if (!roads.isEmpty() && committed.delivered().isEmpty())
             throw new CancellationException("道路批次未交付施工，取消发布开局结果");
         roads.removeIf(road -> !committed.acceptedRoads().contains(RoadShardStorage.computeFingerprint(road)));

@@ -17,6 +17,7 @@ class RoadConstructionLedgerReadFaultTest {
     private final ChunkPos first = new ChunkPos(-3, 7), second = new ChunkPos(9, -2), third = new ChunkPos(1, 1);
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void lockedLedgerBlocksQueriesWritesAndRecoversAllEntries() throws Exception {
         Path path = prepared();
         byte[] before = Files.readAllBytes(path);

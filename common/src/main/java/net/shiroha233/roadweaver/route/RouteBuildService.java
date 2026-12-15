@@ -46,6 +46,13 @@ import org.slf4j.LoggerFactory;
 public final class RouteBuildService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver/route-build");
+    private static volatile java.util.function.BiConsumer<ServerLevel, List<StructureConnection>> onCancelled =
+            (level, edges) -> {};
+
+    /** 由运行期调度器接管已撤销的分段，离线编辑器只维护存档。 */
+    public static void setCancellationListener(java.util.function.BiConsumer<ServerLevel, List<StructureConnection>> listener) {
+        onCancelled = java.util.Objects.requireNonNull(listener);
+    }
 
     private RouteBuildService() {
     }
@@ -232,23 +239,24 @@ public final class RouteBuildService {
 
         // 只移除「还没开始施工」的连接 —— 已经建了一半的不能凭空撤掉
         List<StructureConnection> remaining = new ArrayList<>(existing.size());
-        int removed = 0;
+        var removed = new ArrayList<StructureConnection>();
         for (StructureConnection c : existing) {
             // 查一次登记表就够：拿到 Entry 后比对 routeId
             RouteBuildRegistry.Entry entry = RouteBuildRegistry.lookup(level, c);
             boolean isOurs = entry != null && route.id().equals(entry.routeId());
             if (isOurs && c.status() == ConnectionStatus.PLANNED) {
-                removed++;
-                RouteBuildRegistry.clear(level, c);
+                removed.add(c);
                 continue;
             }
             remaining.add(c);
         }
-        if (removed > 0) {
+        if (!removed.isEmpty()) {
             StructureFileStorage.setStructureConnections(level, remaining);
+            for (var edge : removed) RouteBuildRegistry.clear(level, edge);
+            onCancelled.accept(level, removed);
         }
-        LOGGER.info("取消手绘路线 route={} 移除连接={}", route.id(), removed);
-        return removed;
+        LOGGER.info("取消手绘路线 route={} 移除连接={}", route.id(), removed.size());
+        return removed.size();
     }
 
     /**

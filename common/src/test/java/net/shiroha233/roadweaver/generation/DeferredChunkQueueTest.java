@@ -180,6 +180,7 @@ class DeferredChunkQueueTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void unlockedRoadReturnsOnlyMissingChunksToTheRealQueue(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var roads = new ArrayList<net.shiroha233.roadweaver.core.model.RoadData>();
         // 两条路均跨两个区块；每条的首块已经完工，解锁后只应补两个尾块。

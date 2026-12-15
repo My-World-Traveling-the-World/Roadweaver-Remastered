@@ -73,8 +73,10 @@ public final class MapPatchService {
             }
             var infos = new ArrayList<StructureInfo>(endpoints.size());
             for (var pos : endpoints) addEndpointInfo(level, pos, infos);
+            var removedKeys = new ArrayList<Long>();
+            for (var edge : removed.values()) removeOldParts(removedKeys, CoordKeys.edgeKey(edge.from(), edge.to()));
             return new MapSnapshotPatch(infos, collectSources(level, infos), List.copyOf(updated.values()),
-                    List.of(), List.of(), List.copyOf(removed.values()));
+                    List.of(), List.of(), List.copyOf(removed.values()), removedKeys);
         }
 
         public void publish(ServerLevel level, boolean includeRoads) {
@@ -123,9 +125,9 @@ public final class MapPatchService {
 
     public static void publishConnectionRemoval(ServerLevel level, StructureConnection removed) {
         if (!isOverworld(level) || removed == null) return;
-        broadcast(level, new MapSnapshotPatch(
-                List.of(), Map.of(), List.of(), List.of(), List.of(),
-                List.of(normalize(removed))));
+        var batch = new ConnectionBatch();
+        batch.remove(removed);
+        batch.publish(level, false);
     }
 
     public static void publishRoadForConnectionAsync(ServerLevel level, StructureConnection connection) {
@@ -217,22 +219,14 @@ public final class MapPatchService {
         int part = 0;
         for (var polyline : RoadMapGeometry.visiblePolylines(road)) {
             if (polyline.size() < 2) continue;
-            roads.add(new MapSnapshotPatch.RoadPolylinePatch(part == 0 ? edgeKey : mixKey(edgeKey, part), polyline));
+            roads.add(new MapSnapshotPatch.RoadPolylinePatch(MapSnapshotPatch.RoadPolylinePatch.partKey(edgeKey, part), polyline));
             part++;
         }
     }
 
     private static void removeOldParts(List<Long> keys, long edgeKey) {
-        keys.add(edgeKey);
-        for (int stalePart = 1; stalePart <= 16; stalePart++) keys.add(mixKey(edgeKey, stalePart));
-    }
-
-    private static long mixKey(long key, int part) {
-        long mixed = key ^ (0x9E3779B97F4A7C15L * (part + 1L));
-        mixed ^= mixed >>> 30;
-        mixed *= 0xBF58476D1CE4E5B9L;
-        mixed ^= mixed >>> 27;
-        return mixed ^ (mixed >>> 31);
+        // 旧客户端依赖逐键删除。新版另按实际收到的分段数清理任意长度的路线。
+        for (int part = 0; part <= 16; part++) keys.add(MapSnapshotPatch.RoadPolylinePatch.partKey(edgeKey, part));
     }
 
     private static void addEndpointInfo(ServerLevel level, BlockPos endpoint, List<StructureInfo> out) {

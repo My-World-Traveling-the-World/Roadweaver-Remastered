@@ -65,6 +65,14 @@ class RoadReuseStationIndexTest {
         assertArrayEquals(lower, RoadPhysicalReuseNormalizer.physicalReuseBlocked(road, true));
     }
 
+    @Test void legacyZeroHeightTiesUseTheSameRoadLegForKindAndCoverage() {
+        var stations = List.of(at(0, 64, 0), at(1, 64, 0), at(1, 80, 0), at(0, 80, 0));
+        var spans = List.of(new RoadSpan(BlockPos.ZERO, new BlockPos(1, 0, 0), SpanType.BRIDGE));
+        var road = new RoadData(3, 1, List.of(), List.of(), stations, spans, List.of(64, 64, 80, 80), 1, 2);
+        assertArrayEquals(new boolean[]{false, false, true, true}, RoadPhysicalReuseNormalizer.physicalReuseBlocked(road, true));
+        assertEquals("[ORDINARY, ORDINARY, OTHER, OTHER]", Arrays.toString(RoadPhysicalReuseNormalizer.spanKinds(road)));
+    }
+
     @Test void legacyZeroHeightMasksMatchFrozenForMixedTypesRepeatedStationsAndReversedEndpoints() {
         var random = new Random(78120);
         for (int run = 0; run < 200; run++) {
@@ -78,11 +86,14 @@ class RoadReuseStationIndexTest {
             spans.add(new RoadSpan(new BlockPos(999, 64, 0), stations.getFirst().middlePos(), SpanType.BRIDGE));
             var road = new RoadData(1, 1, List.of(), List.of(), stations, spans,
                     Collections.nCopies(48, 64), 1, 2);
-            // 旧档用零占位且没有真实零高度站时，仍按既有首末站规则处理回访列。
+            // 冻结版分类用首站。反转站序再反转输出，独立计算改为末站后的预期结果。
+            var reversed = new RoadData(1, 1, List.of(), List.of(), stations.reversed(), spans,
+                    Collections.nCopies(48, 64), 1, 2);
             for (boolean blockReuse : List.of(false, true)) {
                 assertArrayEquals(FrozenRoadPhysicalReuseNormalizer.physicalReuseBlocked(road, blockReuse),
                         RoadPhysicalReuseNormalizer.physicalReuseBlocked(road, blockReuse));
-                assertEquals(Arrays.toString(FrozenRoadPhysicalReuseNormalizer.spanKinds(road, blockReuse)),
+                Object[] expected = FrozenRoadPhysicalReuseNormalizer.spanKinds(reversed, blockReuse);
+                assertEquals(Arrays.asList(expected).reversed().toString(),
                         Arrays.toString(RoadPhysicalReuseNormalizer.spanKinds(road, blockReuse)));
             }
         }

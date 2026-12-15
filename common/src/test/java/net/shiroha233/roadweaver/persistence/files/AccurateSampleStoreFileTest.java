@@ -61,6 +61,7 @@ final class AccurateSampleStoreFileTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void unreadableTileIsNeverReplacedAndSameInstanceRetriesAfterUnlock(@TempDir Path root) throws Exception {
         seed(root);
         try (var store = new FileBackedAccurateSampleStore(root, FINGERPRINT)) {
@@ -86,16 +87,19 @@ final class AccurateSampleStoreFileTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void failedWarmColumnWriteEvictsUnpersistedMutationAndCanRetry(@TempDir Path root) throws Exception {
         verifyFailedWrite(root, store -> store.saveSamples(Map.of(NEW, NEW_SAMPLE)));
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void failedWarmChunkWriteEvictsUnpersistedMutationAndCanRetry(@TempDir Path root) throws Exception {
         verifyFailedWrite(root, store -> store.saveChunks(Map.of(ChunkPos.asLong(1, 1), chunk(1, 1))));
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void failedWarmGridWriteEvictsUnpersistedMutationAndCanRetry(@TempDir Path root) throws Exception {
         verifyFailedWrite(root, store -> store.saveGrid(grid()));
     }

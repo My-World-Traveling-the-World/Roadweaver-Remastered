@@ -161,14 +161,14 @@ public final class StructureFileStorage {
         var target = PlannedPathKey.of(updated);
         if (key.equals(target)) {
             replaceAt(level, state, index, StoredStructureConnections.stable(updated));
-            return state.connections.get(index);
+            return RoadLifecycle.allowsWrites() ? state.connections.get(index) : null;
         }
         // 归并保留同键首次出现的位置，状态和方向取优先级胜出的记录。
         int retained = Math.min(index, state.connectionIndex.positions.getOrDefault(target, index));
         var next = new ArrayList<>(state.connections);
         next.set(index, updated);
         setStructureConnections(level, next);
-        return state.connections.get(retained);
+        return RoadLifecycle.allowsWrites() ? state.connections.get(retained) : null;
     }
 
     private static void replaceAt(ServerLevel level, StateData state, int index, StructureConnection next) {
@@ -792,7 +792,12 @@ public final class StructureFileStorage {
     }
 
     private static void save(ServerLevel level, StateData state, int change, boolean topologyChanged) {
-        if (!RoadLifecycle.allowsWrites()) return;
+        if (!RoadLifecycle.allowsWrites()) {
+            // 停写可能发生在修改内存表之后。撤销未落盘的缓存，后续读取仍以主文件为准。
+            STATE_CACHE.remove(level);
+            SNAPSHOT_CACHE.bump(level);
+            return;
+        }
         boolean structuresChanged = state.structuresChanged;
         try {
             StructureFileCodec.write(statePath(level), state, change);

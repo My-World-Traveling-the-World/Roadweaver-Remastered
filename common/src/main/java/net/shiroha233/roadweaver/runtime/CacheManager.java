@@ -7,7 +7,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.decoration.text.SignTextService;
-import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
@@ -171,7 +170,6 @@ public final class CacheManager {
         RoadConstructionLedger.clearAll();
         net.shiroha233.roadweaver.compat.GreatWallRoadGuard.resetDiagnostics();
         WorldgenFingerprintService.clearAll();
-        DecorationPlanner.clearPlacedLamps();
         RoadWorldgenPlanCache.clearAll();
         RoadTunnelBuilder.clearAll();
         HugeTreeReservation.clearAll();

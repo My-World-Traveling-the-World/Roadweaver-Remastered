@@ -107,7 +107,7 @@ public final class UnderseaTunnelPlanner {
     }
 
     public static boolean chooseUnderseaTunnel(RoadSpan span, List<BlockPos> centers) {
-        return chooseUnderseaTunnel(span, centers, ConfigService.get().terrainProfile().oceanUnderseaChance());
+        return chooseUnderseaTunnel(span, centers, ConfigService.routeSettings().terrainProfile().oceanUnderseaChance());
     }
 
     /** 同一路段由端点和路线起点确定抽样值，定稿调用方可按整路冻结选洞概率。 */

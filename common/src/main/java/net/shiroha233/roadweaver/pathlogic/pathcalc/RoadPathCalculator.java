@@ -19,6 +19,10 @@ import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -30,9 +34,6 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.LinkedHashMap;
 import java.util.Arrays;
 import java.util.function.Function;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,22 +87,23 @@ public final class RoadPathCalculator {
 
     private RoadPathCalculator() {}
 
+    private static RoadSpanStationIndex spanIndex(RoadData road) {
+        return RoadSpanStationIndex.firstMatch(road.roadSegmentList().stream()
+                .map(segment -> segment == null ? null : segment.middlePos()).toList());
+    }
+
     /** 先检查施工连续性，再判断长路能否省去昂贵的整路高度修复。 */
     public static boolean shouldSkipExpensiveNetworkMergeHeightRepair(RoadData road) {
         if (road == null || road.roadSegmentList() == null) return false;
         if (road.roadSegmentList().size() >= NETWORK_MERGE_LONG_ROUTE_SEGMENTS) return true;
         if (road.spans() == null) return false;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.putIfAbsent(PathMetricsOps.xzKey(segment.middlePos()), i);
-        }
+        var indices = spanIndex(road);
         for (RoadSpan span : road.spans()) {
             if (span == null || span.start() == null || span.end() == null
                     || (span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.BRIDGE)) continue;
-            Integer start = indices.get(PathMetricsOps.xzKey(span.start()));
-            Integer end = indices.get(PathMetricsOps.xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start != null && end != null
                     && Math.abs(start - end) >= NETWORK_MERGE_LONG_TUNNEL_SEGMENTS) return true;
         }
@@ -187,18 +189,14 @@ public final class RoadPathCalculator {
         Set<Integer> interfaces = new HashSet<>();
         interfaces.add(0);
         interfaces.add(size - 1);
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < size; i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.putIfAbsent(PathMetricsOps.xzKey(segment.middlePos()), i);
-        }
+        var indices = spanIndex(road);
         if (road.spans() != null) {
             for (RoadSpan span : road.spans()) {
                 if (span == null || span.start() == null || span.end() == null) continue;
                 if (span.type() != net.shiroha233.roadweaver.core.model.SpanType.NETWORK_REUSE
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR) continue;
-                Integer start = indices.get(PathMetricsOps.xzKey(span.start()));
-                Integer end = indices.get(PathMetricsOps.xzKey(span.end()));
+                Integer start = indices.find(span.start());
+                Integer end = indices.find(span.end());
                 if (start != null) interfaces.add(start);
                 if (end != null) interfaces.add(end);
             }
@@ -242,8 +240,7 @@ public final class RoadPathCalculator {
                 if (i == 0 || i == preferred.length - 1 || fixed.fixedGradeAt(from + i))
                     lower[i] = upper[i] = workingHeights.get(from + i);
             }
-            var projected = net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility.project(
-                    preferred, lower, upper, 1, -1);
+            var projected = ProfileFeasibility.projectRepair(local, preferred, lower, upper, 1, -1);
             if (projected.isEmpty()) continue;
             int[] accepted = projected.get();
             for (int offset = 0; offset < repaired.size(); offset++) {
@@ -413,13 +410,16 @@ public final class RoadPathCalculator {
             Function<RoadData, ConstructionContinuity> inspect) {
         boolean[] fixed = fixedHeightMask(road, physicalSpans);
         int[] previous = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var slopes = perTwo < 0 ? null : new ProfileSlopeLimits(previous.length, 1, perTwo, null,
+                ProfileGradeWindow.from(centers, null, null, GradeCap.current()));
         var continuity = initial;
         for (int pass = 1; pass <= 4; pass++) {
-            var adjusted = OrdinaryFillPreflight.lowerNearConflicts(previous, continuity.sideCaps(), fixed, 1, perTwo);
+            var adjusted = OrdinaryFillPreflight.lowerNearConflicts(previous, continuity.sideCaps(), fixed, 1, perTwo, slopes);
             // 固定桥隧挡住降坡时，试抬高可使用短填方的冲突断面，仍按原坡限和全部固定站验收。
             if (adjusted == null && continuity.reliefLift() > 0) {
                 adjusted = OrdinaryFillPreflight.raiseNearConflict(previous, continuity.reliefStation(),
-                        continuity.reliefLift(), fixed, 1, perTwo);
+                        continuity.reliefLift(), fixed, 1, perTwo, slopes);
             }
             if (adjusted == null || Arrays.equals(previous, adjusted)) return null;
             var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
@@ -449,16 +449,14 @@ public final class RoadPathCalculator {
     static boolean[] fixedHeightMask(RoadData road, boolean[] physicalSpans) {
         boolean[] fixed = physicalSpans.clone();
         fixed[0] = fixed[fixed.length - 1] = true;
-        var anchors = new HashSet<Long>();
+        RoadSpanStationIndex indices = null;
         for (var span : road.spans()) {
             if (span.type() == SpanType.JUNCTION_ANCHOR) {
-                anchors.add(PathMetricsOps.xzKey(span.start()));
-                anchors.add(PathMetricsOps.xzKey(span.end()));
+                if (indices == null) indices = spanIndex(road);
+                Integer start = indices.find(span.start()), end = indices.find(span.end());
+                if (start != null) fixed[start] = true;
+                if (end != null) fixed[end] = true;
             }
-        }
-        // 路口锚点对应既有道路的高度，降低它会把侧填问题变成接驳台阶。
-        for (int i = 0; !anchors.isEmpty() && i < fixed.length; i++) {
-            if (anchors.contains(PathMetricsOps.xzKey(road.roadSegmentList().get(i).middlePos()))) fixed[i] = true;
         }
         return fixed;
     }
@@ -468,8 +466,7 @@ public final class RoadPathCalculator {
         boolean[] mask = new boolean[size];
         if (size == 0 || road.spans() == null) return mask;
         // 同列折返按跨度保存的三维端点找路层，不能把另一层普通路当成隧道跳过挖填检查。
-        var indices = RoadSpanStationIndex.firstMatch(road.roadSegmentList().stream()
-                .map(segment -> segment == null ? null : segment.middlePos()).toList());
+        var indices = spanIndex(road);
         for (RoadSpan span : road.spans()) {
             if (span == null || (span.type() != net.shiroha233.roadweaver.core.model.SpanType.BRIDGE
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.ROAD_CROSSING

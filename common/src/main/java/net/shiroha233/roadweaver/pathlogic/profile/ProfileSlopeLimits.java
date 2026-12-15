@@ -71,6 +71,11 @@ public final class ProfileSlopeLimits {
         for (var edge : required.crossingEdges) connect(edge.start(), edge.end(), edge.rise());
     }
 
+    /** 桥头长坡只用于选洞试算与偏好优化，求硬约束时仍允许短接坡。 */
+    public ProfileSlopeLimits withCrossingApproaches() {
+        return crossingEdges.isEmpty() ? this : new ProfileSlopeLimits(this);
+    }
+
     private static int[] uniformAdjacent(int size, int step, int perTwo) {
         if (step < 0) throw new IllegalArgumentException("单站坡限不能为负");
         int[] adjacent = new int[size];
@@ -133,7 +138,7 @@ public final class ProfileSlopeLimits {
         int[] profile = feasible.get();
         for (var edge : crossingEdges) {
             if (Math.abs((long) profile[edge.start()] - profile[edge.end()]) <= edge.rise()) continue;
-            var gentle = new ProfileSlopeLimits(this);
+            var gentle = withCrossingApproaches();
             var candidate = ProfileFeasibility.project(profile, lower, upper, gentle::upperEnvelope);
             if (candidate.isPresent() && ProfileFeasibility.variation(candidate.get()) <= ProfileFeasibility.variation(profile)) {
                 return candidate;

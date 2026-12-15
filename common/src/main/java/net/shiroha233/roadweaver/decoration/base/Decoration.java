@@ -12,6 +12,8 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.Direction;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import java.util.function.Predicate;
 
 /**
  * 装饰基类
@@ -20,6 +22,7 @@ public abstract class Decoration {
     private BlockPos placePos;
     private final WorldGenLevel world;
     private ChunkPos constructionChunk;
+    private Predicate<BlockPos> occupied = pos -> false;
 
     public Decoration(BlockPos placePos, WorldGenLevel world) {
         this.placePos = placePos;
@@ -29,13 +32,18 @@ public abstract class Decoration {
 
     public abstract void place();
 
-    /** 区块施工入口限定装饰的完整写入范围，横臂也归本区块检查。 */
-    public final void restrictToChunk(ChunkPos chunk) { constructionChunk = chunk; }
+    /** 横臂和基座也要避让本区块其他道路，检查使用缺口修复后的施工计划。 */
+    public final void restrictToChunk(ChunkPos chunk, Predicate<BlockPos> occupied) {
+        constructionChunk = chunk;
+        this.occupied = occupied;
+    }
 
     protected final boolean canPlaceVolume(BlockPos... positions) {
         for (BlockPos pos : positions) {
             if (pos.getX() >> 4 != constructionChunk.x || pos.getZ() >> 4 != constructionChunk.z
-                    || world.isOutsideBuildHeight(pos) || WorldgenAvoidance.shouldAvoid(world, pos)
+                    || occupied.test(pos) || world.isOutsideBuildHeight(pos)
+                    || WorldgenAvoidance.shouldAvoid(world, pos)
+                    || RoadConstructionSafety.isProtectedColumn(world, pos)
                     || GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.DECO, pos.getX(), pos.getY(), pos.getZ())) return false;
             BlockState state = world.getBlockState(pos);
             if (!state.canBeReplaced() || !state.getFluidState().isEmpty() || state.hasBlockEntity()

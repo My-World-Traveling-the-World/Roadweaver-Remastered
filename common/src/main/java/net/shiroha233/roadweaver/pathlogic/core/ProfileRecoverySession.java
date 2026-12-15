@@ -46,6 +46,21 @@ final class ProfileRecoverySession {
             return deferInitialFootprint ? initial : RoadProfileRecovery.checkedProfile(initial, width);
         } catch (ProfileConflict.Rejected failure) {
             TaskFailures.throwIfInterrupted();
+            var witness = failure.conflict();
+            if (deferInitialFootprint && witness.reason() == ProfileConflict.Reason.NO_FEASIBLE_PROFILE
+                    && witness.station() >= 0 && witness.limitingStation() >= 0) {
+                var collapsed = AutomaticRouteLoops.collapseReturns(segments, width);
+                if (collapsed != segments) {
+                    Road.LOGGER.info("【自动路在单位站序折叠同层短回环并重新求坡】 站数={}→{}", segments.size(), collapsed.size());
+                    try {
+                        return profiles.apply(collapsed);
+                    } catch (ProfileConflict.Rejected rejected) {
+                        // 折叠后的站号只对试算路线有效，外层拼接仍须定位原路的冲突。
+                        TaskFailures.throwIfInterrupted();
+                        Road.LOGGER.debug("【短回环折叠后仍无法接坡，按原站序恢复】 {}", rejected.conflict());
+                    }
+                }
+            }
             // 保留原始冲突坐标供外层局部拼接。短接坡在这里扩大采样会越过已精采的走廊。
             if (deferInitialFootprint && !ProfileSurfaceRepair.needsMountainDetour(
                     segments.stream().map(RoadSegmentPlacement::middlePos).toList(), failure.conflict())) {

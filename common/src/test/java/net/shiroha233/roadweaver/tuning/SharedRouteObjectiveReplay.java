@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.metric.TerrainField;
-import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 
@@ -102,12 +102,15 @@ public final class SharedRouteObjectiveReplay {
                         + "straightness=%.3f absYDelta=%.3f maxGrade=%.3f waterNodes=%d%n",
                 seed, path.size(), gradeWeight, objectiveCost, quality.pathLength, quality.straightness,
                 quality.totalClimb, quality.maxGrade, quality.waterNodeCount);
-        var context = new RoadConstructionVolumePlanner.Context(config, heightField::height,
+        var context = ConstructionReplayMetrics.columns(config, heightField::height,
                 (x, z) -> {
                     requireSample(real, x, z);
                     return real == null ? terrain.floorY(x, z) : real.floorY(x, z);
-                }, water::isWater, null);
-        var engineering = ConstructionReplayMetrics.measure(road, context, readObstacles(obstacleFile));
+                }, water::isWater);
+        ConstructionReplayMetrics.Result engineering;
+        try (var ignored = ConfigService.useRouteSettings(config)) {
+            engineering = ConstructionReplayMetrics.measure(road, context, readObstacles(obstacleFile));
+        }
         System.out.printf(java.util.Locale.ROOT,
                 "stage=%s width=%d stations=%d volumesComplete=%s columns=%d possibleBlocks=%d "
                         + "solidInVolume=%d waterInVolume=%d airInVolume=%d obstacleBlocks=%d fallingCapScanBlocks=%d%n",
@@ -115,7 +118,9 @@ public final class SharedRouteObjectiveReplay {
                 road.roadSegmentList().size(), engineering.complete(), engineering.columns(), engineering.blocks(),
                 engineering.solidBlocks(), engineering.waterBlocks(), engineering.airBlocks(), engineering.obstacleBlocks(),
                 engineering.fallingCapScanBlocks());
-        System.out.printf("terrainModel=column-heights templateMode=procedural-fallback blockLookup=solid-default "
+        System.out.printf("ordinaryCut=%d ordinaryFill=%d ordinaryAirClearance=%d templatePierScan=%d%n",
+                engineering.ordinaryCut(), engineering.ordinaryFill(), engineering.ordinaryAirClearance(), engineering.templatePierScan());
+        System.out.printf("terrainModel=column-heights templateMode=bundled blockLookup=stone-water-air "
                         + "config=%s clearHeight=%d tunnelClearHeight=%d bridgeClearHeight=%d%n",
                 configFile == null ? "defaults" : configFile, config.roadClearHeight(),
                 config.tunnelClearHeight(), config.bridge().clearHeight());

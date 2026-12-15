@@ -45,8 +45,8 @@ class RoadShardRepairTest {
         long fingerprint=RoadFingerprint.compute(road);
         for(var file:shards())assertEquals(fingerprint,JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonArray("roads").get(0).getAsLong());
     }
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     @Test void lockedShardDoesNotQuarantineOrRepairAnyFileUntilReopen() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         var road=seed();var files=shards();Path locked=files.getFirst(),malformed=files.getLast();
         byte[] before=Files.readAllBytes(locked),index=Files.readAllBytes(root.resolve("index.json"));
         Files.writeString(malformed,"{");byte[] broken=Files.readAllBytes(malformed);
@@ -65,8 +65,8 @@ class RoadShardRepairTest {
         try(var all=Files.list(root.resolve("chunks"))){assertEquals(1,all.filter(p -> p.getFileName().toString().contains(".corrupt.")).count());}
         assertEquals(2,JsonParser.parseString(Files.readString(malformed)).getAsJsonObject().get("version").getAsInt());
     }
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     @Test void lockedIndexIsNeverQuarantinedOrOverwritten() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         var road=seed();Path index=root.resolve("index.json");byte[] original=Files.readAllBytes(index);
         try(var lock=java.nio.channels.FileChannel.open(index,StandardOpenOption.READ,com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
             assertThrows(java.io.IOException.class,() -> Files.readAllBytes(index));
@@ -79,8 +79,8 @@ class RoadShardRepairTest {
         assertArrayEquals(original,Files.readAllBytes(index));
         try(var store=new RoadChunkStore(root)){assertEquals(List.of(road),store.loadAll());}
     }
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     @Test void failedStartupRepairIsRetriedByNextMutationBeforePublishing() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         var road=seed();Path file=shards().getFirst();
         String broken=Files.readString(file).replace("\"version\": 2","\"version\": 9");Files.writeString(file,broken);
         try(var store=new RoadChunkStore(root)) {

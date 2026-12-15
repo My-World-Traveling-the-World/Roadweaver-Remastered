@@ -12,17 +12,25 @@ import java.util.Arrays;
 import java.util.List;
 import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FileStorageLogTest {
     private record Event(String format, List<Object> args) { }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void quarantineSuccessAndFailureHaveDifferentMeaning(boolean locked, @TempDir Path directory) throws Exception {
+    @Test
+    void quarantineMovesTheOriginalBytes(@TempDir Path directory) throws Exception {
+        verifyQuarantine(false, directory);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
+    void quarantineFailureKeepsTheOriginalBytes(@TempDir Path directory) throws Exception {
+        verifyQuarantine(true, directory);
+    }
+
+    private void verifyQuarantine(boolean locked, Path directory) throws Exception {
         Path file = Files.writeString(directory.resolve("broken.txt"), "keep these bytes");
         var events = new ArrayList<Event>();
         Logger logger = (Logger) Proxy.newProxyInstance(Logger.class.getClassLoader(), new Class<?>[]{Logger.class},

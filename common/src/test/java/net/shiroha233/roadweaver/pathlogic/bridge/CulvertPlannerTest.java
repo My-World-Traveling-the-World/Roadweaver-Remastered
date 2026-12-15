@@ -24,6 +24,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 对象，调用方可以据此判断「什么都没改」。
  */
 final class CulvertPlannerTest {
+    @Test void longDryBanksCanReachTheCulvertAndObservedCrossingAtTheOrdinaryGrade() {
+        var road = straightRoad(101, GROUND);
+        var water = waterBetween(48, 52, WATER_SURFACE, BED);
+        for (var result : List.of(CulvertPlanner.cross(road, 6, 2, water),
+                CulvertPlanner.crossObserved(road, 6, 1, 8, water))) {
+            assertTrue(result.changed());
+            var heights = result.road().targetY();
+            assertEquals(WATER_SURFACE + CulvertPlanner.DECK_ABOVE_WATER, heights.get(50));
+            for (int i = 7; i < heights.size(); i++) {
+                assertTrue(Math.abs(heights.get(i) - heights.get(i - 7)) <= 1, "接坡超出七格窗 " + i);
+            }
+        }
+    }
+
     @Test
     void observedLongWaterUsesConfiguredBridgeClearance() {
         for (int clearance : new int[]{1, 4}) {

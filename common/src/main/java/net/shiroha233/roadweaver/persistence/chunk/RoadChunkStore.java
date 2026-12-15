@@ -48,6 +48,7 @@ public final class RoadChunkStore implements AutoCloseable {
     private final Map<Long, PendingJunction> pendingJunctions = new LinkedHashMap<>();
     private record PendingJunction(RoadData original, RoadSnapshot.Entry lowered, RoadSnapshot.Entry branch) {}
     private volatile boolean loaded;
+    private volatile boolean closed;
     private long generation;
     // 修复失败不等于磁盘已一致；保留到下一次成功提交，不能靠内存引用相等跳过损坏分片。
     private boolean metadataRepairPending;
@@ -83,7 +84,7 @@ public final class RoadChunkStore implements AutoCloseable {
 
     /** 已发布的不可变内存视图；远景只能观察，不能借查询触发恢复读盘。 */
     public RoadSnapshot peekSnapshot() {
-        return loaded && !readOnlyDegraded ? snapshot.get() : null;
+        return loaded && !closed && !readOnlyDegraded ? snapshot.get() : null;
     }
 
     public List<RoadData> queryRect(int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ) {
@@ -127,16 +128,18 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     // 发布道路和结案共用停服写闸，避免旧世界的任务在关闭期间更新磁盘。
-    private static boolean allowsWrites() {
-        return net.shiroha233.roadweaver.runtime.RoadLifecycle.allowsWrites();
+    private boolean allowsWrites() {
+        return !closed && net.shiroha233.roadweaver.runtime.RoadLifecycle.allowsWrites();
     }
 
     /** 恢复队列需要完整视图。普通查询仍能读已加载的部分；只有恢复入口允许限频重读。 */
     public boolean readyForRecovery(long now) {
         ensureLoaded();
+        if (closed) return false;
         if (!readOnlyDegraded) return true;
         mutationLock.lock();
         try {
+            if (closed) return false;
             if (readOnlyDegraded && now - lastRecoveryAttempt >= 5_000_000_000L) {
                 lastRecoveryAttempt = now;
                 loadSnapshotLocked();
@@ -180,11 +183,20 @@ public final class RoadChunkStore implements AutoCloseable {
 
     /** 不变的道路仍可交给施工，但不刷新缓存；用最后保存的同指纹条目确定交付范围。 */
     public RoadChunkChanges addRoads(Collection<RoadData> roads) {
+        return addRoads(roads, Map.of());
+    }
+
+    /** 支路终验后到提交前，主路可能已删除或同指纹改高。只核对本批依赖的既有路。 */
+    public RoadChunkChanges addRoads(Collection<RoadData> roads, Map<Long, RoadData> expectedDonors) {
         if (roads == null || roads.isEmpty()) return RoadChunkChanges.EMPTY;
         mutationLock.lock();
         try {
+            if (!allowsWrites()) return RoadChunkChanges.EMPTY;
             ensureLoadedLocked();
             RoadSnapshot previous = snapshot.get();
+            for (var donor : expectedDonors.entrySet()) {
+                if (!donor.getValue().equals(previous.byFingerprint(donor.getKey()))) return RoadChunkChanges.EMPTY;
+            }
             var entries = new LinkedHashMap<>(previous.entries());
             var accepted = new LinkedHashSet<Long>();
             var affected = new LinkedHashSet<Long>();
@@ -454,6 +466,7 @@ public final class RoadChunkStore implements AutoCloseable {
     public void clear() {
         mutationLock.lock();
         try {
+            if (!allowsWrites()) return;
             ensureLoadedLocked();
             FileStorageIO.deleteTree(root, LOGGER, "清理道路 ChunkPos 分片失败");
             if (!Files.notExists(root)) throw new java.io.UncheckedIOException(
@@ -472,7 +485,13 @@ public final class RoadChunkStore implements AutoCloseable {
 
     @Override
     public void close() {
-        // 释放路径注册表的实例即可；仍被旧调用持有的部分视图不可解开写保护。
+        // 等前一笔写入结束再卸载。旧任务即便持有实例，也不能在下一次启动后恢复写入。
+        mutationLock.lock();
+        try {
+            closed = true;
+        } finally {
+            mutationLock.unlock();
+        }
     }
 
     private void ensureLoaded() {
@@ -486,7 +505,7 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     private void ensureLoadedLocked() {
-        if (loaded) return;
+        if (loaded || closed) return;
         lastRecoveryAttempt = System.nanoTime();
         loadSnapshotLocked();
     }
@@ -502,7 +521,7 @@ public final class RoadChunkStore implements AutoCloseable {
         }
         snapshot.set(loadedSnapshot.snapshot());
         generation = loadedSnapshot.generation();
-        if (loadedSnapshot.rewriteMetadata() && !loadedSnapshot.readFailure()) {
+        if (loadedSnapshot.rewriteMetadata() && !loadedSnapshot.readFailure() && allowsWrites()) {
             long repairGeneration = generation == 0L ? 1L : generation;
             metadataRepairPending = true;
             pendingShardRepair = loadedSnapshot.shards();

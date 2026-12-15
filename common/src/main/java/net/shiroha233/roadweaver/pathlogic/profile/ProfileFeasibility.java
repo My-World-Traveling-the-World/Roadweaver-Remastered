@@ -2,13 +2,25 @@
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 将坡度约束视作带权邻接图，避免固定轮数夹逼停在仍有跳变的结果上。 */
 public final class ProfileFeasibility {
     private ProfileFeasibility() {}
+
+    /** 后置修坡先按真实站距接回长坡。固定桥头或短接缝无解时保留原来的逐站和隔站约束。 */
+    public static Optional<int[]> projectRepair(List<BlockPos> centers, int[] preferred, int[] lower, int[] upper,
+                                                 int step, int perTwo) {
+        var window = ProfileGradeWindow.from(centers, null, null, GradeCap.current());
+        var gentle = new ProfileSlopeLimits(preferred.length, step, perTwo, null, window);
+        return gentle.project(preferred, lower, upper)
+                .or(() -> project(preferred, lower, upper, step, perTwo));
+    }
 
     /** 求不超过各站上界的最高合规包络；生产隔站限值不小于单站限值，只需两次线性扫描。 */
     public static int[] upperEnvelope(int[] upper, int step, int perTwo) {

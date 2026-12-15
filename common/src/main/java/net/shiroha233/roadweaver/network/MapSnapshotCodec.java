@@ -126,8 +126,7 @@ public final class MapSnapshotCodec {
             if (data.isEmpty()) throw new IllegalArgumentException("地图条目超过单包预算");
             slices.add(new Slice(continuation, data));
             if (finished && rects == patch.loadedRects().size()) return slices;
-        } while (slices.size() < MapSnapshotPatch.Part.MAX_PARTS);
-        throw new IllegalArgumentException("地图更新超过单批分包上限");
+        } while (true);
     }
 
     record Slice(boolean continuesRoad, MapSnapshotPatch data) {}

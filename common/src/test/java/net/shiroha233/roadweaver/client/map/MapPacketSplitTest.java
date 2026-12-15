@@ -68,6 +68,27 @@ final class MapPacketSplitTest {
     }
 
     @Test
+    void snapshotBeyondOneBatchCompletesRequestAndKeepsEveryRoad() {
+        var points = Collections.nCopies(66_000, BlockPos.ZERO);
+        // 每条折线略大于半包，复用点序，避免测试为大地图制造额外内存压力。
+        var road = new RoadPolylinePatch(0, points);
+        var roads = IntStream.rangeClosed(0, MapSnapshotPatch.Part.MAX_PARTS)
+                .mapToObj(i -> new RoadPolylinePatch(i, road.points())).toList();
+        var response = new MapSnapshotPayload(7, DIM, ROADS, 0, MapSnapshot.fromPatch(roadsOnly(roads)));
+        var packets = MapNetworkPayloads.snapshotPackets(response, true);
+        assertEquals(257, packets.size());
+        var start = assertInstanceOf(MapSnapshotPayload.class, packets.getFirst());
+        var session = session(7);
+        assertTrue(session.markReceived(start.phase(), start.responseIndex(), start.snapshot()));
+        assertTrue(session.isComplete());
+        var store = MapSnapshotStore.fromSnapshot(start.snapshot());
+        for (int i = 1; i < packets.size(); i++) {
+            store.apply(assertInstanceOf(MapPatchPayload.class, packets.get(i)).patch());
+        }
+        assertEquals(roads, store.snapshot().roadPatches());
+    }
+
+    @Test
     void randomFullRoadSnapshotAndPatchFitBothFrameModesAndReassembleInOrder() {
         var random = new Random(231);
         var roads = IntStream.range(0, 4096).mapToObj(i -> new RoadPolylinePatch(random.nextLong(),

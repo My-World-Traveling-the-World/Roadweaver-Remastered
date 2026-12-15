@@ -52,6 +52,7 @@ class ReadinessCoverageStoreTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void failedBatchPublishesNoNewRegionsAndCanRetry(@TempDir Path root) throws Exception {
         Path file = root.resolve("ready.txt");
         var store = ReadinessCoverageStore.open(file, FINGERPRINT);
@@ -69,6 +70,7 @@ class ReadinessCoverageStoreTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void failedReplacementKeepsMemoryAndFileUnchangedAndRetriesAfterUnlock(@TempDir Path root) throws Exception {
         Path file = root.resolve("ready.txt");
         var store = ReadinessCoverageStore.open(file, FINGERPRINT);

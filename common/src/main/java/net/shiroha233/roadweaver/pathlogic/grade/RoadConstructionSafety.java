@@ -283,8 +283,11 @@ public final class RoadConstructionSafety {
             if (skipEarthwork[index]) return null;
             int target = profile[index];
             int original = terrain[index];
-            // 干岸填土只避开本列水道，开挖仍避让四邻，防止挖穿河岸。落块复用写入前的判断。
-            skipEarthwork[index] = original < target ? hasWaterSurface(world, column) : hasWatercourseNearby(world, column);
+            // 邻列水面低于开挖底部时，保留的路基仍能挡水，旱岸上方的岩层要正常清除。
+            skipEarthwork[index] = hasWaterSurface(world, column) || original > target
+                    && hasSurfaceWaterNearby(column.getX(), column.getZ(), (x, z) ->
+                    (x != column.getX() || z != column.getZ())
+                            && waterSurfaceY(world, new BlockPos(x, target, z)) >= target);
             if (skipEarthwork[index]) return null;
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();

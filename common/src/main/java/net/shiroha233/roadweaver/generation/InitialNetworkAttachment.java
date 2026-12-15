@@ -342,11 +342,12 @@ final class InitialNetworkAttachment {
 
     static Set<PlannedPathKey> rejectUnconnected(List<RoadData> finalRoads, Iterable<Candidate> attachments,
                                                  LongFunction<RoadData> saved) {
-        return rejectUnconnected(null, finalRoads, attachments, saved);
+        return rejectUnconnected(null, finalRoads, attachments, saved, (branch, donor) -> {});
     }
 
     private static Set<PlannedPathKey> rejectUnconnected(ServerLevel level, List<RoadData> finalRoads,
-            Iterable<Candidate> attachments, LongFunction<RoadData> saved) {
+            Iterable<Candidate> attachments, LongFunction<RoadData> saved,
+            java.util.function.BiConsumer<RoadData, RoadData> recordDependency) {
         var indexed = new HashMap<PlannedPathKey, RoadData>();
         for (var road : finalRoads) if (road.hasOwnerPair()) indexed.put(ownerKey(road), road);
         var rejected = new HashSet<PlannedPathKey>();
@@ -354,7 +355,8 @@ final class InitialNetworkAttachment {
             var branchKey = flatKey(candidate.branch());
             var branch = indexed.get(branchKey);
             var donor = indexed.get(candidate.donor());
-            if (donor == null && candidate.savedDonor() != 0) donor = saved.apply(candidate.savedDonor());
+            boolean fromStorage = donor == null && candidate.savedDonor() != 0;
+            if (fromStorage) donor = saved.apply(candidate.savedDonor());
             var independent = indexed.get(flatKey(candidate.original()));
             String reason = branch == null ? "branch_not_finalized"
                     : !matchesBranch(branch, candidate) ? "branch_anchor_changed"
@@ -374,6 +376,7 @@ final class InitialNetworkAttachment {
                 reason = "donor_endpoints_disconnected";
             }
             if (reason != null) rejected.add(branchKey);
+            else if (fromStorage) recordDependency.accept(branch, donor);
             LOGGER.info("【开局借道路口终验】 [ROAD-ATTACH-FINAL] from={} to={} anchor={} reason={}",
                     candidate.original().from(), candidate.original().to(), candidate.anchor(),
                     reason == null ? "selected" : reason);
@@ -383,12 +386,13 @@ final class InitialNetworkAttachment {
 
     static Set<PlannedPathKey> discardAlternatives(List<RoadData> finalRoads, Iterable<Candidate> attachments,
                                                    LongFunction<RoadData> saved) {
-        return discardAlternatives(null, finalRoads, attachments, saved);
+        return discardAlternatives(null, finalRoads, attachments, saved, (branch, donor) -> {});
     }
 
     static Set<PlannedPathKey> discardAlternatives(ServerLevel level, List<RoadData> finalRoads,
-            Iterable<Candidate> attachments, LongFunction<RoadData> saved) {
-        var discarded = rejectUnconnected(level, finalRoads, attachments, saved);
+            Iterable<Candidate> attachments, LongFunction<RoadData> saved,
+            java.util.function.BiConsumer<RoadData, RoadData> recordDependency) {
+        var discarded = rejectUnconnected(level, finalRoads, attachments, saved, recordDependency);
         for (var candidate : attachments) {
             // 借道最终通过才删除原直达线；备选没通过时仍可下发已经终验的原线。
             if (!discarded.contains(flatKey(candidate.branch()))) discarded.add(flatKey(candidate.original()));

@@ -82,9 +82,9 @@ class ConstructionBudgetWiringTest {
         var replay = methods("worldgen/road/PathFeature.java").get("advance").getFirst();
         assertTrue(replay.contains(".loadedCursor()") && replay.contains(".advanceUntil(expired)"),
                 "已加载区块必须通过带时间预算的游标推进");
-        assertTrue(chunk.get("decorate").getFirst().contains("DecorationExecutor.tryPlaceDecorations(decorations, currentChunk)"));
+        assertTrue(chunk.get("decorate").getFirst().contains("DecorationExecutor.tryPlaceDecorations(decorations, currentChunk, this::roadOccupied)"));
         var decorateSlice = chunk.get("decorateSlice").getFirst();
-        assertTrue(decorateSlice.contains("DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk)")
+        assertTrue(decorateSlice.contains("DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk, this::roadOccupied)")
                 && decorateSlice.contains("return !pendingDecorations.hasNext()"), "回填逐件推进，装饰全部结束才结案");
         assertTrue(chunk.get("commitCompleted").getFirst().contains("RoadConstructionLedger.markComplete("));
         assertTrue(chunk.get("run").getFirst().contains("ConstructionChunkTransaction"));
@@ -163,7 +163,8 @@ class ConstructionBudgetWiringTest {
         same.accept("resetRefusals","{for(RefusalAccumulator refusal:refusals.values()){"
                 +"refusal.stations().values().removeIf((reason)->!RoadSliceConstruction.mustRemainUnbuilt(reason));}"
                 +"refusals.values().removeIf((refusal)->refusal.stations().isEmpty());}");
-        same.accept("decorate","{DecorationExecutor.tryPlaceDecorations(decorations,currentChunk);}");
+        assertTrue(paint.contains("decorationStamp=plan.densityStamp();"));
+        same.accept("decorate","{DecorationExecutor.tryPlaceDecorations(decorations,currentChunk,this::roadOccupied);}");
         same.accept("commitCompleted","{for(long roadFingerprint : completedRoads){"
                 +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markComplete(server,currentChunk,roadFingerprint));}}");
         assertTrue(compact(live.get("markCurrentConstruction").getFirst()).contains(

@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.decoration.system;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
@@ -21,11 +20,8 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.function.Predicate;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 装饰规划器
@@ -40,18 +36,6 @@ public final class DecorationPlanner {
     public enum Mode { ARTIFICIAL, NATURAL }
 
     private static final List<LampOffset> LAMP_OFFSETS = lampOffsets();
-
-    // 不同存档和维度可以拥有相同坐标；去重必须随实际 ServerLevel 隔离。
-    private static final Map<ServerLevel, Set<Long>> PLACED_LAMP_BASES = new WeakHashMap<>();
-
-    /** 服务端停止时清空去重集合。 */
-    public static synchronized void clearPlacedLamps() {
-        PLACED_LAMP_BASES.clear();
-    }
-
-    private static synchronized Set<Long> placedLamps(WorldGenLevel world) {
-        return PLACED_LAMP_BASES.computeIfAbsent(world.getLevel(), ignored -> ConcurrentHashMap.newKeySet());
-    }
 
     public static void placeOnSurface(WorldGenLevel world, BlockPos placePos, List<BlockState> material, RandomSource random, ModConfig cfg, Mode mode) {
         int roadType = (mode == Mode.ARTIFICIAL) ? 0 : 1;
@@ -109,13 +93,9 @@ public final class DecorationPlanner {
             // 路灯基座按道路高度在路侧寻找支撑，避免按地表重算后悬空或落到高架路下。
 
             if (shifted == null) return;
-            // 同一世界的回填共用底座集合，重复施工时保留已登记的灯位。
-            if (!placedLamps(world).add(shifted.asLong())) return;
-            // 路灯坐标监测：debug 级记录每次实际放置的路灯落点，用于定位
-            // 密集/重复放置问题。chunk 坐标 + 路段站号 + 距离间隔可回溯到
-            // 具体是哪次铺装放的路灯。
+            // 候选可能在写块前取消。只以实际灯柱去重，同批重复候选由落块前的体积检查排除。
             if (LOGGER.isDebugEnabled()) {
-                LOGGER.debug("【路灯放置位置与间距】 " + "RoadWeaver lamp placed mode={} pos={},{} y={} chunk=[{},{}] segment={} interval={}",
+                LOGGER.debug("【路灯候选位置与间距】 RoadWeaver lamp candidate mode={} pos={},{} y={} chunk=[{},{}] segment={} interval={}",
                         mode,
                         shifted.getX(), shifted.getZ(), shifted.getY(),
                         Math.floorDiv(shifted.getX(), 16), Math.floorDiv(shifted.getZ(), 16),
@@ -137,12 +117,11 @@ public final class DecorationPlanner {
                                                   boolean left,
                                                   List<BlockPos> middlePositions) {
         LampBaseTiming timing = LAMP_BASE_TIMINGS ? new LampBaseTiming() : null;
-        Set<Long> placed = placedLamps(world);
         BlockPos best = findRoadsideLampBase(roadPos, ortho, sideOffset, left, candidate -> {
             if (timing != null) timing.candidates++;
             if (!clearsRoad(candidate, middlePositions, sideOffset)) return false;
-            // 重进存档后内存集合为空，已有完整灯柱仍应占住原候选，不能另找位置叠放。
-            if (placed.contains(candidate.asLong()) || existingLamp(world, candidate, timing)) return true;
+            // 已有完整灯柱占住原候选，避免补建选到旁边再立一柱。
+            if (existingLamp(world, candidate, timing)) return true;
             return isSupportedLampBase(world, candidate, timing);
         });
         if (timing != null) {
@@ -150,7 +129,7 @@ public final class DecorationPlanner {
             LOGGER.info("【灯座候选检查次数与耗时】 " + "[LAMP-BASE-TIMING] pos={} left={} candidates={} directReads={} found={} searchUs={}",
                     roadPos, left, timing.candidates, timing.directReads, best != null, searchUs);
         }
-        if (best != null && (placed.contains(best.asLong()) || existingLamp(world, best, timing))) {
+        if (best != null && existingLamp(world, best, timing)) {
             LOGGER.debug("【保留已有路灯】 [ROAD-DECORATION-SITE] pos={} reason=existing_lamp", best);
             return null;
         }

@@ -30,6 +30,36 @@ class ConnectionPageReplayTest {
             .mapToObj(i -> edge(i, ConnectionStatus.COMPLETED)).toList();
 
     @Test
+    void concurrentPageChangesSurviveReopenAndRetireRemovedSlots(@TempDir Path root) throws Exception {
+        var expected = new ArrayList<>(EDGES);
+        var changes = List.of(1, 510, 700, 1025, 1549);
+        for (int index : changes) expected.set(index, edge(index, ConnectionStatus.PLANNED));
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, EDGES);
+            var former = page(level, 3);
+            var start = new java.util.concurrent.CyclicBarrier(changes.size());
+            try (var pool = java.util.concurrent.Executors.newFixedThreadPool(changes.size())) {
+                var writes = changes.stream().map(index -> pool.submit(() -> {
+                    start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return StructureFileStorage.updateStructureConnection(level, EDGES.get(index),
+                            expected.get(index), ConnectionStatus.COMPLETED);
+                })).toList();
+                for (int i = 0; i < writes.size(); i++) {
+                    assertEquals(expected.get(changes.get(i)), writes.get(i).get(15, java.util.concurrent.TimeUnit.SECONDS));
+                }
+            }
+            var active = page(level, 3);
+            assertNotEquals(former, active);
+            assertEquals(expected, StructureFileStorage.getStructureConnections(level));
+            StructureFileStorage.setStructureConnections(level, expected.subList(0, 1536));
+            assertTrue(Files.notExists(former));
+            assertTrue(Files.notExists(active));
+        });
+        inTemporaryWorld(root, level -> assertEquals(expected.subList(0, 1536),
+                StructureFileStorage.getStructureConnections(level)));
+    }
+
+    @Test
     void activeOrderTracksSingleAndBatchUpdatesWithoutChangingOldViews(@TempDir Path root) throws Exception {
         var first = edge(1, ConnectionStatus.PLANNED);
         var last = edge(1549, ConnectionStatus.GENERATING);

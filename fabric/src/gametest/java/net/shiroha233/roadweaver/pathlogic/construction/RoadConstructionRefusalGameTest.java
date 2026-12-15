@@ -13,7 +13,6 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.gametest.RoadWalkability;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
@@ -167,8 +166,6 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
                     helper.assertTrue(RoadConstructionLedger.revokeForReplacement(level, ids, new LinkedHashSet<>()),
                             "重复补建前必须实际撤销施工结论");
                     RoadWorldgenPlanCache.invalidate(level, ids.keySet());
-                    // 模拟停服后进程内去重丢失，验证现有实块仍能阻止重复选灯座。
-                    DecorationPlanner.clearPlacedLamps();
                 }
                 for (long key : chunks.stream().sorted().toList()) {
                     var part = new ChunkPos(key);
@@ -198,7 +195,6 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
             appearance.setRoadSignsEnabled(previousSigns);
             appearance.setLampInterval(previousInterval);
             RoadShardStorage.deleteRoad(level, fingerprint);
-            DecorationPlanner.clearPlacedLamps();
         }
         helper.succeed();
     }

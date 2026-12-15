@@ -364,8 +364,13 @@ final class LocalRouteSearch {
         /** 完整候选最多验收三次，拒绝后在原额度内继续比较不同父链。 */
         private List<BlockPos> acceptCandidate(Node current) {
             List<BlockPos> route = AccurateGradeRepairPlanner.reconstruct(current);
-            route.set(0, start);
-            route.set(route.size() - 1, goal);
+            if (!pinnedEndpoints) {
+                // 先对齐离网接点的平面坐标，再把采样面与原桥面、洞口的高差摊到引道上。
+                route.set(0, start.atY(route.getFirst().getY()));
+                route.set(route.size() - 1, goal.atY(route.getLast().getY()));
+                route = AccurateGradeRepairPlanner.joinWindow(original, route);
+                if (route == null) return null;
+            }
             TaskFailures.throwIfInterrupted();
             if (accept != null) {
                 if (rejectedPaths.contains(route)) return null;

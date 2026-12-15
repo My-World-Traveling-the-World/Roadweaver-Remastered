@@ -39,7 +39,11 @@ class GeometryProtectionProductTest {
                 "流体与结构收尾后先修完整占地，再定稿洞口角色，角色候选也须通过完整占地检查");
         String finalGates = road.substring(repair, publication);
         assertTrue(finalGates.contains("RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null"));
-        assertTrue(finalGates.contains("FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()"));
+        int rerun = finalGates.indexOf("rd = RoadWaterFinalizer.finish(");
+        assertTrue(rerun > finalGates.indexOf("if (rd != beforeFinalFootprint)") && rerun > 0
+                && finalGates.indexOf("if (rd == null) return null;", rerun) > rerun
+                && finalGates.indexOf("RoadDataValidator.validateForPublication(rd)") > rerun,
+                "末次旁路改线后须重做水域修复，失败停止发布，成功再验新候选");
         assertTrue(finalGates.contains("FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()"));
         assertTrue(finalGates.contains("RoadDataValidator.validateForPublication(rd).valid()"));
         assertTrue(finalGates.contains("RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd))"));

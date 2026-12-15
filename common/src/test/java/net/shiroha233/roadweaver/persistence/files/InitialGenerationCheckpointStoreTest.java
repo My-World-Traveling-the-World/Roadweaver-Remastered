@@ -49,6 +49,10 @@ final class InitialGenerationCheckpointStoreTest {
         assertEquals(4, InitialGenerationCheckpointStore.readResumePoint(resumed).orElseThrow().done());
         assertTrue(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 96));
         assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 97));
+        InitialGenerationCheckpointStore.begin(resumed, 96);
+        var reopened = world(save, resumed.spawn);
+        assertEquals(new InitialGenerationCheckpointStore.ResumePoint("ROAD_GENERATION", 4, 12),
+                InitialGenerationCheckpointStore.readResumePoint(reopened).orElseThrow());
         resumed.spawn = new BlockPos(0, 88, -32);
         assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 96));
         resumed.spawn = new BlockPos(-1, 88, -16);

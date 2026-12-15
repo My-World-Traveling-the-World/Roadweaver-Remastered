@@ -20,7 +20,6 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * 暂时缺失或被锁住的聚合文件应触发只读降级，故障期间保留原索引。
@@ -41,6 +40,7 @@ class RoadChunkStoreReadFaultTest {
         return new RoadData(4, 1, List.of(), List.of(), segments, List.of(), heights, owner, owner + 1);
     }
 
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     @Test void unlockedStoreRecoversBothRoadsWithoutReopening(@TempDir Path root) throws Exception {
         try (RoadChunkStore init = new RoadChunkStore(root)) { init.addRoads(List.of(road(0, 1), road(40, 3))); }
         Path target;
@@ -85,6 +85,7 @@ class RoadChunkStoreReadFaultTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void 单条道路读失败时索引必须原样不动_解锁后必须重新看到两条(@TempDir Path root) throws Exception {
         RoadData first = road(0, 1L);
         RoadData second = road(40, 3L);
@@ -108,32 +109,16 @@ class RoadChunkStoreReadFaultTest {
         long targetSize = Files.size(target);
 
         // ② 故障注入：独占读锁住其中一份 NBT
-        boolean faultInjected = false;
         try (FileChannel lock = FileChannel.open(target,
                 StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
-            faultInjected = true;
-            // 确认锁真的挡住了读（挡不住说明这条用例没有判别力）
-            boolean denied;
-            try {
-                Files.readAllBytes(target);
-                denied = false;
-            } catch (IOException expected) {
-                denied = true;
-            }
-            assertTrue(denied, "★ 故障没注入成功：文件仍能读 ⇒ 下面的断言会变成恒真");
+            org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> Files.readAllBytes(target));
 
             // ③ 故障期间打开：允许只看到一条（只读降级不是读挂）
             try (RoadChunkStore during = new RoadChunkStore(root)) {
                 assertEquals(1, during.loadAll().size(),
                         "故障期间读视图允许少一条（这是只读降级，不是读失败）");
                 // ★★ 核心断言：索引一个字节都不许改
-                assertFalse(!Files.readString(index).equals(indexBefore),
-                        "★ P0-1 复活：读故障期间 index.json 被改写了 —— "
-                                + "那条道路会永久从索引消失，而它的 .nbt 还在磁盘上");
-            }
-        } finally {
-            if (!faultInjected) {
-                assumeTrue(false, "本平台不支持 NOSHARE_READ 独占锁，跳过故障注入（非 Windows）");
+                assertEquals(indexBefore, Files.readString(index), "单条道路读失败时必须保留原索引");
             }
         }
 

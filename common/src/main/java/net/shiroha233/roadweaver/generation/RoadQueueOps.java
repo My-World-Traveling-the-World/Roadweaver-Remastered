@@ -38,17 +38,11 @@ public final class RoadQueueOps {
         ConcurrentHashMap<PlannedPathKey, Boolean> proc = RoadGenerationService.PROCESSED;
 
         for (StructureConnection c : active) {
+            if (c.status() != ConnectionStatus.PLANNED) continue;
             if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c)) {
                 continue;
             }
-            if (c.status() == ConnectionStatus.PLANNED
-                    && IdleRoadGenerationService.shouldReserveForIdle(level, c)) {
-                continue;
-            }
-            if (c.status() == ConnectionStatus.GENERATING
-                    && IdleRoadGenerationService.isManagedByIdle(level, c)) {
-                continue;
-            }
+            if (IdleRoadGenerationService.shouldReserveForIdle(level, c)) continue;
             PlannedPathKey key = PlannedPathKey.of(c);
             if (proc.putIfAbsent(key, Boolean.TRUE) == null) {
                 q.add(c);

@@ -127,7 +127,13 @@ class RouteEvidenceWiringTest {
     void realValidationCallsUseFinalResultsBehindTheExactDiagnosticGate() throws Exception {
         var unit = parse("pathlogic/core/Road.java");
         var waterFinalizer = parse("pathlogic/core/RoadWaterFinalizer.java");
-        only(calls(unit, "RoadWaterFinalizer.finish"));
+        var waterPasses = calls(unit, "RoadWaterFinalizer.finish");
+        assertEquals(2, waterPasses.size(), "定稿和末次路幅改线共用水域终验");
+        for (var pass : waterPasses) {
+            var arguments = ((MethodInvocationTree) pass.getLeaf()).getArguments();
+            assertEquals(List.of("this", "rd", "cache", "terrain", "streams", "automatic", "buildIntent"),
+                    arguments.stream().map(Object::toString).toList());
+        }
         var calls = new ArrayList<>(calls(waterFinalizer, "RoadBuildEvidence.validation"));
         calls.addAll(calls(unit, "RoadBuildEvidence.validation"));
         assertEquals(2, calls.size());

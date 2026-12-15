@@ -68,7 +68,7 @@ public final class MapRoadCollector {
     private static int appendVisibleRun(List<MapSnapshotPatch.RoadPolylinePatch> output,
                                         List<BlockPos> run, long key, int part) {
         if (run != null && run.size() >= 2) {
-            long patchKey = part == 0 ? key : mixKey(key, part);
+            long patchKey = MapSnapshotPatch.RoadPolylinePatch.partKey(key, part);
             output.add(new MapSnapshotPatch.RoadPolylinePatch(patchKey, List.copyOf(run)));
             return part + 1;
         }
@@ -79,14 +79,6 @@ public final class MapRoadCollector {
         return road.hasOwnerPair()
                 ? CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey())
                 : RoadShardStorage.computeFingerprint(road);
-    }
-
-    private static long mixKey(long key, int part) {
-        long mixed = key ^ (0x9E3779B97F4A7C15L * (part + 1L));
-        mixed ^= mixed >>> 30;
-        mixed *= 0xBF58476D1CE4E5B9L;
-        mixed ^= mixed >>> 27;
-        return mixed ^ (mixed >>> 31);
     }
 
     private record EdgeKey(int ax, int az, int bx, int bz) {

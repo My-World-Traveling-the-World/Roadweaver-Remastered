@@ -28,7 +28,6 @@ class SelfTestRunnerTest {
      * `tuning.RoadCenterlineAudit`（543 行的离线审计工具，不是断言式自测）。</p>
      */
     private static final String[] SELF_TESTS = {
-            "net.shiroha233.roadweaver.pathfinding.WaterOnlyBridgePolicyTest",
             "net.shiroha233.roadweaver.pathfinding.sampling.opencl.CoarseLaneCountBoundaryTest",
             "net.shiroha233.roadweaver.pathlogic.grade.EndpointLockSimulationTest",
             "net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafetyPolicyTest",

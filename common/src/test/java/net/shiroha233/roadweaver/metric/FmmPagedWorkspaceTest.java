@@ -291,6 +291,20 @@ class FmmPagedWorkspaceTest {
     }
 
     @Test
+    void firstDiagonalLookupCanStartAtEitherEndOfAnUnvisitedPage() {
+        var calls = new AtomicInteger();
+        var metric = new FinslerMetric(analytic(67, 43, (x, z) -> 64), ObstacleField.NONE, 1, 1, null,
+                (x0, z0, x1, z1) -> {
+                    calls.incrementAndGet();
+                    return true;
+                });
+        var cache = new FmmCostCache(metric, new GridLayout(0, 0, 67, 43, 1), true);
+        assertTrue(cache.edgeBlocked(68, 0));
+        assertTrue(cache.edgeBlocked(0, 68));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
     void cachedCellCostsAndUndirectedEdgesArePreparedOnceAcrossSourceChanges() {
         var gradients = new HashMap<Integer, Integer>();
         TerrainField terrain = new TerrainField() {

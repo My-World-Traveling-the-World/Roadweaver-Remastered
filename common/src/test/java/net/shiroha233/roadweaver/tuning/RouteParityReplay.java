@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import java.util.HashSet;
+import java.util.TreeMap;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,42 +52,17 @@ public final class RouteParityReplay {
         JsonArray next = readArray(Path.of(args[3]));
         var pairs = new ArrayList<Map<String, Object>>();
         var errors = new ArrayList<String>();
-        var legacyRows = objects(legacy);
-        var nextRows = objects(next);
-        var legacyHashes = new HashSet<String>();
-        var nextHashes = new HashSet<String>();
-        for (JsonObject row : legacyRows) {
-            String hash = string(row, "inputSha256");
-            if (hash.isBlank() || !legacyHashes.add(hash)) errors.add("旧版摘要缺少或重复 inputSha256：" + hash);
-        }
-        for (JsonObject row : nextRows) {
-            String hash = string(row, "inputSha256");
-            if (hash.isBlank() || !nextHashes.add(hash)) errors.add("新版摘要缺少或重复 inputSha256：" + hash);
-        }
-        if (!legacyHashes.equals(nextHashes)) errors.add("两版输入键集合不一致");
-        for (JsonObject row : legacyRows) {
-            verifyFileDigest(row, "input", "inputSha256", errors);
-            verifyFileDigest(row, "terrainFile", "terrainSha256", errors);
-            verifyFileDigest(row, "roadFile", "roadSha256", errors);
-        }
-        for (JsonObject row : nextRows) {
-            verifyFileDigest(row, "input", "inputSha256", errors);
-            verifyFileDigest(row, "terrainFile", "terrainSha256", errors);
-            verifyFileDigest(row, "roadFile", "roadSha256", errors);
-        }
-        for (JsonObject left : legacyRows) {
+        var legacyRows = index(legacy, errors);
+        var nextRows = index(next, errors);
+        if (legacyRows.isEmpty() || !legacyRows.keySet().equals(nextRows.keySet())) errors.add("两版输入为空或键集合不一致");
+        if (!errors.isEmpty()) throw new IllegalStateException("配对失败：" + errors);
+        String loadedTerrain = null;
+        RealTerrain terrain = null;
+        for (JsonObject left : legacyRows.values()) {
             String inputHash = string(left, "inputSha256");
-            JsonObject right = find(next, inputHash);
-            if (right == null) {
-                errors.add("新版缺少相同输入：" + inputHash);
-                continue;
-            }
+            JsonObject right = nextRows.get(inputHash);
             if (!samePair(left, right)) {
                 errors.add("同输入配对字段不一致：" + inputHash);
-                continue;
-            }
-            if (!string(left, "terrainFile").equals(string(right, "terrainFile"))) {
-                errors.add("两版地形输入路径不一致：" + inputHash);
                 continue;
             }
             var row = new LinkedHashMap<String, Object>();
@@ -102,22 +77,25 @@ public final class RouteParityReplay {
                 errors.add("两版缺少同一地形输入路径：" + inputHash);
                 continue;
             }
-            RealTerrain terrain = RealTerrain.load(terrainFile);
+            if (!terrainFile.equals(loadedTerrain)) {
+                terrain = RealTerrain.load(terrainFile);
+                loadedTerrain = terrainFile;
+            }
             Map<String, Object> legacyMetrics = metrics(left, terrain);
             Map<String, Object> nextMetrics = metrics(right, terrain);
             row.put("legacyMetrics", legacyMetrics);
             row.put("nextMetrics", nextMetrics);
             boolean bothValid = Boolean.TRUE.equals(legacyMetrics.get("volumesComplete"))
                     && Boolean.TRUE.equals(nextMetrics.get("volumesComplete"))
-                    && !string(left, "result").contains("rejected")
-                    && !string(right, "result").contains("rejected");
+                    && string(left, "result").equals("legacy-column-valid")
+                    && string(right, "result").equals("offline-candidate-valid");
             row.put("deltaComparable", bothValid);
             row.put("delta", bothValid ? delta(legacyMetrics, nextMetrics) : Map.of());
             pairs.add(row);
         }
         var report = new LinkedHashMap<String, Object>();
         report.put("model", "column-heights-empty-structures-preplanned-profile-endpoints");
-        report.put("scope", "两版完整离线后处理；不含真实建筑、发布写块、客户端/R7实机");
+        report.put("scope", "按各自摘要配置计算，内置桥模板，石、水、空气列模型。普通路挖填单列，桥墩扫描单列。实际写块和通行待实机核对。");
         report.put("pairs", pairs);
         report.put("errors", errors);
         var json = new GsonBuilder().setPrettyPrinting().create().toJson(report);
@@ -131,7 +109,10 @@ public final class RouteParityReplay {
     }
 
     private static void verifyFileDigest(JsonObject row, String fileKey, String hashKey, List<String> errors) {
-        if (!row.has(fileKey) || !row.has(hashKey)) return;
+        if (string(row, fileKey).isBlank() || string(row, hashKey).isBlank()) {
+            errors.add("缺少文件或摘要 " + fileKey);
+            return;
+        }
         Path file = Path.of(string(row, fileKey));
         if (!Files.isRegularFile(file)) { errors.add("缺少文件 " + file); return; }
         try {
@@ -148,39 +129,52 @@ public final class RouteParityReplay {
         return parsed.getAsJsonArray();
     }
 
-    private static List<JsonObject> objects(JsonArray array) {
-        List<JsonObject> rows = new ArrayList<>();
+    private static Map<String, JsonObject> index(JsonArray array, List<String> errors) {
+        var rows = new TreeMap<String, JsonObject>();
         for (JsonElement value : array) {
             if (!value.isJsonObject()) throw new IllegalArgumentException("回放摘要含非对象行");
-            rows.add(value.getAsJsonObject());
+            var row = value.getAsJsonObject();
+            String hash = string(row, "inputSha256");
+            if (hash.isBlank() || rows.put(hash, row) != null) errors.add("缺少或重复输入摘要 " + hash);
+            verifyFileDigest(row, "input", "inputSha256", errors);
+            verifyFileDigest(row, "terrainFile", "terrainSha256", errors);
+            if (row.has("roadFile") || row.has("roadSha256") || string(row, "result").endsWith("-valid")) {
+                verifyFileDigest(row, "roadFile", "roadSha256", errors);
+            }
         }
         return rows;
-    }
-
-    private static JsonObject find(JsonArray rows, String inputHash) {
-        for (JsonObject row : objects(rows)) if (inputHash.equals(string(row, "inputSha256"))) return row;
-        return null;
     }
 
     private static boolean samePair(JsonObject legacy, JsonObject next) {
         for (String key : List.of("inputSha256", "terrainSha256", "replayWidth", "requestedStart",
                 "requestedEnd", "gradeCap", "buildRange")) {
-            if (!Objects.equals(legacy.get(key), next.get(key))) return false;
+            if (!legacy.has(key) || !Objects.equals(legacy.get(key), next.get(key))) return false;
         }
         return true;
     }
 
     private static Map<String, Object> metrics(JsonObject report, RealTerrain terrain) throws Exception {
+        if (!report.has("roadFile")) return Map.of("result", string(report, "result"));
+        if (!report.has("config") || !report.get("config").isJsonObject()) {
+            throw new IllegalArgumentException("道路摘要缺少配置快照 " + string(report, "input"));
+        }
+        var config = new com.google.gson.Gson().fromJson(report.get("config"), ModConfig.class);
+        config.sanitize();
+        try (var ignored = ConfigService.useRouteSettings(config)) {
+            return measure(report, terrain, config);
+        }
+    }
+
+    private static Map<String, Object> measure(JsonObject report, RealTerrain terrain, ModConfig config) throws Exception {
         String result = string(report, "result");
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("result", result);
-        if (!report.has("roadFile")) return row;
         RoadData road = SharedRouteObjectiveReplay.readRoad(Path.of(string(report, "roadFile")));
         var profile = ProfileReplayMetrics.profile(road);
-        var quality = RouteQualityMetrics.of(profile, terrain);
-        if (!terrain.contains(profile.getFirst().getX(), profile.getFirst().getZ())) {
-            throw new IllegalArgumentException("地形文件缺少路线端点列");
+        for (var point : profile) {
+            if (!terrain.contains(point.getX(), point.getZ())) throw new IllegalArgumentException("地形缺少中心列 " + point);
         }
+        var quality = RouteQualityMetrics.of(profile, terrain);
         TerrainField heightField = new TerrainField() {
             @Override public int height(int x, int z) {
                 if (!terrain.contains(x, z)) throw new IllegalArgumentException("地形文件缺少路幅列 " + x + "," + z);
@@ -198,21 +192,18 @@ public final class RouteParityReplay {
                     profile.get(i).getX(), profile.get(i).getZ());
         }
         var spans = road.spans();
-        var masks = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
-        var config = new ModConfig();
-        var missing = new boolean[]{false};
-        var context = new RoadConstructionVolumePlanner.Context(config,
-                (x, z) -> {
-                    if (!terrain.contains(x, z)) { missing[0] = true; return 64; }
-                    return terrain.surfaceY(x, z);
-                },
-                (x, z) -> {
-                    if (!terrain.contains(x, z)) { missing[0] = true; return 64; }
-                    return terrain.floorY(x, z);
-                },
-                (x, z) -> !terrain.contains(x, z) || terrain.isWater(x, z), null);
-        var volumes = ConstructionReplayMetrics.measure(road, context, List.of());
-        if (missing[0]) volumes = new ConstructionReplayMetrics.Result(false, 0, 0, 0, 0, 0, 0, 0);
+        var masks = ConstructionSpanMasks.of(road, config.bridgeRampSegments());
+        var context = ConstructionReplayMetrics.columns(config,
+                (x, z) -> requireColumn(terrain, x, z).surfaceY(x, z),
+                (x, z) -> requireColumn(terrain, x, z).floorY(x, z),
+                (x, z) -> requireColumn(terrain, x, z).isWater(x, z));
+        ConstructionReplayMetrics.Result volumes;
+        try {
+            volumes = ConstructionReplayMetrics.measure(road, context, List.of());
+        } catch (MissingColumn missing) {
+            row.put("missingColumn", missing.getMessage());
+            volumes = ConstructionReplayMetrics.Result.incomplete();
+        }
         int maxCenterStep = 0;
         for (int i = 1; i < profile.size(); i++) {
             maxCenterStep = Math.max(maxCenterStep, Math.abs(profile.get(i).getY() - profile.get(i - 1).getY()));
@@ -228,7 +219,13 @@ public final class RouteParityReplay {
                     ? RoadHeightInterpolator.batchInterpolate(columns, i, centers, heights)
                     : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, heights, masks, segments.get(i), i);
             for (int j = 0; j < columns.size(); j++) {
-                int depth = terrain.surfaceY(columns.get(j).getX(), columns.get(j).getZ()) - surfaceY[j];
+                var column = columns.get(j);
+                if (!terrain.contains(column.getX(), column.getZ())) {
+                    row.putIfAbsent("missingColumn", column.toShortString());
+                    volumes = ConstructionReplayMetrics.Result.incomplete();
+                    continue;
+                }
+                int depth = terrain.surfaceY(column.getX(), column.getZ()) - surfaceY[j];
                 cut = Math.max(cut, depth);
                 if (!masks.fixedGradeAt(i) && !terrain.isWater(columns.get(j).getX(), columns.get(j).getZ())) {
                     maxDryFill = Math.max(maxDryFill, -depth);
@@ -248,13 +245,15 @@ public final class RouteParityReplay {
         row.put("maxWindowGrade", ProfileReplayMetrics.maxWindowGrade(profile));
         row.put("windowPeakSevenths", Math.round(ProfileReplayMetrics.maxWindowGrade(profile) * 7.0));
         row.put("spanCount", spans.size());
-        row.put("tunnelSpans", spans.stream().filter(s -> s.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL).count());
-        row.put("bridgeSpans", spans.stream().filter(s -> s.type() == net.shiroha233.roadweaver.core.model.SpanType.BRIDGE).count());
-        row.put("protectedGaps", spans.stream().filter(s -> s.type() == net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP).count());
-        row.put("maxCut", maxCut);
-        row.put("maxDryFill", maxDryFill);
-        row.put("deepStations", deep);
-        row.put("deepWithoutTunnel", deepWithoutTunnel);
+        row.put("tunnelSpans", spans.stream().filter(s -> s.type() == SpanType.TUNNEL).count());
+        row.put("bridgeSpans", spans.stream().filter(s -> s.type() == SpanType.BRIDGE).count());
+        row.put("protectedGaps", spans.stream().filter(s -> s.type() == SpanType.PROTECTED_GAP).count());
+        if (volumes.complete()) {
+            row.put("maxCut", maxCut);
+            row.put("maxDryFill", maxDryFill);
+            row.put("deepStations", deep);
+            row.put("deepWithoutTunnel", deepWithoutTunnel);
+        }
         row.put("maxCenterStep", maxCenterStep);
         row.put("geometryValid", RoadDataValidator.validateFinalRoad(road).valid());
         row.put("waterNodes", riverValidation(road, terrain));
@@ -264,15 +263,29 @@ public final class RouteParityReplay {
         row.put("solidInVolume", volumes.solidBlocks());
         row.put("waterInVolume", volumes.waterBlocks());
         row.put("airInVolume", volumes.airBlocks());
+        row.put("ordinaryCut", volumes.ordinaryCut());
+        row.put("ordinaryFill", volumes.ordinaryFill());
+        row.put("ordinaryAirClearance", volumes.ordinaryAirClearance());
+        row.put("templatePierScan", volumes.templatePierScan());
         row.put("roadSha256", string(report, "roadSha256"));
         return row;
+    }
+
+    private static final class MissingColumn extends RuntimeException {
+        MissingColumn(int x, int z) { super(x + "," + z); }
+    }
+
+    private static RealTerrain requireColumn(RealTerrain terrain, int x, int z) {
+        if (!terrain.contains(x, z)) throw new MissingColumn(x, z);
+        return terrain;
     }
 
     private static Map<String, Object> delta(Map<String, Object> legacy, Map<String, Object> next) {
         Map<String, Object> delta = new LinkedHashMap<>();
         for (String key : List.of("stations", "length", "totalClimb", "maxGrade", "maxWindowGrade", "terrainCost",
                 "maxCenterStep", "maxCut", "maxDryFill", "deepStations", "tunnelSpans", "bridgeSpans", "protectedGaps",
-                "volumeColumns", "possibleBlocks", "solidInVolume", "waterInVolume", "airInVolume")) {
+                "volumeColumns", "possibleBlocks", "solidInVolume", "waterInVolume", "airInVolume",
+                "ordinaryCut", "ordinaryFill", "ordinaryAirClearance", "templatePierScan")) {
             if (legacy.get(key) instanceof Number a && next.get(key) instanceof Number b) {
                 delta.put(key, b.doubleValue() - a.doubleValue());
             }

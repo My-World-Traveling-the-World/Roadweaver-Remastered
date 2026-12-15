@@ -1,12 +1,19 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 15 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `a9c403d3` 继续，A58–A72 代码、离线对照、回归与打包完成。主世界限定，隔离服暂停。
+更新于北京时间 2026 年 12 月 16 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `64906676` 继续，审查修复、离线回放及开发包见[验证与产物](#验证与产物)。
 
 ## 当前安排
 
 **主世界道路以平缓、连通和可施工为先，允许绕行。隔离服和 R7 保持暂停。** [任务清单](TASKS.md#当前剩余任务与推进顺序)保留两份审查的原编号及当前处理状态。
 
-### 本批结果
+### 独立审查第二批
+
+- 自动路线出现同层短回环时，先在单位站序折叠后重试求坡，若再失败则把原站号交还局修。桥头试算隧道时从桥面下界反推引道，局部修高优先满足长坡，短接缝仍可回退。末次路幅改线后重跑水域处理。
+- 河流和长城异步预热期间保留首次规划，同区重入保留阶段和计数。撤销手绘待建边时同步取消两类队列并清草稿。主路发生变化时，在存储锁内终止使用旧主路的批次提交。旧世界关闭后拒绝重开其分片。
+- 灯和桥岸牌按落块时的区块道路占地、巨树与保护范围判定。客户端保留跨包折线归属，按维度更新主世界地图。手绘预览使用本地已加载区块。
+- 还需核查 `extreme` 结构入口。原存档上限为 2048，严格锁高要求在两端消化 1199 格高差，五条给定路线最长仅 991 步。后续调查实际入口与更长的绕行方案，保留固定端点对照。
+
+### A58–A72 前批结果
 
 - **开局与续建**　初始规划先选出生点到首村的走廊，旧稿只查本批选中的边。远端待建连接保留在连接表，新边随拓扑发布。`COARSE_CORRIDOR` 的首轮补稿按 256 格起步，扩搜恢复至 640 格，距离、配置及共桥范围同样参与分组。16 条间隔 512 格的平行路缺一稿时，首批求解 1 条，扩搜恢复 16 条。
 - **重复求解和采样**　首稿生成到精修之间，`DeferredRouteBatch` 只交接一次。配置、地形瓦片、草稿版本、保护范围、河流证据或村口锁点改变时重新复核。`initial refinement batch scheduled` 中 `connections=0` 且 `retained` 等于本批条数时整批沿用。480 格平地首稿加复核中位 692.175 → 343.439 毫秒。精确预取改用复核后的路线，局修在同窗复用完整地形，水域终验直接使用本批高度。
@@ -44,15 +51,15 @@
 
 ### 2026-12-16 独立审查第一批修复
 
-已按独立审查报告修复出生点来源、保护方块清理、施工拒建原因保留、粗路端点/离网坡预算、粗算许可跨线程死锁、粗瓦片超时回读、服务端手绘意图重建、运行期任务状态门控、巨树预留结案释放、普通水列施工净空和统一回放工具口径，并通过 `:common:roadJUnitRegressionSuite` 3361 项（0 skipped/aborted/failed）。`RouteParityReplay` 已修正 7× 峰值单位、缺列/被拒边不产出体积差值、输入文件摘要校验与严格配对；相关 JSON 需重新生成后再引用。后续收口已补：同列自交端点可恢复见证、StridedTerrainField 缺测边界梯度、RoadPlanConsistencyService 洞身/Streams 桥头保留、深隧道下穿地表路判定、PieceOccupancy 斜面保守占地、失败边重试恢复、坏回执隔离、主世界快照按维度清理、出生点同层近端入口容差；回归更新为 `PASS tests=3361 skipped=0 aborted=0 failed=0`。审查中剩余 P1/P2/P3 项继续保留跟踪，隔离服和 R7 保持暂停，不把离线结果当成实机通行。
+`64906676` 修复出生点来源、保护方块清理、施工拒建分类、粗路接坡、粗算许可死锁、瓦片超时、服务端手绘意图重建、运行期状态门控、巨树预留释放、水列净空和回放配对。第一批主回归 3361 项通过，开发包 8249454 字节，SHA-256 为 `EDE56E837BEC945A2A05DA5001C3849D1D646CB00EFDACE0804F016A9E13C418`。
 
-### J8 完整后处理统一对照（2026年12月15日）
+### J8 存档列高回放（2026年12月16日）
 
 冻结旧仓 `2c6547a6` 的 `LegacyProfileReplay` 已补出最终 NBT 和 `roadFile/roadSha256`；新版 `SavedRouteProfileReplay` 同步暴露同一地形文件字段。新增 `RouteParityReplay` 读取两版 `summary.json`，校验同输入、同地形、同端点、同路宽和坡档后，用同一 `RealTerrain` 对最终 NBT 计算站点、长度、累计起伏、七格峰值、统一地形代价、跨度、深切站和统一施工掩码下的未覆盖隧道计数。
 
-west/east 各五路已离线跑到统一汇总（`build/j8-parity-full-{west-band,east-band}.json`）：west 旧版五路 `legacy-column-valid`，新版四路 `offline-candidate-valid`、`ASTAR_BASIC` 为 `profile-rejected`；east 旧版五路 `legacy-column-rejected`，新版五路 `offline-candidate-valid`。旧版最终 NBT 的深切站未覆盖隧道计数明显高于新版；west 旧版五条路线均存在未入洞的深切站，east 旧版五条路线均被最终校验拒收且新版五条全部转为可发布候选。所有结论均来自空结构列高模型，未覆盖真实建筑、发布写块和实机通行。
+四组各五条，均用存档建造范围 `[-64,2048)`、宽 5 和严格端点。west、east、lake 新版 15 条均通过，七格峰值 1/7，484 个深切站次全部入洞。旧版 15 条有最终 NBT，east 五条和 lake 的 `GRADIENT_DESCENT` 为 `validation=ok` 且 `endpointValid=false`。extreme 两版各五条均拒绝。20 对中仅 9 对可计算差值。
 
-extreme 严格异常高度输入的新版离线回放原本因夹具缺少 `RandomState` 在 `TerrainSamplingCache.getBiome` 空指针；现已通过原版注册表装配夹具。extreme 五路新旧均按预期在异常高度下拒绝（旧版 `construction-repair-rejected`、新版 `profile-rejected`），不生成最终 NBT。lake 原始路线已从 `j8-lake-old`/`j8-lake-new` 归并并完成五路对照，`build/j8-parity-full-lake-v3.json` 保留统一评分。`RouteParityReplay` 已补统一计划施工体积；`build/j8-parity-volume-{west,east,lake,extreme}.json` 保存列数、可能方块、实体/水体/空气体素及差值，仍不代表真实建筑、写块或通行。完整表格与限制见 [J8](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。
+`build/j8-audit22-range-{west,east,lake,extreme}.json` 使用各版配置快照、两份内置桥模板和石、水、空气列。普通路挖方、填方、空气净空与桥墩扫描分别统计。原始输入、结果及省略的实机环节见 [J8](docs/J8-存档地形同输入对照-20261211.md#2026年12月16日存档列高回放)。
 
 **下一步**　R7 恢复后，用同种子、同线程配置分别测量大档首次迁移、冷启动进服、首路实际通行和整网落盘时间。检查密集共桥、后台续建中断重进与手绘接管，按完整刻复查单站、装饰和刻末写盘的耗时尖峰。整轮提速 20 倍仍待实测。
 
@@ -115,6 +122,14 @@ extreme 严格异常高度输入的新版离线回放原本因夹具缺少 `Rand
 21. 开局自动道路默认对内部缺口局修，按站序量取断开里程。短路用原端点接回，粗档无路时保留已拼接的路段再试逐格窗口。局修失败保留原稿并检查能否从同一网络分量补边。桥隧净空、接驳和定稿复用任务配置。详见[离线任务](TASKS.md#a15a34-离线任务)。
 
 ## 验证与产物
+
+### 2026-12-16 独立审查第二批
+
+`build/audit22-delivery.log` 记录 JDK 21、Gradle 8.8 离线构建。主套件 3379 项、Fabric 8 项通过，跳过、中止和失败均为 0。GameTest 仅编译。Python 证据 28 项、契约 5 项通过，冻结旧仓契约核对 25 份 API 和 82 份资源，1428 份维护文件最大 993 有效行。
+
+Windows 默认执行全部共享锁测试。`build/audit22-portable.log` 记录在同一台 Windows 机器上通过 `:common:roadJUnitRegressionSuite --rerun --args=--portable` 复核分组，排除 18 项 Windows 文件共享锁测试后 3361 项通过。非 Windows 系统的实际运行待核对。
+
+开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8261867 字节，SHA-256 为 `9CBBA24A849AA017FF49AF83CAD65FFDA4EA134A5004AC021A0562797F0EB2DE`。已核对 ZIP、`fabric.mod.json` 及主要生产类。隔离服和 R7 暂停。
 
 ### A58–A72
 
@@ -271,6 +286,3 @@ python scripts/audit/check_source_sizes.py
 - [截至 6d780376 的完整交接](docs/archive/HANDOFF-2026-12-12.md)及[各批任务与验证记录](docs/archive/TASKS-2026-12-12.md)。
 - [截至0.9.319的完整交接](docs/archive/HANDOFF-2026-12-07.md)保存历版根因、坐标、回传及证据摘要。
 - [截至0.9.319的原任务记录](docs/archive/TASKS-2026-12-07.md)保存原任务表及未决实机范围。
-
-
-### 2026-12-16 独立审查收口验证本批开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8249454 字节，SHA-256 为 `EDE56E837BEC945A2A05DA5001C3849D1D646CB00EFDACE0804F016A9E13C418`；ZIP 校验通过。主回归 3361 项通过，Fabric 8 项通过，Python 证据 28 项、契约 5 项通过，GameTest 仅编译。源码规模检查 1426 份维护文件最大 993 有效行。隔离服和 R7 保持暂停。

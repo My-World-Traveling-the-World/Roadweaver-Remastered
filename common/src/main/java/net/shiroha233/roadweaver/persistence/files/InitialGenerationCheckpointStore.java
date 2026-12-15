@@ -99,6 +99,8 @@ public final class InitialGenerationCheckpointStore {
         if (!isOverworld(level)) return;
         InitialArea area = InitialArea.at(level.getSharedSpawnPos(), radiusChunks);
         SESSION_AREAS.put(level, area);
+        // 同一区域在下一次进度写入前仍可再次中断，保留已落盘的阶段与计数。
+        if (cachedState(level).matchesInitialArea(level.getSharedSpawnPos(), radiusChunks)) return;
         write(level, lines(ACTIVE, null, 0, 0, area));
     }
 

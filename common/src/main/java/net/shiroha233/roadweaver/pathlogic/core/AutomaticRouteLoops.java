@@ -8,6 +8,7 @@ import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -19,6 +20,31 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 /** 只连接同高、同轴且路肩相接的普通路段。原稿和备选由道路生成入口持有。 */
 final class AutomaticRouteLoops {
     private AutomaticRouteLoops() {}
+
+    /** 平滑和补站后才出现的同层短回环，沿原有三维接点折叠；陡坡和开敞洞口保留原走法。 */
+    static List<RoadSegmentPlacement> collapseReturns(List<RoadSegmentPlacement> segments, int width) {
+        var kept = new ArrayList<BlockPos>(segments.size());
+        var last = new HashMap<BlockPos, Integer>();
+        for (var segment : segments) {
+            var center = segment.middlePos();
+            if (segment.steepGrade() || segment.openTunnelSide() != 0) {
+                last.clear();
+                kept.add(center);
+                continue;
+            }
+            var index = last.get(center);
+            if (index != null && kept.size() - index <= 2 * width + 2) {
+                while (kept.size() > index + 1) last.remove(kept.removeLast());
+                continue;
+            }
+            last.put(center, kept.size());
+            kept.add(center);
+        }
+        if (kept.size() == segments.size() || kept.size() < 2) return segments;
+        var source = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var rebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(source, segments, kept, width);
+        return rebuilt.isEmpty() ? segments : rebuilt;
+    }
 
     static List<BlockPos> shorten(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban) {
         if (path.size() < 4) return path;

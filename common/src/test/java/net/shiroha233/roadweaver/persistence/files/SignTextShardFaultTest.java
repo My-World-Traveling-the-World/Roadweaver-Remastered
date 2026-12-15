@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SignTextShardFaultTest {
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     @Test void lockedShardRetainsTextAndUnlockedMergePreservesOrder(@TempDir Path root) throws Exception {
         Path file = root.resolve("0.json");
         var a = new SignTextFileStorage.PendingSignWrite(BlockPos.ZERO, 0, "原甲");

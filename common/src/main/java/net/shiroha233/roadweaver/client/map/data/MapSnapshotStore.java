@@ -12,14 +12,18 @@ import net.shiroha233.roadweaver.client.map.MapViewportController;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch.RoadPolylinePatch;
 import net.shiroha233.roadweaver.map.search.MapStructureSource;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 客户端地图数据仓库。
@@ -32,6 +36,10 @@ public final class MapSnapshotStore {
     private final LinkedHashMap<Long, Integer> structureSourcesByPos = new LinkedHashMap<>();
     private final LinkedHashMap<ConnectionKey, StructureConnection> connectionsByKey = new LinkedHashMap<>();
     private final LinkedHashMap<Long, MapSnapshotPatch.RoadPolylinePatch> roadsByKey = new LinkedHashMap<>();
+    private final Map<Long, Set<Long>> partsByEdge = new HashMap<>();
+    private final Map<Long, Long> edgeByPart = new HashMap<>();
+    private long currentEdge;
+    private int currentPart = -1;
     private final EnumMap<MapLoadPhase, List<MapRequestRect>> loadedRects = new EnumMap<>(MapLoadPhase.class);
     private final MapSnapshotPatch.Assembly patchAssembly = new MapSnapshotPatch.Assembly();
     private MapSnapshot cachedSnapshot;
@@ -91,6 +99,9 @@ public final class MapSnapshotStore {
         patchAssembly.discard();
         if (!roadsByKey.isEmpty()) cachedSnapshot = null;
         roadsByKey.clear();
+        partsByEdge.clear();
+        edgeByPart.clear();
+        currentPart = -1;
         loadedRects.get(MapLoadPhase.ROADS).clear();
     }
 
@@ -163,7 +174,16 @@ public final class MapSnapshotStore {
                 }
             }
             case CONNECTIONS -> connectionsByKey.entrySet().removeIf(entry -> intersects(entry.getValue(), rect));
-            case ROADS -> roadsByKey.values().removeIf(road -> intersects(road.points(), rect));
+            case ROADS -> roadsByKey.values().removeIf(road -> {
+                if (!intersects(road.points(), rect)) return false;
+                Long edge = edgeByPart.remove(road.key());
+                if (edge != null) {
+                    var parts = partsByEdge.get(edge);
+                    parts.remove(road.key());
+                    if (parts.isEmpty()) partsByEdge.remove(edge);
+                }
+                return true;
+            });
         }
     }
 
@@ -228,9 +248,6 @@ public final class MapSnapshotStore {
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             StructureConnection normalized = normalize(connection);
-            // 端点登记改由开关控制（默认关）。
-            //   见 ensureStructurePresent 的说明 —— 连接线本身照常绘制，
-            //   这里只是不再凭空造出 `?` 结构图标。
             ensureStructurePresent(normalized.from());
             ensureStructurePresent(normalized.to());
             ConnectionKey key = ConnectionKey.of(normalized);
@@ -246,7 +263,6 @@ public final class MapSnapshotStore {
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             StructureConnection normalized = normalize(connection);
-            // ★ 同上（任务 A）
             ensureStructurePresent(normalized.from());
             ensureStructurePresent(normalized.to());
             connectionsByKey.put(ConnectionKey.of(normalized), normalized);
@@ -258,14 +274,26 @@ public final class MapSnapshotStore {
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             connectionsByKey.remove(ConnectionKey.of(normalize(connection)));
-            roadsByKey.remove(PlanningUtils.edgeKey(connection.from(), connection.to()));
+            removeRoad(CoordKeys.edgeKey(connection.from(), connection.to()));
         }
     }
 
     private void removeRoadPatches(List<Long> keys) {
         if (keys == null || keys.isEmpty()) return;
         for (Long key : keys) {
-            if (key != null) roadsByKey.remove(key);
+            if (key != null) removeRoad(key);
+        }
+    }
+
+    private void removeRoad(long key) {
+        long edge = edgeByPart.getOrDefault(key, key);
+        if (edge == currentEdge) currentPart = -1;
+        roadsByKey.remove(edge);
+        var parts = partsByEdge.remove(edge);
+        if (parts == null) return;
+        for (long partKey : parts) {
+            roadsByKey.remove(partKey);
+            edgeByPart.remove(partKey);
         }
     }
 
@@ -294,8 +322,17 @@ public final class MapSnapshotStore {
 
     private void mergeRoadPatches(List<MapSnapshotPatch.RoadPolylinePatch> roads) {
         if (roads == null || roads.isEmpty()) return;
+        // 旧端和超大快照按序逐包交付。同一条路可跨包，只为额外的可见段建立归属索引。
         for (MapSnapshotPatch.RoadPolylinePatch road : roads) {
             if (road == null || road.points().size() < 2) continue;
+            if (currentPart >= 0 && road.key() == RoadPolylinePatch.partKey(currentEdge, currentPart + 1)) {
+                currentPart++;
+                partsByEdge.computeIfAbsent(currentEdge, ignored -> new HashSet<>()).add(road.key());
+                edgeByPart.put(road.key(), currentEdge);
+            } else {
+                currentEdge = road.key();
+                currentPart = 0;
+            }
             roadsByKey.put(road.key(), flatten(road));
         }
     }

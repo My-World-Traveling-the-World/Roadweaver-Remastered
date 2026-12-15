@@ -696,7 +696,10 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     public void acceptPatch(ResourceLocation dimensionId, MapSnapshotPatch patch) {
         if (dimensionId == null || patch == null) return;
-        if (currentDimensionId != null && !dimensionId.equals(currentDimensionId)) return;
+        if (!dimensionId.equals(currentDimensionId)) {
+            MapSnapshotCache.applyPatch(dimensionId, patch);
+            return;
+        }
         snapshotStore.apply(patch);
     }
 

@@ -260,13 +260,17 @@ public final class Road {
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
             RoadData beforeFinalFootprint = rd;
             rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
-            if (rd != beforeFinalFootprint && (!RoadDataValidator.validateForPublication(rd).valid()
-                    || !FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()
-                    || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe())) {
-                LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
-                        rawStart, rawEnd);
-                RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
-                return null;
+            if (rd != beforeFinalFootprint) {
+                // 旁路会重抽跨度，给新增水列一次补桥涵的机会，再复核实际交付的路幅。
+                rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
+                if (rd == null) return null;
+                if (!RoadDataValidator.validateForPublication(rd).valid()
+                        || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()) {
+                    LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
+                            rawStart, rawEnd);
+                    RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
+                    return null;
+                }
             }
             RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
             // 自动路线在定稿时才比较海底方案，避免之后的桥隧重分类擦掉选中的洞身。

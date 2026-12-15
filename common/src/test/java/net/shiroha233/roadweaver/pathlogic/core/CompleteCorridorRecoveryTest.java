@@ -60,6 +60,24 @@ class CompleteCorridorRecoveryTest {
     }
 
     @Test
+    void rejectedShortLoopRetryKeepsOriginalStationNumbers() {
+        var stations = java.util.stream.IntStream.of(0, 1, 2, 3, 4, 5, 4, 5, 6, 7, 8, 9, 10)
+                .mapToObj(BlockPos.ZERO::east).map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var original = new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, 6, 4, 0, 0);
+        var attempts = new AtomicInteger();
+        var failure = assertThrows(ProfileConflict.Rejected.class, () ->
+                RoadProfileRecovery.solve(stations, 3, true, candidate -> {
+                    attempts.incrementAndGet();
+                    if (candidate == stations) throw new ProfileConflict.Rejected(original);
+                    assertTrue(candidate.size() < stations.size());
+                    throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.COVER, 2, 1, 3, 2));
+                }, (line, conflict, accept) -> fail(), (line, station, conflict, accept) -> fail(),
+                        null, (profile, conflict) -> fail()));
+        assertEquals(2, attempts.get());
+        assertEquals(original, failure.conflict());
+    }
+
+    @Test
     void postprocessingCanRequestTheCompleteLegacyProfileBeforeAnyTerrainCallbackHasRun() throws Exception {
         RoadData road;
         try (var reader = new InputStreamReader(Objects.requireNonNull(getClass().getResourceAsStream(

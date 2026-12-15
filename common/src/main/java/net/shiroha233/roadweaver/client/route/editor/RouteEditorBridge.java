@@ -6,9 +6,14 @@
 package net.shiroha233.roadweaver.client.route.editor;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.client.map.MapView;
+import net.shiroha233.roadweaver.route.PlayerRoute;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -117,155 +122,65 @@ public final class RouteEditorBridge {
         return new BlockPos(bx, 64, bz);
     }
 
-    /**
-     * 采一处地面高度（主世界可用时）。
-     *
-     * <p>采样失败一律返回 null 让调用方走兜底 —— 放点是实时交互，
-     * 不能因为采样异常让界面卡住或崩。</p>
-     */
+    /** 客户端只接收含树叶的高度图，从该列顶部向下跳过树冠，避免触发整块高度图重算。 */
     @Nullable
-    private Integer sampleGroundY(int x, int z) {
-        try {
-            var mc = Minecraft.getInstance();
-            var server = mc.getSingleplayerServer();
-            if (server == null) {
-                return null;
-            }
-            // 未加载的区块不强行加载（会卡），查不到就返回 null
-            var level = server.overworld();
-            if (!level.hasChunkAt(new BlockPos(x, 64, z))) {
-                return null;
-            }
-            return level.getHeight(
-                    net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                    x, z);
-        } catch (RuntimeException | LinkageError e) {
-            return null;
+    static Integer sampleGroundY(int x, int z) {
+        var level = Minecraft.getInstance().level;
+        if (level == null || !Level.OVERWORLD.equals(level.dimension())) return null;
+        var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        if (chunk == null) return null;
+        int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15);
+        var column = new BlockPos.MutableBlockPos(x, y, z);
+        var ground = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque();
+        while (y >= level.getMinBuildHeight() && !ground.test(chunk.getBlockState(column))) {
+            column.setY(--y);
         }
+        return y + 1;
     }
 
-    // ─────────── ★ UX-13：放点时异步补正为真实地表高度 ───────────
-
-    /**
-     * 正在等待补正的区块数（★ 防止连点造成区块加载风暴）。
-     *
-     * <p>玩家可能连续快速放点；每个点都可能拉一个区块。虽然都是**已生成区块的
-     * 二次加载**（用户已确认他只会在已生成过的位置选点），但仍不该无限堆积 ——
-     * 超过上限就**放弃补正**（该点保持放点时的值，玩家仍可手动调高度）。</p>
-     */
-    private static final java.util.Set<Long> PENDING_SNAP = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /** 同时最多等待多少个区块补正（超过就跳过，不再排队）。 */
+    /** 只在客户端线程增减；关闭地图后旧请求不占新编辑器的额度。 */
+    private int pendingSnaps;
     private static final int MAX_PENDING_SNAP = 8;
 
-    /**
-     * 异步把控制点的 Y 补正为**真实地表高度**。
-     *
-     * <h2>要解决什么</h2>
-     * 用户原话：
-     * <blockquote>
-     *   「2d平面地图我们不是按 ctrl 加鼠标左键选点的时候这里能不能直接采样
-     *     真实的地表高度来。除非玩家自己改动」
-     * </blockquote>
-     * {@link #screenToBlock} 的**首选**本来就是真实采样，但那要求
-     * {@code level.hasChunkAt(...)} 为真。而地图能看到**已探索但未加载**的区域 ——
-     * 在那上面放点会采样失败，降级成「沿用上一个控制点的高度」，
-     * 于是玩家看到一整条线的 Y 都是同一个值。
-     *
-     * <h2>为什么是异步</h2>
-     * 已生成的区块**二次加载**通常很快，但仍是 I/O；而放点是实时交互，
-     * 不能让地图界面卡住。所以这里：
-     * <ol>
-     *   <li>放点时先用手上能拿到的值（可能是沿用值）—— 界面立刻响应</li>
-     *   <li>后台把那个区块读进内存（已生成的从磁盘读，很快）</li>
-     *   <li>拿到后把**该点的 Y** 改成真实地表 —— 玩家看到高度"跳"成正确的</li>
-     * </ol>
-     *
-     * <h2>★ 玩家的手动改动不会被覆盖</h2>
-     * 用户要求「**除非玩家自己改动**」—— 见 {@link #applyGroundY}：
-     * 只有当该点的 XZ 仍是放点时的坐标、且 Y 确实不同时才写回。
-     * 玩家改了高度（滚轮/输入框）或用 XZ 挪走了点，补正就自动放弃。
-     *
-     * <h2>★ 只针对「已生成」的区块</h2>
-     * 用户明确：「玩家选的时候只会在已经生成过的位置，不会去未加载区块」。
-     * 所以这里的 {@code forceLoad} 实际命中的是**磁盘上的既有区块**（快速二次加载）。
-     * 另外用 {@link #MAX_PENDING_SNAP} 限制并发，避免连点堆积。
-     *
-     * @param index 控制点下标（补正时若下标已越界/点已被删则安全放弃）
-     */
-    private void scheduleGroundSnap(int index, int x, int z) {
-        try {
-            var mc = Minecraft.getInstance();
-            var server = mc.getSingleplayerServer();
-            if (server == null) {
-                return;
-            }
-            var level = server.overworld();
-            if (level == null) {
-                return;
-            }
-            // 已经在内存里 ⇒ 直接同步采样（最快路径，无异步）
-            if (level.hasChunkAt(new BlockPos(x, 64, z))) {
-                Integer y = sampleGroundY(x, z);
-                if (y != null) {
-                    applyGroundY(index, x, z, y);
-                }
-                return;
-            }
-            long chunkKey = net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4);
-            if (PENDING_SNAP.size() >= MAX_PENDING_SNAP || !PENDING_SNAP.add(chunkKey)) {
-                return;   // 排队已满或该区块已在等 —— 放弃这次补正
-            }
-            level.getChunkSource().getChunkFuture(
-                    x >> 4, z >> 4, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, true
-            ).whenComplete((result, failure) -> {
-                PENDING_SNAP.remove(chunkKey);
-                if (failure != null) {
-                    return;
-                }
-                // 回到客户端主线程再改状态（渲染线程读同一份数据）
-                mc.execute(() -> {
-                    try {
-                        if (!level.hasChunkAt(new BlockPos(x, 64, z))) {
-                            return;
-                        }
-                        int y = level.getHeight(
-                                net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                                x, z);
-                        applyGroundY(index, x, z, y);
-                    } catch (RuntimeException | LinkageError ignored) {
-                        // 补正失败不影响已放的点
-                    }
-                });
-            });
-        } catch (RuntimeException | LinkageError ignored) {
-            // 补正只是"锦上添花"，任何异常都不该影响放点
-        }
-    }
-
-    /** 把某点的 Y 改成采样值（仅当 XZ 仍是当初那个点、且 Y 确实不同时才写 + 记撤销）。 */
-    private void applyGroundY(int index, int x, int z, int groundY) {
+    /** 控制点不可变。玩家改高、挪点、替换路线或提交后，迟到的高度都应丢弃。 */
+    void applyGroundY(PlayerRoute original, int index, int groundY) {
         var route = state.route();
-        if (route == null || index < 0 || index >= route.pointCount()) {
-            return;
-        }
-        BlockPos cur = route.point(index).pos();
-        // ⚠️ 玩家可能已经把这个点挪走或改过高度 ⇒ 只在 XZ 一致且 Y 不同时才补正。
-        //    这样「玩家自己改动过」的点**不会被覆盖**（用户明确要求"除非玩家自己改动"）。
-        if (cur.getX() != x || cur.getZ() != z || cur.getY() == groundY) {
-            return;
-        }
+        if (route == null || !route.isEditable() || !route.id().equals(original.id())
+                || index >= route.pointCount() || route.point(index) != original.point(index)
+                || route.point(index).pos().getY() == groundY) return;
         state.setPointY(index, groundY);
     }
 
-    /** 放点后请求补正（由 appendPoint / insertPointAfter 两处调用）。 */
+    /** 视距外的单机控制点交给服务端异步补高，客户端只接收最终高度。 */
     void snapNewPointToGround(int index) {
         var route = state.route();
-        if (route == null || index < 0 || index >= route.pointCount()) {
+        if (route == null || index < 0 || index >= route.pointCount()) return;
+        var pos = route.point(index).pos();
+        int x = pos.getX(), z = pos.getZ();
+        Integer ground = sampleGroundY(x, z);
+        if (ground != null) {
+            applyGroundY(route, index, ground);
             return;
         }
-        BlockPos p = route.point(index).pos();
-        scheduleGroundSnap(index, p.getX(), p.getZ());
+        var mc = Minecraft.getInstance();
+        var server = mc.getSingleplayerServer();
+        var level = mc.level;
+        if (server == null || level == null || !Level.OVERWORLD.equals(level.dimension())
+                || pendingSnaps >= MAX_PENDING_SNAP) return;
+        pendingSnaps++;
+        CompletableFuture.supplyAsync(() -> server.overworld().getChunkSource()
+                        .getChunkFuture(x >> 4, z >> 4, ChunkStatus.FULL, true), server)
+                .thenCompose(request -> request)
+                .thenApplyAsync(result -> {
+                    var chunk = result.orElse(null);
+                    return chunk == null ? null : chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x & 15, z & 15) + 1;
+                }, server)
+                .whenCompleteAsync((y, failure) -> {
+                    pendingSnaps--;
+                    if (failure == null && y != null && mc.level == level && mc.getSingleplayerServer() == server) {
+                        applyGroundY(route, index, y);
+                    }
+                }, mc::execute);
     }
 
     // ─────────────────── 命中检测 ───────────────────

@@ -25,47 +25,54 @@ import java.util.function.LongPredicate;
 /**
  * 道路文件存储门面。
  *
- * <p>道路数据本身由 {@link RoadChunkStore} 管理；这里唯一的静态状态是按规范化世界路径隔离的
- * 实例路由表，不共享任何道路快照。世界关闭时由 {@link #close(ServerLevel)} 移除对应实例。</p>
+ * <p>磁盘目录由存档路径决定，内存中的施工台账属于本次打开的世界。关闭后即使重进同一目录，
+ * 上一轮的迟到查询也不能重新打开分片，或使用新世界的施工台账。</p>
  */
 public final class RoadFileStorage {
     private static final String CATEGORY = "roads";
-    private static final ConcurrentMap<Path, RoadChunkStore> STORES = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<ServerLevel, RoadChunkStore> STORES = new ConcurrentHashMap<>();
+    // 仅首次打开和卸载时持类锁。弱键只需活到最后一个迟到任务释放世界。
+    private static final java.util.Set<ServerLevel> CLOSED = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
 
     private RoadFileStorage() {}
 
     public static void addRoad(ServerLevel level, RoadData road) {
-        if (!isOverworld(level)) return;
-        store(level).addRoad(road);
+        if (road != null) addRoads(level, List.of(road));
     }
 
     public static RoadChunkChanges addRoads(ServerLevel level, Collection<RoadData> roads) {
-        return isOverworld(level) ? store(level).addRoads(roads) : RoadChunkChanges.EMPTY;
+        return addRoads(level, roads, java.util.Map.of());
+    }
+
+    public static RoadChunkChanges addRoads(ServerLevel level, Collection<RoadData> roads,
+                                            java.util.Map<Long, RoadData> expectedDonors) {
+        var current = store(level);
+        return current == null ? RoadChunkChanges.EMPTY : current.addRoads(roads, expectedDonors);
     }
 
     public static void preload(ServerLevel level) {
-        if (isOverworld(level)) store(level).preload();
+        var current = store(level);
+        if (current != null) current.preload();
     }
 
     /** 不创建存储实例；世界关闭后晚到的远景请求不得重新打开旧存档。 */
     public static RoadSnapshot peekSnapshot(ServerLevel level) {
-        if(!isOverworld(level))return null;
-        var existing=STORES.get(storagePath(level));
-        return existing==null?null:existing.peekSnapshot();
+        if (!isOverworld(level)) return null;
+        var existing = STORES.get(level);
+        return existing == null ? null : existing.peekSnapshot();
     }
 
     /** 区块任务只使用已经打开的存档，避免晚到的任务重新创建旧世界存储。 */
     public static boolean commitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
-        var existing = STORES.get(storagePath(level));
+        var existing = STORES.get(level);
         return existing != null && existing.commitConstruction(fingerprint, version, mark);
     }
 
     public static List<RoadData> queryRect(ServerLevel level,
                                            int minBlockX, int minBlockZ,
                                            int maxBlockX, int maxBlockZ) {
-        return isOverworld(level)
-                ? store(level).queryRect(minBlockX, minBlockZ, maxBlockX, maxBlockZ)
-                : List.of();
+        var current = store(level);
+        return current == null ? List.of() : current.queryRect(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
     }
 
     public static CompletableFuture<List<RoadData>> queryRectAsync(ServerLevel level,
@@ -82,117 +89,141 @@ public final class RoadFileStorage {
     }
 
     public static List<RoadData> queryChunk(ServerLevel level, ChunkPos chunkPos) {
-        return isOverworld(level) && chunkPos != null
-                ? store(level).queryChunk(chunkPos)
-                : List.of();
+        return chunkPos == null ? List.of() : queryChunk(level, chunkPos.x, chunkPos.z);
     }
 
     public static List<RoadData> queryChunk(ServerLevel level, int chunkX, int chunkZ) {
-        return isOverworld(level) ? store(level).queryChunk(chunkX, chunkZ) : List.of();
+        var current = store(level);
+        return current == null ? List.of() : current.queryChunk(chunkX, chunkZ);
     }
 
     /** 完工检查沿用同一存档的区块索引；没有道路时仍视为无须施工。 */
     public static boolean allRoadFingerprintsMatch(ServerLevel level, ChunkPos chunkPos, LongPredicate matches) {
-        return !isOverworld(level) || store(level).allRoadFingerprintsMatch(chunkPos, matches);
+        if (!isOverworld(level)) return true;
+        var current = store(level);
+        return current != null && current.allRoadFingerprintsMatch(chunkPos, matches);
     }
 
     /** 传出同一代已读全的索引，避免宽查和区块回查基于不同版本。 */
     public static RoadSnapshot constructionSnapshot(ServerLevel level) {
-        return store(level).constructionSnapshot();
+        var current = store(level);
+        return current == null ? null : current.constructionSnapshot();
     }
 
     public static boolean readyForRecovery(ServerLevel level) {
-        return store(level).readyForRecovery(System.nanoTime());
+        var current = store(level);
+        return current != null && current.readyForRecovery(System.nanoTime());
     }
 
     /** 查询存档实例的实际重读结果，冷启动健康读取无需清空计划。 */
     public static boolean reloadedAfterReadFailure(ServerLevel level) {
-        return store(level).reloadedAfterReadFailure();
+        var current = store(level);
+        return current != null && current.reloadedAfterReadFailure();
     }
 
     public static Collection<RoadSnapshot.Entry> storedEntries(ServerLevel level) {
-        return isOverworld(level) ? store(level).storedEntries() : List.of();
+        var current = store(level);
+        return current == null ? List.of() : current.storedEntries();
     }
 
     public static List<RoadData> loadAll(ServerLevel level) {
-        return isOverworld(level) ? store(level).loadAll() : List.of();
+        var current = store(level);
+        return current == null ? List.of() : current.loadAll();
     }
 
     public static RoadData loadByFingerprint(ServerLevel level, long fingerprint) {
-        return isOverworld(level) ? store(level).loadByFingerprint(fingerprint) : null;
+        var current = store(level);
+        return current == null ? null : current.loadByFingerprint(fingerprint);
     }
 
     public static RoadChunkStore.Deletion deleteRoadDetailed(ServerLevel level, long fingerprint, RoadData expected) {
-        return isOverworld(level) ? store(level).deleteRoadDetailed(fingerprint, expected) : RoadChunkStore.Deletion.EMPTY;
+        var current = store(level);
+        return current == null ? RoadChunkStore.Deletion.EMPTY : current.deleteRoadDetailed(fingerprint, expected);
     }
 
     public static java.util.Set<Long> deleteRoad(ServerLevel level, long fingerprint) {
-        return isOverworld(level) ? store(level).deleteRoad(fingerprint) : java.util.Set.of();
+        return deleteRoadDetailed(level, fingerprint, null).changed();
     }
 
     public static java.util.Set<Long> deleteRoad(ServerLevel level, RoadData expected) {
-        return isOverworld(level) ? store(level).deleteRoad(computeFingerprint(expected), expected) : java.util.Set.of();
+        return deleteRoadDetailed(level, computeFingerprint(expected), expected).changed();
     }
 
     public static void replaceRoad(ServerLevel level, long oldFingerprint, RoadData newRoad) {
-        if (isOverworld(level)) store(level).replaceRoad(oldFingerprint, newRoad);
+        var current = store(level);
+        if (current != null) current.replaceRoad(oldFingerprint, newRoad);
     }
 
     /** 缺口提交直接在存储锁中完成，调用方不能预先拼装整条道路。 */
     public static RoadChunkStore.GapCommit mergeConstructionGaps(ServerLevel level, java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
-        return store(level).mergeConstructionGaps(reports);
+        var current = store(level);
+        return current == null ? new RoadChunkStore.GapCommit(RoadChunkStore.GapOutcome.FAILED, java.util.Set.of())
+                : current.mergeConstructionGaps(reports);
     }
 
     public static RoadChunkChanges replaceRoads(ServerLevel level, Collection<RoadReplacement> replacements) {
-        return isOverworld(level) ? store(level).replaceRoads(replacements) : RoadChunkChanges.EMPTY;
+        var current = store(level);
+        return current == null ? RoadChunkChanges.EMPTY : current.replaceRoads(replacements);
     }
 
     public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
                                                    RoadData donor, RoadData secondary) {
-        return isOverworld(level) ? store(level).commitJunction(expectedDonor, donor, secondary) : RoadChunkChanges.EMPTY;
+        return commitJunction(level, expectedDonor, null, donor, secondary);
     }
 
     /** 主线程回执只针对本次打开的存档。 */
     public static void acceptJunction(ServerLevel level, RoadData branch) {
-        var existing = STORES.get(storagePath(level));
+        var existing = STORES.get(level);
         if (existing != null) existing.acceptJunction(branch);
     }
 
     public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
             RoadData expectedSecondary, RoadData donor, RoadData secondary) {
-        return isOverworld(level) ? store(level).commitJunction(expectedDonor, expectedSecondary, donor, secondary)
+        var current = store(level);
+        return current != null ? current.commitJunction(expectedDonor, expectedSecondary, donor, secondary)
                 : RoadChunkChanges.EMPTY;
     }
 
     public static boolean hasAnyRoad(ServerLevel level) {
-        return isOverworld(level) && store(level).hasAnyRoad();
+        var current = store(level);
+        return current != null && current.hasAnyRoad();
     }
 
     public static boolean hasRoadInRect(ServerLevel level,
                                         int minBlockX, int minBlockZ,
                                         int maxBlockX, int maxBlockZ) {
-        return isOverworld(level)
-                && store(level).hasRoadInRect(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
+        var current = store(level);
+        return current != null && current.hasRoadInRect(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
     }
 
     public static void flush(ServerLevel level) {
-        if (isOverworld(level)) store(level).flush();
+        var current = store(level);
+        if (current != null) current.flush();
     }
 
     public static void clearAll(ServerLevel level) {
-        if (isOverworld(level)) store(level).clear();
+        var current = store(level);
+        if (current != null) current.clear();
     }
 
     public static void close(ServerLevel level) {
         if (!isOverworld(level)) return;
-        Path key = storagePath(level);
-        RoadChunkStore removed = STORES.remove(key);
+        RoadChunkStore removed;
+        synchronized (RoadFileStorage.class) {
+            CLOSED.add(level);
+            removed = STORES.remove(level);
+        }
         if (removed != null) removed.close();
     }
 
     public static void shutdown() {
-        for (RoadChunkStore store : STORES.values()) store.close();
-        STORES.clear();
+        List<RoadChunkStore> removed;
+        synchronized (RoadFileStorage.class) {
+            CLOSED.addAll(STORES.keySet());
+            removed = List.copyOf(STORES.values());
+            STORES.clear();
+        }
+        removed.forEach(RoadChunkStore::close);
     }
 
     public static long computeFingerprint(RoadData road) {
@@ -200,9 +231,14 @@ public final class RoadFileStorage {
     }
 
     private static RoadChunkStore store(ServerLevel level) {
-        Path path = storagePath(level);
-        return STORES.computeIfAbsent(path, directory -> new RoadChunkStore(directory,
-                (changes, reopened) -> RoadConstructionLedger.revokeForReplacement(level, changes, reopened)));
+        if (!isOverworld(level)) return null;
+        var current = STORES.get(level);
+        if (current != null) return current;
+        synchronized (RoadFileStorage.class) {
+            if (RoadLifecycle.isStopping() || CLOSED.contains(level)) return null;
+            return STORES.computeIfAbsent(level, world -> new RoadChunkStore(storagePath(world),
+                    (changes, reopened) -> RoadConstructionLedger.revokeForReplacement(world, changes, reopened)));
+        }
     }
 
     private static Path storagePath(ServerLevel level) {

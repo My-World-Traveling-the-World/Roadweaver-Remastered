@@ -92,6 +92,7 @@ class ReadinessPersistenceCompletionTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void realReplacementFailureRequeuesAndUnlockAllowsDurableReady(@TempDir Path root) throws Exception {
         Fixture f = fixture(root, FileStorageIO::writeStringAtomic);
         byte[] before = Files.readAllBytes(f.file);
@@ -143,6 +144,7 @@ class ReadinessPersistenceCompletionTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("windows-file-lock")
     void adoptionReturnsFalseOnRealWriteFailureAndDoesNotPublishEntry(@TempDir Path root) throws Exception {
         Fixture f = fixture(root, FileStorageIO::writeStringAtomic);
         try (var held = FileChannel.open(f.file, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_DELETE)) {

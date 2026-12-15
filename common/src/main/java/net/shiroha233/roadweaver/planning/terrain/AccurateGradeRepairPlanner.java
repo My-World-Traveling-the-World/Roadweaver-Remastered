@@ -187,7 +187,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     /** 精采地面可能远高于既定洞口。两端固定为原路高程，沿候选实际站序分摊高差。 */
-    private static List<BlockPos> joinWindow(List<BlockPos> original, List<BlockPos> candidate) {
+    static List<BlockPos> joinWindow(List<BlockPos> original, List<BlockPos> candidate) {
         if (candidate == null || candidate.size() < 2) return null;
         var start = original.getFirst();
         var end = original.getLast();
@@ -200,7 +200,7 @@ public final class AccurateGradeRepairPlanner {
         Arrays.fill(upper, Integer.MAX_VALUE);
         lower[0] = upper[0] = start.getY();
         lower[target.length - 1] = upper[target.length - 1] = end.getY();
-        var profile = ProfileFeasibility.project(target, lower, upper,
+        var profile = ProfileFeasibility.projectRepair(candidate, target, lower, upper,
                 RoadConstants.MAX_HEIGHT_STEP, CoarseHeightAwarePlanner.ordinaryGradePerTwo());
         if (profile.isEmpty()) return null;
         int[] heights = profile.get();

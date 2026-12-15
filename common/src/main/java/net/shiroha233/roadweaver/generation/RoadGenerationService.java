@@ -25,7 +25,6 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
@@ -92,9 +91,7 @@ public final class RoadGenerationService {
             PathFeatureConfig featureConfig = (feature != null && feature.config() instanceof PathFeatureConfig rfc)
                     ? rfc : new PathFeatureConfig();
             RoadGenerationConfig genConfig = RoadGenerationConfig.from(settings);
-            return new Road(level, conn, featureConfig, genConfig,
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))
+            return RoadTaskExecutor.createRoad(level, conn, featureConfig, genConfig)
                     .generateRoad(false);
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -105,6 +102,7 @@ public final class RoadGenerationService {
     }
 
     public static void onServerStarting() {
+        net.shiroha233.roadweaver.route.RouteBuildService.setCancellationListener(RuntimeConnectionUpdates::cancelPending);
         ALL_RUNNING.clear();
         RUNNING_TASKS.clear();
         QUEUE.clear();
@@ -124,6 +122,19 @@ public final class RoadGenerationService {
     /** 非Fabric入口兼容重置；Fabric在SERVER_STARTING负责同一生命周期。 */
     public static void onServerStarted() {
         onServerStarting();
+    }
+
+    /** 老存档跳过开局、主世界恢复时，上一轮认领的任务已经失效，待建队列只接收 PLANNED。 */
+    public static void recoverInterrupted(ServerLevel level) {
+        if (level == null || InitialGenManager.isActive() || RoadLifecycle.isStopping()) return;
+        var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level);
+        if (snapshot.active().stream().anyMatch(edge -> edge.status() == ConnectionStatus.GENERATING))
+            InitialGenManager.downgradeStaleGenerating(level, snapshot.all());
+    }
+
+    public static void setRuntimePausedForDimension(ServerLevel level, boolean paused) {
+        if (!paused && runtimePausedForDimension) recoverInterrupted(level);
+        setRuntimePausedForDimension(paused);
     }
 
     /** 只有玩家位于主世界时才允许普通道路后台工作。 */
@@ -184,6 +195,8 @@ public final class RoadGenerationService {
 
     public static void cancelConnection(StructureConnection connection) {
         if (connection == null) return;
+        // 同一待建边可能在普通队列排队后被闲时窗口认领。
+        IdleRoadGenerationService.cancelConnection(connection);
         PlannedPathKey key = PlannedPathKey.of(connection);
         QUEUE.removeIf(candidate -> PlannedPathKey.of(candidate).equals(key));
         PROCESSED.remove(key);
@@ -193,6 +206,11 @@ public final class RoadGenerationService {
             if (future != null) future.cancel(true);
             finishRunningTask(key, task);
         }
+    }
+
+    static void discardPlannedPath(ServerLevel level, StructureConnection connection) {
+        PlannedPathCache.discard(level, PlannedPathKey.of(connection));
+        WorldgenAvoidance.discardPlanningSnapshot(level, connection);
     }
 
     static void finishRunningTask(PlannedPathKey key, RunningTask task) {
@@ -386,10 +404,6 @@ public final class RoadGenerationService {
     }
 
     // ==================== 状态更新辅助 ====================
-
-    static void updateConnectionStatus(ServerLevel level, StructureConnection connection, ConnectionStatus status) {
-        RuntimeConnectionUpdates.status(level, connection, status);
-    }
 
     /** 围绕已提交道路协调邻近存量路并加入补建队列。 */
     static void reconcileSavedRoadsAndBackfill(ServerLevel level,

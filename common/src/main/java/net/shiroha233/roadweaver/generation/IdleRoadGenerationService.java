@@ -346,7 +346,7 @@ public final class IdleRoadGenerationService {
                     removeOwnership(key, runningTask);
                     return;
                 }
-                RuntimeConnectionUpdates.status(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
+                RuntimeConnectionUpdates.status(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING);
                 removeOwnership(key, runningTask);
             });
         } finally {

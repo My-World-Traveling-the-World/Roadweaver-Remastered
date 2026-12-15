@@ -384,7 +384,8 @@ public final class RoadConstructionVolumePlanner {
         return visit(road, context, visitor, templatePierAudit, bridgeWater);
     }
 
-    static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
+    /** 离线列高回放可显式提供原始水层，避免依赖服务端区块与噪声生成器。 */
+    public static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
             Consumer<ColumnVolume> templatePierAudit, BridgeConstructionWater bridgeWater) {
         if (road == null || context == null || visitor == null
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()

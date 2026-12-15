@@ -4,6 +4,11 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.client.map.data.MapSnapshotStore;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch.RoadPolylinePatch;
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -18,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +68,41 @@ class MapPatchServiceTest {
         var patch = batch.patch(null);
         assertEquals(List.of(original), patch.removedConnections());
         assertEquals(List.of(retained, reused), patch.connections());
+    }
+
+    @Test void deletionRemovesAllPartsEvenAfterPartialRefresh() {
+        var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(100));
+        long key = CoordKeys.edgeKey(edge.from(), edge.to());
+        var parts = IntStream.range(0, 24).mapToObj(i -> new RoadPolylinePatch(RoadPolylinePatch.partKey(key, i),
+                List.of(BlockPos.ZERO.east(4 * i), BlockPos.ZERO.east(4 * i + 1)))).toList();
+        var store = MapSnapshotStore.fromSnapshot(MapSnapshot.withRoadPatches(
+                List.of(), List.of(edge), List.of(), parts, Map.of()));
+        store.clearRect(MapLoadPhase.ROADS, new MapRequestRect(8, -1, 9, 1));
+        assertEquals(23, store.snapshot().roadPatches().size());
+        var batch = new MapPatchService.ConnectionBatch();
+        batch.remove(edge);
+        var patch = batch.patch(null);
+        assertTrue(patch.removedRoadKeys().contains(parts.get(1).key()));
+        store.apply(patch);
+        assertTrue(store.snapshot().roadPatches().isEmpty());
+        assertTrue(store.snapshot().connections().isEmpty());
+    }
+
+    @Test void deletionAlsoClearsSegmentsReceivedInSeparatePackets() {
+        var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(100));
+        long key = CoordKeys.edgeKey(edge.from(), edge.to());
+        var store = new MapSnapshotStore();
+        for (int i = 0; i < 24; i++) {
+            var start = BlockPos.ZERO.east(4 * i);
+            var part = new RoadPolylinePatch(RoadPolylinePatch.partKey(key, i), List.of(start, start.east()));
+            store.apply(MapSnapshot.withRoadPatches(List.of(), List.of(), List.of(), List.of(part), Map.of()).asPatch());
+        }
+        store.clearRect(MapLoadPhase.ROADS, new MapRequestRect(0, -1, 9, 1));
+        assertEquals(21, store.snapshot().roadPatches().size());
+        var batch = new MapPatchService.ConnectionBatch();
+        batch.remove(edge);
+        store.apply(batch.patch(null));
+        assertTrue(store.snapshot().roadPatches().isEmpty());
     }
 
     @Test void adjacentChangesFitOneTopologyPacket() {

@@ -143,6 +143,7 @@ final class StructureFileCodec {
         } finally {
             state.connections = edges;
         }
+        ConnectionPage.retire(path, previousPages, state.connectionPages);
     }
 
     private static String tableName(Path path, int slot) {

@@ -21,6 +21,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 用逐起点扫描对照首处纵坡冲突，并验证多窗口修复的拼接、限额和取消行为。
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
+    @Test void localSearchDistributesBothElevatedAndBuriedApproaches() {
+        var measured = java.util.stream.IntStream.rangeClosed(0, 56).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        for (int start : List.of(60, 68)) {
+            var anchors = List.of(measured.getFirst().atY(start), measured.getLast());
+            var joined = AccurateGradeRepairPlanner.joinWindow(anchors, measured);
+            assertNotNull(joined);
+            assertEquals(anchors.getFirst(), joined.getFirst());
+            assertEquals(anchors.getLast(), joined.getLast());
+            for (int i = 7; i < joined.size(); i++) {
+                assertTrue(Math.abs(joined.get(i).getY() - joined.get(i - 7).getY()) <= 1);
+            }
+        }
+    }
 
     @Test
     void parallelRepairUsesSubmittedLimitsAndReleasesTheWorkerAfterCancellation() throws Exception {

@@ -21,12 +21,12 @@ apiimpl -> persistence 3
 apiimpl -> planning 3
 client -> apiimpl 1
 client -> config 26
-client -> core 10
+client -> core 11
 client -> generation 1
-client -> map 42
+client -> map 43
 client -> network 2
-client -> planning 7
-client -> route 26
+client -> planning 6
+client -> route 27
 client -> runtime 6
 client -> util 1
 command -> map 3
@@ -39,7 +39,7 @@ config -> util 3
 decoration -> compat 2
 decoration -> config 4
 decoration -> core 10
-decoration -> pathlogic 3
+decoration -> pathlogic 4
 decoration -> persistence 2
 features -> config 1
 features -> core 1
@@ -49,7 +49,7 @@ generation -> config 28
 generation -> core 92
 generation -> map 5
 generation -> pathfinding 7
-generation -> pathlogic 31
+generation -> pathlogic 30
 generation -> persistence 48
 generation -> planning 45
 generation -> route 7
@@ -79,7 +79,7 @@ mixin -> worldgen 11
 network -> api 1
 network -> core 3
 network -> generation 1
-network -> map 18
+network -> map 19
 network -> runtime 1
 pathfinding -> compat 3
 pathfinding -> config 17
@@ -91,7 +91,7 @@ pathfinding -> runtime 14
 pathfinding -> util 3
 pathlogic -> compat 22
 pathlogic -> config 89
-pathlogic -> core 339
+pathlogic -> core 344
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> pathfinding 90
@@ -142,7 +142,7 @@ route -> planning 1
 runtime -> compat 1
 runtime -> config 4
 runtime -> core 3
-runtime -> decoration 2
+runtime -> decoration 1
 runtime -> generation 1
 runtime -> pathfinding 11
 runtime -> pathlogic 2

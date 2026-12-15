@@ -18,6 +18,21 @@ import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAtte
 final class RuntimeConnectionUpdates {
     private RuntimeConnectionUpdates() {}
 
+    /** 连接表先撤销待建分段，再同步释放两类队列和草稿。已开工路段仍按原意图继续施工。 */
+    static void cancelPending(ServerLevel level, java.util.List<StructureConnection> removed) {
+        var changes = new MapPatchService.ConnectionBatch();
+        for (var edge : removed) {
+            RoadGenerationService.cancelConnection(edge);
+            RoadGenerationService.discardPlannedPath(level, edge);
+            changes.remove(edge);
+        }
+        var players = level.getServer().getPlayerList();
+        if (players != null && players.getPlayerCount() > 0) {
+            changes.reconcile(WorldDataProvider.getInstance().connectionSnapshot(level).all());
+            changes.publish(level, false);
+        }
+    }
+
     /** 主线程接纳实际结果后才安排补建；撤销或迟到结果释放其未接纳的道路。 */
     static void publish(ServerLevel level, long epoch, StructureConnection original, GenerationAttempt attempt,
             Consumer<PlayerRoute> accepted, Runnable released) {
@@ -26,7 +41,7 @@ final class RuntimeConnectionUpdates {
                 var playerRoute = RouteBuildRegistry.routeFor(level, original);
                 if (!ThreadPoolManager.isEpoch(epoch) || ConnectionDeletionService.shouldAbort(level, original)
                         || !result(level, original, attempt.connection(), attempt.result().finalStatus(),
-                                ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
+                                ConnectionStatus.GENERATING)) {
                     discard(level, attempt);
                     return;
                 }

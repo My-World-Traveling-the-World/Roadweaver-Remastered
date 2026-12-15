@@ -88,6 +88,10 @@ class ConstructionReplayMetricsTest {
         var before = ConstructionReplayMetrics.measure(raw, context, List.of(obstacle));
         var after = ConstructionReplayMetrics.measure(SharedRouteObjectiveReplay.readRoad(write(raised)), context, List.of(obstacle));
         assertTrue(after.blocks() > before.blocks());
+        assertEquals(0, before.ordinaryCut());
+        assertEquals(0, before.ordinaryFill());
+        assertEquals(16L * after.columns(), after.ordinaryFill());
+        assertEquals(before.ordinaryAirClearance(), after.ordinaryAirClearance());
         assertEquals(0, before.obstacleBlocks(), "额外落块检查带不能冒充必需施工体积");
         assertEquals(1, after.obstacleBlocks());
     }

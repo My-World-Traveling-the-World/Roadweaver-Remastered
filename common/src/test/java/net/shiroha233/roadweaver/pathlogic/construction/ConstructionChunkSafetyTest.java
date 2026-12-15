@@ -158,7 +158,7 @@ class ConstructionChunkSafetyTest {
         });
     }
 
-    @Test void bankFillStillChecksDepthAndKeepsChannelAndAdjacentCutIntact() {
+    @Test void bankFillStillChecksDepthAndCutKeepsWaterBelowTheRoadbed() {
         withWaterTags(() -> {
             var site = new Site(58);
             site.current = new ChunkPos(SIDE);
@@ -174,7 +174,17 @@ class ConstructionChunkSafetyTest {
                 channel.current = new ChunkPos(column);
                 assertTrue(prepare(channel, (x, z) -> 61).ready());
             }
-            assertTrue(channel.writes.isEmpty(), "水道不填土，临水侧壁不开挖");
+            assertTrue(channel.state(CENTER.atY(60)).is(Blocks.WATER));
+            assertTrue(channel.state(SIDE.below()).is(Blocks.STONE));
+            assertTrue(channel.state(SIDE).isAir());
+            assertTrue(channel.state(SIDE.above()).isAir(), "路面以上的旱岸不应留下悬岩");
+
+            var high = new Site(64);
+            high.initialGround.put(columnKey(SIDE), 66);
+            high.blocks.put(CENTER, Blocks.WATER.defaultBlockState());
+            high.current = new ChunkPos(SIDE);
+            assertTrue(prepare(high, (x, z) -> 64).ready());
+            assertTrue(high.writes.isEmpty(), "水面达到开挖底部时不能挖穿岸壁");
         });
     }
 

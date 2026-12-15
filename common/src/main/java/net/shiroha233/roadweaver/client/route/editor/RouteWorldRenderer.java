@@ -8,7 +8,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.shiroha233.roadweaver.client.route.editor.RouteLines.Color;
 import net.shiroha233.roadweaver.route.PlayerRoute;
@@ -57,6 +57,8 @@ public final class RouteWorldRenderer {
     public static void render(PoseStack poseStack, MultiBufferSource consumers, Vec3 cameraPos) {
         RouteEditorSession session = RouteEditorSession.get();
         if (!session.isActive()) return;
+        var level = Minecraft.getInstance().level;
+        if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         List<PlayerRoute> pending = session.pendingRoutes();
         if (pending.isEmpty() || poseStack == null || consumers == null || cameraPos == null) return;
 
@@ -96,23 +98,10 @@ public final class RouteWorldRenderer {
 
     /** 只有两端都严格低于已知地表时才重复提交到穿透层。 */
     private static boolean isUnderground(BlockPos a, BlockPos b) {
-        Integer ha = surfaceY(a);
-        Integer hb = surfaceY(b);
-        return ha != null && hb != null && a.getY() < ha && b.getY() < hb;
-    }
-
-    /** 只读取单机主世界已加载区块的高度，无法读取时由常规层绘制。 */
-    private static Integer surfaceY(BlockPos pos) {
-        if (pos == null) return null;
-        try {
-            var server = Minecraft.getInstance().getSingleplayerServer();
-            if (server == null) return null;
-            var level = server.overworld();
-            if (level == null || !level.hasChunkAt(pos)) return null;
-            return level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ());
-        } catch (RuntimeException | LinkageError e) {
-            return null;
-        }
+        Integer ha = RouteEditorBridge.sampleGroundY(a.getX(), a.getZ());
+        if (ha == null || a.getY() >= ha) return false;
+        Integer hb = RouteEditorBridge.sampleGroundY(b.getX(), b.getZ());
+        return hb != null && b.getY() < hb;
     }
 
     private static void drawConnectors(RouteLines lines, List<RoutePoint> points, Color color, boolean through) {

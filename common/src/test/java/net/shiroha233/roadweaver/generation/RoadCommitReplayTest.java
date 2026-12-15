@@ -663,7 +663,13 @@ class RoadCommitReplayTest {
         inTemporaryWorld(root, level -> {
             assertEquals(2, RouteBuildService.submit(level, route));
             StructureFileStorage.setStructureConnections(level, List.of(started, pending));
+            var key = net.shiroha233.roadweaver.core.model.PlannedPathKey.of(pending);
+            RoadGenerationService.onServerStarting();
+            RoadGenerationService.QUEUE.add(pending);
+            RoadGenerationService.PROCESSED.put(key, true);
             assertEquals(1, RouteBuildService.cancel(level, route));
+            assertFalse(RoadGenerationService.QUEUE.contains(pending));
+            assertFalse(RoadGenerationService.PROCESSED.containsKey(key));
             assertEquals(List.of(started), StructureFileStorage.getStructureConnections(level));
         });
         inTemporaryWorld(root, level -> {

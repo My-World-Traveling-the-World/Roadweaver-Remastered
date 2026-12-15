@@ -155,7 +155,7 @@ final class FmmCostCache {
         int blockedBit = dx > 0 ? 16 : 32;
         if (pages == null) return (cachedEdgeBlocks[owner] & blockedBit) != 0;
 
-        Page page = pages.get(owner);
+        Page page = page(owner);
         int offset = owner & FmmPages.PAGE_MASK;
         int knownBit = dx > 0 ? 1 : 2;
         int cachedBlockBit = dx > 0 ? 4 : 8;

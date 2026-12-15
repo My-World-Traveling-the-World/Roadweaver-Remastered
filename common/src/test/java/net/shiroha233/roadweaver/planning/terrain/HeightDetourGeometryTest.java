@@ -27,6 +27,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class HeightDetourGeometryTest {
+    @Test void searchConnectsTheSavedPortalBeforeReturningTheSampledSurface() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 60, 0), new BlockPos(28, 64, 0), new BlockPos(56, 64, 0));
+        var search = new LocalRouteSearch(path, sampledTunnelTerrain((x, z) -> 64),
+                new PathfindingCostConfig(), new LocalRouteSearch.Window(8, 2, null, null));
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> to.getZ() != 0,
+                false, 0, Integer.MIN_VALUE, false, 0, -1);
+        var result = search.findLocalRoute(constraints, null);
+        assertNotNull(result);
+        assertEquals(path.getFirst(), result.getFirst());
+        assertEquals(path.getLast(), result.getLast());
+        for (int i = 1; i < result.size(); i++) {
+            assertTrue(Math.abs(result.get(i).getY() - result.get(i - 1).getY()) <= 1);
+        }
+    }
+
     @Test
     void surfaceAndTunnelReuseOneWetWindowButKeepIndependentValidation() throws ReflectiveOperationException {
         var settings = ConfigService.get().snapshot();

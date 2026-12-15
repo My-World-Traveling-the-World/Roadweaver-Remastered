@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.FileSystemException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -36,7 +37,30 @@ final class ConnectionPage {
     }
 
     private Path file(Path main) {
+        return file(main, id, alternate);
+    }
+
+    private static Path file(Path main, int id, boolean alternate) {
         return main.resolveSibling(main.getFileName() + ".connections-" + id + (alternate ? "-1.json" : "-0.json"));
+    }
+
+    /** 主文件切换后才回收退出引用的页号。仍在使用的页保留双槽，便于下一次更新。 */
+    static void retire(Path main, List<ConnectionPage> previous, List<ConnectionPage> current) {
+        if (previous == null || previous == current || current != null && current.size() >= previous.size()) return;
+        var live = new HashSet<Integer>();
+        if (current != null) for (var page : current) live.add(page.id);
+        for (var page : previous) {
+            if (live.contains(page.id)) continue;
+            for (int slot = 0; slot < 2; slot++) {
+                var path = file(main, page.id, slot == 1);
+                try {
+                    if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(path);
+                } catch (IOException | SecurityException unavailable) {
+                    // 提交已经生效，残页在页号复用时覆盖。
+                    org.slf4j.LoggerFactory.getLogger("roadweaver").warn("【旧连接页暂时无法清理】 {}", path, unavailable);
+                }
+            }
+        }
     }
 
     static List<StructureConnection> load(Path main, List<ConnectionPage> pages, Gson gson) throws IOException {
@@ -135,7 +159,16 @@ final class ConnectionPage {
         var page = new ConnectionPage(id, alternate, Hashing.sha256().hashBytes(bytes).toString(), List.copyOf(slice));
         // 只重建主文件未引用的槽位。中断留下的半页下次重写，最后由主文件原子切换。
         var path = page.file(main);
-        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.delete(path);
+        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.delete(path);
+            } catch (FileSystemException locked) {
+                // 文件扫描器可能短暂占用备用槽，锁内仅让出一次，持续占用交给原提交重试流程。
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+                if (Thread.currentThread().isInterrupted()) throw locked;
+                Files.deleteIfExists(path);
+            }
+        }
         Files.write(path, bytes, StandardOpenOption.CREATE_NEW);
         return page;
     }

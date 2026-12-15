@@ -68,9 +68,14 @@ public final class RoadShardStorage {
     /** 返回本次真正接受的道路指纹及区块变化，调用方据此发布连接状态。 */
     public static RoadChunkChanges addRoadsDetailed(
             ServerLevel level, Collection<RoadData> roads) {
+        return addRoadsDetailed(level, roads, java.util.Map.of());
+    }
+
+    public static RoadChunkChanges addRoadsDetailed(ServerLevel level, Collection<RoadData> roads,
+                                                    java.util.Map<Long, RoadData> expectedDonors) {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level))
             return RoadChunkChanges.EMPTY;
-        var committed = RoadFileStorage.addRoads(level, roads);
+        var committed = RoadFileStorage.addRoads(level, roads, expectedDonors);
         refreshConstruction(level, committed.changed(), committed.reopened());
         return committed;
     }

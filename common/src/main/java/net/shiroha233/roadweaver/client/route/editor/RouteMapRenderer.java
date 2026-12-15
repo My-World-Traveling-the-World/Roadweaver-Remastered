@@ -136,7 +136,8 @@ public final class RouteMapRenderer {
         }
         if (selectedIndex >= 0 && selectedIndex < n) {
             int si = selectedIndex;
-            Integer terrain = sampleTerrainY(pts.get(si).pos());
+            BlockPos selected = pts.get(si).pos();
+            Integer terrain = RouteEditorBridge.sampleGroundY(selected.getX(), selected.getZ());
             if (terrain != null) {
                 int diff = pts.get(si).pos().getY() - terrain;
                 String txt = (diff >= 0 ? "+" : "") + diff;
@@ -145,26 +146,6 @@ public final class RouteMapRenderer {
                 drawClampedLabel(canvas, font, txt, sx[si] + 8, sy[si] + 10,
                         color);
             }
-        }
-    }
-
-    /** 只从单人存档已加载的区块读取高度，取不到时省略高度差。 */
-    private static Integer sampleTerrainY(BlockPos pos) {
-        try {
-            var mc = net.minecraft.client.Minecraft.getInstance();
-            var server = mc.getSingleplayerServer();
-            if (server == null) {
-                return null;
-            }
-            var level = server.overworld();
-            if (level == null || !level.hasChunkAt(pos)) {
-                return null;
-            }
-            return level.getHeight(
-                    net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                    pos.getX(), pos.getZ());
-        } catch (RuntimeException | LinkageError e) {
-            return null;
         }
     }
 

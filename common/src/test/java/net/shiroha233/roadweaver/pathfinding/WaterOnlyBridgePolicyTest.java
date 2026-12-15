@@ -359,18 +359,20 @@ public final class WaterOnlyBridgePolicyTest {
         }
     }
 
+    @Test
+    void dryDepressionDepthAndWidthChooseCrossing() {
+        main(new String[0]);
+    }
+
+    /** 保留 Gradle 单项回归入口，完整套件只通过上面的测试调用一次。 */
     public static void main(String[] args) {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         int t = depthThreshold();
-        System.out.println("WaterOnlyBridgePolicyTest: dryDepressionBridgeDepth=" + t);
-
         assertShallowNarrowDepressionStaysOrdinary(t);
         assertNarrowDepressionUsesDirectCrossing(t);
         assertWideDepressionUsesBridge(t);
         assertFlatTerrainRemainsOrdinary(t);
-
-        System.out.println("WaterOnlyBridgePolicyTest: PASS");
     }
 
     /** 低于干洼地门槛的窄沟由普通路面整平。 */

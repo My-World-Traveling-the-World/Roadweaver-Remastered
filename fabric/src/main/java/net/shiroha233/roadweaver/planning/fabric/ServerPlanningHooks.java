@@ -94,6 +94,7 @@ public final class ServerPlanningHooks {
             if (level == null) return;
 
             StructureDiscoveryService.discoverFromLevel(level);
+            RoadGenerationService.recoverInterrupted(level);
             // 服务端重载时也要重建手绘路线意图，不能依赖客户端 JOIN 回调。
             net.shiroha233.roadweaver.route.RouteBuildService.rebuildRegistryFromStorage(level, java.util.List.of());
             // 与存档里的未完工区块取并集，保留本轮预热已进入队列的区块。
@@ -109,13 +110,15 @@ public final class ServerPlanningHooks {
             RuntimeLoadPolicy.watchChunkyExclusiveLeak();
             ServerLevel overworld = server.getLevel(Level.OVERWORLD);
             if (overworld != null) MapNetworkFabric.flushConstructionGapChanges(overworld);
+            // 等待河流和长城时保持预热可运行，避免闲时任务抢先写出首条连接。
+            if (InitialGenManager.waitingForStartup()) return;
             boolean pauseOverworldRuntime = overworld != null
                     && overworld.players().isEmpty()
                     && !InitialGenManager.isActive()
                     && !InitialGenManager.isContinuing(overworld)
                     && !RuntimeLoadPolicy.isChunkyActive();
             RoadPlanningReadinessIndex.setRuntimePausedForDimension(pauseOverworldRuntime);
-            RoadGenerationService.setRuntimePausedForDimension(pauseOverworldRuntime);
+            RoadGenerationService.setRuntimePausedForDimension(overworld, pauseOverworldRuntime);
             IdleRoadGenerationService.setRuntimePausedForDimension(pauseOverworldRuntime);
             StreamsReflowingCompat.setPrewarmPausedForDimension(pauseOverworldRuntime);
             if (overworld != null) {

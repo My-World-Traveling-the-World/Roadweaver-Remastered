@@ -115,6 +115,7 @@ public final class MapNetworkFabric {
                         if (!ThreadPoolManager.isEpoch(epoch)) return;
                         if (failure != null) {
                             LOGGER.warn("【地图道路快照请求失败】 RoadWeaver map snapshot request failed", failure);
+                            sendEmptySnapshotResponse(server, player, payload);
                             return;
                         }
                         if (packets == null) return;
@@ -127,6 +128,7 @@ public final class MapNetworkFabric {
             finishMapRequest(request);
             if (ThreadPoolManager.isEpoch(epoch)) {
                 LOGGER.warn("【地图道路快照请求提交失败】 RoadWeaver could not submit a map snapshot request", submissionFailure);
+                sendEmptySnapshotResponse(server, player, payload);
             }
         }
     }

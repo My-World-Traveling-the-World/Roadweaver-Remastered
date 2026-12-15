@@ -29,6 +29,20 @@ class RouteEditorWorldResetTest {
     }
 
     @Test
+    void lateGroundHeightOnlyUpdatesTheUneditedPointOfItsOriginalDraft() {
+        var bridge = new RouteEditorBridge(null);
+        var original = draw("等待地表");
+        bridge.state().setPointY(1, 81);
+        bridge.applyGroundY(original, 1, 64);
+        assertEquals(81, session.current().point(1).pos().getY());
+        bridge.applyGroundY(original, 2, 64);
+        assertEquals(64, session.current().point(2).pos().getY());
+        var other = draw("同位置新草稿");
+        bridge.applyGroundY(original, 0, 67);
+        assertSame(other, session.current());
+    }
+
+    @Test
     void mapWaitsForActualCountAndSharesFeedbackAcrossScreens() throws Exception {
         var state = new RouteEditorState();
         var request = session.beginSubmission(draw("预估两段"));

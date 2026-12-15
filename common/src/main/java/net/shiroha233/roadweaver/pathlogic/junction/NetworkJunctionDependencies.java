@@ -22,6 +22,13 @@ public final class NetworkJunctionDependencies {
     /** 每条失配依赖只恢复一次，主路失败或恢复后继续检查依赖它的后路。 */
     public static void restoreIndependentRoads(List<RoadData> roads, List<Dependency> dependencies,
             Function<RoadData, RoadData> restore, Function<RoadData, RoadData> savedDonor) {
+        restoreIndependentRoads(roads, dependencies, restore, savedDonor, (branch, donor) -> {});
+    }
+
+    /** 记录通过终验的支路实际借用的存档版本，提交方据此在写锁内复查。 */
+    public static void restoreIndependentRoads(List<RoadData> roads, List<Dependency> dependencies,
+            Function<RoadData, RoadData> restore, Function<RoadData, RoadData> savedDonor,
+            java.util.function.BiConsumer<RoadData, RoadData> recordDependency) {
         var pending = new ArrayList<>(dependencies);
         boolean changed;
         do {
@@ -32,9 +39,13 @@ public final class NetworkJunctionDependencies {
                 RoadData branch = find(roads, dependency.original());
                 if (branch == null || branch == dependency.original()) { iterator.remove(); continue; }
                 RoadData donor = find(roads, dependency.donor());
-                if (donor == null) donor = savedDonor.apply(dependency.donor());
+                boolean fromStorage = donor == null;
+                if (fromStorage) donor = savedDonor.apply(dependency.donor());
                 if (supports(donor, branch)
-                        && RoadPavementConnectivity.retainsAccess(dependency.original(), branch, donor)) continue;
+                        && RoadPavementConnectivity.retainsAccess(dependency.original(), branch, donor)) {
+                    if (fromStorage && donor != null) recordDependency.accept(branch, donor);
+                    continue;
+                }
                 RoadData original = restore.apply(dependency.original());
                 int index = roads.indexOf(branch);
                 if (original == null) roads.remove(index);

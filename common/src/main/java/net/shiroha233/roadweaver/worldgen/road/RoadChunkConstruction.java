@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.worldgen.road;
 
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
@@ -56,6 +57,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private SharedBridgeConstruction sharedBridges;
     private RoadSliceConstruction.SliceWork activeSlice;
     private Iterator<Decoration> pendingDecorations;
+    private RoadDensityStamp decorationStamp;
 
     RoadChunkConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
             RandomSource random, ModConfig cfg, RoadChunkPlan checkedPlan) {
@@ -156,12 +158,18 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
         refusals.values().removeIf(refusal -> refusal.stations().isEmpty());
     }
-    @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations, currentChunk); }
+    private boolean roadOccupied(BlockPos pos) {
+        return decorationStamp.isOccupied(pos.getX() & 15, pos.getZ() & 15);
+    }
+
+    @Override public void decorate() {
+        DecorationExecutor.tryPlaceDecorations(decorations, currentChunk, this::roadOccupied);
+    }
     @Override public boolean decorateSlice() {
         if (!incremental) return ConstructionChunkTransaction.Access.super.decorateSlice();
         // 修补也会新增装饰，等两轮铺设都结束才固定遍历顺序。
         if (pendingDecorations == null) pendingDecorations = decorations.iterator();
-        if (pendingDecorations.hasNext()) DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk);
+        if (pendingDecorations.hasNext()) DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk, this::roadOccupied);
         return !pendingDecorations.hasNext();
     }
     @Override public void commitCompleted() {
@@ -234,6 +242,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
 
     /** 每轮复用已成功落块的共桥证据；重绘前重新收集，暂停期间保留原片段和随机源。 */
     @Override public boolean processSlice(RoadChunkPlan plan) {
+        decorationStamp = plan.densityStamp();
         var slices = plan.slices();
         var slice = slices.get(nextSlice);
         long fingerprint = slice.fingerprint();

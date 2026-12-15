@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
+import java.util.function.IntUnaryOperator;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
@@ -240,10 +240,10 @@ final class TargetProfileRepair {
         }
 
         /** 高度按位取反后沿同一坡限图传播上界，再取反即为能接回指定锁高站的最低路面。 */
-        private int[] pinnedFloor(ProfileSlopeLimits slopes, IntPredicate source) {
+        private int[] approachEnvelope(ProfileSlopeLimits slopes, IntUnaryOperator minimum) {
             int[] inverse = new int[terrain.length];
             for (int i = 0; i < inverse.length; i++) {
-                inverse[i] = source.test(i) ? ~constraints.pin()[i] : Integer.MAX_VALUE;
+                inverse[i] = ~minimum.applyAsInt(i);
             }
             int[] floor = slopes.upperEnvelope(inverse);
             for (int i = 0; i < floor.length; i++) floor[i] = ~floor[i];
@@ -258,7 +258,8 @@ final class TargetProfileRepair {
             boolean startBlocked = constraints.pinned(0) && preview[0] < initial.pin()[0];
             boolean endBlocked = constraints.pinned(last) && preview[last] < initial.pin()[last];
             if (!startBlocked && !endBlocked) return null;
-            var floor = pinnedFloor(slopes, i -> startBlocked && i == 0 || endBlocked && i == last);
+            var floor = approachEnvelope(slopes, i -> startBlocked && i == 0 || endBlocked && i == last
+                    ? constraints.pin()[i] : Integer.MIN_VALUE);
             int[] ceiling = constraints.ceilingY();
             boolean[] gradeCrossing = options == null ? null : options.gradeCrossing();
             for (int i = 0; i <= last; i++) {
@@ -307,9 +308,15 @@ final class TargetProfileRepair {
                 if (!constraints.covered(i) && trial[i] < roof[i]
                         && (long) terrain[i] - trial[i] >= constraints.minCover()) checkApproach = true;
             }
-            if (checkApproach && constraints.pinnedStations() != null) {
-                int[] floor = pinnedFloor(slopes, constraints::pinned);
-                for (int i = 0; i < trial.length; i++) trial[i] = Math.max(trial[i], floor[i]);
+            int[] deck = constraints.deckFloor();
+            if (checkApproach && (constraints.pin() != null || deck != null)) {
+                // 即使桥面没有锁死，洞身也得有足够的爬升距离接回过水净空下界。
+                int[] floor = approachEnvelope(deck == null ? slopes : slopes.withCrossingApproaches(),
+                        i -> constraints.pinned(i) ? constraints.pin()[i]
+                        : deck == null ? Integer.MIN_VALUE : deck[i]);
+                for (int i = 0; i < trial.length; i++) {
+                    trial[i] = Math.max(trial[i], Math.min(roof[i], floor[i]));
+                }
             }
             return trial;
         }

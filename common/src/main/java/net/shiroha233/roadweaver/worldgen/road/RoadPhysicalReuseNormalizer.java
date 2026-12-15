@@ -380,8 +380,8 @@ final class RoadPhysicalReuseNormalizer {
                 || road.spans().stream().noneMatch(span -> span != null && span.type() == type)) return;
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != type || span.start() == null || span.end() == null) continue;
-            int start = index.first(span.start());
-            int end = index.first(span.end());
+            int start = index.last(span.start());
+            int end = index.last(span.end());
             if (start < 0 || end < 0) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end) && i < kinds.length; i++) {
                 kinds[i] = kind;

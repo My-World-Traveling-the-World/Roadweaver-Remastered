@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** 管理开局道路批次及其进度、预热和重入生命周期。 */
 public final class InitialGenManager {
@@ -50,6 +51,7 @@ public final class InitialGenManager {
     static final long INITIAL_ROUTE_WATCHDOG_LOG_MS = 5_000L;
 
     static volatile boolean active;
+    private static final AtomicReference<ServerLevel> WAITING = new AtomicReference<>();
     private static volatile long warmupStartedNanos;
     static volatile boolean roadGenerationWorkersActive;
     static final AtomicInteger total = new AtomicInteger(0);
@@ -58,6 +60,21 @@ public final class InitialGenManager {
     static final AtomicInteger failed = new AtomicInteger(0);
 
     public static boolean isActive() { return active; }
+
+    /** 等待期间玩家也可能写入手绘连接，先标记新世界，原有断点保留原阶段和范围。 */
+    public static void reserveStartup(ServerLevel level) {
+        if (!InitialGenerationCheckpointStore.isActive(level)) InitialGenerationCheckpointStore.begin(level);
+        WAITING.set(level);
+    }
+
+    /** 前置条件完成后还要排队回到服务端线程，期间仍由开局独占第一次规划。 */
+    public static boolean waitingForStartup() {
+        return WAITING.get() != null;
+    }
+
+    public static boolean releaseStartup(ServerLevel level) {
+        return WAITING.compareAndSet(level, null);
+    }
 
     /** 进服等待结束后，只有原开局拓扑中的待建边仍由续建批次负责。 */
     public static boolean isContinuing(ServerLevel level) {
@@ -74,6 +91,7 @@ public final class InitialGenManager {
 
     /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
+        WAITING.set(null);
         InitialRoadContinuation.stop();
         warmupStartedNanos = 0L;
         active = false;
@@ -160,7 +178,7 @@ public final class InitialGenManager {
         // （statusPriority: GENERATING=3 > PLANNED=2，既不做也不重置）。
         try {
             StructureFileStorage.requireReadableConnections(level);
-            int downgraded = downgradeStaleGenerating(WorldDataProvider.getInstance(), level);
+            int downgraded = downgradeStaleGenerating(level, WorldDataProvider.getInstance().getStructureConnections(level));
             if (downgraded > 0) LOGGER.info("【上次未结束的生成任务已重置为待规划】 count={}", downgraded);
             InitialRoadReceipt.recover(level);
             net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats.reset();
@@ -245,8 +263,7 @@ public final class InitialGenManager {
     }
 
     /** 把上轮中断时仍在生成的连接改回待规划，供本次按 {@code PLANNED} 筛选。返回重置的连接数。 */
-    static int downgradeStaleGenerating(WorldDataProvider provider, ServerLevel level) {
-        List<StructureConnection> current = provider.getStructureConnections(level);
+    static int downgradeStaleGenerating(ServerLevel level, List<StructureConnection> current) {
         if (current == null || current.isEmpty()) return 0;
         List<StructureConnection> updated = new ArrayList<>(current);
         List<StructureConnection> downgraded = new ArrayList<>();
@@ -259,7 +276,7 @@ public final class InitialGenManager {
             downgraded.add(planned);
         }
         if (downgraded.isEmpty()) return 0;
-        provider.setStructureConnections(level, updated);
+        StructureFileStorage.setStructureConnections(level, updated);
         for (StructureConnection connection : downgraded) {
             LOGGER.info("【遗留生成状态已回退为待规划以便重试】 " + "RoadWeaver initial resume: downgraded stale GENERATING connection to PLANNED {} -> {}",
                     connection.from(), connection.to());

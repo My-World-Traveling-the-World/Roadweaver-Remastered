@@ -60,7 +60,6 @@ public final class ConnectionDeletionService {
         WorldConnectionKey key = key(level, target);
         CANCELLED.add(key);
         RoadGenerationService.cancelConnection(target);
-        IdleRoadGenerationService.cancelConnection(target);
         StructureFileStorage.suppressConnection(level, target.from(), target.to());
 
         ArrayList<StructureConnection> retained = new ArrayList<>(current.size() - 1);

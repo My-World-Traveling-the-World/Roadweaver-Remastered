@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.network.fabric;
 
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.map.permission.MapAccessService;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 
 /**
@@ -13,6 +14,9 @@ public final class ServerMapPatchBridgeImpl {
 
     public static void broadcast(ServerLevel level, ResourceLocation dimensionId, MapSnapshotPatch patch) {
         if (level == null || dimensionId == null || patch == null || patch.isEmpty()) return;
-        MapNetworkFabric.broadcastPatch(level.players(), dimensionId, patch);
+        // 玩家短暂离开主世界时，仍需更新其已加载的主世界地图。
+        var viewers = level.getServer().getPlayerList().getPlayers().stream()
+                .filter(MapAccessService::canOpenMap).toList();
+        MapNetworkFabric.broadcastPatch(viewers, dimensionId, patch);
     }
 }

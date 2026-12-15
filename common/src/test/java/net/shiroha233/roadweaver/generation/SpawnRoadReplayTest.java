@@ -40,6 +40,82 @@ class SpawnRoadReplayTest {
     private static final BlockPos NORTH = JOIN.north(40);
     private static final StructureConnection ORIGINAL = new StructureConnection(VILLAGE, SPAWN);
 
+    @Test void waitingForStartupRetainsTheCheckpointWhenAPlayerAddsAConnection(@TempDir Path root) throws Exception {
+        var previous = new java.util.concurrent.atomic.AtomicReference<net.minecraft.server.level.ServerLevel>();
+        inTemporaryWorld(root, level -> {
+            previous.set(level);
+            InitialGenManager.reserveStartup(level);
+            try {
+                StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
+                assertTrue(InitialGenManager.waitingForStartup());
+                assertTrue(InitialGenManager.shouldRunInitialGeneration(level));
+            } finally {
+                InitialGenManager.releaseStartup(level);
+            }
+        });
+        inTemporaryWorld(root, level -> {
+            InitialGenManager.reserveStartup(level);
+            try {
+                assertFalse(InitialGenManager.releaseStartup(previous.get()));
+                assertTrue(InitialGenManager.waitingForStartup());
+                assertTrue(InitialGenManager.shouldRunInitialGeneration(level));
+            } finally {
+                InitialGenManager.releaseStartup(level);
+            }
+        });
+    }
+
+    @Test void runtimeRestartRequeuesInterruptedEdgesAndKeepsFinishedOnes(@TempDir Path root) throws Exception {
+        var generating = new StructureConnection(VILLAGE, SPAWN, ConnectionStatus.GENERATING);
+        var completed = new StructureConnection(WEST, JOIN, ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> StructureFileStorage.setStructureConnections(level, List.of(generating, completed)));
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, InitialGenManager.downgradeStaleGenerating(level, StructureFileStorage.connectionSnapshot(level).all()));
+            assertEquals(0, InitialGenManager.downgradeStaleGenerating(level, StructureFileStorage.connectionSnapshot(level).all()));
+            assertEquals(List.of(ORIGINAL, completed), StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test void oldWorldCannotReadOrPublishAfterReopeningTheSameDirectory(@TempDir Path root) throws Exception {
+        var previous = new java.util.concurrent.atomic.AtomicReference<net.minecraft.server.level.ServerLevel>();
+        var original = road(WEST, JOIN);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoad(level, original);
+            previous.set(level);
+        });
+        inTemporaryWorld(root, level -> {
+            assertTrue(RoadShardStorage.loadAll(previous.get()).isEmpty());
+            RoadShardStorage.addRoad(previous.get(), road(SPAWN, JOIN));
+            assertNull(RoadShardStorage.constructionSnapshot(previous.get()));
+            assertEquals(List.of(original), RoadShardStorage.loadAll(level));
+            RoadShardStorage.deleteRoad(previous.get(), original);
+        });
+        inTemporaryWorld(root, level -> assertEquals(List.of(original), RoadShardStorage.loadAll(level)));
+    }
+
+    @Test void borrowedRouteRequiresTheValidatedDonorProfileAtCommit(@TempDir Path root) throws Exception {
+        var donor = road(WEST, JOIN);
+        var branch = road(SPAWN, JOIN);
+        var fingerprint = RoadShardStorage.computeFingerprint(donor);
+        var raised = new RoadData(donor.width(), donor.roadType(), donor.materials(), donor.slabMaterials(),
+                donor.roadSegmentList(), donor.spans(), Collections.nCopies(donor.targetY().size(), 75),
+                donor.ownerA2dKey(), donor.ownerB2dKey());
+        assertEquals(fingerprint, RoadShardStorage.computeFingerprint(raised));
+        inTemporaryWorld(root, level -> {
+            var expected = Map.of(fingerprint, donor);
+            var batch = List.of(branch);
+            RoadShardStorage.addRoad(level, donor);
+            RoadShardStorage.deleteRoad(level, donor);
+            assertTrue(RoadShardStorage.addRoadsDetailed(level, batch, expected).delivered().isEmpty());
+            RoadShardStorage.addRoad(level, raised);
+            assertEquals(raised, RoadShardStorage.loadByFingerprint(level, fingerprint));
+            assertTrue(RoadShardStorage.addRoadsDetailed(level, batch, expected).delivered().isEmpty());
+            assertEquals(List.of(raised), RoadShardStorage.loadAll(level));
+            RoadShardStorage.addRoad(level, donor);
+            assertFalse(RoadShardStorage.addRoadsDetailed(level, batch, expected).delivered().isEmpty());
+        });
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"noShard", "published", "deleted", "player", "mismatch"})
     void interruptedPublicationRecoversOnlyMatchingUnclaimedRoad(String interruption, @TempDir Path root) throws Exception {

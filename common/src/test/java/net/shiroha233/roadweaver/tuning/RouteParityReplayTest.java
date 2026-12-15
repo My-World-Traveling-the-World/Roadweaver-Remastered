@@ -33,34 +33,45 @@ class RouteParityReplayTest {
     void sameInputPairsProducesDeltaAndSortsByInputHash() throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        Path terrain = Files.writeString(directory.resolve("terrain.csv"),
-                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n"
-                        + "0,0,64,64,false,0,minecraft:plains\n"
-                        + "1,0,64,64,false,0,minecraft:plains\n"
-                        + "2,0,64,64,false,0,minecraft:plains\n");
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int x = -12; x <= 14; x++) {
+            for (int z = -12; z <= 12; z++) csv.append(x).append(',').append(z).append(",64,64,false,0,minecraft:plains\n");
+        }
+        Path terrain = Files.writeString(directory.resolve("terrain.csv"), csv);
         Path input = Files.writeString(directory.resolve("same.txt"), "0 0 0 64\n0 1 0 64\n0 2 0 64\n");
         String hash = digest(input);
         Path legacyRoad = writeRoad(directory.resolve("legacy.nbt"), 64);
         Path nextRoad = writeRoad(directory.resolve("next.nbt"), 65);
         Path legacySummary = summary(directory.resolve("legacy.json"), hash, input, terrain, legacyRoad, "legacy-column-valid", 5);
         Path nextSummary = summary(directory.resolve("next.json"), hash, input, terrain, nextRoad, "offline-candidate-valid", 5);
+        Path second = Files.writeString(directory.resolve("second.txt"), "0 0 0 64\n0 2 0 64\n");
+        for (var file : List.of(legacySummary, nextSummary)) {
+            var rows = JsonParser.parseString(Files.readString(file)).getAsJsonArray();
+            var extra = rows.get(0).getAsJsonObject().deepCopy();
+            extra.addProperty("input", second.toString());
+            extra.addProperty("inputSha256", digest(second));
+            if (file.equals(legacySummary)) extra.addProperty("result", "legacy-column-rejected");
+            rows.add(extra);
+            Files.writeString(file, rows.toString());
+        }
         Path output = directory.resolve("parity.json");
         RouteParityReplay.main(new String[]{"--legacy-summary", legacySummary.toString(),
                 "--next-summary", nextSummary.toString(), "--out", output.toString()});
-        var row = JsonParser.parseString(Files.readString(output)).getAsJsonObject()
-                .getAsJsonArray("pairs").get(0).getAsJsonObject();
+        var pairs = JsonParser.parseString(Files.readString(output)).getAsJsonObject().getAsJsonArray("pairs");
+        assertEquals(2, pairs.size());
+        assertTrue(pairs.get(0).getAsJsonObject().get("inputSha256").getAsString()
+                .compareTo(pairs.get(1).getAsJsonObject().get("inputSha256").getAsString()) < 0);
+        int valid = hash.compareTo(digest(second)) < 0 ? 0 : 1;
+        var row = pairs.get(valid).getAsJsonObject();
         assertEquals(hash, row.get("inputSha256").getAsString());
         assertEquals(2.0, row.getAsJsonObject("legacyMetrics").get("length").getAsDouble(), 0.0001);
         assertTrue(row.getAsJsonObject("legacyMetrics").get("windowPeakSevenths").getAsInt() <= 1);
-        assertFalse(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
-        assertFalse(row.get("deltaComparable").getAsBoolean());
+        assertTrue(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
+        assertTrue(row.get("deltaComparable").getAsBoolean());
         assertEquals(1.0, row.getAsJsonObject("legacyMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertEquals(1.0, row.getAsJsonObject("nextMetrics").get("totalClimb").getAsDouble(), 0.0001);
-        assertTrue(row.getAsJsonObject("delta").keySet().isEmpty());
-        assertFalse(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
-        assertFalse(row.getAsJsonObject("nextMetrics").get("volumesComplete").getAsBoolean());
-        assertEquals(0L, row.getAsJsonObject("legacyMetrics").get("possibleBlocks").getAsLong());
-        assertEquals(0L, row.getAsJsonObject("nextMetrics").get("possibleBlocks").getAsLong());
+        assertNotEquals(0, row.getAsJsonObject("delta").get("solidInVolume").getAsInt());
+        assertTrue(pairs.get(1 - valid).getAsJsonObject().getAsJsonObject("delta").keySet().isEmpty());
     }
 
     @Test
@@ -125,6 +136,7 @@ class RouteParityReplayTest {
         row.put("requestedStart", "0,64,0");
         row.put("requestedEnd", "2,64,0");
         row.put("gradeCap", "loose");
+        row.put("config", new net.shiroha233.roadweaver.config.ModConfig());
         row.put("result", result);
         row.put("roadFile", road.toString());
         row.put("roadSha256", digest(road));
@@ -137,7 +149,4 @@ class RouteParityReplayTest {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
 
-    private static String inputHash(String value) {
-        return value;
-    }
 }

@@ -6,8 +6,14 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import org.junit.jupiter.api.Test;
 
@@ -32,12 +38,12 @@ final class RoadsideLampSearchTest {
         }
         var chunk = new ChunkPos(0, 0);
         var iterator = pending.iterator();
-        DecorationExecutor.tryPlaceNext(iterator, chunk);
+        DecorationExecutor.tryPlaceNext(iterator, chunk, pos -> false);
         assertEquals(positions.subList(0, 1), placed);
         assertEquals(2, pending.size());
-        DecorationExecutor.tryPlaceNext(iterator, chunk);
+        DecorationExecutor.tryPlaceNext(iterator, chunk, pos -> false);
         assertEquals(positions.subList(0, 2), placed);
-        DecorationExecutor.tryPlaceDecorations(pending, chunk);
+        DecorationExecutor.tryPlaceDecorations(pending, chunk, pos -> false);
         assertEquals(positions, placed);
         assertTrue(pending.isEmpty());
     }
@@ -45,12 +51,19 @@ final class RoadsideLampSearchTest {
     @Test
     void lampPlacementUsesThePlannedBaseWithoutReadingTheHeightmap() {
         var writes = new java.util.HashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        var biome = Holder.direct(new Biome.BiomeBuilder()
+                .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
+                .specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0)
+                        .waterFogColor(0).skyColor(0).build())
+                .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
         var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
                 (proxy, method, arguments) -> switch (method.getName()) {
                     case "getHeight" -> throw new AssertionError("规划灯座不能再次查询地表高度");
                     case "isOutsideBuildHeight" -> false;
                     case "getLevel" -> null;
+                    case "getSeaLevel" -> 63;
+                    case "getBiome" -> biome;
                     case "getBlockState" -> ((BlockPos) arguments[0]).getY() < 90
                             ? net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()
                             : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
@@ -67,6 +80,27 @@ final class RoadsideLampSearchTest {
         writes.clear();
         new net.shiroha233.roadweaver.decoration.types.LamppostDecoration(base, new Vec3i(1, 0, 0), world).place();
         assertTrue(writes.get(base.above(5)).is(net.minecraft.world.level.block.Blocks.REDSTONE_LAMP));
+        writes.clear();
+        var candidates = new java.util.LinkedHashSet<Decoration>();
+        var center = new BlockPos(7, 90, 7);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            candidates.clear();
+            DecorationPlanner.addDecoration(world, new DecorationPlanner.PlacementRequest(candidates, center, 0,
+                    center.east(), center.west(), List.of(center), 3, RandomSource.create(42), true, 32,
+                    DecorationPlanner.Mode.ARTIFICIAL));
+            assertEquals(1, candidates.size(), "上一轮取消后仍能选择同一个灯座");
+        }
+        var lamp = candidates.iterator().next();
+        lamp.restrictToChunk(new ChunkPos(center), pos -> pos.getX() == lamp.getPos().getX() + 1);
+        lamp.place();
+        assertTrue(writes.isEmpty(), "灯罩横臂压住相邻道路时不能留下半根灯柱");
+        candidates.clear();
+        SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world, candidates, center, center.east(),
+                center.west(), 3, new boolean[]{false, true}, 0);
+        var sign = candidates.iterator().next();
+        sign.restrictToChunk(new ChunkPos(center), sign.getPos()::equals);
+        sign.place();
+        assertTrue(writes.isEmpty(), "断桥路牌的底座也须避让相邻道路");
     }
 
     @Test

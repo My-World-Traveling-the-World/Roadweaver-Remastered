@@ -152,14 +152,15 @@ public class MapNetworkPayloads {
         @Override public Type<MapPartPayload> type() { return PART; }
     }
 
-    /** 旧端只用第一包清理矩形和结束请求，其余内容沿用可叠加的增量通道。 */
+    /** 旧端及超过整批组装上限的快照只用第一包清理矩形，其余内容沿用可叠加的增量通道。 */
     public static List<CustomPacketPayload> snapshotPackets(MapSnapshotPayload response, boolean multipart) {
         MapSnapshotPatch data = response.snapshot.asPatch();
         var slices = MapSnapshotCodec.split(response.dimension, data, multipart);
         if (slices.size() == 1 && slices.getFirst().data() == data) return List.of(response);
-        if (multipart) {
+        if (multipart && slices.size() <= MapSnapshotPatch.Part.MAX_PARTS) {
             return parts(response.dimension, response.requestSeq, response.phase, response.responseIndex, slices);
         }
+        slices = independentSlices(response.dimension, data, slices);
         var result = new ArrayList<CustomPacketPayload>(slices.size());
         result.add(new MapSnapshotPayload(response.requestSeq, response.dimension, response.phase,
                 response.responseIndex, MapSnapshot.fromPatch(slices.getFirst().data())));
@@ -171,8 +172,21 @@ public class MapNetworkPayloads {
     public static List<CustomPacketPayload> patchPackets(ResourceLocation dimension, MapSnapshotPatch patch,
                                                          boolean multipart) {
         var slices = MapSnapshotCodec.split(dimension, patch, multipart);
-        if (multipart && slices.size() > 1) return parts(dimension, 0, null, 0, slices);
+        if (multipart && slices.size() > 1 && slices.size() <= MapSnapshotPatch.Part.MAX_PARTS) {
+            return parts(dimension, 0, null, 0, slices);
+        }
+        slices = independentSlices(dimension, patch, slices);
         return slices.stream().<CustomPacketPayload>map(slice -> new MapPatchPayload(dimension, slice.data())).toList();
+    }
+
+    /** 独立增量按键覆盖。只有单条折线横跨多个包时，才需要按旧端规则重新采样。 */
+    private static List<MapSnapshotCodec.Slice> independentSlices(ResourceLocation dimension, MapSnapshotPatch data,
+                                                                  List<MapSnapshotCodec.Slice> slices) {
+        if (slices.size() > MapSnapshotPatch.Part.MAX_PARTS
+                && slices.stream().anyMatch(MapSnapshotCodec.Slice::continuesRoad)) {
+            return MapSnapshotCodec.split(dimension, data, false);
+        }
+        return slices;
     }
 
     private static List<CustomPacketPayload> parts(ResourceLocation dimension, int seq, MapLoadPhase phase,

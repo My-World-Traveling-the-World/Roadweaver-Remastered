@@ -11,6 +11,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionRepairFinalizerTest {
+    @Test void automaticRepairPrefersAnOrdinaryApproachOnlyIfTheEarthworkIsBuildable() {
+        var stations = java.util.stream.IntStream.range(0, 43).mapToObj(x -> {
+            var pos = new BlockPos(x, 64 + Math.clamp(x - 18, 0, 6) / 2, 0);
+            return new RoadSegmentPlacement(pos, List.of(pos));
+        }).toList();
+        var repaired = new RoadData(1, 0, List.of(), List.of(), stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 1, 2);
+        var adjusted = ConstructionRepairFinalizer.gentleApproach(repaired, 1, candidate -> true);
+        assertEquals(64, adjusted.targetY().getFirst());
+        assertEquals(67, adjusted.targetY().getLast());
+        for (int i = 7; i < stations.size(); i++) {
+            assertTrue(Math.abs(adjusted.targetY().get(i) - adjusted.targetY().get(i - 7)) <= 1);
+        }
+        assertSame(repaired, ConstructionRepairFinalizer.gentleApproach(repaired, 1, candidate -> false));
+    }
+
     @Test
     void legacyRepairKeepsTheCandidateUntilTheSharedFinalConsistencyStage() {
         var previous = System.getProperty(ProfileSolverMode.PROPERTY);
