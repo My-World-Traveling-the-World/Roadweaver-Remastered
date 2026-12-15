@@ -16,6 +16,38 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialTaskSubmissionsTest {
+    @Test
+    void backgroundWaitsBeforeSubmittingTheNextSharedBridge() {
+        var events = new ArrayList<Integer>();
+        var results = InitialTaskSubmissions.submit(3, true, index -> {
+            events.add(index + 1);
+            var task = new CompletableFuture<Integer>() {
+                @Override public Integer get() throws InterruptedException, ExecutionException {
+                    events.add(-index - 1);
+                    return super.get();
+                }
+            };
+            if (index == 1) task.completeExceptionally(new IllegalArgumentException("单路失败"));
+            else task.complete(index);
+            return task;
+        });
+        assertEquals(List.of(1, -1, 2, -2, 3), events);
+        assertTrue(results.get(1).isCompletedExceptionally());
+        assertEquals(2, results.getLast().join());
+    }
+
+    @Test
+    void cancellationStopsFurtherBackgroundSubmissions() {
+        var submitted = new ArrayList<Integer>();
+        assertThrows(java.util.concurrent.CancellationException.class, () -> InitialTaskSubmissions.submit(3, true, index -> {
+            submitted.add(index);
+            var task = new CompletableFuture<Void>();
+            task.cancel(true);
+            return task;
+        }));
+        assertEquals(List.of(0), submitted);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {1, 4096, 4363, 8193, 20000})
     void prefetchSlicesPreserveColumnOrderAndBalanceTheTail(int size) {
@@ -39,7 +71,7 @@ class InitialTaskSubmissionsTest {
         var completed = CompletableFuture.completedFuture("已完成");
         var pending = new CompletableFuture<String>();
         Throwable failure = fatal ? new AssertionError("提交失败") : new RejectedExecutionException("线程池拒绝");
-        Throwable thrown = assertThrows(failure.getClass(), () -> InitialTaskSubmissions.submit(3, index -> {
+        Throwable thrown = assertThrows(failure.getClass(), () -> InitialTaskSubmissions.submit(3, false, index -> {
             if (index == 0) return completed;
             if (index == 1) return pending;
             if (failure instanceof Error error) throw error;
@@ -54,7 +86,7 @@ class InitialTaskSubmissionsTest {
     void successfulSubmissionKeepsOrderAndLeavesPendingTasksForTheCollector() {
         var first = new CompletableFuture<String>();
         var second = new CompletableFuture<String>();
-        var result = InitialTaskSubmissions.submit(2, index -> index == 0 ? first : second);
+        var result = InitialTaskSubmissions.submit(2, false, index -> index == 0 ? first : second);
         assertEquals(List.of(first, second), result);
         assertFalse(first.isCancelled());
         assertFalse(second.isCancelled());

@@ -17,12 +17,6 @@ import java.util.concurrent.CompletableFuture;
 record PredictedCandidateKey(long chunkKey, Holder<StructureSet> structureSet) {
 }
 
-class NativeDirectCircuitOpenException extends RuntimeException {
-    NativeDirectCircuitOpenException() {
-        super("native structure prediction circuit is open", null, false, false);
-    }
-}
-
 record ChunkRequestKey(String dimension, long seed, long chunkKey, ChunkStatus status) {
 }
 

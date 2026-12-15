@@ -18,11 +18,18 @@ class ConstructionBudgetWiringTest {
         assertTrue(backfill.get("budget").getFirst().contains(
             "DeferredInitialRoadConstructionService.budget(level).beginTick(level.getServer().getTickCount(), System::nanoTime)"));
         assertTrue(backfill.get("beginTick").getFirst().contains("new ConstructionTimeBudget(clock)"));
+        var replay = backfill.get("replayTimed").getFirst();
+        assertTrue(replay.contains("!RoadLifecycle.allowsWrites()") && replay.contains("budget.replay.advance("),
+                "首轮和跨刻续跑都须经过服务端生命周期检查");
         var route = methods("route/RouteChunkPreloader.java");
         assertTrue(route.get("placeBatch").stream().anyMatch(body -> body.contains(
-            "LoadedChunkRoadBackfill.placePreloadedChunks(level, ready, attempted)")),
+            "LoadedChunkRoadBackfill.placePreloadedChunks(level, ready, attempted, preload)")
+                && body.contains("preload.pausedKey()")),
             "手绘生产端口不能丢弃预算等待状态");
+        assertTrue(route.get("request").getFirst().contains("preload.release(key)"), "撤销票据须撤销对应的施工游标");
         var deferred = methods("generation/DeferredInitialRoadConstructionService.java");
+        assertTrue(deferred.get("tick").getFirst().contains("state.budget.pendingBackfill()"),
+                "只有普通回填才由延迟队列续跑");
         assertTrue(deferred.get("finishTick").getFirst().contains("RoadConstructionLedger.flushBackfill(level)"));
         assertTrue(deferred.get("tick").stream().anyMatch(body -> body.contains(
             "placeSelectedLoadedChunks(level, loadedForThisDrain, attempted)")
@@ -52,18 +59,29 @@ class ConstructionBudgetWiringTest {
         assertTrue(body.contains("targetY.stream().mapToInt(Integer::intValue).toArray()"),"铺装使用片段自有高程，不能跨区块共享可变数组");
     }
 
-    @Test void liveConstructionUsesSynchronousCursorAndKeepsFinalizationOutsideIt() throws Exception {
-        String slice=methods("worldgen/road/RoadSliceConstruction.java").get("processRoadSlice").getFirst();
+    @Test void liveConstructionSharesStationOrderAndKeepsFinalizationOutsideIt() throws Exception {
+        var slices = methods("worldgen/road/RoadSliceConstruction.java");
+        String slice = slices.get("processRoadSlice").getFirst();
         assertTrue(slice.contains("new ConstructionSliceState"));
-        assertTrue(slice.contains("state.cursor().runAll(work)"));
+        assertTrue(slice.contains("new SliceWork(state, station,"));
+        var advance = compact(slices.get("advance").getFirst());
+        assertTrue(advance.contains("state.cursor().runAll(station)"));
+        assertTrue(advance.contains("state.cursor().advance(1,()->true,station)"));
         assertTrue(compact(slice).contains(compact(
                 "new WorldConstructionStationAccess(world, server, cfg)")),
                 "隧道适配器须使用当前施工片段的配置快照");
-        assertTrue(compact(slice).contains(compact("boolean completed=state.completed()"
+        var finish = slices.get("finishRoadSlice").getFirst();
+        assertTrue(compact(finish).contains(compact("boolean completed=state.completed()"
                 +"&&refusalSink.stations().values().stream().noneMatch(RoadSliceConstruction::mustRemainUnbuilt);")));
-        assertTrue(slice.contains("return completed"));
-        assertFalse(slice.contains("markComplete("));assertFalse(slice.contains("releaseChunk("));
+        assertTrue(finish.contains("return completed"));
+        assertFalse((slice + advance + finish).contains("markComplete("));
+        assertFalse((slice + advance + finish).contains("releaseChunk("));
         var chunk=methods("worldgen/road/RoadChunkConstruction.java");
+        assertTrue(chunk.get("loadedCursor").getFirst().contains("ConstructionTransactionCursor.observed(this,"));
+        assertTrue(chunk.get("isCurrent").getFirst().contains("RoadWorldgenPlanCache.peek(server, currentChunk, cfg) == plan"));
+        var replay = methods("worldgen/road/PathFeature.java").get("advance").getFirst();
+        assertTrue(replay.contains(".loadedCursor()") && replay.contains(".advanceUntil(expired)"),
+                "已加载区块必须通过带时间预算的游标推进");
         assertTrue(chunk.get("decorate").getFirst().contains("DecorationExecutor.tryPlaceDecorations(decorations, currentChunk)"));
         assertTrue(chunk.get("commitCompleted").getFirst().contains("RoadConstructionLedger.markComplete("));
         assertTrue(chunk.get("run").getFirst().contains("ConstructionChunkTransaction"));
@@ -127,7 +145,11 @@ class ConstructionBudgetWiringTest {
         // 原有阶段对拍仍覆盖，新增的施工版本要和落块证据一起传到结案阶段。
         same.accept("prepare",prepare.append('}').toString()
                 .replace("prepareConstructionChunk(", "WorldgenAvoidance.prepareConstructionChunk("));
-        same.accept("process","{processRoadSlices(plan.slices());}");
+        same.accept("process", "{while(!processSlice(plan)) {}}");
+        var paint = compact(live.get("processSlice").getFirst());
+        assertTrue(paint.contains("sliceConstruction.processRoadSlice(slice,sharedBridges)"));
+        assertTrue(paint.contains("if(activeSlice!=null&&!activeSlice.advance(incremental))returnfalse;"));
+        assertTrue(paint.contains("activeSlice.finish().getAsBoolean()"));
         var repair=(IfTree)statements.get(13);
         same.accept("repairRefusals","{RefusalRepair result=persistConstructionRefusalGaps(server,refusals);"
                 +"refusalWriteFailed=result==RefusalRepair.WRITE_FAILED;return result==RefusalRepair.APPLIED;}");

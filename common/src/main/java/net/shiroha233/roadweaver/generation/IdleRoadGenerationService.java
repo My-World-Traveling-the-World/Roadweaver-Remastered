@@ -118,6 +118,7 @@ public final class IdleRoadGenerationService {
 
         ServerLevel level = player.serverLevel();
         if (!Level.OVERWORLD.equals(level.dimension())) return;
+        if (InitialGenManager.isContinuing(level)) return;
         ModConfig cfg = ConfigService.get();
         if (!cfg.roadAppearance().roadsEnabled()) return;
 

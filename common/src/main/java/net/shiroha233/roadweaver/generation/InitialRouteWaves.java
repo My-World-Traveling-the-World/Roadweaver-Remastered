@@ -37,7 +37,7 @@ final class InitialRouteWaves {
         SamplingTelemetry.updateRetryStates(0, 0);
         SamplingTelemetry.beginRoutePhase(
                 SamplingTelemetry.RoutePhase.ORIGINAL, routes.remaining.size(), "sampling");
-        InitialPlanLifecycleOps.await(level, RouteRefinementOps.refineInitialBatchAsync(
+        InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialBatchAsync(
                 level, routes.bounds, routes.remaining, routes.configuredStep));
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "planning");
@@ -158,7 +158,7 @@ final class InitialRouteWaves {
         SamplingTelemetry.setRoutePhaseOperation(SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "sampling");
         // 分别记录局部拼接和重生成耗时，定位局修成本。
         long splicePhaseStartedAt = System.nanoTime();
-        InitialPlanLifecycleOps.await(level, RouteRefinementOps.refineInitialRoutesAsync(
+        InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(
                 level, tasks, sourceStep, step, conflicts, drafts));
         long splicePhaseMs = InitialRoutePersistOps.elapsedMs(splicePhaseStartedAt);
         SamplingTelemetry.setRoutePhaseOperation(

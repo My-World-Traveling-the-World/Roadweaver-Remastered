@@ -12,7 +12,8 @@ import org.slf4j.LoggerFactory;
 /** 计时不拥有计划、租约或结案；观测失败不能改变已经发生的世界副作用。 */
 final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.Access<P> {
     enum Phase { PLAN_READ, PREPARE, PAINT, REPAIR, DECORATE, LEDGER, FINISH, RELEASE }
-    record Measurement(String context,boolean failed,Map<Phase,Long> nanos,Map<Phase,Integer> calls,long totalNanos) {}
+    record Measurement(String context,boolean failed,Map<Phase,Long> nanos,Map<Phase,Integer> calls,
+                       long totalNanos, long waitNanos) {}
     private static final Logger LOGGER=LoggerFactory.getLogger("roadweaver");
     private static final boolean ENABLED="on".equalsIgnoreCase(
             System.getProperty("roadweaver.constructionPhaseTimings","off"));
@@ -24,6 +25,8 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
     private final EnumMap<Phase,Integer> calls=new EnumMap<>(Phase.class);
     private final long started;
     private boolean failed,published;
+    private boolean paused;
+    private long pausedAt, waitNanos;
 
     static <P> ConstructionChunkTransaction.Access<P> wrap(ConstructionChunkTransaction.Access<P> access,String context) {
         return wrap(access,context,ENABLED,System::nanoTime,ConstructionPhaseTiming::log);
@@ -39,6 +42,18 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
             LongSupplier clock,Consumer<Measurement> sink) {
         this.delegate=delegate;this.context=context;this.clock=clock;this.sink=sink;
         started=clock.getAsLong();
+    }
+
+    /** 只扣除游标主动让出至下一次推进或撤销之间的时间，保留事务自身调度开销。 */
+    void pause() {
+        pausedAt = clock.getAsLong();
+        paused = true;
+    }
+
+    void resume() {
+        if (!paused) return;
+        waitNanos += clock.getAsLong() - pausedAt;
+        paused = false;
     }
 
     private <T> T measure(Phase phase,Supplier<T> operation) {
@@ -72,7 +87,8 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
         finally {
             if(!published) {
                 published=true;
-                var result=new Measurement(context,failed,Map.copyOf(nanos),Map.copyOf(calls),clock.getAsLong()-started);
+                var result=new Measurement(context,failed,Map.copyOf(nanos),Map.copyOf(calls),
+                        clock.getAsLong()-started-waitNanos,waitNanos);
                 try { sink.accept(result); }
                 catch(RuntimeException diagnosticFailure) {
                     LOGGER.warn("【施工计时输出失败，保留原施工结果】 chunk={} failure={}",context,diagnosticFailure.toString());
@@ -83,10 +99,10 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
 
     private static void log(Measurement m) {
         // returned只说明同步调用正常返回，台账中的终态放弃也可正常返回，不能写成“建成”。
-        LOGGER.info("【道路施工阶段耗时，正常返回不代表全部建成】 [CHUNK-PHASE-TIMING] chunk={} outcome={} planReadUs={} prepareUs={} paintUs={} repairUs={} decorateUs={} ledgerUs={} finishUs={} releaseUs={} totalUs={}",
+        LOGGER.info("【道路施工阶段耗时，正常返回不代表全部建成】 [CHUNK-PHASE-TIMING] chunk={} outcome={} planReadUs={} prepareUs={} paintUs={} repairUs={} decorateUs={} ledgerUs={} finishUs={} releaseUs={} totalUs={} waitUs={}",
                 m.context(),m.failed()?"exception":"returned",us(m,Phase.PLAN_READ),us(m,Phase.PREPARE),
                 us(m,Phase.PAINT),us(m,Phase.REPAIR),us(m,Phase.DECORATE),us(m,Phase.LEDGER),
-                us(m,Phase.FINISH),us(m,Phase.RELEASE),m.totalNanos()/1000);
+                us(m,Phase.FINISH),us(m,Phase.RELEASE),m.totalNanos()/1000,m.waitNanos()/1000);
     }
     private static long us(Measurement m,Phase phase) { return m.nanos().getOrDefault(phase,0L)/1000; }
 }

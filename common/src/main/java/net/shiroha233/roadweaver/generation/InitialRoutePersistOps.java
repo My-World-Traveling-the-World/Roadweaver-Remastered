@@ -39,7 +39,7 @@ public final class InitialRoutePersistOps {
         PlannedPathKey key = PlannedPathKey.of(task);
         results.putIfAbsent(key, new GenResult(key, task,
                 RoadGenerationService.InitialTaskResult.FAILED, null));
-        if (step != -1) {
+        if (step != -1 && InitialGenManager.active) {
             if (SamplingTelemetry.currentRoutePhase()
                     == SamplingTelemetry.RoutePhase.ORIGINAL) {
                 InitialGenManager.failed.incrementAndGet();
@@ -57,8 +57,8 @@ public final class InitialRoutePersistOps {
         }
     }
 
-    public static PersistedBatch persistInitialRoadBatch(ServerLevel level, BatchGenerationResult batch,
-            java.util.Collection<InitialNetworkAttachment.Candidate> attachments) {
+    static PersistedBatch persistInitialRoadBatch(ServerLevel level, BatchGenerationResult batch,
+            java.util.Collection<InitialNetworkAttachment.Candidate> attachments, InitialRoadReceipt receipt) {
         var roads = batch.roads();
         if (roads.isEmpty()) return new PersistedBatch(Set.of(), Set.of(), Set.of());
         var playerOwners = new HashSet<PlannedPathKey>();
@@ -70,13 +70,14 @@ public final class InitialRoutePersistOps {
         }
         // 开局最后的合并精修与定稿临时借用开局线程预算，结束后恢复运行期配置。
 
-        ThreadPoolManager.setSharedRuntimeThreads(Math.max(
+        boolean startup = InitialGenManager.active;
+        if (startup) ThreadPoolManager.setSharedRuntimeThreads(Math.max(
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         try {
-            return new InitialRoadBatchPublisher(level, playerOwners, attachments).publish(roads);
+            return new InitialRoadBatchPublisher(level, playerOwners, attachments).publish(roads, receipt);
         } finally {
-            ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
+            if (startup) ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
         }
     }
 

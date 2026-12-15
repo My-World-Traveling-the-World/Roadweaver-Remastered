@@ -91,6 +91,11 @@ public final class StructureFileStorage {
         return new ArrayList<>(state(level).connections);
     }
 
+    /** 只有读取成功的连接表才能作为开局任务清空或整网就绪的证据。 */
+    public static synchronized void requireReadableConnections(ServerLevel level) {
+        if (state(level).readFailed) throw new IllegalStateException("暂时无法读取道路连接表");
+    }
+
     public static synchronized void setStructureConnections(ServerLevel level, List<StructureConnection> connections) {
         if (!RoadLifecycle.allowsWrites()) return;
         StateData state = state(level);

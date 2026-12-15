@@ -4,9 +4,6 @@ import net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -20,6 +17,7 @@ import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
@@ -64,7 +62,8 @@ public final class InitialPlanLifecycleOps {
             StructureConnection original = updated.get(i);
             PlannedPathKey k = PlannedPathKey.of(original);
             GenResult result = results == null ? null : results.get(k);
-            if (result == null) continue;
+            if (result == null || original.status() != ConnectionStatus.PLANNED) continue;
+            if (!InitialGenManager.active && !InitialNetworkAttachment.allowsAutomaticReplacement(level, original)) continue;
             var changedConnection = settledConnection(original, result, attachments.get(k), persisted);
             ConnectionStatus newStatus = changedConnection.status();
             updated.set(i, changedConnection);
@@ -130,40 +129,16 @@ public final class InitialPlanLifecycleOps {
         return persisted.protectedEdges().contains(key) ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
     }
 
-    public static void ensureInitialConnectionsTerminal(WorldDataProvider provider, ServerLevel level) {
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        if (current == null) return;
-        List<StructureConnection> pending = new ArrayList<>();
-        for (StructureConnection connection : current) {
-            if (connection == null) continue;
-            if (connection.status() == ConnectionStatus.PLANNED
-                    || connection.status() == ConnectionStatus.GENERATING) {
-                pending.add(connection);
-            }
-        }
-        if (pending.isEmpty()) return;
-        // 生成波次结束后，将没有待办的中间状态结案为失败，使正常收尾和检查点仍可完成。
-
-        String endpoints = pending.stream()
-                .limit(8)
-                .map(connection -> connection.from() + "->" + connection.to())
-                .reduce((a, b) -> a + ", " + b)
-                .orElse("unknown");
-        InitialGenManager.LOGGER.error("【进世界前仍未结案的连接被明确标记失败】 " + "RoadWeaver forcing initial connections to terminal FAILED state before world entry: "
-                + pending.size() + " endpoints=" + endpoints);
-        List<StructureConnection> updated = new ArrayList<>(current);
-        for (int i = 0; i < updated.size(); i++) {
-            StructureConnection connection = updated.get(i);
-            if (connection == null) continue;
-            if (connection.status() == ConnectionStatus.PLANNED
-                    || connection.status() == ConnectionStatus.GENERATING) {
-                StructureConnection terminal = new StructureConnection(
-                        connection.from(), connection.to(), ConnectionStatus.FAILED);
-                updated.set(i, terminal);
-                MapPatchService.publishConnection(level, terminal);
-            }
-        }
-        provider.setStructureConnections(level, updated);
+    /** 只结束进服等待。整网覆盖和完成标记要等所有远端批次提交。 */
+    static void releaseSpawn(ServerLevel level, int processed, int total) {
+        RoadShardStorage.flushAll(level);
+        RoadPositionQuery.clearCache(level);
+        InitialGenerationCheckpointStore.recordProgress(level, InitialGenerationStage.ROAD_GENERATION.name(), processed, total);
+        InitialGenManager.active = false;
+        SamplingTelemetry.finish();
+        update(level);
+        InitialGenManager.LOGGER.info("【出生点通往首村，余路转入后台】 [INITIAL-SPAWN-READY] processed={} remaining={}",
+                processed, total - processed);
     }
 
     public static PlannedPathKey ownerKey(RoadData road) {
@@ -173,6 +148,7 @@ public final class InitialPlanLifecycleOps {
     }
 
     public static void flushAndFinish(ServerLevel level, List<StructureConnection> publishedJunctions) {
+        StructureFileStorage.requireReadableConnections(level);
         long epoch = ThreadPoolManager.currentEpoch();
         ThreadPoolManager.requireCurrentEpoch(epoch);
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
@@ -190,6 +166,7 @@ public final class InitialPlanLifecycleOps {
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
         InitialGenManager.active = false;
+        update(level);
         SamplingTelemetry.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         SamplingTelemetry.finish();
     }
@@ -271,12 +248,4 @@ public final class InitialPlanLifecycleOps {
                 && road.ownerB2dKey() == target.ownerB2dKey());
     }
 
-    public static void await(ServerLevel level, CompletableFuture<?> future) {
-        if (future == null) return;
-        MinecraftServer server = level == null ? null : level.getServer();
-        if (server != null && server.isSameThread()) {
-            server.managedBlock(future::isDone);
-        }
-        future.join();
-    }
 }

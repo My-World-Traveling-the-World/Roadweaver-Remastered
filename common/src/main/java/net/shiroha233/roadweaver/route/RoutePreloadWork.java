@@ -28,12 +28,14 @@ final class RoutePreloadWork<C> {
         void failed(long key, RuntimeException failure, boolean finalAttempt);
     }
 
-    record Placement(Set<Long> settled, Set<Long> attempted) {}
+    record Placement(Set<Long> settled, Set<Long> attempted, Long pausedKey) {
+        Placement(Set<Long> settled, Set<Long> attempted) { this(settled, attempted, null); }
+    }
 
     private record Task(long key, int attempt) {}
 
     private final ArrayDeque<Task> waiting = new ArrayDeque<>();
-    private final Map<Task, Request> inFlight = new LinkedHashMap<>();
+    private final LinkedHashMap<Task, Request> inFlight = new LinkedHashMap<>();
     private final List<Long> firstFailures = new ArrayList<>();
     private final int total;
     private final int window;
@@ -98,7 +100,12 @@ final class RoutePreloadWork<C> {
                 for (Task task : ready) inFlight.remove(task).release().run();
                 throw failure;
             }
-            if (placement.attempted().isEmpty()) {
+            if (placement.pausedKey() != null) {
+                // 原票据优先重查当前 FULL，避免较早的慢请求突然就绪后挤掉跨刻施工。
+                for (Task task : ready) {
+                    if (task.key() == placement.pausedKey()) inFlight.putFirst(task, inFlight.get(task));
+                }
+            } else if (placement.attempted().isEmpty()) {
                 // 整批都等依赖或额度时让队首后移，避免首块每次超时挡住窗口内的其他就绪块。
                 Task first = ready.getFirst();
                 inFlight.put(first, inFlight.remove(first));

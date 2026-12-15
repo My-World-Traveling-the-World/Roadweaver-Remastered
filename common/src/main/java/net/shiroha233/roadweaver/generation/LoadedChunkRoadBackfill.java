@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +32,7 @@ import java.util.function.LongFunction;
 import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import net.shiroha233.roadweaver.util.ConstructionTimeBudget;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 仅回填当前已达到 FULL 的区块，后台道路不会主动加载新区块。 */
 public final class LoadedChunkRoadBackfill {
@@ -56,12 +58,12 @@ public final class LoadedChunkRoadBackfill {
     }
 
     public static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, true, null, null, null);
+        return placeLoadedChunks(level, candidateChunkKeys, true, null, null, null, null);
     }
 
     /** 只考虑给出的键，仍然必须确认已有 FULL 区块。 */
     public static int placeLoadedChunksExact(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, false, null, null, null);
+        return placeLoadedChunks(level, candidateChunkKeys, false, null, null, null, null);
     }
 
     // 已加载句柄仅在本轮同步处理期间有效。
@@ -70,7 +72,7 @@ public final class LoadedChunkRoadBackfill {
     }
 
     static int placeSelectedLoadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded, Set<Long> attempted) {
-        return placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, null, attempted);
+        return placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, null, attempted, null);
     }
 
     /** 手绘任务已在本轮确认区块加载完毕。仅回传台账已结案和空计划区块。 */
@@ -80,8 +82,27 @@ public final class LoadedChunkRoadBackfill {
 
     /** 回传真正尝试过的键；预算让出的区块仍由原任务持票等待，不消费重试。 */
     public static Set<Long> placePreloadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded, Set<Long> attempted) {
+        return placePreloadedChunks(level, knownLoaded, attempted, null);
+    }
+
+    /** 每轮手绘任务独占一个身份，撤销原票据时连同暂停中的施工一起撤销。 */
+    public static final class Preload {
+        private BackfillBudget budget;
+
+        public Long pausedKey() {
+            return budget != null && budget.owner == this && budget.replay.pending() ? budget.replay.key() : null;
+        }
+
+        public void release(long key) {
+            Long paused = pausedKey();
+            if (paused != null && paused == key) budget.cancel();
+        }
+    }
+
+    public static Set<Long> placePreloadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded,
+                                                  Set<Long> attempted, Preload preload) {
         Set<Long> verified = new HashSet<>();
-        placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, verified, attempted);
+        placeLoadedChunks(level, knownLoaded.keySet(), false, knownLoaded, verified, attempted, preload);
         return verified;
     }
 
@@ -132,13 +153,17 @@ public final class LoadedChunkRoadBackfill {
     /** 普通回填与已持票预加载共用预算、台账检查及结案流程。 */
     private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
                                          boolean expandNeighbors, Map<Long, LevelChunk> knownLoaded,
-                                         Set<Long> verified, Set<Long> attempted) {
+                                         Set<Long> verified, Set<Long> attempted, Preload preload) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())
                 || candidateChunkKeys == null || candidateChunkKeys.isEmpty()) return 0;
         var limits = budget(level);
-        if (knownLoaded == null ? !limits.allowImmediate() : !limits.allowQueued()) return 0;
+        boolean resuming = preload != null && limits.owner == preload && limits.replay.pending();
+        if (!resuming && (knownLoaded == null ? !limits.allowImmediate() : !limits.allowQueued())) return 0;
         // 手绘/延迟队列的已加载重载也必须经过台账闸门，不能只守最外层公共入口。
-        if (!RoadConstructionLedger.isAvailable(level)) return 0;
+        if (!RoadConstructionLedger.isAvailable(level)) {
+            limits.cancel();
+            return 0;
+        }
         long backfillStartedAt = System.nanoTime();
         Collection<Long> expanded = expandNeighbors ? expand(candidateChunkKeys) : candidateChunkKeys;
         // 单块计时看不到选块和复核台账，另记分段时间；刻末提交由台账独立计时。
@@ -147,7 +172,8 @@ public final class LoadedChunkRoadBackfill {
                 key -> level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)),
                 key -> DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level, key)
                         || DeferredInitialRoadConstructionService.isConstructionComplete(level, new ChunkPos(key)),
-                (key, chunk) -> replayTimed(level, key, chunk), verified, attempted);
+                (key, chunk) -> replayTimed(level, key, chunk, limits, preload, verified == null || preload != null),
+                verified, attempted);
         // 延迟队列按轮到次数轮转；手绘持票任务仍把依赖等待与真正施工区分开。
         if (attempted != null && verified == null) attempted.addAll(pass.deferred());
         long replayDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
@@ -173,18 +199,48 @@ public final class LoadedChunkRoadBackfill {
         return pass.placed();
     }
 
-    private static PathFeature.LoadedPlacement replayTimed(ServerLevel level, long key, LevelChunk chunk) {
-        if (!CHUNK_TIMINGS) return PathFeature.replayLoadedChunk(level, chunk.getPos(), level.getSeed() ^ key ^ RANDOM_SALT);
-        long start = System.nanoTime();
+    private static PathFeature.LoadedPlacement replayTimed(ServerLevel level, long key, LevelChunk chunk,
+                                                           BackfillBudget budget, Preload preload, boolean incremental) {
+        long start = CHUNK_TIMINGS ? System.nanoTime() : 0;
         PathFeature.LoadedPlacement outcome = null;
         try {
-            outcome = PathFeature.replayLoadedChunk(level, chunk.getPos(), level.getSeed() ^ key ^ RANDOM_SALT);
+            if (!RoadLifecycle.allowsWrites()) {
+                budget.cancel();
+                outcome = PathFeature.LoadedPlacement.DEFERRED;
+                return outcome;
+            }
+            // 旧手绘接口没有可持有的票据身份，仍在本次调用内返回最终结果。
+            outcome = budget.replay.advance(level, chunk, level.getSeed() ^ key ^ RANDOM_SALT,
+                    incremental ? budget::expired : () -> false);
+            if (outcome == PathFeature.LoadedPlacement.DEFERRED) TaskFailures.throwIfInterrupted();
             return outcome;
+        } catch (RuntimeException failure) {
+            budget.cancel();
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【区块施工异常，保留待办重试】 chunk={}", chunk.getPos(), failure);
+            return PathFeature.LoadedPlacement.DEFERRED;
         } finally {
+            budget.owner = budget.replay.pending() ? preload : null;
+            if (budget.owner != null) budget.owner.budget = budget;
             // 异常单独计时，便于从正常无落块中定位失败的区块。
-            LOGGER.info("【单区块道路回填耗时，异常不算正常无施工】 [CHUNK-REPLAY-TIMING] chunk={} outcome={} replayUs={}",
-                    chunk.getPos(), outcome == null ? "exception" : outcome, (System.nanoTime() - start) / 1_000L);
+            if (CHUNK_TIMINGS) {
+                LOGGER.info("【单区块道路回填耗时】 [CHUNK-REPLAY-TIMING] chunk={} outcome={} replayUs={} paused={}",
+                        chunk.getPos(), outcome == null ? "exception" : outcome,
+                        (System.nanoTime() - start) / 1_000L, budget.replay.pending());
+            }
         }
+    }
+
+    /** 续跑占本刻一个施工位，重新检查当前 FULL 句柄，禁止按旧坐标申请加载。 */
+    static int resume(ServerLevel level, BackfillBudget budget) {
+        long key = budget.replay.key();
+        if (!budget.pendingBackfill() || !budget.claim(key)) return 0;
+        var chunk = level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key));
+        if (chunk == null || DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk.getPos())) {
+            budget.cancel();
+            return 0;
+        }
+        return replayTimed(level, key, chunk, budget, null, true) == PathFeature.LoadedPlacement.PLACED ? 1 : 0;
     }
 
     record BackfillPass(int loaded, int processed, int placed, List<Long> noConstruction,
@@ -198,6 +254,8 @@ public final class LoadedChunkRoadBackfill {
     /** 仅服务端线程使用。同一世界每刻最多放行一次超时首块，后续入口共用剩余时间和次数。 */
     static final class BackfillBudget {
         private final int chunks;
+        final PathFeature.LoadedReplay replay = new PathFeature.LoadedReplay();
+        private Preload owner;
         private final Set<Long> replayed = new HashSet<>();
         private ConstructionTimeBudget time;
         private int tick;
@@ -210,6 +268,20 @@ public final class LoadedChunkRoadBackfill {
             this.time = time;
         }
 
+        boolean pendingBackfill() {
+            return replay.pending() && owner == null;
+        }
+
+        void cancel() {
+            owner = null;
+            try {
+                replay.cancel();
+            } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                LOGGER.warn("【施工游标释放异常，继续清理其余票据】 chunk={}", new ChunkPos(replay.key()), failure);
+            }
+        }
+
         BackfillBudget beginTick(int current, LongSupplier clock) {
             if (time == null || tick != current) {
                 tick = current;
@@ -220,7 +292,7 @@ public final class LoadedChunkRoadBackfill {
         }
 
         boolean exhausted() {
-            return !replayed.isEmpty() && (replayed.size() >= chunks || expired());
+            return replay.pending() || !replayed.isEmpty() && (replayed.size() >= chunks || expired());
         }
 
         boolean expired() {
@@ -229,7 +301,7 @@ public final class LoadedChunkRoadBackfill {
 
         // 自动生成完成回调可能早于每刻的固定调度，不能连续抢走已被挡住的待办首块。
         boolean allowImmediate() {
-            return (queuedAt == null || tick - queuedAt != 1) && replayed.size() < chunks && !expired();
+            return !replay.pending() && (queuedAt == null || tick - queuedAt != 1) && replayed.size() < chunks && !expired();
         }
 
         boolean allowQueued() {
@@ -263,13 +335,16 @@ public final class LoadedChunkRoadBackfill {
         Set<Long> deferred = new HashSet<>();
         for (long key : keys) {
             // 即时回填还有存档待办兜底，空区块和结案前缀也要受探测时间限制。
-            if (knownLoaded == null ? !budget.allowImmediate() : budget.exhausted()) break;
+            // 持票任务把暂停键排在首位，仍须通过本刻去重，其他入口等待该事务退出。
+            boolean resuming = budget.replay.pending() && budget.replay.key() == key;
+            if (!resuming && (knownLoaded == null ? !budget.allowImmediate() : budget.exhausted())) break;
             if (knownLoaded == null) fullLookups++;
             T chunk = knownLoaded == null ? loadedNow.apply(key) : knownLoaded.get(key);
             if (chunk == null) continue;
             loaded++;
             // 前一块可能写台账或保护缺口；只能复用 FULL 句柄，不能复用排队时的施工资格。
             if (settled.test(key)) {
+                if (resuming) budget.cancel();
                 if (attempted != null) attempted.add(key);
                 if (verified != null) verified.add(key);
                 continue;

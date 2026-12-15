@@ -8,7 +8,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.SpawnFirstRoutes;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
@@ -28,6 +30,7 @@ final class AdaptivePlanningSession {
     private final boolean requireCompletePaths;
     private final List<StructureConnection> existingSnapshot;
     private final boolean startupProgress;
+    private final boolean spawnFirst;
     private final AsyncPlanningTiming timing = new AsyncPlanningTiming();
     private final AdaptivePlanState state;
     private final PrepareTiming prepTiming = new PrepareTiming();
@@ -42,6 +45,7 @@ final class AdaptivePlanningSession {
         this.requireCompletePaths = requireCompletePaths;
         this.existingSnapshot = existingSnapshot;
         this.startupProgress = taskRole == ThreadPoolManager.TaskRole.INITIAL;
+        this.spawnFirst = startupProgress && !requireCompletePaths && ConfigService.routeSettings().performance().spawnFirst();
         final AdaptiveCandidateBounds.CandidateGuard guard = AdaptiveCandidateBounds.guard(coreBounds);
         if (guard.tripped()) {
             RoadPlanningService.LOGGER.warn("【异步规划前置条件未满足】 {} ({})", guard.describe(), guard.coreAloneExceedsCap()
@@ -63,7 +67,7 @@ final class AdaptivePlanningSession {
             SamplingTelemetry.beginPlanningRound(state.rounds());
             SamplingTelemetry.setPlanningTilePlan(1, "discovering_structures");
         }
-        return ComputeService.supplyAsync(taskRole, () -> discoverTopology(candidateBounds))
+        return ComputeService.supplyAsync(taskRole, () -> selectTerrainTasks(discoverTopology(candidateBounds)))
                 .thenCompose(this::planTerrain)
                 .thenCompose(this::prepareCorridor);
     }
@@ -111,7 +115,7 @@ final class AdaptivePlanningSession {
                 return new PlannedRegionResult(List.of());
             }
 
-            ModConfig cfg0 = ConfigService.get();
+            ModConfig cfg0 = ConfigService.routeSettings();
             ArrayList<StructureConnection> existingInRect = new ArrayList<>();
             ArrayList<StructureConnection> missingExistingPaths = new ArrayList<>();
             for (StructureConnection c : existingSnapshot) {
@@ -124,7 +128,7 @@ final class AdaptivePlanningSession {
                                     level,
                                     c,
                                     TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                                    cfg0.pathfindingCost()).isEmpty()) {
+                                    cfg0.pathfindingCost()).orElse(List.of()).size() < 2) {
                         missingExistingPaths.add(c);
                     }
                 }
@@ -173,14 +177,26 @@ final class AdaptivePlanningSession {
         }
     }
 
+    /** 扩围时保留已有粗稿及前轮已接纳的路段参与选路，本轮只为缺稿的首批连接准备快照。 */
+    PlannedRegionResult selectTerrainTasks(PlannedRegionResult region) {
+        if (!spawnFirst || region.incoming().isEmpty()) return region;
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        var pending = state.pendingTopology(existingSnapshot, region.incoming());
+        var split = SpawnFirstRoutes.preselect(level, pending, existingSnapshot);
+        var selected = region.firstBatch(split);
+        RoadPlanningService.LOGGER.info("【开局按出生点到首村的待建走廊准备地形】 [PLAN-SPAWN-FIRST] round={} pending={} missing={} terrain={} connected={}",
+                state.rounds(), pending.size(), region.incoming().size(), selected.terrainTasks().size(), split.connected());
+        return selected;
+    }
+
     /** 结构快照准备完成后提交地形任务，分别累计快照、排队与实际规划耗时。 */
     private CompletableFuture<TerrainPlannedRegionResult> planTerrain(PlannedRegionResult region) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        if (region.incoming().isEmpty()) {
+        if (region.terrainTasks().isEmpty()) {
             return CompletableFuture.completedFuture(new TerrainPlannedRegionResult(region, null));
         }
         long phaseStartedAt = System.nanoTime();
-        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.incoming(), prepTiming)
+        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.terrainTasks(), prepTiming)
                 .thenCompose(ignored -> {
                     long submittedAt = System.nanoTime();
                     timing.terrainSnapshotPrepNanos += submittedAt - phaseStartedAt;
@@ -192,13 +208,13 @@ final class AdaptivePlanningSession {
     private TerrainPlannedRegionResult solveTerrain(PlannedRegionResult region, long submittedAt) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         int[] terrainBounds = PlanningBoundsOps.boundsIncludingConnections(
-                coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.incoming());
+                coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.terrainTasks());
         timing.terrainQueueNanos += System.nanoTime() - submittedAt;
         long[] terrainParts = new long[2];
         var settings = ConfigService.captureRouteSettings();
         var request = new RoadTerrainPlanningPort.Request(level,
                 new RoadTerrainPlanningPort.Bounds(terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3]),
-                region.incoming(), settings.pathfindingCost(), null, 0,
+                region.terrainTasks(), settings.pathfindingCost(), null, 0,
                 startupProgress ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
                         : RoadTerrainPlanningPort.InitialSolvePass.NONE);
         var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, settings, epoch, terrainParts);
@@ -308,8 +324,21 @@ final class AdaptivePlanningSession {
                 state.margin(), state.capMargin());
     }
 
-    /** 本轮拓扑交付的连接列表，空列表表示实际没有待规划连接。 */
-    record PlannedRegionResult(List<StructureConnection> incoming) {}
+    /** incoming 完整参与扩围和最终发布，terrainTasks 只控制本轮重快照与粗搜的开销。 */
+    record PlannedRegionResult(List<StructureConnection> incoming, List<StructureConnection> terrainTasks) {
+        PlannedRegionResult(List<StructureConnection> incoming) {
+            this(incoming, incoming);
+        }
+
+        PlannedRegionResult firstBatch(SpawnFirstRoutes split) {
+            if (split.connected()) return new PlannedRegionResult(incoming, List.of());
+            if (split.remaining().isEmpty()) return this;
+            var first = new HashSet<PlannedPathKey>();
+            for (var edge : split.first()) first.add(PlannedPathKey.of(edge));
+            return new PlannedRegionResult(incoming, incoming.stream()
+                    .filter(edge -> first.contains(PlannedPathKey.of(edge))).toList());
+        }
+    }
 
     record TerrainPlannedRegionResult(PlannedRegionResult region,
             RoadTerrainPlanningPort.Result terrain) {}
@@ -421,6 +450,16 @@ final class AdaptivePlanningSession {
 
         List<StructureConnection> plannedConnections() {
             return List.copyOf(planned.values());
+        }
+
+        /** 按最终发布次序去重。旧档已缓存的待建边也能接上新路，重叠的手绘边仍保留自己的高度。 */
+        List<StructureConnection> pendingTopology(List<StructureConnection> existing, List<StructureConnection> incoming) {
+            var candidates = new ArrayList<>(planned.values());
+            candidates.addAll(incoming);
+            var pending = new ArrayList<StructureConnection>();
+            for (var edge : existing) if (edge.status() == ConnectionStatus.PLANNED) pending.add(edge);
+            pending.addAll(ConnectionTopologyReconciler.filterNewConnections(existing, candidates));
+            return pending;
         }
 
         boolean canExpand() {

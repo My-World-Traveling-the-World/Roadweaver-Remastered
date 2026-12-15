@@ -4,9 +4,13 @@ package net.shiroha233.roadweaver.search;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.structure.StructureCheckResult;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
@@ -102,8 +106,7 @@ class StructureVerificationServiceTest {
     @Test
     void overriddenSpreadCanUseEveryChunkRegardlessOfItsDeclaredSpacing() {
         var custom = new RandomSpreadStructurePlacement(32, 31, RandomSpreadType.LINEAR, 1) {
-            @Override public boolean isStructureChunk(net.minecraft.world.level.chunk.ChunkGeneratorStructureState state,
-                                                       int x, int z) {
+            @Override public boolean isStructureChunk(ChunkGeneratorStructureState state, int x, int z) {
                 return z == -3;
             }
         };
@@ -117,10 +120,38 @@ class StructureVerificationServiceTest {
 
     @Test
     void customPlacementScansInclusiveBoundsInColumnOrder() {
+        var custom = new RandomSpreadStructurePlacement(1, 0, RandomSpreadType.LINEAR, 1) {
+            @Override public boolean applyAdditionalChunkRestrictions(int x, int z, long seed) {
+                return fail("自定义放置不能按原版规则提前筛选");
+            }
+            @Override public boolean isStructureChunk(ChunkGeneratorStructureState state, int x, int z) {
+                return true;
+            }
+        };
         var window = new StructurePredictor.ChunkWindow(-1, -1, 0, 1);
         var starts = new ArrayList<ChunkPos>();
-        window.forEachChunk(starts::add);
+        window.forEachAvoidance(null, custom, true, starts::add);
         assertEquals(List.of(new ChunkPos(-1, -1), new ChunkPos(-1, 0), new ChunkPos(-1, 1),
                 new ChunkPos(0, -1), new ChunkPos(0, 0), new ChunkPos(0, 1)), starts);
+    }
+
+    @Test
+    void denseSpreadPreservesAllFrequencyRulesAndExclusionZones() {
+        var window = new StructurePredictor.ChunkWindow(-33, -19, 16, 28);
+        var other = new RandomSpreadStructurePlacement(7, 3, RandomSpreadType.LINEAR, 1337);
+        var zone = new StructurePlacement.ExclusionZone(Holder.direct(new StructureSet(List.of(), other)), 1);
+        for (long seed : new long[]{42L, -544010L}) {
+            var state = ChunkGeneratorStructureState.createForFlat(null, seed, null, Stream.empty());
+            for (var method : StructurePlacement.FrequencyReductionMethod.values()) {
+                var rule = new RandomSpreadStructurePlacement(Vec3i.ZERO, method, 0.17F, 181, Optional.of(zone),
+                        1, 0, RandomSpreadType.TRIANGULAR);
+                var expected = new ArrayList<ChunkPos>();
+                var filtered = new ArrayList<ChunkPos>();
+                window.forEachAvoidance(state, rule, false, expected::add);
+                window.forEachAvoidance(state, rule, true, filtered::add);
+                assertFalse(expected.isEmpty());
+                assertEquals(expected, filtered, method.name());
+            }
+        }
     }
 }

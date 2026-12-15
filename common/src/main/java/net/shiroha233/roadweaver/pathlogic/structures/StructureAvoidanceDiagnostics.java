@@ -1,8 +1,6 @@
 /* 文件职责：结构避让的诊断计数器（从 {@link StructureAvoidanceService} 拆出）。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -55,9 +53,6 @@ public final class StructureAvoidanceDiagnostics {
      * <p><b>不参与任何决策</b>，纯取证。</p>
      */
     static final AtomicLong FALLBACK_BOX_ONLY_QUERIES = new AtomicLong(0);
-
-    static final AtomicBoolean NATIVE_DIRECT_DISABLED = new AtomicBoolean(false);
-    static final AtomicInteger ACTIVE_NATIVE_DIRECT = new AtomicInteger(0);
 
     /** 「occupancy 缺失因而放弃精确判定」的累计次数（只读取证；见字段 javadoc）。 */
     public static long fallbackBoxOnlyQueries() {

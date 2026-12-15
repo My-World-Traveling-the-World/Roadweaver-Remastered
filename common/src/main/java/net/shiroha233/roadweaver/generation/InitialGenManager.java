@@ -60,8 +60,22 @@ public final class InitialGenManager {
 
     public static boolean isActive() { return active; }
 
+    /** 进服等待结束后，只有原开局拓扑中的待建边仍由续建批次负责。 */
+    public static boolean isContinuing(ServerLevel level) {
+        return InitialRoadContinuation.running(level);
+    }
+
+    public static boolean reservedForContinuation(ServerLevel level, StructureConnection edge) {
+        return InitialRoadContinuation.reserved(level, edge);
+    }
+
+    public static void tickContinuation(ServerLevel level) {
+        InitialRoadContinuation.tick(level);
+    }
+
     /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
+        InitialRoadContinuation.stop();
         active = false;
         roadGenerationWorkersActive = false;
         total.set(0);
@@ -90,8 +104,11 @@ public final class InitialGenManager {
         java.util.Optional<InitialGenerationCheckpointStore.ResumePoint> resume = resolveResumePoint(level);
         InitialGenerationStage resumeStage = resume.map(point -> parseStage(point.phaseName())).orElse(null);
 
+        int radius = Math.max(1, ConfigService.get().planning().initialPlanRadiusChunks());
+        boolean sameArea = resumeStage == InitialGenerationStage.ROAD_GENERATION
+                && InitialGenerationCheckpointStore.matchesInitialArea(level, radius);
         active = true;
-        InitialGenerationCheckpointStore.begin(level);
+        InitialGenerationCheckpointStore.begin(level, radius);
         total.set(0);
         done.set(0);
         generating.set(0);
@@ -120,7 +137,7 @@ public final class InitialGenManager {
 
         if (resumeStage != null) {
             InitialGenerationCheckpointStore.ResumePoint point = resume.orElseThrow();
-            LOGGER.info("【检测到上次异常退出，复用持久缓存并继续未完成道路】 " + "RoadWeaver initial generation RESUMING after an unclean shutdown: "
+            LOGGER.info("【检测到未完成的开局规划，复用持久缓存继续余路】 " + "RoadWeaver initial generation RESUMING: "
                             + "phase={} done={}/{} atLastSave. "
                             + "Persisted work (structure scan tiles, coarse terrain tiles, completed connections) "
                             + "is reused; the remaining connections continue from where the previous session stopped.",
@@ -132,13 +149,11 @@ public final class InitialGenManager {
         }
         // 崩溃残留的 GENERATING 必须降级，否则 filterPlanned() 永远看不到它们
         // （statusPriority: GENERATING=3 > PLANNED=2，既不做也不重置）。
-        int downgraded = downgradeStaleGenerating(WorldDataProvider.getInstance(), level);
-        if (downgraded > 0) {
-            LOGGER.info("【上次未结束的生成任务已重置为待规划】 " + "RoadWeaver initial resume: {} connection(s) left in GENERATING by the previous "
-                    + "session were reset to PLANNED and will be regenerated.", downgraded);
-        }
-
         try {
+            StructureFileStorage.requireReadableConnections(level);
+            int downgraded = downgradeStaleGenerating(WorldDataProvider.getInstance(), level);
+            if (downgraded > 0) LOGGER.info("【上次未结束的生成任务已重置为待规划】 count={}", downgraded);
+            InitialRoadReceipt.recover(level);
             net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats.reset();
             net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats.reset();
             DetailedRoadGenerationStats.reset();
@@ -147,12 +162,18 @@ public final class InitialGenManager {
             if (cfg.roadAppearance().spawnCabinEnabled()) {
                 SpawnCabinPlacer.ensurePlaced(level);
             }
-            // 拓扑规划前清除陈旧未知占位端点，保留已发现结构和共用出生点。
-
-            StructureFileStorage.pruneUnknownNonSpawnEndpoints(level);
-
             // 中断后重进也必须从干净的开局交接开始。
             TerrainSamplingSessions.forLevel(level).clearInitialBand();
+            if (sameArea && cfg.performance().spawnFirst()) {
+                var saved = WorldDataProvider.getInstance().getStructureConnections(level);
+                // 已发布拓扑包含还没做地形采样的远端。复核首村道路后由下一阶段直接接管。
+                if (SpawnFirstRoutes.connected(level, saved, List.of())) {
+                    recordCheckpoint(level, resumeStage, resume.get().done(), resume.get().total());
+                    total.set(saved.size());
+                    return;
+                }
+            }
+            StructureFileStorage.pruneUnknownNonSpawnEndpoints(level);
             var planning = RoadPlanningService.initialPlanAsync(level);
             var server = level.getServer();
             if (server == null) {
@@ -239,7 +260,7 @@ public final class InitialGenManager {
 
     /** 保存当前阶段与已处理数量供诊断，重进时按实际道路存储重新确认未完成工作。 */
     static void recordCheckpoint(ServerLevel level, InitialGenerationStage stage, int done, int total) {
-        if (level == null || stage == null) return;
+        if (level == null || stage == null || !active) return;
         InitialGenerationCheckpointStore.recordProgress(level, stage.name(), done, total);
     }
 
@@ -333,7 +354,9 @@ public final class InitialGenManager {
         boolean changed = false;
         for (int i = 0; i < updated.size(); i++) {
             StructureConnection connection = updated.get(i);
-            if (connection == null || !keys.contains(PlannedPathKey.of(connection))) continue;
+            if (connection == null || connection.status() != ConnectionStatus.PLANNED
+                    || !keys.contains(PlannedPathKey.of(connection))) continue;
+            if (!active && !InitialNetworkAttachment.allowsAutomaticReplacement(level, connection)) continue;
             StructureConnection filteredConnection = new StructureConnection(
                     connection.from(), connection.to(), ConnectionStatus.FILTERED);
             updated.set(i, filteredConnection);

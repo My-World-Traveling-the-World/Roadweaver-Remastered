@@ -1,10 +1,12 @@
 /* 文件职责：持久记录开局阶段与内存进度，供恢复入口定位阶段并核对真实道路存储。 */
 package net.shiroha233.roadweaver.persistence.files;
 
-import net.shiroha233.roadweaver.util.FileStorageIO;
-
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,9 +15,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.WeakHashMap;
 
 /** 持久化开局阶段与进度，缓存可读快照。暂时读失败时保留原文件，并在重试期限后重新读取。 */
 public final class InitialGenerationCheckpointStore {
@@ -23,10 +28,42 @@ public final class InitialGenerationCheckpointStore {
     private static final String FILE_NAME = "checkpoint.txt";
     private static final String ACTIVE = "state=ACTIVE";
     private static final String COMPLETED = "state=COMPLETED";
+    private static final String AREA = "initialArea=";
+    // 后台续建期间出生点和配置都可能变化。即使首次写盘失败，后续批次也沿用开局快照。
+    private static final Map<ServerLevel, InitialArea> SESSION_AREAS = Collections.synchronizedMap(new WeakHashMap<>());
     /** 当前写入版本。schema=1 为旧版（仅两态），schema=2 起带 phase/done/total。 */
     private static final int SCHEMA_CURRENT = 2;
 
     private InitialGenerationCheckpointStore() {}
+
+    /** 与初始规划使用相同的区块坐标，忽略出生点在同一区块内的移动。 */
+    public record InitialArea(int centerChunkX, int centerChunkZ, int radiusChunks) {
+        public int minChunkX() { return centerChunkX - radiusChunks; }
+        public int minChunkZ() { return centerChunkZ - radiusChunks; }
+        public int maxChunkX() { return centerChunkX + radiusChunks; }
+        public int maxChunkZ() { return centerChunkZ + radiusChunks; }
+
+        static InitialArea at(BlockPos spawn, int radiusChunks) {
+            return new InitialArea(spawn.getX() >> 4, spawn.getZ() >> 4, Math.max(1, radiusChunks));
+        }
+
+        static InitialArea parse(String value) {
+            String[] parts = value.split(",", -1);
+            if (parts.length != 3) return null;
+            try {
+                int x = Integer.parseInt(parts[0]);
+                int z = Integer.parseInt(parts[1]);
+                int radius = Integer.parseInt(parts[2]);
+                if (radius < 1 || radius > RoadConstants.INITIAL_PLAN_MAX_RADIUS_CHUNKS) return null;
+                // 区块中心必须能换算回合法的方块坐标。
+                if (x < (Integer.MIN_VALUE >> 4) || x > (Integer.MAX_VALUE >> 4)
+                        || z < (Integer.MIN_VALUE >> 4) || z > (Integer.MAX_VALUE >> 4)) return null;
+                return new InitialArea(x, z, radius);
+            } catch (NumberFormatException malformed) {
+                return null;
+            }
+        }
+    }
 
     /**
      * 断点信息。{@code phaseName} 为 {@code InitialGenerationStage} 的枚举名，
@@ -55,13 +92,37 @@ public final class InitialGenerationCheckpointStore {
 
     public static void begin(ServerLevel level) {
         if (!isOverworld(level)) return;
-        write(level, lines(ACTIVE, null, 0, 0));
+        begin(level, ConfigService.routeSettings().planning().initialPlanRadiusChunks());
+    }
+
+    public static void begin(ServerLevel level, int radiusChunks) {
+        if (!isOverworld(level)) return;
+        InitialArea area = InitialArea.at(level.getSharedSpawnPos(), radiusChunks);
+        SESSION_AREAS.put(level, area);
+        write(level, lines(ACTIVE, null, 0, 0, area));
+    }
+
+    /** 覆写断点前核对原范围。旧 ACTIVE 缺少范围时重新复核拓扑。 */
+    public static boolean matchesInitialArea(ServerLevel level, int radiusChunks) {
+        return isOverworld(level) && cachedState(level).matchesInitialArea(level.getSharedSpawnPos(), radiusChunks);
+    }
+
+    /** 收尾和日后单区认领共用原范围。只有旧完成档及无断点的历史存档沿用当前设置。 */
+    public static InitialArea initialArea(ServerLevel level) {
+        if (!isOverworld(level)) return null;
+        InitialArea area = SESSION_AREAS.get(level);
+        if (area != null) return area;
+        State state = cachedState(level);
+        if (state.legacyArea) {
+            return InitialArea.at(level.getSharedSpawnPos(), ConfigService.get().planning().initialPlanRadiusChunks());
+        }
+        return state.active || state.completed ? state.area : null;
     }
 
     /** 原子更新阶段与计数，仅记录本次内存进展；实际道路由批次正式提交，恢复时需分别核对。 */
     public static void recordProgress(ServerLevel level, String phaseName, int done, int total) {
         if (!isOverworld(level)) return;
-        write(level, lines(ACTIVE, phaseName, done, total));
+        write(level, lines(ACTIVE, phaseName, done, total, initialArea(level)));
     }
 
     public static boolean hasCompleted(ServerLevel level) {
@@ -71,7 +132,7 @@ public final class InitialGenerationCheckpointStore {
 
     public static void markCompleted(ServerLevel level) {
         if (!isOverworld(level)) return;
-        write(level, lines(COMPLETED, null, 0, 0));
+        write(level, lines(COMPLETED, null, 0, 0, initialArea(level)));
     }
 
     /**
@@ -120,6 +181,7 @@ public final class InitialGenerationCheckpointStore {
             LOGGER.warn("清理开局道路预热检查点失败: {}", path(level), failure);
         } finally {
             // 无论删除成功与否都失效缓存：即使删除失败，下一次读也应重新取磁盘真值。
+            SESSION_AREAS.remove(level);
             invalidate(level);
         }
     }
@@ -132,21 +194,27 @@ public final class InitialGenerationCheckpointStore {
         final boolean active;
         final boolean completed;
         final Optional<ResumePoint> resumePoint;
+        final InitialArea area;
+        final boolean legacyArea;
 
-        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint) {
-            this(active, completed, resumePoint, true);
+        State(boolean readable, long now) {
+            this(false, false, Optional.empty(), readable, now, null);
         }
 
-        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint, boolean readable) {
-            this(active, completed, resumePoint, readable, System.nanoTime());
-        }
-
-        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint, boolean readable, long now) {
+        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint,
+              boolean readable, long now, String areaValue) {
             this.readable = readable;
             this.retryAfterNanos = now + 5_000_000_000L;
             this.active = active;
             this.completed = completed;
             this.resumePoint = resumePoint;
+            this.area = areaValue == null ? null : InitialArea.parse(areaValue);
+            // 损坏的范围不能按旧档回退，否则改过出生点后会把新区域误报为已规划。
+            this.legacyArea = readable && !active && areaValue == null && (completed || resumePoint.isEmpty());
+        }
+
+        boolean matchesInitialArea(BlockPos spawn, int radiusChunks) {
+            return active && !completed && area != null && area.equals(InitialArea.at(spawn, radiusChunks));
         }
     }
 
@@ -161,8 +229,7 @@ public final class InitialGenerationCheckpointStore {
      * 完整覆盖缓存行为 —— 否则测试必须构造真实 {@code ServerLevel}，
      * 而那是做不到的（会让 T2-1 退化成源码文本断言）。</p>
      */
-    private static final java.util.Map<Object, State> CACHE =
-            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final Map<Object, State> CACHE = Collections.synchronizedMap(new WeakHashMap<>());
 
     /** 缓存命中/未命中计数（诊断用，便于真机确认读盘已归零）。 */
     private static final java.util.concurrent.atomic.AtomicLong HITS =
@@ -209,21 +276,23 @@ public final class InitialGenerationCheckpointStore {
 
     private static State load(Path path, long now) {
         if (Files.notExists(path)) {
-            return new State(false, false, Optional.empty());
+            return new State(true, now);
         }
         List<String> lines;
         try {
             lines = Files.readAllLines(path, StandardCharsets.UTF_8);
         } catch (java.nio.charset.CharacterCodingException malformed) {
             net.shiroha233.roadweaver.util.FileStorageIO.quarantineCorrupt(path, LOGGER, "开局检查点含损坏的 UTF-8 字节");
-            return new State(false, false, Optional.empty(), Files.notExists(path), now);
+            return new State(Files.notExists(path), now);
         } catch (IOException failure) {
             LOGGER.warn("读取开局道路预热检查点失败: {}", path, failure);
-            return new State(false, false, Optional.empty(), false, now);
+            return new State(false, now);
         }
         boolean active = lines.stream().anyMatch(ACTIVE::equals);
         boolean completed = lines.stream().anyMatch(COMPLETED::equals);
-        return new State(active, completed, parseResumePoint(lines));
+        String area = lines.stream().filter(line -> line.startsWith(AREA))
+                .map(line -> line.substring(AREA.length())).findFirst().orElse(null);
+        return new State(active, completed, parseResumePoint(lines), true, now, area);
     }
 
     /** 写入口统一调用：丢弃缓存，使下一次读重新取磁盘真值。 */
@@ -269,10 +338,11 @@ public final class InitialGenerationCheckpointStore {
         }
     }
 
-    private static List<String> lines(String state, String phaseName, int done, int total) {
-        List<String> out = new ArrayList<>(6);
+    private static List<String> lines(String state, String phaseName, int done, int total, InitialArea area) {
+        List<String> out = new ArrayList<>(7);
         out.add("schema=" + SCHEMA_CURRENT);
         out.add(state);
+        out.add(AREA + (area == null ? "" : area.centerChunkX + "," + area.centerChunkZ + "," + area.radiusChunks));
         if (phaseName != null && !phaseName.isBlank()) {
             out.add("phase=" + phaseName.trim().toUpperCase(Locale.ROOT));
         }

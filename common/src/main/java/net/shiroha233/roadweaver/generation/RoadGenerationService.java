@@ -445,6 +445,7 @@ public final class RoadGenerationService {
             if (connection == null || !ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
             if (connection.status() != ConnectionStatus.PLANNED
                     && connection.status() != ConnectionStatus.GENERATING) continue;
+            if (InitialGenManager.reservedForContinuation(level, connection)) continue;
             PlannedPathCache.find(level, connection, mode, pathConfig);
             warmed++;
         }

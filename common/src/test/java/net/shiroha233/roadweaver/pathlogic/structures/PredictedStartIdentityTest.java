@@ -8,9 +8,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
@@ -23,6 +27,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructurePredictor.AvoidanceStructureCandidate;
 import org.junit.jupiter.api.Test;
 
@@ -134,6 +139,62 @@ class PredictedStartIdentityTest {
             assertTrue(replacement.join().isEmpty());
         } finally {
             release(key);
+        }
+    }
+
+    @Test void interruptedLaneWaitPreservesInterruption() {
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(CancellationException.class, PreparedStartResolver::acquireNativeDirectLane);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test void windowRefillsReleasedSlotAndWaitsForTheFinalPartialBatch() throws Exception {
+        int size = StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE;
+        var keys = IntStream.rangeClosed(0, size * 2).mapToObj(i -> new PreparedStartKey(
+                "test:window", SEED, i, StructureFileStorage.SOURCE_PREDICTED, null)).toList();
+        var pending = StructureAvoidanceCache.IN_FLIGHT_STARTS;
+        keys.forEach(key -> pending.put(key, new CompletableFuture<>()));
+        var results = new ConcurrentHashMap<PreparedStartKey, List<OwnedStructureBox>>();
+        try {
+            // 共享请求代替世界查询。先结束第二批，让首批保持未完成状态。
+            var window = PreparedStartResolver.resolvePreparedStartWindow(null, keys, false, results,
+                    ThreadPoolManager.TaskRole.INITIAL, 2, null);
+            assertEquals(0, pending.get(keys.getLast()).getNumberOfDependents());
+            for (int i = size; i < size * 2; i++) pending.get(keys.get(i)).complete(List.of());
+            assertEquals(size, results.size());
+            for (int i = 0; i < size; i++) pending.get(keys.get(i)).complete(List.of());
+            assertFalse(window.isDone(), "只有一个起点的末批也要完整返回");
+            pending.get(keys.getLast()).complete(List.of());
+            window.get(5, TimeUnit.SECONDS);
+            assertEquals(Set.copyOf(keys), results.keySet());
+        } finally {
+            keys.forEach(PredictedStartIdentityTest::release);
+        }
+    }
+
+    @Test void failedWindowKeepsSharedRequestAliveForOtherRoutes() {
+        int size = StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE;
+        var first = new PreparedStartKey("test:batch", SEED, 1, StructureFileStorage.SOURCE_PREDICTED, null);
+        var other = new PreparedStartKey("test:batch", SEED, 2, StructureFileStorage.SOURCE_PREDICTED, null);
+        var pending = StructureAvoidanceCache.IN_FLIGHT_STARTS;
+        pending.put(first, new CompletableFuture<>());
+        pending.put(other, new CompletableFuture<>());
+        try {
+            var keys = IntStream.rangeClosed(0, size).mapToObj(i -> i == size ? other : first).toList();
+            var window = PreparedStartResolver.resolvePreparedStartWindow(null, keys, false,
+                    new ConcurrentHashMap<>(), ThreadPoolManager.TaskRole.INITIAL, 2, null);
+            var failure = new IllegalStateException("首批解析失败");
+            pending.get(first).completeExceptionally(failure);
+            assertTrue(window.isCompletedExceptionally());
+            assertSame(failure, assertThrows(CompletionException.class, window::join).getCause());
+            assertTrue(pending.get(other).complete(List.of()), "窗口失败不能取消其他道路的共享请求");
+        } finally {
+            release(first);
+            release(other);
         }
     }
 

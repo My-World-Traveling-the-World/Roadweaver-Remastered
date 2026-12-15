@@ -6,6 +6,70 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionTransactionCursorTest {
+    @Test void tickBudgetPaintsFourFourTwoAndExcludesWaitFromConstructionTime() {
+        var baseline = new Fake(2, 9);
+        boolean expected = new FrozenConstructionTransaction<>(baseline).run();
+        var actual = new Sliced(2, 9);
+        var samples = new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        var measured = ConstructionPhaseTiming.wrap(actual, "跨刻施工", true, clock::get, samples::add);
+        var cursor = new ConstructionTransactionCursor<>(measured);
+        for (int limit : List.of(4, 8)) {
+            assertFalse(cursor.advanceUntil(() -> actual.oldNext + actual.newNext >= limit));
+            assertEquals(limit, actual.oldNext + actual.newNext);
+            assertTrue(samples.isEmpty());
+            assertFalse(actual.events.contains("ledger"));
+            assertFalse(actual.events.contains("release"));
+            clock.addAndGet(50_000_000L);
+        }
+        assertTrue(cursor.advanceUntil(() -> {
+            clock.addAndGet(100);
+            return false;
+        }));
+        assertEquals(10, actual.oldNext + actual.newNext);
+        assertEquals(expected, cursor.runAll());
+        assertEquals(baseline.events, actual.events);
+        assertEquals(baseline.random.nextLong(), actual.random.nextLong());
+        assertEquals(1, samples.size());
+        assertEquals(100_000_000L, samples.getFirst().waitNanos());
+        assertEquals(500L, samples.getFirst().totalNanos(), "最后两站和三次装饰才占用末刻施工时间");
+    }
+
+    @Test void pausedRepairClaimsItsOwnRevisionBeforeYieldAndCancellationReleasesOnce() {
+        var actual = new Sliced(2, 9);
+        var cursor = new ConstructionTransactionCursor<>(actual);
+        assertFalse(cursor.advanceUntil(() -> actual.events.contains("repair")));
+        assertEquals(ConstructionTransactionCursor.Stage.RESET, cursor.stage());
+        assertEquals("empty:new", actual.events.getLast());
+        actual.revision = "foreign";
+        assertTrue(cursor.advanceUntil(() -> false));
+        assertEquals(ConstructionTransactionCursor.Stage.CANCELLED, cursor.stage());
+        cursor.cancel();
+        assertEquals(1, Collections.frequency(actual.events, "release"));
+        assertFalse(actual.events.contains("ledger"));
+        assertEquals(0, actual.newNext);
+    }
+
+    @Test void pausedOwnerCanUnloadOrFailWithoutReplayingPartialPaint() {
+        for (boolean unload : List.of(true, false)) {
+            var actual = new Sliced(2, 9);
+            var cursor = new ConstructionTransactionCursor<>(actual);
+            assertFalse(cursor.advanceUntil(() -> actual.oldNext >= 4));
+            if (unload) {
+                cursor.cancel();
+                assertEquals(ConstructionTransactionCursor.Stage.CANCELLED, cursor.stage());
+            } else {
+                actual.failure = "paint:old:4";
+                assertThrows(IllegalStateException.class, () -> cursor.advanceUntil(() -> false));
+                assertEquals(ConstructionTransactionCursor.Stage.FAILED, cursor.stage());
+            }
+            cursor.cancel();
+            assertEquals(4, actual.oldNext);
+            assertFalse(actual.events.contains("ledger"));
+            assertEquals(1, Collections.frequency(actual.events, "release"));
+        }
+    }
+
     @Test void everyPauseAndSliceMatchesIndependentFrozenTransaction() {
         int cases = 0;
         for (int flags = 0; flags < 16; flags++) for (int seed = 0; seed < 4; seed++) {

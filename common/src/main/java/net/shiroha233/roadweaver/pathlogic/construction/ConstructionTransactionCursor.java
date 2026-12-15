@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.construction;
 
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /** 只在端口返回后协作让出；默认同步端口的一次铺设仍可能很慢，不承诺硬实时。 */
 public final class ConstructionTransactionCursor<P> {
@@ -16,25 +17,43 @@ public final class ConstructionTransactionCursor<P> {
     public ConstructionTransactionCursor(ConstructionChunkTransaction.Access<P> access) {
         this.access = Objects.requireNonNull(access);
     }
+    public static <P> ConstructionTransactionCursor<P> observed(ConstructionChunkTransaction.Access<P> access,
+                                                               String context) {
+        return new ConstructionTransactionCursor<>(ConstructionPhaseTiming.wrap(access, context));
+    }
     public Stage stage() { return stage; }
     public boolean terminal() { return stage == Stage.CLOSED || stage == Stage.CANCELLED || stage == Stage.FAILED; }
 
-    /** budget计算实际阶段/切片尝试次数，不把一次空转当作施工完成。 */
+    /** 每次至少推进一个完整阶段或站点。自身修复发布后立即认领新计划，避免跨刻接纳外部改线。 */
+    public boolean advanceUntil(BooleanSupplier expired) {
+        return advance(Integer.MAX_VALUE, Objects.requireNonNull(expired));
+    }
+
+    /** 按实际阶段或切片尝试次数推进。 */
     public boolean advance(int budget) {
+        return advance(budget, null);
+    }
+
+    private boolean advance(int budget, BooleanSupplier expired) {
         checkThread();
         if (budget <= 0) throw new IllegalArgumentException("施工阶段预算必须为正数");
-        for (int used = 0; used < budget && !terminal(); used++) {
-            try {
+        try {
+            if (access instanceof ConstructionPhaseTiming<?> timing) timing.resume();
+            for (int used = 0; used < budget && !terminal(); used++) {
                 // REFRESH专门接纳本事务刚发布的修复版本；其他阶段都核验最近读取的计划。
                 if (!access.ownerAlive() || (checked != null && stage != Stage.REFRESH && !access.isCurrent(checked))) {
                     cancel(); break;
                 }
                 step();
-            } catch (RuntimeException | Error failure) {
-                stage = Stage.FAILED;
-                release();
-                throw failure;
+                if (expired != null && !terminal() && stage != Stage.REFRESH && expired.getAsBoolean()) {
+                    if (access instanceof ConstructionPhaseTiming<?> timing) timing.pause();
+                    break;
+                }
             }
+        } catch (RuntimeException | Error failure) {
+            stage = Stage.FAILED;
+            release();
+            throw failure;
         }
         return terminal();
     }
@@ -76,6 +95,7 @@ public final class ConstructionTransactionCursor<P> {
         checkThread();
         if (terminal()) return;
         stage = Stage.CANCELLED;
+        if (access instanceof ConstructionPhaseTiming<?> timing) timing.resume();
         release();
     }
     private void release() {

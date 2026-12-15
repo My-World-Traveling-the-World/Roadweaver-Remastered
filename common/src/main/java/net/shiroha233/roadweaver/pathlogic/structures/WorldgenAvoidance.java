@@ -179,8 +179,6 @@ public final class WorldgenAvoidance {
         StructureAvoidanceCache.IN_FLIGHT_RUNTIME_PRELOADS.clear();
         StructureAvoidanceCache.IN_FLIGHT_ROUTE_CORRIDORS.values().forEach(f -> f.cancel(true));
         StructureAvoidanceCache.IN_FLIGHT_ROUTE_CORRIDORS.clear();
-        StructureAvoidanceDiagnostics.NATIVE_DIRECT_DISABLED.set(false);
-        StructureAvoidanceDiagnostics.ACTIVE_NATIVE_DIRECT.set(0);
         ExecutorService nativeExecutor = StructureAvoidanceCache.NATIVE_DIRECT_EXECUTOR.getAndSet(null);
         if (nativeExecutor != null) nativeExecutor.shutdownNow();
         StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES.clear();

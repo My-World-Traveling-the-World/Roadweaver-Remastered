@@ -24,6 +24,7 @@ final class InitialRouteBatch {
     final int configuredStep;
     final int localRepairStep;
     final int[] bounds;
+    private final boolean continuation;
     final Map<PlannedPathKey, GenResult> resolved = new HashMap<>();
     final Map<PlannedPathKey, GenResult> protectedGapFallbacks = new HashMap<>();
     final Map<PlannedPathKey, ProfileConflict> profileFailures = new HashMap<>();
@@ -33,6 +34,8 @@ final class InitialRouteBatch {
     InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks, List<BlockPos> prewarmedPositions) {
         this.tasks = List.copyOf(tasks);
         this.prewarmedPositions = prewarmedPositions;
+        // 批次归属在创建时确定，后台任务即使在停服时收尾也不能覆盖开局进度。
+        continuation = InitialGenManager.isContinuing(level);
         var pathfinding = ConfigService.routeSettings().pathfindingCost();
         configuredStep = RoutePrecisionRetryPolicy.initialBatchSteps(pathfinding.effectivePathGridStep()).getFirst();
         localRepairStep = pathfinding.localRepairGridStep();
@@ -49,6 +52,7 @@ final class InitialRouteBatch {
 
     /** 已结案失败与可用道路分别计数，仍待补边的连接继续保留待办身份。 */
     void updateResolvedProgress() {
+        if (continuation) return;
         int failures = 0;
         for (GenResult result : resolved.values()) {
             if (result.result() == RoadGenerationService.InitialTaskResult.FAILED) failures++;

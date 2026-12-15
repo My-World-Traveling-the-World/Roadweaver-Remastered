@@ -1,6 +1,7 @@
 /* 文件职责：直接驱动实际 READY 门面的运行态，守住同 tick 准入、暂停和清理接线。 */
 package net.shiroha233.roadweaver.planning;
 
+import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore.InitialArea;
 import net.shiroha233.roadweaver.planning.ReadinessRegionTable.Entry;
 import net.shiroha233.roadweaver.planning.ReadinessRegionTable.Snapshot;
 import net.shiroha233.roadweaver.planning.ReadinessRegionTable.State;
@@ -20,6 +21,19 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReadinessIndexStateTest {
+    @Test
+    void initialCoverageIncludesOnlyWholeRegionsInsideTheSavedArea() {
+        // 原范围 x=[-64,0]、z=[0,64]。只与外侧区块相交的区域仍须独立规划。
+        var saved = new InitialArea(-32, 32, 32);
+        assertTrue(RoadPlanningReadinessIndex.coverageContainsRegion(saved, -2, 0));
+        assertTrue(RoadPlanningReadinessIndex.coverageContainsRegion(saved, -1, 1));
+        assertFalse(RoadPlanningReadinessIndex.coverageContainsRegion(saved, 0, 1));
+        assertFalse(RoadPlanningReadinessIndex.coverageContainsRegion(saved, -1, 2));
+        assertFalse(RoadPlanningReadinessIndex.coverageContainsRegion(saved, 8, 8));
+        assertFalse(RoadPlanningReadinessIndex.coverageContainsRegion(saved, Integer.MAX_VALUE, 0));
+        assertFalse(RoadPlanningReadinessIndex.coverageContainsRegion(null, -1, 1));
+    }
+
     @Test
     void filteredAndTerminalConnectionsNeedNoPathButPlannedConnectionsDo() {
         var a = net.minecraft.core.BlockPos.ZERO;

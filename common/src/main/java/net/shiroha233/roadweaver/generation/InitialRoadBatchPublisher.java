@@ -32,6 +32,7 @@ import net.shiroha233.roadweaver.persistence.chunk.RoadChunkChanges;
 /** 一次批次持有自己的终验环境和耗时统计，发布结果只包含存储已接纳的道路。 */
 final class InitialRoadBatchPublisher {
     private final ServerLevel level;
+    private final long epoch = ThreadPoolManager.currentEpoch();
     private final Set<PlannedPathKey> playerOwners;
     private final java.util.Collection<InitialNetworkAttachment.Candidate> attachments;
     private final Map<PlannedPathKey, RoadData> originalsByEdge = new HashMap<>();
@@ -46,14 +47,14 @@ final class InitialRoadBatchPublisher {
         this.attachments = attachments;
     }
 
-    PersistedBatch publish(List<RoadData> roads) {
+    PersistedBatch publish(List<RoadData> roads, InitialRoadReceipt receipt) {
         // 合路、并行定稿与失主回退必须沿用同一组桥涵和坡度参数。
         try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
-            return publishBatch(roads);
+            return publishBatch(roads, receipt);
         }
     }
 
-    private PersistedBatch publishBatch(List<RoadData> roads) {
+    private PersistedBatch publishBatch(List<RoadData> roads, InitialRoadReceipt receipt) {
         long startedAt = System.nanoTime();
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "merging_final_network");
         SamplingTelemetry.setConstructionChunkPlan(Math.max(1, roads.size()), "merging_final_network");
@@ -67,7 +68,7 @@ final class InitialRoadBatchPublisher {
         List<RoadData> roadsToPersist = finalizeRoads(connected, mergeBatch);
         long finalRoadsMs = InitialRoutePersistOps.elapsedMs(finalRoadsStartedAt);
         long persistStartedAt = System.nanoTime();
-        PersistedBatch persisted = commitAlternatives(roadsToPersist);
+        PersistedBatch persisted = commitAlternatives(roadsToPersist, receipt);
         long persistMs = InitialRoutePersistOps.elapsedMs(persistStartedAt);
         InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
                         + "totalMs={} persistedRoads={} constructionChunks={}",
@@ -78,6 +79,10 @@ final class InitialRoadBatchPublisher {
 
     /** 等所有终稿到齐再按最新存档判定。用户删除原边时，其暂选支路也随之撤销。 */
     PersistedBatch commitAlternatives(List<RoadData> roads) {
+        return commitAlternatives(roads, null);
+    }
+
+    private PersistedBatch commitAlternatives(List<RoadData> roads, InitialRoadReceipt receipt) {
         var excluded = new HashSet<PlannedPathKey>();
         for (var option : attachments) {
             if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, option.original())
@@ -89,6 +94,9 @@ final class InitialRoadBatchPublisher {
                 || InitialNetworkAttachment.suppressed(level, road));
         var discarded = InitialNetworkAttachment.discardAlternatives(level, roads, attachments, this::savedDonor);
         roads.removeIf(road -> discarded.contains(InitialPlanLifecycleOps.ownerKey(road)));
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        if (receipt != null) receipt.stage(level, roads);
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         return commit(level, roads);
     }
 

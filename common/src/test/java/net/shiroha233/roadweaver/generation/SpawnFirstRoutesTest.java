@@ -1,0 +1,186 @@
+/* 文件职责：验证出生点首批选路、依赖闭包与发布后连通判定。 */
+package net.shiroha233.roadweaver.generation;
+
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static net.shiroha233.roadweaver.core.model.PlannedRoute.Mode.BRIDGE;
+import static net.shiroha233.roadweaver.core.model.PlannedRoute.Mode.ROAD;
+import static net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey;
+import static org.junit.jupiter.api.Assertions.*;
+
+class SpawnFirstRoutesTest {
+    private static final BlockPos SPAWN = new BlockPos(-20, 73, -3);
+    private static final BlockPos GATE = SPAWN.east(16);
+    private static final BlockPos VILLAGE = SPAWN.east(40);
+    private static final Set<Long> VILLAGES = Set.of(pos2dKey(VILLAGE));
+    private static final StructureConnection DIRECT = new StructureConnection(SPAWN.atY(0), VILLAGE.atY(0));
+    private static final StructureConnection FAR = new StructureConnection(VILLAGE, SPAWN.east(500));
+
+    @Test
+    void topologyNeedsNoDraftAndKeepsTaskOrderAcrossReversedLegs() {
+        var approach = new StructureConnection(GATE, SPAWN.atY(0));
+        var exit = new StructureConnection(VILLAGE, GATE.atY(0));
+        var unrelated = new StructureConnection(SPAWN.east(1), VILLAGE);
+        var tasks = List.of(FAR, exit, unrelated, approach);
+        var split = topology(tasks, List.of(), VILLAGES);
+        assertEquals(List.of(exit, approach), split.first());
+        assertEquals(List.of(FAR, unrelated), split.remaining());
+        assertFalse(split.connected());
+        assertThrows(UnsupportedOperationException.class, () -> split.first().clear());
+    }
+
+    @Test
+    void equalCostsAlwaysPickTheSameVillageRegardlessOfInputOrder() {
+        var other = new StructureConnection(SPAWN, SPAWN.west(40));
+        var villages = Set.of(pos2dKey(VILLAGE), pos2dKey(other.to()));
+        var tasks = List.of(DIRECT, other, FAR);
+        assertEquals(List.of(other), topology(tasks, List.of(), villages).first());
+        assertEquals(List.of(other), topology(tasks.reversed(), List.of(), villages).first());
+    }
+
+    @Test
+    void noSpawnOrKnownVillageLeavesTheEntireBatchInTheOriginalFlow() {
+        var tasks = List.of(FAR, new StructureConnection(SPAWN.east(), VILLAGE));
+        assertEquals(tasks, topology(tasks, List.of(), VILLAGES).first());
+        assertTrue(topology(List.of(DIRECT, FAR), List.of(), Set.of()).remaining().isEmpty());
+        assertFalse(SpawnFirstRoutes.reachesVillage(SPAWN, Set.of(pos2dKey(SPAWN)), List.of()));
+    }
+
+    @Test
+    void recoveredNetworkOnlyUsesConfirmedRoadsAndPublishedJunctions() {
+        var branch = new StructureConnection(SPAWN, GATE, ConnectionStatus.COMPLETED);
+        var junction = new StructureConnection(GATE.atY(80), VILLAGE, ConnectionStatus.COMPLETED);
+        var tasks = List.of(DIRECT, FAR);
+        var restored = topology(tasks, List.of(branch, junction), VILLAGES);
+        assertTrue(restored.connected());
+        assertTrue(restored.first().isEmpty());
+        assertEquals(tasks, restored.remaining());
+        assertTrue(SpawnFirstRoutes.reachesVillage(SPAWN, VILLAGES, List.of(branch, junction)));
+        for (var state : ConnectionStatus.values()) {
+            if (state == ConnectionStatus.COMPLETED) continue;
+            var incomplete = new StructureConnection(GATE, VILLAGE, state);
+            var existing = List.of(branch, incomplete);
+            assertFalse(SpawnFirstRoutes.reachesVillage(SPAWN, VILLAGES, existing));
+            assertEquals(List.of(DIRECT), topology(tasks, existing, VILLAGES).first());
+        }
+    }
+
+    @Test
+    void settledRoadsCostNoNewConstructionAndARejectedLegAllowsAnAlternate() {
+        var existing = new StructureConnection(SPAWN, GATE, ConnectionStatus.COMPLETED);
+        var approach = new StructureConnection(GATE, VILLAGE);
+        var tasks = List.of(DIRECT, FAR, approach);
+        assertEquals(List.of(approach), topology(tasks, List.of(existing), VILLAGES).first());
+        var failed = new StructureConnection(GATE, VILLAGE, ConnectionStatus.FAILED);
+        assertEquals(List.of(DIRECT), topology(List.of(DIRECT, FAR), List.of(existing, failed), VILLAGES).first());
+    }
+
+    @Test
+    void availableDetourWinsOverMissingDraftAndPlayerRoadsStayOutOfSelection() {
+        var a = new StructureConnection(SPAWN, SPAWN.north(40));
+        var b = new StructureConnection(a.to(), VILLAGE);
+        var manual = new StructureConnection(SPAWN, SPAWN.west(1));
+        var tasks = List.of(manual, DIRECT, b, a);
+        var villages = Set.of(pos2dKey(VILLAGE), pos2dKey(manual.to()));
+        var paths = Map.of(a, List.of(SPAWN, a.to()), b, List.of(a.to(), VILLAGE), DIRECT, List.<BlockPos>of());
+        var split = SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 0);
+        assertEquals(List.of(b, a), split.first());
+        assertEquals(List.of(manual, DIRECT), split.remaining());
+    }
+
+    @Test
+    void preselectionOnlyExpandsOnceAlongPotentialSharedCrossings() {
+        var first = new StructureConnection(SPAWN, SPAWN.east(1800));
+        var parallel = new StructureConnection(SPAWN.north(536), first.to().north(536));
+        var further = new StructureConnection(SPAWN.north(537), first.to().north(537));
+        var crossing = new StructureConnection(SPAWN.east(700).north(1000), SPAWN.east(700).south(1000));
+        var sameExit = new StructureConnection(first.to().west(1100).south(120), first.to().atY(0));
+        var otherExit = new StructureConnection(first.to(), first.to().east(400));
+        var player = new StructureConnection(SPAWN.north(200), first.to().north(200));
+        var tasks = List.of(parallel, further, crossing, player, first, otherExit, sameExit);
+        var villages = Set.of(pos2dKey(first.to()));
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        for (var edge : tasks) if (!edge.equals(player)) paths.put(edge, List.of());
+        var split = SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 24);
+        assertEquals(List.of(parallel, crossing, first, sameExit), split.first());
+        assertEquals(List.of(further, player, otherExit), split.remaining());
+        assertEquals(List.of(first), SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 0).first());
+        paths.replaceAll((edge, path) -> List.of(edge.from(), edge.to()));
+        assertEquals(List.of(first), SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 0).first());
+    }
+
+    @Test
+    void sharedDeckIncludesItsReversedTrunkButSkipsAnotherLevelAndIsolatedCrossings() {
+        var shared = new StructureConnection(GATE.north(20), GATE.south(35));
+        var donor = new StructureConnection(GATE.north(12), GATE.east(27));
+        var upper = new StructureConnection(GATE.north(3), GATE.south(11));
+        var crossing = new StructureConnection(GATE.west(11), GATE.south(9));
+        var deck = GATE.north(2);
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        paths.put(DIRECT, new PlannedRoute(List.of(SPAWN, GATE, VILLAGE), List.of(ROAD, BRIDGE, ROAD)));
+        paths.put(shared, new PlannedRoute(List.of(shared.from(), deck, GATE.south(), GATE.south(2),
+                GATE.south(3), GATE.south(4), shared.to()), List.of(ROAD, BRIDGE, ROAD, ROAD, ROAD, ROAD, ROAD)));
+        paths.put(upper, new PlannedRoute(List.of(upper.from(), GATE.above(7), upper.to()), List.of(ROAD, BRIDGE, ROAD)));
+        paths.put(donor, List.of(donor.from(), GATE.south(4), GATE.south(3), GATE.south(2), GATE.south(), donor.to()));
+        paths.put(crossing, List.of(crossing.from(), GATE, crossing.to()));
+        var tasks = List.of(donor, upper, DIRECT, crossing, shared);
+        var split = SpawnFirstRoutes.choose(SPAWN, VILLAGES, tasks, List.of(), paths, 3, 0);
+        assertEquals(List.of(donor, DIRECT, shared), split.first());
+        assertEquals(List.of(upper, crossing), split.remaining());
+        assertEquals(List.of(DIRECT), SpawnFirstRoutes.choose(SPAWN, VILLAGES, tasks, List.of(), paths, 1, 0).first());
+        assertEquals(List.of(DIRECT), SpawnFirstRoutes.choose(SPAWN, VILLAGES, tasks, List.of(), paths, 0, 0).first());
+    }
+
+    @Test
+    void backgroundBatchAddsOneCorridorRingThenFollowsExistingSharedDrafts() {
+        var parallel = new StructureConnection(SPAWN.north(500), VILLAGE.north(500));
+        var secondRing = new StructureConnection(SPAWN.north(900), VILLAGE.north(900));
+        var donor = new StructureConnection(SPAWN.north(1200), VILLAGE.north(1200));
+        var tasks = List.of(secondRing, donor, DIRECT, parallel);
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        for (var edge : tasks) paths.put(edge, List.of());
+        assertEquals(List.of(DIRECT), SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 0, paths::get));
+        var reads = new java.util.HashSet<StructureConnection>();
+        var batch = SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, edge -> {
+            assertTrue(reads.add(edge));
+            return paths.get(edge);
+        });
+        assertEquals(List.of(DIRECT, parallel), batch);
+        assertEquals(Set.of(DIRECT, parallel), reads);
+        var start = SPAWN.north(850);
+        paths.put(parallel, List.of(parallel.from(), start, start.east(), start.east(2), start.east(3), parallel.to()));
+        paths.put(donor, List.of(donor.from(), start, start.east(), start.east(2), start.east(3), donor.to()));
+        assertEquals(List.of(donor, DIRECT, parallel),
+                SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, paths::get));
+    }
+
+    @Test
+    void backgroundBatchUsesEitherEndpointKeepsEqualDistanceOrderAndSeparatesManualWork() {
+        var nearEnd = new StructureConnection(SPAWN.north(1200), SPAWN.north());
+        var nearStart = new StructureConnection(SPAWN.east(), SPAWN.south(600));
+        var tasks = List.of(FAR, nearEnd, nearStart);
+        var paths = Map.of(nearStart, List.<BlockPos>of(), FAR, List.<BlockPos>of());
+        assertEquals(List.of(nearEnd), SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, paths::get));
+        assertEquals(List.of(nearStart),
+                SpawnFirstRoutes.nextBatch(SPAWN, tasks.reversed(), 1, paths.keySet(), 5, 0, paths::get));
+        assertEquals(List.of(nearEnd, nearStart),
+                SpawnFirstRoutes.nextBatch(SPAWN, tasks, 2, paths.keySet(), 5, 0, paths::get));
+        assertTrue(SpawnFirstRoutes.nextBatch(SPAWN, tasks, 0, paths.keySet(), 5, 0, paths::get).isEmpty());
+    }
+
+    private static SpawnFirstRoutes topology(List<StructureConnection> tasks, List<StructureConnection> existing,
+                                             Set<Long> villages) {
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        for (var edge : tasks) paths.put(edge, List.of());
+        return SpawnFirstRoutes.choose(SPAWN, villages, tasks, existing, paths, 3, 0);
+    }
+}

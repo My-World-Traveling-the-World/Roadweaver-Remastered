@@ -10,8 +10,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.SpawnFirstRoutes;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.junit.jupiter.api.Test;
@@ -45,6 +47,65 @@ class AdaptivePlanningRetryTest {
         state.expand();
         assertEquals(List.of(FIRST), state.connectionsNeedingPaths(CONNECTIONS));
         assertEquals(List.of(SECOND), state.plannedConnections());
+    }
+
+    @Test
+    void firstBatchLeavesTheRestOfTheNetworkPendingForPublicationAndExpansion() {
+        var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
+        var reversed = new StructureConnection(FIRST.to(), FIRST.from());
+        var split = new SpawnFirstRoutes(List.of(reversed), List.of(SECOND), false);
+        var region = new AdaptivePlanningSession.PlannedRegionResult(CONNECTIONS).firstBatch(split);
+        assertEquals(List.of(FIRST), region.terrainTasks());
+        state.absorb(AdaptivePlanningSession.AdaptiveRound.of(region.incoming(), Map.of(FIRST, path(FIRST)), 512));
+        assertEquals(CONNECTIONS, state.plannedConnections());
+        assertFalse(state.complete());
+        state.expand();
+        var incoming = state.connectionsNeedingPaths(CONNECTIONS);
+        assertEquals(List.of(SECOND), incoming);
+        assertEquals(CONNECTIONS, state.pendingTopology(List.of(), incoming));
+        assertTrue(new AdaptivePlanningSession.PlannedRegionResult(incoming).firstBatch(split).terrainTasks().isEmpty());
+        state.rewind(PlannedPathKey.of(FIRST));
+        var retry = new AdaptivePlanningSession.PlannedRegionResult(state.connectionsNeedingPaths(CONNECTIONS));
+        assertEquals(List.of(FIRST), retry.firstBatch(split).terrainTasks());
+    }
+
+    @Test
+    void cachedLegCanCompleteAChainWithoutDroppingManualEdgesOrReplanningTheLeg() {
+        var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
+        var manual = new StructureConnection(FIRST.from().above(), FIRST.to().above());
+        var done = new StructureConnection(SECOND.to(), SECOND.to().north(), ConnectionStatus.COMPLETED);
+        var newLeg = new StructureConnection(FIRST.to(), FIRST.to().east(24));
+        var missing = List.of(manual, SECOND, newLeg);
+        var pending = state.pendingTopology(List.of(FIRST, manual, done), missing);
+        assertEquals(List.of(FIRST, manual, SECOND, newLeg), pending);
+        var region = new AdaptivePlanningSession.PlannedRegionResult(missing);
+        var split = new SpawnFirstRoutes(List.of(FIRST, newLeg), List.of(manual, SECOND), false);
+        assertEquals(List.of(newLeg), region.firstBatch(split).terrainTasks());
+        assertEquals(missing, region.firstBatch(split).incoming());
+        var connected = new SpawnFirstRoutes(List.of(), pending, true);
+        assertTrue(region.firstBatch(connected).terrainTasks().isEmpty());
+        assertEquals(missing, region.firstBatch(connected).incoming());
+        var fallback = new SpawnFirstRoutes(pending, List.of(), false);
+        assertSame(region, region.firstBatch(fallback));
+    }
+
+    @Test
+    void onlyOptionalInitialPlanningMayReadSpawnSelectionInputs() {
+        var config = ConfigService.get().snapshot();
+        var region = new AdaptivePlanningSession.PlannedRegionResult(CONNECTIONS);
+        try (var ignored = ConfigService.useRouteSettings(config)) {
+            config.performance().setSpawnFirst(true);
+            assertSame(region, session(ThreadPoolManager.TaskRole.INITIAL, true).selectTerrainTasks(region));
+            assertSame(region, session(ThreadPoolManager.TaskRole.PLANNING, false).selectTerrainTasks(region));
+            assertSame(region, session(ThreadPoolManager.TaskRole.COORDINATOR, true).selectTerrainTasks(region));
+            config.performance().setSpawnFirst(false);
+            assertSame(region, session(ThreadPoolManager.TaskRole.INITIAL, false).selectTerrainTasks(region));
+        }
+    }
+
+    private static AdaptivePlanningSession session(ThreadPoolManager.TaskRole role, boolean required) {
+        return new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), new int[]{0, 0, 64, 64},
+                role, required, List.of());
     }
 
     @Test

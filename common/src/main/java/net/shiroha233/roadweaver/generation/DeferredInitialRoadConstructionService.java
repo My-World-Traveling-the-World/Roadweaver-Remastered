@@ -8,6 +8,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -109,19 +110,39 @@ public final class DeferredInitialRoadConstructionService {
     public static int tick(ServerLevel level) {
         if (!isOverworld(level) || !level.getServer().isSameThread()) return 0;
         State state = STATES.get(level);
-        if (state == null || !RoadConstructionLedger.isAvailable(level)) return 0;
-        if (state.needsRecovery) {
-            recover(level);
-            if (state.needsRecovery) return 0;
-        }
-        if (state.pending.isEmpty()) return 0;
-        if (state.cooldownTicks > 0) {
-            state.cooldownTicks--;
+        if (state == null) return 0;
+        if (!RoadConstructionLedger.isAvailable(level)) {
+            state.budget.cancel();
             return 0;
         }
+        // 续跑与常规采样使用同一刻的预算，冷却仍按真实经过的刻数推进。
+        boolean cooling = state.cooldownTicks > 0;
+        if (cooling) state.cooldownTicks--;
+        int resumed = 0;
+        if (state.budget.pendingBackfill()) {
+            var budget = LoadedChunkRoadBackfill.budget(level);
+            long key = budget.replay.key();
+            try {
+                resumed = LoadedChunkRoadBackfill.resume(level, budget);
+                if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key)) {
+                    state.completed++;
+                    logDrainedIfIdle(level, state, resumed, 1);
+                }
+            } catch (RuntimeException failure) {
+                budget.cancel();
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                LOGGER.warn("【续跑区块复核失败，保留待办重试】 chunk={}", new ChunkPos(key), failure);
+                return resumed;
+            }
+        }
+        if (state.needsRecovery) {
+            recover(level);
+            if (state.needsRecovery) return resumed;
+        }
+        if (state.pending.isEmpty() || cooling) return resumed;
         // 其他入口已用完额度时保留原队首，下一刻立即重试。
         var budget = LoadedChunkRoadBackfill.budget(level);
-        if (!budget.allowQueued()) return 0;
+        if (!budget.allowQueued()) return resumed;
         long startedAt = TIMINGS ? System.nanoTime() : 0;
         // 按选中顺序保留本次服务端线程已拿到的 FULL 区块，回填不再重查加载状态。
         var loadedForThisDrain = new LinkedHashMap<Long, LevelChunk>();
@@ -151,7 +172,7 @@ public final class DeferredInitialRoadConstructionService {
         if (sample.isEmpty()) {
             state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
             logDrainedIfIdle(level, state, 0, settled);
-            return 0;
+            return resumed;
         }
         var attempted = new java.util.HashSet<Long>();
         int placed = LoadedChunkRoadBackfill.placeSelectedLoadedChunks(level, loadedForThisDrain, attempted);
@@ -162,7 +183,7 @@ public final class DeferredInitialRoadConstructionService {
         LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
                 state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
-        return placed;
+        return resumed + placed;
     }
 
     private static void logDrainedIfIdle(ServerLevel level, State state, int placed, int settled) {
@@ -174,12 +195,14 @@ public final class DeferredInitialRoadConstructionService {
 
     public static void clear(ServerLevel level) {
         if (level != null) {
-            STATES.remove(level);
+            State state = STATES.remove(level);
             NO_CONSTRUCTION_REQUIRED.remove(level);
+            if (state != null) state.budget.cancel();
         }
     }
 
     public static void clearAll() {
+        STATES.values().forEach(state -> state.budget.cancel());
         STATES.clear();
         NO_CONSTRUCTION_REQUIRED.clear();
     }

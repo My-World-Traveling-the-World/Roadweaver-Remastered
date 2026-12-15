@@ -14,6 +14,43 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class RoutePreloadWorkTest {
     @Test
+    void pausedTicketResumesFirstAndOnlyTheFinalUnsettledResultConsumesAnAttempt() {
+        var work = new RoutePreloadWork<Full>(List.of(1L, 2L), 2, 2, 1);
+        var fake = new Fake() {
+            int calls;
+
+            @Override public RoutePreloadWork.Placement placeBatch(Map<Long, Full> ready) {
+                if (++calls <= 2) {
+                    assertEquals(Set.of(2L), ready.keySet(), "原票据优先于刚就绪的慢块");
+                    assertTrue(tickets.contains(2L));
+                    return new RoutePreloadWork.Placement(Set.of(), Set.of(), 2L);
+                }
+                if (calls == 3) {
+                    assertEquals(Set.of(2L), ready.keySet());
+                    return new RoutePreloadWork.Placement(Set.of(), Set.of(2L));
+                }
+                return super.placeBatch(ready);
+            }
+        };
+        work.tick(fake);
+        fake.ready(2L);
+        work.tick(fake);
+        fake.ready(1L);
+        work.tick(fake);
+        assertEquals(List.of(1L, 2L), fake.requested);
+        assertEquals(0, work.processed());
+        work.tick(fake);
+        assertEquals(List.of(1L, 2L, 2L), fake.requested);
+        fake.ready(2L);
+        work.tick(fake);
+        work.tick(fake);
+        assertTrue(work.done());
+        assertEquals(2, work.processed());
+        assertEquals(0, work.failures());
+        assertTrue(fake.tickets.isEmpty());
+    }
+
+    @Test
     void blockedHeadRotatesWithoutReleasingOrReissuingItsTickets() {
         var keys = List.of(1L, 2L, 3L);
         var work = new RoutePreloadWork<Full>(keys, 3, 1, 1);

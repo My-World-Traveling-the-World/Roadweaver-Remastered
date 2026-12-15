@@ -16,10 +16,12 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkTransaction;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursor;
 import net.shiroha233.roadweaver.worldgen.road.RoadSliceConstruction.RefusalAccumulator;
 
 final class RoadChunkConstruction implements ConstructionChunkTransaction.Access<RoadChunkPlan> {
@@ -49,6 +51,10 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private final Set<Long> incompleteRoads = new HashSet<>();
     private final Map<Long, Object> constructionVersions = new HashMap<>();
     private boolean refusalWriteFailed;
+    private boolean incremental;
+    private int nextSlice;
+    private SharedBridgeConstruction sharedBridges;
+    private RoadSliceConstruction.SliceWork activeSlice;
 
     RoadChunkConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
             RandomSource random, ModConfig cfg, RoadChunkPlan checkedPlan) {
@@ -66,6 +72,17 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     boolean run() {
         return new ConstructionChunkTransaction<>(this)
                 .run(server.dimension().location()+":"+currentChunk.x+","+currentChunk.z);
+    }
+
+    ConstructionTransactionCursor<RoadChunkPlan> loadedCursor() {
+        incremental = true;
+        return ConstructionTransactionCursor.observed(this,
+                server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z);
+    }
+
+    @Override public boolean isCurrent(RoadChunkPlan plan) {
+        // 只读版本检查，缓存失效或计划换代均交回原队列重新读取。
+        return !incremental || RoadWorldgenPlanCache.peek(server, currentChunk, cfg) == plan;
     }
 
     @Override public RoadChunkPlan loadInitial() {
@@ -117,7 +134,9 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
     }
     @Override public void process(RoadChunkPlan plan) {
-        processRoadSlices(plan.slices());
+        while (!processSlice(plan)) {
+            // 同步入口按同一切片顺序完整消费。
+        }
     }
     @Override public boolean repairRefusals() {
         RefusalRepair result = persistConstructionRefusalGaps(server, refusals);
@@ -200,25 +219,40 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         } finally { HugeTreeReservation.releaseChunk(server, currentChunk); }
     }
 
-    /** 每轮仅复用本区块已经成功落块的共桥证据，缺口刷新后重新收集。 */
-    private void processRoadSlices(List<RoadChunkSlice> slices) {
-        // 共用证据仅在本次区块落块中有效，跨区块和跨重试绝不缓存。
-        var sharedBridges = slices.size() > 1 && cfg.bridgeShareRadius() > 0 ? new SharedBridgeConstruction() : null;
-        for (RoadChunkSlice slice : slices) {
-            long roadFingerprint = slice.fingerprint();
-            if (slice.source() == null || !RoadShardStorage.isCurrentConstruction(server, roadFingerprint,
-                    slice.source().version())) throw new RoadChunkPlan.Deferred();
-            if (RoadConstructionLedger.isSettled(server, currentChunk, roadFingerprint)) continue;
-            constructionVersions.put(roadFingerprint, slice.source().version());
-            boolean completed = sliceConstruction.processRoadSlice(slice, sharedBridges);
-            if (completed) {
-                completedRoads.add(roadFingerprint);
-                incompleteRoads.remove(roadFingerprint);
-            } else {
-                incompleteRoads.add(roadFingerprint);
-                completedRoads.remove(roadFingerprint);
+    /** 每轮复用已成功落块的共桥证据；重绘前重新收集，暂停期间保留原片段和随机源。 */
+    @Override public boolean processSlice(RoadChunkPlan plan) {
+        var slices = plan.slices();
+        var slice = slices.get(nextSlice);
+        long fingerprint = slice.fingerprint();
+        if (slice.source() == null || !RoadShardStorage.isCurrentConstruction(server, fingerprint,
+                slice.source().version())) throw new RoadChunkPlan.Deferred();
+        if (activeSlice == null) {
+            if (nextSlice == 0 && slices.size() > 1 && cfg.bridgeShareRadius() > 0) {
+                sharedBridges = new SharedBridgeConstruction();
             }
+            if (RoadConstructionLedger.isSettled(server, currentChunk, fingerprint)) return nextSlice(slices.size());
+            constructionVersions.put(fingerprint, slice.source().version());
+            activeSlice = sliceConstruction.processRoadSlice(slice, sharedBridges);
+            // 片段准备本身也可能用尽额度，首站留给下一次推进。
+            if (incremental && activeSlice != null) return false;
         }
+        if (activeSlice != null && !activeSlice.advance(incremental)) return false;
+        if (activeSlice != null && activeSlice.finish().getAsBoolean()) {
+            completedRoads.add(fingerprint);
+            incompleteRoads.remove(fingerprint);
+        } else {
+            incompleteRoads.add(fingerprint);
+            completedRoads.remove(fingerprint);
+        }
+        return nextSlice(slices.size());
+    }
+
+    private boolean nextSlice(int count) {
+        activeSlice = null;
+        if (++nextSlice < count) return false;
+        nextSlice = 0;
+        sharedBridges = null;
+        return true;
     }
 
     /** 缺口写入发布的新版本由事务重新读取，危险原因仍保留到未施工结案。 */
@@ -245,6 +279,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                 case FAILED -> RefusalRepair.WRITE_FAILED;
             };
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 写入失败保留重试资格。版本冲突也不能把尚未保存的缺口按终态放弃。
             LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", refusals.keySet(), failure);
             return RefusalRepair.WRITE_FAILED;

@@ -44,7 +44,7 @@ pathlogic -> generation 2
 pathlogic -> pathfinding 3
 pathlogic -> persistence 2
 pathlogic -> planning 1
-pathlogic -> runtime 5
+pathlogic -> runtime 3
 pathlogic -> search 1
 pathlogic -> util 11
 pathlogic -> worldgen 6

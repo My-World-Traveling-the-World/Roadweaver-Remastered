@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -28,9 +29,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 
@@ -39,6 +38,9 @@ import java.util.function.Supplier;
  */
 public final class PreparedStartResolver {
     private static final boolean TRACE_OVERLAP = Boolean.getBoolean("plaincraft.structureScanOverlap");
+    private static final Object NATIVE_LANES = new Object();
+    private static int activeNative;
+
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(
             ServerLevel level, List<PreparedStartKey> starts, boolean trackInitialProgress) {
         return resolvePreparedStartsAsync(level, starts, trackInitialProgress, (PrepareTiming) null);
@@ -117,86 +119,80 @@ public final class PreparedStartResolver {
         completed.whenComplete((ignored, failure) -> {
             if (failure != null) inFlightBatches.forEach(batch -> batch.cancel(true));
         });
-        Object pumpLock = new Object();
-        java.util.concurrent.atomic.AtomicInteger nextOffset = new java.util.concurrent.atomic.AtomicInteger();
-        java.util.concurrent.atomic.AtomicInteger activeBatches = new java.util.concurrent.atomic.AtomicInteger();
+        int batchSize = StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE;
+        int slots = Math.min(Math.max(1, batchWindow), Math.ceilDiv(starts.size(), batchSize));
         long windowStartedAt = System.nanoTime();
         long epoch = ThreadPoolManager.currentEpoch();
 
-        Runnable[] pump = new Runnable[1];
-        pump[0] = () -> {
-            List<Integer> offsets = new ArrayList<>(batchWindow);
-            synchronized (pumpLock) {
+        // 每个并发名额负责一批，完成时认领下一批。没有剩余起点时直接归还名额。
+        class Window {
+            private int nextOffset = slots * batchSize;
+            private int active = slots;
+
+            void submit(int offset) {
                 if (completed.isDone()) return;
-                while (activeBatches.get() < batchWindow) {
-                    int offset = nextOffset.getAndAdd(StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE);
-                    if (offset >= starts.size()) break;
-                    activeBatches.incrementAndGet();
-                    offsets.add(offset);
-                }
-                if (trackInitialProgress) {
-                    int estimatedActiveThreads = Math.min(
-                            activeBatches.get() * StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE,
-                            resolutionRole == ThreadPoolManager.TaskRole.INITIAL
-                                    ? ThreadPoolManager.startupNativeStructureThreadCapacity()
-                                    : ThreadPoolManager.maxRuntimeStructureThreads());
-                    SamplingTelemetry.setPlanningActiveWorkers(
-                            Math.min(starts.size(), estimatedActiveThreads));
-                }
-            }
-            for (int offset : offsets) {
-                if (completed.isDone()) break;
                 if (!ThreadPoolManager.isEpoch(epoch)) {
                     completed.completeExceptionally(new CancellationException("结构起点窗口所属世界已失效"));
                     return;
                 }
-                var batch = resolvePreparedStartBatchOnce(
-                        level, starts, offset, trackInitialProgress, 0, resolvedStarts, resolutionRole, timing);
+                var batch = resolvePreparedStartBatchOnce(level, starts, offset, trackInitialProgress,
+                        0, resolvedStarts, resolutionRole, timing);
                 inFlightBatches.add(batch);
                 if (completed.isDone()) batch.cancel(true);
                 batch.whenComplete((ignored, failure) -> {
-                            inFlightBatches.remove(batch);
-                            boolean finished;
-                            if (timing != null) timing.observeWorkerThread();
-                            synchronized (pumpLock) {
-                                int remaining = activeBatches.decrementAndGet();
-                                if (completed.isDone()) return;
-                                if (trackInitialProgress) {
-                                    int estimatedActiveThreads = Math.min(
-                                            remaining * StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE,
-                                            resolutionRole == ThreadPoolManager.TaskRole.INITIAL
-                                                    ? ThreadPoolManager.startupNativeStructureThreadCapacity()
-                                                    : ThreadPoolManager.maxRuntimeStructureThreads());
-                                    SamplingTelemetry.setPlanningActiveWorkers(
-                                            Math.min(starts.size(), estimatedActiveThreads));
-                                }
-                                if (failure != null) {
-                                    completed.completeExceptionally(StructureAvoidanceService.unwrapCompletionFailure(failure));
-                                    return;
-                                }
-                                finished = nextOffset.get() >= starts.size() && remaining == 0;
-                                if (finished) {
-                                    long elapsedMs = StructureAvoidanceService.elapsedMillis(windowStartedAt);
-                                    double startsPerSecond = elapsedMs <= 0L
-                                            ? starts.size()
-                                            : starts.size() * 1000.0D / elapsedMs;
-                                    StructureAvoidanceService.LOGGER.info(
-                                            "【精确结构起点窗口吞吐与耗时】 " + "RoadWeaver exact structure window timing: dimension={} starts={} windowBatches={} elapsedMs={} startsPerSecond={}",
-                                            level.dimension().location(), starts.size(),
-                                            batchWindow, elapsedMs,
-                                            String.format(java.util.Locale.ROOT, "%.2f", startsPerSecond));
-                                    completed.complete(null);
-                                }
-                            }
-                            if (!finished) {
-                                ThreadPoolManager.runAsync(resolutionRole, pump[0]).whenComplete((next, error) -> {
-                                    if (error != null) completed.completeExceptionally(error);
-                                });
-                            }
-                        });
+                    inFlightBatches.remove(batch);
+                    finishBatch(failure);
+                });
             }
-        };
-        pump[0].run();
+
+            private void reportWorkers() {
+                if (!trackInitialProgress) return;
+                int capacity = resolutionRole == ThreadPoolManager.TaskRole.INITIAL
+                        ? ThreadPoolManager.startupNativeStructureThreadCapacity()
+                        : ThreadPoolManager.maxRuntimeStructureThreads();
+                SamplingTelemetry.setPlanningActiveWorkers(Math.min(starts.size(), Math.min(active * batchSize, capacity)));
+            }
+
+            private void finishBatch(Throwable failure) {
+                if (timing != null) timing.observeWorkerThread();
+                // 失败批次先结束窗口，避免同时完成的最后一批把失败误报为成功。
+                if (failure != null) {
+                    completed.completeExceptionally(StructureAvoidanceService.unwrapCompletionFailure(failure));
+                    return;
+                }
+                int offset;
+                synchronized (this) {
+                    if (completed.isDone()) return;
+                    offset = nextOffset;
+                    nextOffset += batchSize;
+                    if (offset >= starts.size()) {
+                        active--;
+                        reportWorkers();
+                        if (active > 0) return;
+                    }
+                }
+                if (offset >= starts.size()) {
+                    long elapsedMs = StructureAvoidanceService.elapsedMillis(windowStartedAt);
+                    double rate = elapsedMs <= 0 ? starts.size() : starts.size() * 1000.0D / elapsedMs;
+                    StructureAvoidanceService.LOGGER.info(
+                            "【精确结构起点窗口吞吐与耗时】 RoadWeaver exact structure window timing: dimension={} starts={} windowBatches={} elapsedMs={} startsPerSecond={}",
+                            starts.getFirst().dimension(), starts.size(), batchWindow, elapsedMs,
+                            String.format(java.util.Locale.ROOT, "%.2f", rate));
+                    completed.complete(null);
+                } else {
+                    try {
+                        ThreadPoolManager.runAsync(resolutionRole, () -> submit(offset)).whenComplete((next, error) -> {
+                            if (error != null) completed.completeExceptionally(error);
+                        });
+                    } catch (RuntimeException rejected) {
+                        completed.completeExceptionally(rejected);
+                    }
+                }
+            }
+        }
+        var window = new Window();
+        window.reportWorkers();
+        for (int i = 0; i < slots; i++) window.submit(i * batchSize);
         return completed;
     }
 
@@ -230,7 +226,7 @@ public final class PreparedStartResolver {
             if (milestone || logger.isDebugEnabled()) {
                 (milestone ? logger.atInfo() : logger.atDebug()).log(
                         "【精确结构起点批次结果与耗时】 RoadWeaver exact structure batch timing: dimension={} offset={} size={} attempt={} elapsedMs={} success={}",
-                        level.dimension().location(), offset, futures.size(), batchAttempt + 1,
+                        starts.get(offset).dimension(), offset, futures.size(), batchAttempt + 1,
                         StructureAvoidanceService.elapsedMillis(batchStartedAt), failure == null);
             }
             if (failure != null) return;
@@ -306,26 +302,19 @@ public final class PreparedStartResolver {
         }
         StructureAvoidanceDiagnostics.PREDICTED_DIRECT_LOOKUPS.incrementAndGet();
         if (start.structureSet() != null) {
-            if (!startupServerThreadBlocked && StructureAvoidanceDiagnostics.NATIVE_DIRECT_DISABLED.get()) {
-                return resolvePredictedChunkBoxesAsync(level, pos);
-            }
             long epoch = ThreadPoolManager.currentEpoch();
             StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.incrementAndGet();
             Supplier<List<OwnedStructureBox>> nativeResolution = () -> {
-                if (!ThreadPoolManager.isEpoch(epoch)) {
-                    throw new CancellationException("RoadWeaver world epoch changed before direct structure generation");
-                }
-                if (!startupServerThreadBlocked && StructureAvoidanceDiagnostics.NATIVE_DIRECT_DISABLED.get()) {
-                    throw new NativeDirectCircuitOpenException();
-                }
+                ThreadPoolManager.requireCurrentEpoch(epoch);
                 if (!startupServerThreadBlocked) acquireNativeDirectLane();
                 long started = timing != null && timing.collectsStructureSets() ? System.nanoTime() : 0;
                 List<OwnedStructureBox> boxes = null;
                 try {
+                    ThreadPoolManager.requireCurrentEpoch(epoch);
                     boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet());
                     return boxes;
                 } finally {
-                    if (!startupServerThreadBlocked) StructureAvoidanceDiagnostics.ACTIVE_NATIVE_DIRECT.decrementAndGet();
+                    if (!startupServerThreadBlocked) releaseNativeDirectLane();
                     if (started != 0) timing.recordNativeStart(start, System.nanoTime() - started, boxes == null);
                 }
             };
@@ -366,49 +355,38 @@ public final class PreparedStartResolver {
         List<StructureSet.StructureSelectionEntry> entries = structureSet.structures();
         if (entries.isEmpty()) return List.of();
         long scanStarted = TRACE_OVERLAP ? System.nanoTime() : 0;
-        ArrayList<StructureSet.StructureSelectionEntry> remaining = entries.size() == 1
-                ? null
-                : new ArrayList<>(entries);
-        WorldgenRandom random = StructureAvoidanceCache.STRUCTURE_SELECTION_RANDOM.get();
         long seed = generatorState.getLevelSeed();
-        random.setLargeFeatureSeed(seed, pos.x, pos.z);
+        // 单条目结构集直接生成。多条目按原版顺序加权抽取，每次失败只扣除被移除项的权重。
+        var candidates = entries.size() == 1 ? entries : new ArrayList<>(entries);
+        WorldgenRandom random = null;
+        int totalWeight = 0;
+        if (entries.size() > 1) {
+            random = StructureAvoidanceCache.STRUCTURE_SELECTION_RANDOM.get();
+            random.setLargeFeatureSeed(seed, pos.x, pos.z);
+            for (var entry : entries) totalWeight += entry.weight();
+        }
         var generator = level.getChunkSource().getGenerator();
-        while (remaining == null || !remaining.isEmpty()) {
-            int totalWeight = 0;
-            List<StructureSet.StructureSelectionEntry> candidates = remaining == null ? entries : remaining;
-            for (StructureSet.StructureSelectionEntry entry : candidates) {
-                totalWeight += entry.weight();
-            }
-            int selected = random.nextInt(totalWeight);
+        while (true) {
             int selectedIndex = 0;
-            for (int i = 0; i < candidates.size(); i++) {
-                selected -= candidates.get(i).weight();
-                if (selected < 0) {
-                    selectedIndex = i;
-                    break;
+            if (candidates.size() > 1) {
+                int selected = random.nextInt(totalWeight);
+                while (selected >= candidates.get(selectedIndex).weight()) {
+                    selected -= candidates.get(selectedIndex).weight();
+                    selectedIndex++;
                 }
             }
-            StructureSet.StructureSelectionEntry entry = candidates.get(selectedIndex);
-            Structure structure = entry.structure().value();
+            Structure structure = candidates.get(selectedIndex).structure().value();
             StructureStart start = structure.generate(
-                    level.registryAccess(),
-                    generator,
-                    generator.getBiomeSource(),
-                    generatorState.randomState(),
-                    level.getStructureManager(),
-                    seed,
-                    pos,
-                    0,
-                    level,
-                    structure.biomes()::contains);
+                    level.registryAccess(), generator, generator.getBiomeSource(), generatorState.randomState(),
+                    level.getStructureManager(), seed, pos, 0, level, structure.biomes()::contains);
             if (start != null && start.isValid()) {
                 traceOverlap(level, structureSetHolder, pos, scanStarted, "present");
                 Set<OwnedStructureBox> collected = new HashSet<>();
                 WorldgenAvoidance.collectPieces(level, EndpointOwnerResolver.levelOwner(level, structure, pos.toLong()), start, collected);
                 return List.copyOf(collected);
             }
-            if (remaining == null) break;
-            remaining.remove(selectedIndex);
+            if (candidates.size() == 1) break;
+            totalWeight -= candidates.remove(selectedIndex).weight();
         }
         traceOverlap(level, structureSetHolder, pos, scanStarted, "empty");
         return List.of();
@@ -424,19 +402,34 @@ public final class PreparedStartResolver {
                 System.nanoTime() - started));
     }
 
+    /** 每次醒来都复查游玩让路条件。限额也可能随负载上升，保留定时复查。 */
     public static void acquireNativeDirectLane() {
         while (!Thread.currentThread().isInterrupted()) {
-            if (StructureAvoidanceDiagnostics.NATIVE_DIRECT_DISABLED.get()) throw new NativeDirectCircuitOpenException();
-            net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.beforeBackgroundUnit(false);
-            int configuredLimit = InitialGenManager.isActive()
-                    ? nativeDirectWorkerMaximum()
-                    : net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.recommendedRoadWorkerThreads();
-            int limit = Math.max(1, Math.min(nativeDirectWorkerMaximum(), configuredLimit));
-            int active = StructureAvoidanceDiagnostics.ACTIVE_NATIVE_DIRECT.get();
-            if (active < limit && StructureAvoidanceDiagnostics.ACTIVE_NATIVE_DIRECT.compareAndSet(active, active + 1)) return;
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            RuntimeLoadPolicy.beforeBackgroundUnit(false);
+            int limit = InitialGenManager.isActive() ? ThreadPoolManager.startupNativeStructureThreadCapacity()
+                    : Math.min(ThreadPoolManager.maxRuntimeStructureThreads(), RuntimeLoadPolicy.recommendedRoadWorkerThreads());
+            synchronized (NATIVE_LANES) {
+                if (Thread.currentThread().isInterrupted()) break;
+                if (activeNative < limit) {
+                    activeNative++;
+                    return;
+                }
+                try {
+                    NATIVE_LANES.wait(10);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
-        throw new CancellationException("Interrupted while waiting for native structure capacity");
+        throw new CancellationException("等待原生结构解析名额时被中断");
+    }
+
+    /** 换世界时仍在运行的任务也会执行释放，名额只由实际持有的任务归还。 */
+    static void releaseNativeDirectLane() {
+        synchronized (NATIVE_LANES) {
+            activeNative--;
+            NATIVE_LANES.notify();
+        }
     }
 
     public static ExecutorService nativeDirectExecutor() {
@@ -461,7 +454,6 @@ public final class PreparedStartResolver {
 
     public static int nativeDirectWorkerMaximum() {
         // 扩大的查询通道仅供开局预热，运行期预测沿用正常结构预算。
-
         return InitialGenManager.isActive()
                 ? ThreadPoolManager.startupNativeStructureThreadCapacity()
                 : ThreadPoolManager.maxRuntimeStructureThreads();

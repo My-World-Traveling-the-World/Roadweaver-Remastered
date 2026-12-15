@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.WorldgenFingerprintService;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
+import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -205,14 +206,8 @@ public final class RoadPlanningReadinessIndex {
     /** 初始道路分片与状态提交后再发布覆盖，避免先报READY后存盘。 */
     public static void markInitialCoverageReady(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        int radius = Math.max(1, ConfigService.get().planning().initialPlanRadiusChunks());
-        BlockPos spawn = level.getSharedSpawnPos();
-        int centerChunkX = spawn.getX() >> 4;
-        int centerChunkZ = spawn.getZ() >> 4;
-        int minChunkX = centerChunkX - radius;
-        int maxChunkX = centerChunkX + radius;
-        int minChunkZ = centerChunkZ - radius;
-        int maxChunkZ = centerChunkZ + radius;
+        var area = InitialGenerationCheckpointStore.initialArea(level);
+        if (area == null) return;
         // 初始规划已提交，整批共用同一份连接表。已取得路径的边对所有区域都满足就绪条件。
         var connections = WorldDataProvider.getInstance().getStructureConnections(level);
         if (connections == null) return;
@@ -220,12 +215,11 @@ public final class RoadPlanningReadinessIndex {
                 .filter(edge -> plannedPath(level, edge) == null).toList();
         var world = worldKey(level);
         var regions = new ArrayList<Long>();
-        for (int regionX = Math.floorDiv(minChunkX, REGION_CHUNKS);
-             regionX <= Math.floorDiv(maxChunkX, REGION_CHUNKS); regionX++) {
-            for (int regionZ = Math.floorDiv(minChunkZ, REGION_CHUNKS);
-                 regionZ <= Math.floorDiv(maxChunkZ, REGION_CHUNKS); regionZ++) {
-                if (!coverageContainsRegion(
-                        minChunkX, minChunkZ, maxChunkX, maxChunkZ, regionX, regionZ)) continue;
+        for (int regionX = Math.floorDiv(area.minChunkX(), REGION_CHUNKS);
+             regionX <= Math.floorDiv(area.maxChunkX(), REGION_CHUNKS); regionX++) {
+            for (int regionZ = Math.floorDiv(area.minChunkZ(), REGION_CHUNKS);
+                 regionZ <= Math.floorDiv(area.maxChunkZ(), REGION_CHUNKS); regionZ++) {
+                if (!coverageContainsRegion(area, regionX, regionZ)) continue;
                 var key = new RegionKey(world, regionX, regionZ);
                 if (unresolved.stream().anyMatch(edge -> corridorTouchesRegion(edge, key))) continue;
                 regions.add(packRegion(regionX, regionZ));
@@ -257,6 +251,7 @@ public final class RoadPlanningReadinessIndex {
     /** 当前连接触及正在规划的区域时，为协调器保留处理通道。 */
     public static boolean shouldReserveForCoordinator(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) return false;
+        if (InitialGenManager.reservedForContinuation(level, connection)) return true;
         WorldKey world = worldKey(level);
         for (RegionKey activeKey : ACTIVE) {
             if (!activeKey.world.equals(world)) continue;
@@ -377,19 +372,10 @@ public final class RoadPlanningReadinessIndex {
 
     private static boolean adoptCompletedInitialCoverage(ServerLevel level, int regionX, int regionZ) {
         // 开局仍在运行时直接返回，完成后再检查持久化覆盖与区域路径。
-        if (InitialGenManager.isActive()) return false;
+        if (InitialGenManager.isActive() || InitialGenManager.isContinuing(level)) return false;
         if (InitialGenManager.shouldRunInitialGeneration(level)) return false;
-        int radius = Math.max(1, ConfigService.get().planning().initialPlanRadiusChunks());
-        BlockPos spawn = level.getSharedSpawnPos();
-        int centerChunkX = spawn.getX() >> 4;
-        int centerChunkZ = spawn.getZ() >> 4;
-        if (!coverageContainsRegion(
-                centerChunkX - radius,
-                centerChunkZ - radius,
-                centerChunkX + radius,
-                centerChunkZ + radius,
-                regionX,
-                regionZ)) return false;
+        var area = InitialGenerationCheckpointStore.initialArea(level);
+        if (!coverageContainsRegion(area, regionX, regionZ)) return false;
         if (!regionPlanningDataReady(level, regionX, regionZ)) return false;
         return adoptCoverageReady(worldState(level), key(level, regionX, regionZ));
     }
@@ -408,23 +394,13 @@ public final class RoadPlanningReadinessIndex {
         }
     }
 
-    private static boolean coverageContainsRegion(
-            int plannedMinChunkX,
-            int plannedMinChunkZ,
-            int plannedMaxChunkX,
-            int plannedMaxChunkZ,
-            int regionX,
-            int regionZ) {
-        int regionMinChunkX = regionX * REGION_CHUNKS;
-        int regionMinChunkZ = regionZ * REGION_CHUNKS;
-        int regionMaxChunkX = regionMinChunkX + REGION_CHUNKS - 1;
-        int regionMaxChunkZ = regionMinChunkZ + REGION_CHUNKS - 1;
-        // 开局已经处理地形和结构边界，就绪判断只确认Chunky生成范围包含在持久规划占地内。
-
-        return regionMinChunkX >= plannedMinChunkX
-                && regionMinChunkZ >= plannedMinChunkZ
-                && regionMaxChunkX <= plannedMaxChunkX
-                && regionMaxChunkZ <= plannedMaxChunkZ;
+    /** 只认领完整落在原开局规划范围中的区域，负坐标同样按区块边界判断。 */
+    static boolean coverageContainsRegion(InitialGenerationCheckpointStore.InitialArea area, int regionX, int regionZ) {
+        if (area == null) return false;
+        long minX = (long) regionX * REGION_CHUNKS;
+        long minZ = (long) regionZ * REGION_CHUNKS;
+        return minX >= area.minChunkX() && minX + REGION_CHUNKS - 1 <= area.maxChunkX()
+                && minZ >= area.minChunkZ() && minZ + REGION_CHUNKS - 1 <= area.maxChunkZ();
     }
 
     private static boolean regionPlanningDataReady(ServerLevel level, int regionX, int regionZ) {

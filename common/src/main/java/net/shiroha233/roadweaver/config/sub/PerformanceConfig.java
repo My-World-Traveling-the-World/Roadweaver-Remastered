@@ -12,6 +12,8 @@ public final class PerformanceConfig implements SubConfig {
     private int sharedWorkerThreads = 0;
     /** 零值使用硬件自适应开局预算，避免写死某台机器的并行度。 */
     private int initialGenerationThreads = 0;
+    /** 开局先交付出生点到村庄的道路，其余初始连接按游玩期预算继续。 */
+    private boolean spawnFirst = true;
     /** 限制开局结束后的普通道路在途任务数，控制后台工作积压。 */
     private int maxConcurrentGenerations = 3;
     /** 单独限制空闲低优先级任务，避免其占满普通道路通道。 */
@@ -114,6 +116,7 @@ public final class PerformanceConfig implements SubConfig {
         PerformanceConfig copy = new PerformanceConfig();
         copy.sharedWorkerThreads = this.sharedWorkerThreads;
         copy.initialGenerationThreads = this.initialGenerationThreads;
+        copy.spawnFirst = this.spawnFirst;
         copy.maxConcurrentGenerations = this.maxConcurrentGenerations;
         copy.idleConcurrentGenerations = this.idleConcurrentGenerations;
         // 手绘优先配置
@@ -148,6 +151,8 @@ public final class PerformanceConfig implements SubConfig {
     public void setSharedWorkerThreads(int v) { this.sharedWorkerThreads = sanitizeOptionalThreadCap(v); }
     public int initialGenerationThreads() { return initialGenerationThreads; }
     public void setInitialGenerationThreads(int v) { this.initialGenerationThreads = sanitizeInitialGenerationThreads(v); }
+    public boolean spawnFirst() { return spawnFirst; }
+    public void setSpawnFirst(boolean value) { spawnFirst = value; }
     public int maxConcurrentGenerations() { return maxConcurrentGenerations; }
     public void setMaxConcurrentGenerations(int v) { this.maxConcurrentGenerations = Math.max(1, Math.min(128, v)); }
 

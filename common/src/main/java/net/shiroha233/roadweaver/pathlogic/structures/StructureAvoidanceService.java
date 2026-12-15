@@ -135,6 +135,12 @@ public final class StructureAvoidanceService {
         void close();
     }
 
+    /** 旧档粗稿可能仍在磁盘，当前世界的建筑保护快照需要另行确认。 */
+    public static boolean hasPlanningSnapshot(ServerLevel level, StructureConnection edge) {
+        var snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, edge));
+        return snapshot != null && snapshot != PlanningSnapshot.EMPTY;
+    }
+
     /** 样条和栅格产物使用同一保护快照复验，避免后处理切入保护列。 */
     public static PlanningSnapshot requirePlanningSnapshot(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) {

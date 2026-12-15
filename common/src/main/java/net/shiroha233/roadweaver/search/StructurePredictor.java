@@ -91,13 +91,6 @@ public final class StructurePredictor {
             }
         }
 
-        /** 自定义放置缺少区域公式，只有避让预测需要逐区块检查当前瓦片。 */
-        void forEachChunk(Consumer<ChunkPos> accept) {
-            for (int x = minX; x <= maxX; x++) {
-                for (int z = minZ; z <= maxZ; z++) accept.accept(new ChunkPos(x, z));
-            }
-        }
-
         /** 放置子类可能重写起点判定。只有原版实现能安全地按散布单元或同心环枚举。 */
         void forEachAvoidance(ChunkGeneratorStructureState state, StructurePlacement placement,
                 boolean prefilter, Consumer<ChunkPos> accept) {
@@ -106,10 +99,22 @@ public final class StructurePredictor {
             };
             if (placement.getClass() == ConcentricRingsStructurePlacement.class) {
                 forEachRing(state, (ConcentricRingsStructurePlacement) placement, collect);
-            } else if (placement.getClass() == RandomSpreadStructurePlacement.class) {
-                forEachSpread((RandomSpreadStructurePlacement) placement, state.getLevelSeed(), prefilter, collect);
-            } else {
-                forEachChunk(collect);
+                return;
+            }
+            boolean denseSpread = placement.getClass() == RandomSpreadStructurePlacement.class;
+            if (denseSpread) {
+                var spread = (RandomSpreadStructurePlacement) placement;
+                if (!prefilter || spread.spacing() != 1 || spread.separation() != 0) {
+                    forEachSpread(spread, state.getLevelSeed(), prefilter, collect);
+                    return;
+                }
+            }
+            // 原版宝藏和矿井每个区块都是散布原点，先验频率再完整核验少量通过者。自定义放置逐块完整核验。
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (denseSpread && !placement.applyAdditionalChunkRestrictions(x, z, state.getLevelSeed())) continue;
+                    if (placement.isStructureChunk(state, x, z)) accept.accept(new ChunkPos(x, z));
+                }
             }
         }
     }

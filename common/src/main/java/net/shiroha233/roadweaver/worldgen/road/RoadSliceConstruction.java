@@ -24,6 +24,9 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BuoyMarkerPlanner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationCursor;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
@@ -56,10 +59,21 @@ final class RoadSliceConstruction {
     Set<Decoration> decorations() { return decorations; }
     Map<Long, RefusalAccumulator> refusals() { return refusals; }
 
-    /** 各切片沿用事务内认领和拒建集合，按存档站序同步执行，桥头最后收尾。 */
-    boolean processRoadSlice(RoadChunkSlice slice, SharedBridgeConstruction sharedBridges) {
+    /** 站序、随机源和共桥证据随片段保留，桥头收尾只在最后一站返回后执行一次。 */
+    record SliceWork(ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
+        boolean advance(boolean incremental) {
+            if (incremental) {
+                if (state.cursor().advance(1, () -> true, station) > 0) return false;
+            } else {
+                state.cursor().runAll(station);
+            }
+            return state.cursor().state() == ConstructionStationCursor.State.COMPLETE;
+        }
+    }
+
+    SliceWork processRoadSlice(RoadChunkSlice slice, SharedBridgeConstruction sharedBridges) {
         if (!cfg.roadAppearance().roadsEnabled()) {
-            return false;
+            return null;
         }
 
         // 正常旧NBT已由存储层归一；直接传入空target_y的兼容调用也须给各块同一整路剖面。
@@ -75,14 +89,14 @@ final class RoadSliceConstruction {
         if (roadType != 0 && roadType != 1) {
             LOGGER.warn("【道路类型不支持，拒绝无效施工片段】 " + "RoadWeaver rejected malformed road slice with unsupported roadType={} chunk={} road={}",
                     roadType, currentChunk, roadFingerprint);
-            return false;
+            return null;
         }
 
         List<RoadSegmentPlacement> segments = data.roadSegmentList();
         if (segments == null || segments.size() < 5) {
             LOGGER.warn("【站点数不足，拒绝无效施工片段】 " + "RoadWeaver rejected malformed road slice with too few segments chunk={} road={} segments={}",
                     currentChunk, roadFingerprint, segments == null ? 0 : segments.size());
-            return false;
+            return null;
         }
 
         var prepared = prepare(data, slice);
@@ -99,7 +113,6 @@ final class RoadSliceConstruction {
         var bridgeRanges = inputs.bridgeRanges();
         var spanMasks = inputs.spanMasks();
         var bridgeSegment = inputs.bridgeSegment();
-        var isBridge = inputs.isBridge();
         boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
                 && !useBuoysInstead && !bridgeRanges.isEmpty();
         boolean finishLanding = bridgeEnabled && usePersisted
@@ -107,14 +120,24 @@ final class RoadSliceConstruction {
         var built = stableBridge || finishLanding ? new BitSet() : null;
         if (built != null) work.recordBuiltBridgeStations(built);
         // 落块先成功才接受复用。格式上保留双桥，使保护拒建或主人不在本块时仍能各自施工。
+        IntConsumer station = work;
         if (stableBridge) {
             var covered = sharedBridges.covered(data, bridgeRanges, spanMasks, slice.segmentCount(), slice::segmentIndexAt);
-            state.cursor().runAll(i -> {
+            station = i -> {
                 if (!covered.get(i)) work.accept(i);
-            });
-        } else {
-            state.cursor().runAll(work);
+            };
         }
+        return new SliceWork(state, station, () -> finishRoadSlice(inputs, state, refusalSink, built,
+                finishLanding, stableBridge ? sharedBridges : null));
+    }
+
+    private boolean finishRoadSlice(ConstructionStationWork.Inputs inputs, ConstructionSliceState state,
+            RefusalAccumulator refusalSink, BitSet built, boolean finishLanding, SharedBridgeConstruction sharedBridges) {
+        var data = inputs.data();
+        var slice = inputs.slice();
+        var spanMasks = inputs.spanMasks();
+        var isBridge = inputs.isBridge();
+        long roadFingerprint = slice.fingerprint();
         if (!refusalSink.stations().isEmpty()) {
             // 首批告警会节流，分块汇总保留每个拒建站及现场原因，避免把未铺站误诊成接坡坏了。
             LOGGER.warn("【当前区块道路拒建站明细】 [ROAD-CONSTRUCTION-REFUSALS] road={} chunk={} stations={}",
@@ -122,7 +145,7 @@ final class RoadSliceConstruction {
         }
         // 坡道必须在模板重复投影结束后落块。共享桥段仍由首次成功建成的一侧负责。
         // 普通站拒建不能拦住本块已铺桥段的接坡，否则重试会跳过已认领的桥站并遗留整格断层。
-        if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built,
+        if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, inputs.bridgeSegment(), built,
                 (station, reason) -> refusalSink.stations().putIfAbsent(station, reason))) {
             state.fail();
             // 收尾本身失败时撤回桥站认领，避免同次缺口重试误把未完成的半格铺面当作已完成。
@@ -132,7 +155,7 @@ final class RoadSliceConstruction {
         }
         boolean completed = state.completed()
                 && refusalSink.stations().values().stream().noneMatch(RoadSliceConstruction::mustRemainUnbuilt);
-        if (stableBridge && completed) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
+        if (sharedBridges != null && completed) sharedBridges.recordCompleted(data, inputs.bridgeRanges(), spanMasks, built);
         LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
                         + "reuse={} gap={} completed={}",
                 roadFingerprint, currentChunk, slice.segmentCount(),
@@ -147,7 +170,7 @@ final class RoadSliceConstruction {
             }
             LOGGER.warn("【道路区块施工尚未完成】 " + "RoadWeaver chunk construction incomplete road={} chunk={} tunnelStations={} "
                             + "tunnelJunctionStations={} segments={}",
-                    roadFingerprint, currentChunk, tunnelStations, tunnelJunctionStations, segments.size());
+                    roadFingerprint, currentChunk, tunnelStations, tunnelJunctionStations, inputs.segments().size());
         }
         return completed;
 

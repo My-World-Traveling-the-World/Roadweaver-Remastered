@@ -742,6 +742,8 @@
   "config.roadweaver.option.pathfindingCost.headingShortLegMultiplier.tooltip": "Local repair only; does not set main BAND metric costs. Extra multiplier for short-leg turns during local switchback repair, from 1 to 100.",
   "config.roadweaver.option.performance.sharedWorkerThreads": "Shared worker threads",
   "config.roadweaver.option.performance.sharedWorkerThreads.tooltip": "Shared worker threads during gameplay. 0 = derive from hardware.\nWARNING - two limits apply: (1) the effective cap is min(12, CPU cores - 2); larger values are ignored. (2) While you move or interact, foreground protection forces this down to 2 (and to 1 under HyperSpeed cruise protection) - raising it has no effect then.\nChanges are hot-applied within about one second; no need to reopen the save.",
+  "config.roadweaver.option.performance.spawnFirst": "Prioritize spawn roads",
+  "config.roadweaver.option.performance.spawnFirst.tooltip": "Generate a route from spawn to a village first and finish the remaining roads in the background. Turn off to wait for the entire initial network.",
   "config.roadweaver.option.performance.initialGenerationThreads": "Initial generation threads",
   "config.roadweaver.option.performance.initialGenerationThreads.tooltip": "Worker threads used during initial world generation. 0 = derive from hardware and memory.\nWARNING: this value is read once when the server starts and then cached - you MUST reopen the save (or restart the game) for changes to take effect. Editing it in this menu does nothing immediately.",
   "config.roadweaver.option.performance.maxConcurrentGenerations": "Max concurrent generations",

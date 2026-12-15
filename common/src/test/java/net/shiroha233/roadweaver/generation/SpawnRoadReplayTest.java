@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
@@ -38,6 +39,116 @@ class SpawnRoadReplayTest {
     private static final BlockPos WEST = JOIN.west(64);
     private static final BlockPos NORTH = JOIN.north(40);
     private static final StructureConnection ORIGINAL = new StructureConnection(VILLAGE, SPAWN);
+
+    @ParameterizedTest
+    @ValueSource(strings = {"noShard", "published", "deleted", "player", "mismatch"})
+    void interruptedPublicationRecoversOnlyMatchingUnclaimedRoad(String interruption, @TempDir Path root) throws Exception {
+        var remote = new StructureConnection(WEST, JOIN);
+        var direct = route(List.of(SPAWN, SPAWN.east(80), VILLAGE), SPAWN, VILLAGE);
+        var key = PlannedPathKey.of(ORIGINAL);
+        var result = new InitialGenManager.GenResult(key, ORIGINAL, RoadGenerationService.InitialTaskResult.COMPLETED, direct);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL, remote));
+            new InitialRoadReceipt(List.of(ORIGINAL), List.of(), Map.of(key, result)).stage(level, List.of(direct));
+            if (interruption.equals("mismatch")) RoadShardStorage.addRoad(level, route(List.of(SPAWN, JOIN, VILLAGE), SPAWN, VILLAGE));
+            else if (!interruption.equals("noShard")) RoadShardStorage.addRoad(level, direct);
+            if (interruption.equals("deleted")) StructureFileStorage.suppressConnection(level, SPAWN, VILLAGE);
+            if (interruption.equals("player")) {
+                StructureFileStorage.setStructureConnections(level, List.of(remote));
+                StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(ORIGINAL), "{}");
+            }
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            InitialRoadReceipt.recover(level);
+            var connections = StructureFileStorage.getStructureConnections(level);
+            assertTrue(connections.contains(remote));
+            if (interruption.equals("deleted")) assertEquals(List.of(remote), connections);
+            else {
+                var status = interruption.equals("published") ? ConnectionStatus.COMPLETED : ConnectionStatus.PLANNED;
+                assertTrue(connections.contains(new StructureConnection(VILLAGE, SPAWN, status)));
+            }
+            assertEquals(interruption.equals("noShard") ? 0 : 1, RoadShardStorage.loadAll(level).size());
+        });
+    }
+
+    @Test void interruptedBranchRestoresItsActualEndpointsAndSupplement(@TempDir Path root) throws Exception {
+        var main = new StructureConnection(WEST, VILLAGE);
+        var branch = new StructureConnection(SPAWN, JOIN);
+        var roads = List.of(road(WEST, VILLAGE), road(SPAWN, JOIN));
+        var key = PlannedPathKey.of(ORIGINAL);
+        var result = new InitialGenManager.GenResult(key, branch, RoadGenerationService.InitialTaskResult.COMPLETED, roads.getLast());
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
+            new InitialRoadReceipt(List.of(ORIGINAL), List.of(main), Map.of(key, result)).stage(level, roads);
+            RoadShardStorage.addRoads(level, roads);
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            assertEquals(List.of(new StructureConnection(SPAWN, JOIN, ConnectionStatus.COMPLETED),
+                    new StructureConnection(WEST, VILLAGE, ConnectionStatus.COMPLETED)),
+                    StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test void continuationDoesNotStealManualOrNewEdges() {
+        var auto = new StructureConnection(JOIN, WEST);
+        var manual = new StructureConnection(JOIN, NORTH);
+        var completed = new StructureConnection(VILLAGE, SPAWN, ConnectionStatus.COMPLETED);
+        var other = new StructureConnection(SPAWN, WEST);
+        var owned = Set.of(PlannedPathKey.of(ORIGINAL), PlannedPathKey.of(auto), PlannedPathKey.of(manual));
+        assertEquals(List.of(auto), InitialRoadContinuation.remaining(owned,
+                List.of(manual, completed, auto, other), edge -> !edge.equals(manual)));
+        assertTrue(InitialRoadContinuation.remaining(owned, List.of(other, completed), edge -> true).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"接通", "主路断开", "高架跨越", "保护缺口", "未提交", "已删除"})
+    void reloadRechecksTheActualPavementFromSpawnToTheVillageBoundary(String variant, @TempDir Path root)
+            throws Exception {
+        var branch = road(SPAWN, JOIN);
+        var donor = road(WEST, VILLAGE.west(16), WEST, VILLAGE);
+        var spans = switch (variant) {
+            case "主路断开" -> List.of(new RoadSpan(JOIN.east(10), JOIN.east(25), SpanType.NETWORK_REUSE));
+            case "保护缺口" -> List.of(new RoadSpan(JOIN.west(18), JOIN.west(12), SpanType.PROTECTED_GAP));
+            default -> List.<RoadSpan>of();
+        };
+        var heights = variant.equals("高架跨越") ? Collections.nCopies(donor.roadSegmentList().size(), 99) : donor.targetY();
+        var actual = new RoadData(3, 0, List.of(), List.of(), donor.roadSegmentList(), spans,
+                heights, donor.ownerA2dKey(), donor.ownerB2dKey());
+        var pending = new StructureConnection(NORTH, WEST);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.addStructures(level, List.of(new StructureInfo(VILLAGE, "minecraft:village_plains")),
+                    StructureFileStorage.SOURCE_PREDICTED);
+            RoadShardStorage.addRoads(level, List.of(branch, actual));
+            StructureFileStorage.setStructureConnections(level, List.of(pending,
+                    new StructureConnection(SPAWN.atY(0), JOIN.atY(0), ConnectionStatus.COMPLETED),
+                    new StructureConnection(WEST, VILLAGE, variant.equals("未提交") ? ConnectionStatus.FAILED : ConnectionStatus.COMPLETED)));
+            if (variant.equals("已删除")) StructureFileStorage.suppressConnection(level, WEST, VILLAGE);
+        });
+        inTemporaryWorld(root, level -> {
+            var saved = StructureFileStorage.getStructureConnections(level);
+            boolean connected = variant.equals("接通");
+            assertEquals(connected, SpawnFirstRoutes.connected(level, saved, List.of()));
+            var selected = SpawnFirstRoutes.select(level, List.of(pending), saved);
+            assertEquals(connected, selected.connected());
+            assertEquals(connected ? List.of(pending) : List.of(), selected.remaining());
+            assertEquals(connected, SpawnFirstRoutes.preselect(level, List.of(pending), saved).connected());
+        });
+    }
+
+    @Test void reloadAlsoRecognizesTheVillageBranchWhenSpawnOwnsTheDonor(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.addStructures(level, List.of(new StructureInfo(VILLAGE, "minecraft:village_plains")),
+                    StructureFileStorage.SOURCE_PREDICTED);
+            RoadShardStorage.addRoads(level, List.of(road(NORTH, SPAWN), road(VILLAGE, JOIN)));
+            StructureFileStorage.setStructureConnections(level, List.of(
+                    new StructureConnection(NORTH, SPAWN, ConnectionStatus.COMPLETED),
+                    new StructureConnection(VILLAGE, JOIN, ConnectionStatus.COMPLETED)));
+        });
+        inTemporaryWorld(root, level -> assertTrue(SpawnFirstRoutes.connected(level,
+                StructureFileStorage.getStructureConnections(level), List.of())));
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

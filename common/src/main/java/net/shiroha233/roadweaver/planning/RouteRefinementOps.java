@@ -70,6 +70,20 @@ public final class RouteRefinementOps {
     public static CompletableFuture<Void> prepareConnectivityCandidates(ServerLevel level, List<StructureConnection> candidates) {
         return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, candidates, null, false);
     }
+
+    /** 延后生成的边只发布过拓扑。先认出走廊内的建筑，再把本批粗稿交给原有精修流程。 */
+    public static CompletableFuture<Void> prepareDeferredRoutes(ServerLevel level, List<StructureConnection> tasks) {
+        var settings = ConfigService.captureRouteSettings();
+        long epoch = ThreadPoolManager.currentEpoch();
+        return prepareConnectivityCandidates(level, tasks).thenCompose(ignored -> {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                return refineInitialBatchAsync(level, ConflictWindowOps.initialSamplingBounds(level, tasks), tasks,
+                        settings.pathfindingCost().effectivePathGridStep(), RoadTerrainPlanningPort.InitialSolvePass.CAPTURE);
+            }
+        });
+    }
+
     public static CompletableFuture<Void> refineInitialRoutesAsync(
             ServerLevel level,
             List<StructureConnection> connections,

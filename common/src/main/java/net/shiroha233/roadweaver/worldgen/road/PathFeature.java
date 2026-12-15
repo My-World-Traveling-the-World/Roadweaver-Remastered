@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.worldgen.road;
 
 import com.mojang.serialization.Codec;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.server.level.ServerLevel;
@@ -13,6 +14,9 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursor;
+import java.lang.ref.WeakReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -46,6 +50,58 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     }
 
     public enum LoadedPlacement { PLACED, EMPTY_PLAN, NO_PLACEMENT, DEFERRED }
+
+    /** 每个世界最多保存一个回填事务。弱引用只校验区块身份，不阻止卸载。 */
+    public static final class LoadedReplay {
+        private WeakReference<LevelChunk> owner;
+        private ModConfig configuration;
+        private ConstructionTransactionCursor<RoadChunkPlan> cursor;
+        private long key;
+
+        public boolean pending() { return cursor != null; }
+        public long key() { return key; }
+
+        public void cancel() {
+            if (cursor != null) {
+                var previous = cursor;
+                cursor = null;
+                previous.cancel();
+            }
+        }
+
+        /** 每次续跑重新确认区块、配置和计划归属。失效时让原队列重新读取当前版本。 */
+        public LoadedPlacement advance(ServerLevel server, LevelChunk loaded, long seed, BooleanSupplier expired) {
+            if (loaded == null || !RoadConstructionLedger.isAvailable(server)) {
+                cancel();
+                return LoadedPlacement.DEFERRED;
+            }
+            if (cursor == null) {
+                configuration = ConfigService.get();
+                var cfg = configuration.snapshot();
+                var chunk = loaded.getPos();
+                var plan = RoadWorldgenPlanCache.get(server, chunk, cfg);
+                if (!plan.isAvailable()) return LoadedPlacement.DEFERRED;
+                if (plan.slices().isEmpty()) return LoadedPlacement.EMPTY_PLAN;
+                key = chunk.toLong();
+                owner = new WeakReference<>(loaded);
+                cursor = new RoadChunkConstruction(server, server, chunk, RandomSource.create(seed), cfg, plan).loadedCursor();
+            } else if (owner.get() != loaded || configuration != ConfigService.get() || !configuration.roadAppearance().roadsEnabled()) {
+                cancel();
+                return LoadedPlacement.DEFERRED;
+            }
+            var current = cursor;
+            try {
+                if (!current.advanceUntil(expired) || current.stage() == ConstructionTransactionCursor.Stage.CANCELLED) {
+                    return LoadedPlacement.DEFERRED;
+                }
+                return current.runAll() ? LoadedPlacement.PLACED : LoadedPlacement.NO_PLACEMENT;
+            } catch (RoadChunkPlan.Deferred unavailable) {
+                return LoadedPlacement.DEFERRED;
+            } finally {
+                if (cursor == current && current.terminal()) cursor = null;
+            }
+        }
+    }
 
     /** 回填先看当前计划再直接消费同一版本，不在两层各查一次 LRU。 */
     public static LoadedPlacement replayLoadedChunk(ServerLevel server, ChunkPos chunk, long randomSeed) {

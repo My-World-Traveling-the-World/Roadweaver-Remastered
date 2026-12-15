@@ -47,14 +47,15 @@ public final class InitialRouteSubmitOps {
     public static BatchGenerationResult submitAndCollectAtStep(
             ServerLevel level, List<StructureConnection> tasks, int step, boolean localOnly,
             List<BlockPos> prefetchedRoutePositions) {
-        InitialGenManager.roadGenerationWorkersActive = true;
-        ThreadPoolManager.setSharedRuntimeThreads(Math.max(
+        boolean startup = InitialGenManager.active;
+        InitialGenManager.roadGenerationWorkersActive = startup;
+        if (startup) ThreadPoolManager.setSharedRuntimeThreads(Math.max(
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         var settings = ConfigService.captureRouteSettings();
         try (var scope = ConfigService.useRouteSettings(settings)) {
             prefetchInitialRoadHeights(level, tasks, step, prefetchedRoutePositions);
-            List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), index -> {
+            List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), !startup, index -> {
                 StructureConnection task = tasks.get(index);
                 return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                     InitialGenManager.generating.incrementAndGet();
@@ -100,7 +101,7 @@ public final class InitialRouteSubmitOps {
             return collectInitialRouteBatch(level, tasks, step, futures);
         } finally {
             InitialGenManager.roadGenerationWorkersActive = false;
-            ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
+            if (startup) ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
         }
     }
 
@@ -143,7 +144,7 @@ public final class InitialRouteSubmitOps {
                 prefetchStep, routeCount, prefetchPositions.size(), batchCount,
                 Math.ceilDiv(prefetchPositions.size(), batchCount), reusePrewarm,
                 sampler.backendName(), sampler.deviceName());
-        List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, batch -> {
+        List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, !InitialGenManager.active, batch -> {
             int batchNumber = batch + 1;
             List<BlockPos> slice = prefetchSlice(prefetchPositions, batch, batchCount);
             return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
@@ -249,7 +250,7 @@ public final class InitialRouteSubmitOps {
                         if (result != null) {
                             results.put(result.originalKey(), result);
                             if (result.road() != null) roads.add(result.road());
-                            if (step != -1) updateRouteBatchProgress(level, task, result);
+                            if (step != -1 && InitialGenManager.active) updateRouteBatchProgress(level, task, result);
                         }
                     } catch (CancellationException cancelled) {
                         throw cancelled;

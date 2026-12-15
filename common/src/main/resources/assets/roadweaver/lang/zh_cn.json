@@ -742,6 +742,8 @@
   "config.roadweaver.option.pathfindingCost.headingShortLegMultiplier.tooltip": "仅局部修复使用，不改变BAND主度量。短腿段的转向代价倍数，用来压制密集小折角",
   "config.roadweaver.option.performance.sharedWorkerThreads": "共享工作线程数",
   "config.roadweaver.option.performance.sharedWorkerThreads.tooltip": "0 表示按硬件自动决定。多条路并行生成时共用这个池",
+  "config.roadweaver.option.performance.spawnFirst": "出生点道路优先",
+  "config.roadweaver.option.performance.spawnFirst.tooltip": "优先生成出生点通往村庄的道路，余路在后台续建。关闭后等待整个初始路网完成规划",
   "config.roadweaver.option.performance.initialGenerationThreads": "初始生成线程数",
   "config.roadweaver.option.performance.initialGenerationThreads.tooltip": "开局批量生成路网时的线程数，0 表示自动",
   "config.roadweaver.option.performance.maxConcurrentGenerations": "最大并发生成数",

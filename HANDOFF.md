@@ -1,6 +1,6 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 15 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `d91d7d9b` 继续，推进 A35–A43 的开局预热、施工调度、存储及代码整理。主世界限定，隔离服暂停。
+更新于北京时间 2026 年 12 月 15 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本批从 `5d290cc7` 继续，完成 A37、A39、A40、A44 的结构预热、跨刻回填、出生点优先和余路续建。主世界限定，隔离服暂停。
 
 ## 当前安排
 
@@ -8,14 +8,21 @@
 
 ### 本批结果
 
+- **出生点优先**　性能设置里的 `performance.spawnFirst` 默认开启，旧配置缺项时也会开启。出生点到首村的道路落库并通过连通复核后，记录 `INITIAL-SPAWN-READY`，结束进服等待。首选失败时继续尝试候补，缺少完整候选时按全批处理。关闭开关可等待整个开局路网完成规划。区块实际铺设另由施工队列完成。
+- **远端续建与重进**　每次从近端选一条待建边，加上需要协商的共桥及借道边，按运行期负载续建。连接表保存剩余工作，`initial-generation/pending-roads.json` 保存分片写入与连接发布之间的回执。重进时核对指纹、自动归属和借道连通。原开局范围与已发布首村道路复核通过后，继续未完的边。整网收尾才提交覆盖并完成检查点。
+- **跨刻施工**　已加载区块在完整站之间让出主线程，铺设和修补共用每刻 4 毫秒软预算、8 块上限。等待时保留手绘票据，卸载、改线或取消时释放施工状态。`CHUNK-REPLAY-TIMING` 的 `paused=true` 代表仍需续跑，区块事务的 `waitUs` 单列跨刻等待。
+- **预热与通行**　三种子的结构预筛候选和部件盒归属与对照一致。历史样本的 20 条边中，首批选中 1 条。九组地形共 144 份道路 NBT、地形摘要和通过阶段与前批一致。详见[出生点优先与跨刻施工](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日出生点优先与跨刻施工)。
+
+**下一步**　R7 恢复后，用同种子、同线程配置分别测量进服放行、首路实际通行和整网落盘时间。检查后台续建中断重进与手绘接管，按完整刻复查单站、装饰和刻末写盘的耗时尖峰。整轮提速 20 倍仍待实测。
+
+**按需诊断**　`-Droadweaver.draftTimings=true` 输出各路首次求解、复用原因及补采数，`-Droadweaver.structureStartTimings=true` 输出分结构集解析量和耗时。`-Droadweaver.serverTickTimings=on` 记录每 200 刻和停服尾窗的 P50、P95、P99、最大耗时及严格超过 50 毫秒的刻数。`-Droadweaver.deferredChunkTimings=on`、`-Droadweaver.constructionPhaseTimings=on`、`-Droadweaver.constructionLedgerTimings=on` 分别跟踪回填、区块事务和台账写盘。`python scripts/evidence/summarize_backfill_timings.py <日志文件>` 汇总分阶段样本，`DEFERRED` 单列，`returned` 只表示本次施工调用正常返回。诊断开关默认关闭。
+
+### A35–A43 的前批结果
+
 - A35、A36 的开局草稿带上坡差、桥隧倾向和有序缺片。两村口中一处超时，复核只重搜该处。新增或变更的保护、水文、地形和村口高程仍会触发重算。A37 合并重复结构起点请求，按原版随机散布实际范围排除无交集单元。三个种子的 476 个起点、15379 个部件盒及归属与强制重算一致。
 - A38 的两档 40 条粗路逐点相同。两轮交替测量中，粗搜批次耗时降约 9%～12%，调用线程分配量降 79%～80%。A41 的高山搜索复用邻列计算，精采预取按列均分。九组地形、八档宽度和两个方向的 144 份道路 NBT 与前批逐份相同。数据与实验范围见[预热与施工对照](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日预热与施工对照)。
 - A39 将主世界自动回填、手绘、玩家附近和延迟队列纳入同一刻的 4 毫秒软预算与 8 块上限。等待依赖或预算的手绘区块保留票据。施工台账刻末合并写，失败后每 20 刻重试。A40 批量提交初始就绪覆盖，49 区写盘中位数从 61.56 降至 1.50 毫秒。A42 在已迁移旧档副本中修一片只写一片，19 条道路与 2039 份分片复读通过。
 - A43 合并全幅涉水、端点扫描和村庄模板落位逻辑。生产 Java 共 107717 有效行，净增 268 行。中文注释、依赖与方法规模见 [J9](docs/J9-逐文件整理清单.md)。
-
-**下一步**　A39 单块同步施工与刻末写盘仍可能超时。R7 恢复后固定同一批路线和机器配置，先核对完整刻的长尾与实际吞吐，再定位最慢区块。A44 出生点优先发布会改变玩家进服时的路网覆盖，当前沿用全网预热。整轮冷启动提速 20 倍及实际卡顿变化待实机测量。
-
-**按需诊断**　`-Droadweaver.draftTimings=true` 输出各路首次求解、复用原因及补采数，`-Droadweaver.structureStartTimings=true` 输出分结构集解析量和耗时。`-Droadweaver.serverTickTimings=on` 记录每 200 刻和停服尾窗的 P50、P95、P99、最大耗时及严格超过 50 毫秒的刻数。`-Droadweaver.deferredChunkTimings=on`、`-Droadweaver.constructionPhaseTimings=on`、`-Droadweaver.constructionLedgerTimings=on` 分别跟踪回填、区块事务和台账写盘。`python scripts/evidence/summarize_backfill_timings.py <日志文件>` 汇总分阶段样本，`DEFERRED` 单列，`returned` 只表示本次施工调用正常返回。诊断开关默认关闭。
 
 ### A20–A34 的前批结果
 
@@ -61,7 +68,15 @@
 
 ## 验证与产物
 
-### A35–A43
+### A37、A39、A40、A44
+
+`build/a44-check3.log` 中的 4 项失败已修复。`InitialRouteBatch` 在创建时确定是否为后台续建，开局局修失败和原边耗尽都能计入失败数。另两项为跨包引用计数，已对照实际导入和全限定名逐项更新。双向依赖 22 对，349 条文件与方向记录见 [J9](docs/J9-逐文件整理清单.md#双向包依赖的实际文件)。
+
+`build/a44-delivery.log` 记录 JDK 21 全量离线构建。主回归 3278 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项、Python 测试 28 项通过，GameTest 仅编译。旧仓契约核对 25 份 API 和 82 份资源。1413 份维护文件最多 993 有效行。九组地形另跑 144/144 通过。
+
+本机开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8193361 字节，SHA-256 为 `5E2CF708E8C55BF149B3DE637A550223186E4E4A4BD61CC5172364BC9B92AC01`。ZIP 完整性、版本、首村与续建类、施工游标入口以及中英文配置项均已核对。
+
+### A35–A43 前批
 
 `build/a35-delivery.log` 记录 JDK 21 离线构建。主回归 3237 项通过，跳过、中止、失败均为 0，含三条历史路线双向三档路宽 18 组。Fabric 测试 8 项、Python 测试 28 项通过，GameTest 仅编译。旧仓契约 25 份 API 与 82 份资源通过。1409 份维护文件最多 993 有效行。首次整合的两项包依赖检查已按实际导入和全限定引用逐项核对并更新基线，生产双向依赖 22 对。
 
@@ -144,7 +159,8 @@
 
 ## 当前代码入口
 
-- InitialGenManager负责开局生命周期，InitialRoadGenerationCoordinator负责预热、逐路生成、修复与发布顺序，InitialPlanWaiter保留原兼容入口。
+- `InitialGenManager` 负责开局生命周期。`SpawnFirstRoutes` 选择首村及共用路段，`InitialRoadGenerationCoordinator` 协调预热、逐路生成、修复和发布。`InitialRoadContinuation` 在服务端刻结算远端批次，`InitialRoadReceipt` 恢复中断的提交。
+- `LoadedChunkRoadBackfill` 管理同刻预算和暂停的区块。`PathFeature.LoadedReplay` 复核已加载区块及计划版本，`ConstructionTransactionCursor` 在完整站之间暂停和恢复。
 - Road负责单路生成编排。ConstructionRepairFinalizer保留施工修复后的高程并重整跨度，RoadStructureFinalizer处理最终结构碰撞、局部绕行和原走廊恢复。
 - RuntimeRoadJunction持有单次合并候选，NetworkJunctionDependencies按实际几何核对主次路依赖，RoadChunkStore.commitJunction在主路未被并发改写时原子发布主次路。
 - PlanningWorkState按世界保存实际修复使用的保护缺口提示，UnknownEndpointApproaches汇总完整端点接近样本。失败采样不以零高度参与协商。

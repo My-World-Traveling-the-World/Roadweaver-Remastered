@@ -1,12 +1,25 @@
 package net.shiroha233.roadweaver.persistence.files;
 
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -15,6 +28,85 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 读取故障的短期只读状态到期后重新读取，时钟可为负值或跨越长整型边界。
  */
 final class InitialGenerationCheckpointStoreTest {
+
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void resumeAndCompletionKeepTheOriginalAreaAcrossSpawnAndRadiusChanges(@TempDir Path save) throws Exception {
+        var start = world(save, new BlockPos(-1, 64, -17));
+        var original = new InitialGenerationCheckpointStore.InitialArea(-1, -2, 96);
+        InitialGenerationCheckpointStore.begin(start, 96);
+        start.spawn = new BlockPos(4096, 64, 4096);
+        InitialGenerationCheckpointStore.recordProgress(start, "ROAD_GENERATION", 4, 12);
+        assertEquals(original, InitialGenerationCheckpointStore.initialArea(start));
+
+        // 换世界实例从磁盘恢复，同一区块内的移动不改变范围。
+        var resumed = world(save, new BlockPos(-16, 88, -32));
+        assertEquals(4, InitialGenerationCheckpointStore.readResumePoint(resumed).orElseThrow().done());
+        assertTrue(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 96));
+        assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 97));
+        resumed.spawn = new BlockPos(0, 88, -32);
+        assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 96));
+        resumed.spawn = new BlockPos(-1, 88, -16);
+        assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(resumed, 96));
+
+        InitialGenerationCheckpointStore.markCompleted(start);
+        var completed = world(save, start.spawn);
+        assertTrue(InitialGenerationCheckpointStore.hasCompleted(completed));
+        assertEquals(original, InitialGenerationCheckpointStore.initialArea(completed));
+        InitialGenerationCheckpointStore.clear(start);
+        assertFalse(InitialGenerationCheckpointStore.isActive(start));
+        assertFalse(InitialGenerationCheckpointStore.hasCompleted(start));
+    }
+
+    @Test
+    void onlyLegacyCompletedCheckpointsCanAdoptTheCurrentArea(@TempDir Path save) throws Exception {
+        var level = world(save, new BlockPos(1024, 64, 0));
+        var path = FileStoragePathResolver.categoryRoot(level, "initial-generation").resolve("checkpoint.txt");
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, "schema=2\nstate=ACTIVE\nphase=ROAD_GENERATION\n");
+        assertFalse(InitialGenerationCheckpointStore.matchesInitialArea(level, 128));
+        assertNull(InitialGenerationCheckpointStore.initialArea(level));
+
+        Files.writeString(path, "schema=1\nstate=COMPLETED\n");
+        var old = world(save, level.spawn);
+        assertTrue(InitialGenerationCheckpointStore.hasCompleted(old));
+        assertEquals(64, InitialGenerationCheckpointStore.initialArea(old).centerChunkX());
+
+        Files.writeString(path, "schema=2\nstate=COMPLETED\ninitialArea=0,0,2147483647\n");
+        assertNull(InitialGenerationCheckpointStore.initialArea(world(save, level.spawn)));
+    }
+
+    // 只装配断点读写使用的存档目录、维度和出生点。
+    private static TestLevel world(Path save, BlockPos spawn) throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var allocator = (sun.misc.Unsafe) field.get(null);
+        var level = (TestLevel) allocator.allocateInstance(TestLevel.class);
+        level.server = (TestServer) allocator.allocateInstance(TestServer.class);
+        level.server.root = save;
+        level.spawn = spawn;
+        return level;
+    }
+
+    private static final class TestLevel extends ServerLevel {
+        TestServer server;
+        BlockPos spawn;
+        private TestLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public TestServer getServer() { return server; }
+        @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+        @Override public BlockPos getSharedSpawnPos() { return spawn; }
+    }
+
+    private static final class TestServer extends DedicatedServer {
+        Path root;
+        private TestServer() { super(null, null, null, null, null, null, null, null); }
+        @Override public Path getWorldPath(LevelResource resource) { return root; }
+    }
 
     @Test
     void legacySchemaWithoutPhaseFallsBackToRestart() {

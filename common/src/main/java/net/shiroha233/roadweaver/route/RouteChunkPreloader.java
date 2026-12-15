@@ -126,7 +126,7 @@ public final class RouteChunkPreloader {
         ActivePreload active = ACTIVE.get(level);
         if (active != null) {
             // UUID 在重新提交时可复用，因此还要核对实际登记的路线对象。
-            boolean obsolete = !active.route().equals(RouteBuildRegistry.getRoute(level, active.route().id()));
+            boolean obsolete = active.route() != RouteBuildRegistry.getRoute(level, active.route().id());
             if (obsolete || RoutePreloadStatus.isStopRequested(level, active.route().id())) {
                 finish(level, active, true, obsolete, true);
             } else {
@@ -174,6 +174,7 @@ public final class RouteChunkPreloader {
             if (!progress.isSettled()) continue;
 
             state.attempts++;
+            ActivePreload created;
             try {
                 // 所有已接纳批次复用注入路径，邻块只为覆盖道路边缘。
                 Set<Long> chunks = expandOneRing(RouteBuildRegistry.routeChunks(level, routeId));
@@ -186,28 +187,27 @@ public final class RouteChunkPreloader {
                 ChunkPos origin = originChunk(level, route);
                 List<Long> ordered = new ArrayList<>(chunks);
                 ordered.sort(Comparator.comparingLong(key -> distanceSquared(origin, key)));
-                ActivePreload created = new ActivePreload(route, state,
+                created = new ActivePreload(route, state,
                         new RoutePreloadWork<>(ordered, BATCH_SIZE, MAX_CHUNK_ATTEMPTS),
-                        countNotInMemory(level, ordered), System.nanoTime());
-                ACTIVE.put(level, created);
+                        new LoadedChunkRoadBackfill.Preload(), countNotInMemory(level, ordered), System.nanoTime());
                 RoutePreloadStatus.begin(level, routeId, ordered.size(), created.notInMemory());
-                if (RoutePreloadStatus.isStopRequested(level, routeId)) {
-                    finish(level, created, true, false, true);
-                } else {
-                    advance(level, created);
-                }
-                return 1;
-            } catch (RuntimeException | LinkageError failure) {
-                LOGGER.warn("RouteWeaver 无法开始手绘预加载 route={}", routeId, failure);
+            } catch (RuntimeException failure) {
                 retryRoute(level, routeId, state);
-                return 0;
+                throw failure;
             }
+            ACTIVE.put(level, created);
+            if (RoutePreloadStatus.isStopRequested(level, routeId)) {
+                finish(level, created, true, false, true);
+            } else {
+                advance(level, created);
+            }
+            return 1;
         }
         return 0;
     }
 
     private record ActivePreload(PlayerRoute route, PendingState attempt, RoutePreloadWork<LevelChunk> work,
-                                 int notInMemory, long startedAt) {}
+                                 LoadedChunkRoadBackfill.Preload preload, int notInMemory, long startedAt) {}
 
     private static final Map<ServerLevel, ActivePreload> ACTIVE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
@@ -245,11 +245,11 @@ public final class RouteChunkPreloader {
         int failuresBefore = work.failures();
         UUID id = active.route().id();
         try {
-            work.tick(new WorldAccess(level, id));
-        } catch (RuntimeException | LinkageError failure) {
-            LOGGER.warn("RouteWeaver 手绘路线施工异常，重试时由台账跳过已完工区块 route={}", id, failure);
+            work.tick(new WorldAccess(level, id, active.preload()));
+        } catch (RuntimeException | Error failure) {
+            // 撤票并登记重试后交回道路调度器，统一传播中断、取消和致命错误。
             finish(level, active, false, false, false);
-            return;
+            throw failure;
         }
         if (work.done()) {
             finish(level, active, false, false, work.failures() == 0);
@@ -259,11 +259,16 @@ public final class RouteChunkPreloader {
         }
     }
 
-    private record WorldAccess(ServerLevel level, UUID routeId) implements RoutePreloadWork.Access<LevelChunk> {
+    private record WorldAccess(ServerLevel level, UUID routeId, LoadedChunkRoadBackfill.Preload preload)
+            implements RoutePreloadWork.Access<LevelChunk> {
         @Override
         public RoutePreloadWork.Request request(long key) {
             var request = chunkRequester.request(level, new ChunkPos(key));
-            return new RoutePreloadWork.Request(request.future(), request.release());
+            // 停止、暂停、路线换代和 FULL 失效均从这里撤票，旧游标只能随原票据存活。
+            return new RoutePreloadWork.Request(request.future(), () -> {
+                try { preload.release(key); }
+                finally { request.release().run(); }
+            });
         }
 
         @Override
@@ -280,8 +285,8 @@ public final class RouteChunkPreloader {
         @Override
         public RoutePreloadWork.Placement placeBatch(Map<Long, LevelChunk> ready) {
             var attempted = new java.util.HashSet<Long>();
-            Set<Long> settled = LoadedChunkRoadBackfill.placePreloadedChunks(level, ready, attempted);
-            return new RoutePreloadWork.Placement(settled, attempted);
+            Set<Long> settled = LoadedChunkRoadBackfill.placePreloadedChunks(level, ready, attempted, preload);
+            return new RoutePreloadWork.Placement(settled, attempted, preload.pausedKey());
         }
 
         @Override

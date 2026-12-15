@@ -163,6 +163,21 @@ final class CurrentConfigContractTest {
     }
 
     @Test
+    void existingSettingsUseSpawnFirstAndAllowFullNetworkWarmup() throws Exception {
+        var json = GSON.toJsonTree(new ModConfig()).getAsJsonObject();
+        json.getAsJsonObject("performance").remove("spawnFirst");
+        var config = ConfigService.decodeCurrent(json);
+        assertTrue(config.performance().spawnFirst());
+        var before = payloads(config);
+        var option = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(config).stream()
+                .filter(v -> v.id().equals("performance.spawnFirst")).findFirst().orElseThrow();
+        option.save(false);
+        assertFalse(config.snapshot().performance().spawnFirst());
+        assertFalse(ConfigService.decodeCurrent(GSON.toJsonTree(config).getAsJsonObject()).performance().spawnFirst());
+        assertEquals(before, payloads(config), "调整发布顺序可以继续复用同一条路的草稿");
+    }
+
+    @Test
     void terrainPolicyInvalidatesBothRealCachePayloadsButDisplayAndBudgetDoNot() throws Exception {
         ModConfig baseline = new ModConfig();
         List<String> before = payloads(baseline);
