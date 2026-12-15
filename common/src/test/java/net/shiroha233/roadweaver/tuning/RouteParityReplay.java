@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
@@ -145,6 +146,20 @@ public final class RouteParityReplay {
         }
         var spans = road.spans();
         var masks = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
+        var config = new ModConfig();
+        var missing = new boolean[]{false};
+        var context = new RoadConstructionVolumePlanner.Context(config,
+                (x, z) -> {
+                    if (!terrain.contains(x, z)) { missing[0] = true; return 64; }
+                    return terrain.surfaceY(x, z);
+                },
+                (x, z) -> {
+                    if (!terrain.contains(x, z)) { missing[0] = true; return 64; }
+                    return terrain.floorY(x, z);
+                },
+                (x, z) -> !terrain.contains(x, z) || terrain.isWater(x, z), null);
+        var volumes = ConstructionReplayMetrics.measure(road, context, List.of());
+        if (missing[0]) volumes = new ConstructionReplayMetrics.Result(false, 0, 0, 0, 0, 0, 0, 0);
         int maxCenterStep = 0;
         for (int i = 1; i < profile.size(); i++) {
             maxCenterStep = Math.max(maxCenterStep, Math.abs(profile.get(i).getY() - profile.get(i - 1).getY()));
@@ -190,6 +205,12 @@ public final class RouteParityReplay {
         row.put("maxCenterStep", maxCenterStep);
         row.put("geometryValid", RoadDataValidator.validateFinalRoad(road).valid());
         row.put("waterNodes", riverValidation(road, terrain));
+        row.put("volumesComplete", volumes.complete());
+        row.put("volumeColumns", volumes.columns());
+        row.put("possibleBlocks", volumes.blocks());
+        row.put("solidInVolume", volumes.solidBlocks());
+        row.put("waterInVolume", volumes.waterBlocks());
+        row.put("airInVolume", volumes.airBlocks());
         row.put("roadSha256", string(report, "roadSha256"));
         return row;
     }
@@ -197,7 +218,8 @@ public final class RouteParityReplay {
     private static Map<String, Object> delta(Map<String, Object> legacy, Map<String, Object> next) {
         Map<String, Object> delta = new LinkedHashMap<>();
         for (String key : List.of("stations", "length", "totalClimb", "maxGrade", "maxWindowGrade", "terrainCost",
-                "maxCenterStep", "maxCut", "maxDryFill", "deepStations", "tunnelSpans", "bridgeSpans", "protectedGaps")) {
+                "maxCenterStep", "maxCut", "maxDryFill", "deepStations", "tunnelSpans", "bridgeSpans", "protectedGaps",
+                "volumeColumns", "possibleBlocks", "solidInVolume", "waterInVolume", "airInVolume")) {
             if (legacy.get(key) instanceof Number a && next.get(key) instanceof Number b) {
                 delta.put(key, b.doubleValue() - a.doubleValue());
             }

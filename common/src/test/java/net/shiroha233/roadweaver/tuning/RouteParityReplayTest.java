@@ -50,6 +50,30 @@ class RouteParityReplayTest {
         assertEquals(1.0, row.getAsJsonObject("legacyMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertEquals(1.0, row.getAsJsonObject("nextMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertEquals(0.0, row.getAsJsonObject("delta").get("totalClimb").getAsDouble(), 0.0001);
+        assertFalse(row.getAsJsonObject("legacyMetrics").get("volumesComplete").getAsBoolean());
+        assertFalse(row.getAsJsonObject("nextMetrics").get("volumesComplete").getAsBoolean());
+        assertEquals(0L, row.getAsJsonObject("legacyMetrics").get("possibleBlocks").getAsLong());
+        assertEquals(0L, row.getAsJsonObject("nextMetrics").get("possibleBlocks").getAsLong());
+    }
+
+    @Test
+    void volumeReportIsMarkedIncompleteWhenTerrainLacksShoulderSamples() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Path terrain = Files.writeString(directory.resolve("narrow.csv"),
+                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n"
+                        + "0,0,64,64,false,0,minecraft:plains\n"
+                        + "1,0,64,64,false,0,minecraft:plains\n"
+                        + "2,0,64,64,false,0,minecraft:plains\n");
+        Path road = writeRoad(directory.resolve("narrow.nbt"), 64);
+        Path left = summary(directory.resolve("left.json"), inputHash("same"), terrain, road, "legacy-column-valid", 5);
+        Path right = summary(directory.resolve("right.json"), inputHash("same"), terrain, road, "offline-candidate-valid", 5);
+        Path output = directory.resolve("narrow-parity.json");
+        RouteParityReplay.main(new String[]{"--legacy-summary", left.toString(),
+                "--next-summary", right.toString(), "--out", output.toString()});
+        var row = JsonParser.parseString(Files.readString(output)).getAsJsonObject()
+                .getAsJsonArray("pairs").get(0).getAsJsonObject().getAsJsonObject("legacyMetrics");
+        assertFalse(row.get("volumesComplete").getAsBoolean());
     }
 
     @Test

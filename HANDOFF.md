@@ -48,7 +48,7 @@
 
 west/east 各五路已离线跑到统一汇总（`build/j8-parity-full-{west-band,east-band}.json`）：west 旧版五路 `legacy-column-valid`，新版四路 `offline-candidate-valid`、`ASTAR_BASIC` 为 `profile-rejected`；east 旧版五路 `legacy-column-rejected`，新版五路 `offline-candidate-valid`。旧版最终 NBT 的深切站未覆盖隧道计数明显高于新版；west 旧版五条路线均存在未入洞的深切站，east 旧版五条路线均被最终校验拒收且新版五条全部转为可发布候选。所有结论均来自空结构列高模型，未覆盖真实建筑、发布写块和实机通行。
 
-extreme 严格异常高度输入的新版离线回放原本因夹具缺少 `RandomState` 在 `TerrainSamplingCache.getBiome` 空指针；现已通过原版注册表装配夹具。extreme 五路新旧均按预期在异常高度下拒绝（旧版 `construction-repair-rejected`、新版 `profile-rejected`），不生成最终 NBT。lake 原始路线已从 `j8-lake-old`/`j8-lake-new` 归并并完成五路对照，`build/j8-parity-full-lake-v3.json` 保留统一评分。完整表格与限制见 [J8](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。
+extreme 严格异常高度输入的新版离线回放原本因夹具缺少 `RandomState` 在 `TerrainSamplingCache.getBiome` 空指针；现已通过原版注册表装配夹具。extreme 五路新旧均按预期在异常高度下拒绝（旧版 `construction-repair-rejected`、新版 `profile-rejected`），不生成最终 NBT。lake 原始路线已从 `j8-lake-old`/`j8-lake-new` 归并并完成五路对照，`build/j8-parity-full-lake-v3.json` 保留统一评分。`RouteParityReplay` 已补统一计划施工体积；`build/j8-parity-volume-{west,east,lake,extreme}.json` 保存列数、可能方块、实体/水体/空气体素及差值，仍不代表真实建筑、写块或通行。完整表格与限制见 [J8](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。
 
 **下一步**　R7 恢复后，用同种子、同线程配置分别测量大档首次迁移、冷启动进服、首路实际通行和整网落盘时间。检查密集共桥、后台续建中断重进与手绘接管，按完整刻复查单站、装饰和刻末写盘的耗时尖峰。整轮提速 20 倍仍待实测。
 
