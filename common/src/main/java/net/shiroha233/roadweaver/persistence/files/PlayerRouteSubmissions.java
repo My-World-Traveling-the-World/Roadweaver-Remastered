@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage.PlayerRouteSubmission;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,8 +35,13 @@ final class PlayerRouteSubmissions {
     }
 
     /** 与正式连接变更同次写盘，取消的边不能在后来换主人时重新取得旧施工意图。 */
-    static void retainCurrentEdges(Map<String, String> meta, Set<String> existingEdges) {
-        for (UUID route : ids(meta)) {
+    static boolean retainCurrentEdges(Map<String, String> meta, List<StructureConnection> connections) {
+        var routes = ids(meta);
+        if (routes.isEmpty()) return false;
+        var existingEdges = new java.util.HashSet<String>();
+        for (var connection : connections) existingEdges.add(StructureFileStorage.playerEdge(connection));
+        boolean changed = false;
+        for (UUID route : routes) {
             try {
                 var previous = read(meta, route);
                 var retained = new ArrayList<PlayerRouteSubmission>();
@@ -49,10 +55,12 @@ final class PlayerRouteSubmissions {
                 meta.put("player_route_submissions:" + route, GSON.toJson(retained));
                 meta.remove("player_route_edges:" + route);
                 meta.remove("player_route_submitted:" + route);
+                changed = true;
             } catch (RuntimeException invalid) {
                 LOGGER.warn("手绘接纳记录无法完整解析，保留此路线原记录 route={}", route, invalid);
             }
         }
+        return changed;
     }
 
     /** 复用原有 meta 字符串，首次重提时也能保留旧单批的控制点。 */

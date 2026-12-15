@@ -1,6 +1,7 @@
 /* 文件职责：按已验收的端点边统计连通性，保护缺口和失败只贡献端点，不连接两个分量。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -8,7 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 
-final class InitialNetworkConnectivity {
+public final class InitialNetworkConnectivity {
     record Summary(int endpoints, int components, int largest, int spawnComponent) {}
 
     private final Map<Long, Node> nodes = new HashMap<>();
@@ -30,7 +31,7 @@ final class InitialNetworkConnectivity {
                 atSpawn == null ? 0 : root(atSpawn).size);
     }
 
-    static InitialNetworkConnectivity from(List<StructureConnection> connections) {
+    public static InitialNetworkConnectivity from(Collection<StructureConnection> connections) {
         var graph = new InitialNetworkConnectivity();
         if (connections == null) return graph;
         for (StructureConnection edge : connections) {
@@ -47,7 +48,7 @@ final class InitialNetworkConnectivity {
     }
 
     /** X/Z 是结构端点身份，不能因几何端点重绑时的 Y 不同而分成两个点。 */
-    boolean connected(BlockPos from, BlockPos to) {
+    public boolean connected(BlockPos from, BlockPos to) {
         if (key(from) == key(to)) return true;
         var first = nodes.get(key(from));
         var second = nodes.get(key(to));
@@ -55,7 +56,7 @@ final class InitialNetworkConnectivity {
     }
 
     /** 按大小合并并做路径压缩，几十万条边也不依赖递归栈。 */
-    void join(StructureConnection edge) {
+    public void join(StructureConnection edge) {
         Node a = root(node(edge.from()));
         Node b = root(node(edge.to()));
         if (a == b) return;

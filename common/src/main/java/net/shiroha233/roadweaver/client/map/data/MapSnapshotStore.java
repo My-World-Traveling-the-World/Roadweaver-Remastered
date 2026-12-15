@@ -228,7 +228,7 @@ public final class MapSnapshotStore {
             ensureStructurePresent(normalized.to());
             ConnectionKey key = ConnectionKey.of(normalized);
             StructureConnection previous = connectionsByKey.get(key);
-            if (previous == null || statusPriority(normalized.status()) >= statusPriority(previous.status())) {
+            if (previous == null || ConnectionStatus.mergePriority(normalized.status()) >= ConnectionStatus.mergePriority(previous.status())) {
                 connectionsByKey.put(key, normalized);
             }
         }
@@ -336,18 +336,6 @@ public final class MapSnapshotStore {
         return hash;
     }
 
-    private static int statusPriority(ConnectionStatus status) {
-        if (status == null) return 0;
-        return switch (status) {
-            case COMPLETED -> 4;
-            case PROTECTED_GAP -> 3;
-            case GENERATING -> 3;
-            case PLANNED -> 2;
-            case FAILED -> 1;
-            // 规划前过滤的连接不再有任何待办工作，优先级等同失败（最低）。
-            case FILTERED -> 0;
-        };
-    }
 
     private static boolean inside(BlockPos pos, MapRequestRect rect) {
         return pos != null

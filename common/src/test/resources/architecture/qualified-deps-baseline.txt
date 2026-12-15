@@ -52,12 +52,11 @@ persistence -> core 1
 persistence -> runtime 1
 persistence -> util 4
 planning -> compat 1
-planning -> core 4
+planning -> core 1
 planning -> generation 1
 planning -> pathfinding 5
 planning -> pathlogic 8
-planning -> persistence 2
-planning -> route 3
+planning -> route 2
 planning -> runtime 3
 planning -> util 2
 route -> config 4

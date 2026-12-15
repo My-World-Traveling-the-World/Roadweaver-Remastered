@@ -143,7 +143,7 @@ final class AdaptivePlanningSession {
                     .toList();
 
             List<StructureConnection> filteredPrimary =
-                    ConnectionTopologyReconciler.filterNewConnections(existingSnapshot, primaryEdges);
+                    ConnectionTopologyReconciler.reconcile(level, existingSnapshot, primaryEdges).added();
 
             ArrayList<StructureConnection> base = new ArrayList<>(existingInRect);
             base.addAll(filteredPrimary);
@@ -181,7 +181,7 @@ final class AdaptivePlanningSession {
     PlannedRegionResult selectTerrainTasks(PlannedRegionResult region) {
         if (!spawnFirst || region.incoming().isEmpty()) return region;
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        var pending = state.pendingTopology(existingSnapshot, region.incoming());
+        var pending = state.pendingTopology(level, existingSnapshot, region.incoming());
         var split = SpawnFirstRoutes.preselect(level, pending, existingSnapshot);
         var selected = region.firstBatch(split);
         RoadPlanningService.LOGGER.info("【开局按出生点到首村的待建走廊准备地形】 [PLAN-SPAWN-FIRST] round={} pending={} missing={} terrain={} connected={}",
@@ -453,12 +453,13 @@ final class AdaptivePlanningSession {
         }
 
         /** 按最终发布次序去重。旧档已缓存的待建边也能接上新路，重叠的手绘边仍保留自己的高度。 */
-        List<StructureConnection> pendingTopology(List<StructureConnection> existing, List<StructureConnection> incoming) {
+        List<StructureConnection> pendingTopology(ServerLevel level, List<StructureConnection> existing,
+                                                  List<StructureConnection> incoming) {
             var candidates = new ArrayList<>(planned.values());
             candidates.addAll(incoming);
             var pending = new ArrayList<StructureConnection>();
             for (var edge : existing) if (edge.status() == ConnectionStatus.PLANNED) pending.add(edge);
-            pending.addAll(ConnectionTopologyReconciler.filterNewConnections(existing, candidates));
+            pending.addAll(ConnectionTopologyReconciler.reconcile(level, existing, candidates).added());
             return pending;
         }
 

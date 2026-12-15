@@ -629,6 +629,9 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadRetryGridTest"),
                 // 终态连通性必须实际进入手工注册的全套回归。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialNetworkConnectivityTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialContinuationTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.DeferredRoutePreparationTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.PublishedTopologyTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.InitialConnectivityCandidateTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pipeline.ConnectionEvidenceTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.TargetTerrainInputsTest"),

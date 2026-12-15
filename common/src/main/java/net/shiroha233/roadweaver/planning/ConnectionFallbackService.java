@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.generation.PublishedPavement;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
@@ -50,7 +51,7 @@ public final class ConnectionFallbackService {
         StructureFileStorage.StructureSnapshot snapshot = StructureFileStorage.getStructureSnapshot(level);
         Set<Long> manualKeys = StructureFileStorage.manualStructureKeys(level);
         List<StructureConnection> existing = startup ? settled
-                : WorldDataProvider.getInstance().getStructureConnections(level);
+                : PublishedPavement.planningView(level, WorldDataProvider.getInstance().getStructureConnections(level));
         BlockPos looseEndpoint = selectLooseEndpoint(failed, existing, startup);
         List<BlockPos> snapshotPositions = new ArrayList<>();
         for (StructureInfo info : snapshot.locations().structureInfos()) {
@@ -72,7 +73,7 @@ public final class ConnectionFallbackService {
             if (road == null || !road.hasOwnerPair()) continue;
             BlockPos from = PlanningUtils.posFrom2dKey(road.ownerA2dKey());
             BlockPos to = PlanningUtils.posFrom2dKey(road.ownerB2dKey());
-            if (!same2d(from, to)) {
+            if (!same2d(from, to) && !StructureFileStorage.isConnectionSuppressed(level, from, to)) {
                 persisted.add(new StructureConnection(from, to, road.hasProtectedGap()
                         ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED));
             }
@@ -179,12 +180,15 @@ public final class ConnectionFallbackService {
                                        StructureConnection failed,
                                        boolean persisted, boolean confirmedOnly) {
         if (connections == null) return;
+        var recorded = persisted ? Set.copyOf(occupied) : Set.<PlannedPathKey>of();
+        var failedKey = PlanningUtils.topologyKey(failed);
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
-            occupied.add(PlanningUtils.topologyKey(connection));
-            // 保护缺口继续占用连接键，但不作为可通行边参与拓扑排名。
-
-            if (PlanningUtils.topologyKey(connection).equals(PlanningUtils.topologyKey(failed))
+            // 已核对的连接表优先。旧分片只能补充表中没有的路，不能把缺口或同柱分层重新连起来。
+            var key = PlanningUtils.topologyKey(connection);
+            if (recorded.contains(key)) continue;
+            occupied.add(key);
+            if (key.equals(failedKey)
                     || connection.status() == ConnectionStatus.FAILED
                     || connection.status() == ConnectionStatus.FILTERED
                     || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;

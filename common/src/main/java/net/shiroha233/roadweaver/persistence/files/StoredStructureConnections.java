@@ -22,7 +22,7 @@ final class StoredStructureConnections {
             if (!validConnection(connection)) continue;
             PlannedPathKey key = PlannedPathKey.of(connection);
             StructureConnection previous = merged.get(key);
-            if (previous == null || statusPriority(connection.status()) >= statusPriority(previous.status())) {
+            if (previous == null || ConnectionStatus.mergePriority(connection.status()) >= ConnectionStatus.mergePriority(previous.status())) {
                 merged.put(key, connection);
             }
         }
@@ -43,7 +43,7 @@ final class StoredStructureConnections {
                     ? connection : new StructureConnection(from, to, status);
             PlannedPathKey key = PlannedPathKey.of(safe);
             StructureConnection previous = normalized.get(key);
-            if (previous == null || statusPriority(status) >= statusPriority(previous.status())) {
+            if (previous == null || ConnectionStatus.mergePriority(status) >= ConnectionStatus.mergePriority(previous.status())) {
                 normalized.put(key, safe);
             }
         }
@@ -52,18 +52,5 @@ final class StoredStructureConnections {
 
     static boolean validConnection(StructureConnection connection) {
         return connection != null && connection.from() != null && connection.to() != null;
-    }
-
-    private static int statusPriority(ConnectionStatus status) {
-        if (status == null) return 0;
-        return switch (status) {
-            case COMPLETED -> 4;
-            case PROTECTED_GAP -> 3;
-            case GENERATING -> 3;
-            case PLANNED -> 2;
-            case FAILED -> 1;
-            // 规划前过滤的连接不再有任何待办工作，优先级等同失败（最低）。
-            case FILTERED -> 0;
-        };
     }
 }

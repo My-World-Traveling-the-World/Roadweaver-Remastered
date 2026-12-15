@@ -118,7 +118,6 @@ public final class IdleRoadGenerationService {
 
         ServerLevel level = player.serverLevel();
         if (!Level.OVERWORLD.equals(level.dimension())) return;
-        if (InitialGenManager.isContinuing(level)) return;
         ModConfig cfg = ConfigService.get();
         if (!cfg.roadAppearance().roadsEnabled()) return;
 
@@ -212,19 +211,21 @@ public final class IdleRoadGenerationService {
         AtomicInteger running = RUNNING;
         int duty = cfg.performance().idleThreadDutyCycle();
 
-        if (!cfg.performance().idleGenerationEnabled()) {
+        if (!cfg.performance().idleGenerationEnabled() || WINDOWS.isEmpty()) {
             IDLE_OWNED.clear();
             return;
         }
 
-        reservePlannedEdges(level);
-
+        var connections = WorldDataProvider.getInstance().getStructureConnections(level);
+        if (connections == null || connections.isEmpty()) return;
+        reservePlannedEdges(level, connections);
+        if (IDLE_OWNED.isEmpty()) return;
         List<ServerPlayer> players = collectPlayers(level);
 
         int limit = Math.max(1, Math.min(128, cfg.performance().idleConcurrentGenerations()));
 
         while (running.get() < limit) {
-            StructureConnection connection = pollNearestOwnedPlanned(level, players);
+            StructureConnection connection = pollNearestOwnedPlanned(level, players, connections);
             if (connection == null) break;
             var permit = RoadGenerationService.tryAcquireRuntimeSlot(RoadGenerationService.runtimeGenerationLimit());
             if (permit == null) break;
@@ -283,7 +284,7 @@ public final class IdleRoadGenerationService {
 
         PlannedPathKey key = PlannedPathKey.of(conn);
         if (!owned.containsKey(key)) return false;
-        if (isInsideAnyWindow(level, conn)) return true;
+        if (isInsideAnyWindow(conn)) return true;
 
         owned.remove(key);
         return false;
@@ -372,24 +373,18 @@ public final class IdleRoadGenerationService {
         task.inFlight.remove(key, task);
     }
 
-    private static void reservePlannedEdges(ServerLevel level) {
-        List<StructureConnection> conns = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (conns == null || conns.isEmpty()) return;
-        if (!hasWindows(level)) return;
-
+    private static void reservePlannedEdges(ServerLevel level, List<StructureConnection> conns) {
         ConcurrentHashMap<PlannedPathKey, Boolean> owned = IDLE_OWNED;
         for (StructureConnection c : conns) {
             if (c == null || c.status() != ConnectionStatus.PLANNED) continue;
             if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c)) continue;
-            if (!isInsideAnyWindow(level, c)) continue;
+            if (!isInsideAnyWindow(c)) continue;
             owned.putIfAbsent(PlannedPathKey.of(c), Boolean.TRUE);
         }
     }
 
-    private static StructureConnection pollNearestOwnedPlanned(ServerLevel level, List<ServerPlayer> players) {
-        List<StructureConnection> conns = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (conns == null || conns.isEmpty()) return null;
-
+    private static StructureConnection pollNearestOwnedPlanned(ServerLevel level, List<ServerPlayer> players,
+                                                              List<StructureConnection> conns) {
         ConcurrentHashMap<PlannedPathKey, Boolean> owned = IDLE_OWNED;
         if (owned.isEmpty()) return null;
         ConcurrentHashMap<PlannedPathKey, RunningTask> inFlight = IN_FLIGHT;
@@ -404,7 +399,7 @@ public final class IdleRoadGenerationService {
             PlannedPathKey key = PlannedPathKey.of(c);
             if (!owned.containsKey(key)) continue;
             // 归属取所有玩家窗口的并集，某位玩家离开不会撤销其他玩家仍覆盖的道路。
-            if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c) || !isInsideAnyWindow(level, c)) {
+            if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c) || !isInsideAnyWindow(c)) {
                 owned.remove(key);
                 continue;
             }
@@ -433,26 +428,8 @@ public final class IdleRoadGenerationService {
         }
     }
 
-    private static boolean hasWindows(ServerLevel level) {
-        return !WINDOWS.isEmpty();
-    }
-
-    private static boolean isInsideAnyWindow(ServerLevel level, StructureConnection conn) {
-        ConcurrentHashMap<UUID, IdleWindow> perLevel = WINDOWS;
-        if (perLevel.isEmpty() || conn == null) return false;
-
-        int mx = (conn.from().getX() + conn.to().getX()) >> 1;
-        int mz = (conn.from().getZ() + conn.to().getZ()) >> 1;
-        int mcx = mx >> 4;
-        int mcz = mz >> 4;
-
-        for (IdleWindow w : perLevel.values()) {
-            if (w == null) continue;
-            if (Math.abs(mcx - w.centerChunkX) <= w.radiusChunks
-                    && Math.abs(mcz - w.centerChunkZ) <= w.radiusChunks) {
-                return true;
-            }
-        }
+    private static boolean isInsideAnyWindow(StructureConnection conn) {
+        for (var window : WINDOWS.values()) if (isInsideWindow(window, conn)) return true;
         return false;
     }
 
@@ -489,7 +466,7 @@ public final class IdleRoadGenerationService {
         if (active != null) {
             String state = RoadPlanningReadinessIndex.regionState(level, active.x(), active.z());
             if (!"READY".equals(state)) {
-                if ("FAILED".equals(state)) {
+                if ("FAILED".equals(state) && !InitialRoadContinuation.blocksPlanning(level, active)) {
                     RoadPlanningReadinessIndex.requestRegion(level, active.x(), active.z());
                 }
                 return false;
@@ -497,10 +474,16 @@ public final class IdleRoadGenerationService {
             window.activePlanningRegion = null;
         }
 
-        while (!window.planningRegions.isEmpty()) {
+        // 每个候选最多检查一次。与余路共用走廊的区域留给下一轮，独立区域仍可推进。
+        int candidates = window.planningRegions.size();
+        while (candidates-- > 0) {
             RadialRegionOrder.Region region = window.planningRegions.removeFirst();
             String state = RoadPlanningReadinessIndex.regionState(level, region.x(), region.z());
             if ("READY".equals(state)) continue;
+            if (InitialRoadContinuation.blocksPlanning(level, region)) {
+                window.planningRegions.addLast(region);
+                continue;
+            }
 
             // 五态 · GAMEPLAY_IDLE 节流:一条道路完成后,下一次低优先级区域
             // 规划至少间隔 runtimeRoadCompletionMinIntervalMs。闸关闭时把
@@ -518,7 +501,7 @@ public final class IdleRoadGenerationService {
                     window.radiusChunks, window.planningRegions.size());
             return false;
         }
-        return true;
+        return window.planningRegions.isEmpty();
     }
 
     private static void resetPlanningRegions(IdleWindow window, int previousRadiusChunks, int radiusChunks) {
@@ -551,21 +534,7 @@ public final class IdleRoadGenerationService {
                 Math.max(1, cfg.planning().dynamicPlanStrideChunks()));
     }
 
-    /**
-     * 移动触发的距离阈值（单位：区块）。
-     *
-     * <p>原来直接复用 {@code dynamicPlanStrideChunks}（默认 32）—— 那个键的本意是
-     * 「窗口扩张的步长」，被同时当成「跟随步长」后导致玩家每移动 32 区块（512 方块）
-     * 就重定中心并重建 planningRegions。游玩中这个距离太短，几乎一直在重算。</p>
-     *
-     * <p>现在改为取「扩张步长的 4 倍」，并保证不小于 128 区块（2048 方块）：</p>
-     * <ul>
-     *   <li>stride=32（默认）→ followStep=128 区块，比原来远 4 倍；</li>
-     *   <li>配合 60 秒的检查周期，跑动时不会频繁触发重定中心；</li>
-     *   <li>窗口半径仍是 dynamicPlanRadiusChunks（默认 256），跟随变远也不会
-     *       让玩家跑出已规划范围 —— 256 半径远大于 128 的步长。</li>
-     * </ul>
-     */
+    /** 跟随阈值取四倍扩张步长，至少 128 区块，再限制在初始窗口半径内。 */
     private static int resolveFollowStepChunks(ModConfig cfg) {
         if (cfg == null) return 1;
         int stride = Math.max(1, cfg.planning().dynamicPlanStrideChunks());

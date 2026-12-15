@@ -72,7 +72,40 @@ class SpawnRoadReplayTest {
         });
     }
 
-    @Test void interruptedBranchRestoresItsActualEndpointsAndSupplement(@TempDir Path root) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"提交前反向", "重开前反向", "玩家反向接管", "同列改层", "已重新排程"})
+    void receiptMatchesOnlyTheCurrentUndirectedPendingEdge(String change, @TempDir Path root) throws Exception {
+        var reversed = new StructureConnection(SPAWN, VILLAGE);
+        var current = switch (change) {
+            case "同列改层" -> new StructureConnection(SPAWN.above(8), VILLAGE.above(8));
+            case "已重新排程" -> new StructureConnection(SPAWN, VILLAGE, ConnectionStatus.GENERATING);
+            default -> reversed;
+        };
+        var road = route(List.of(SPAWN, JOIN, VILLAGE), SPAWN, VILLAGE);
+        inTemporaryWorld(root, level -> {
+            var before = change.equals("提交前反向") ? reversed : ORIGINAL;
+            StructureFileStorage.setStructureConnections(level, List.of(before));
+            new InitialRoadReceipt(List.of(ORIGINAL), List.of(), Map.of()).stage(level, List.of(road));
+            RoadShardStorage.addRoad(level, road);
+            if (change.equals("玩家反向接管")) {
+                StructureFileStorage.setStructureConnections(level, List.of());
+                StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(current), "{}");
+            } else StructureFileStorage.setStructureConnections(level, List.of(current));
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            InitialRoadReceipt.recover(level);
+            var expected = switch (change) {
+                case "提交前反向", "重开前反向" -> new StructureConnection(SPAWN, VILLAGE, ConnectionStatus.COMPLETED);
+                default -> current;
+            };
+            assertEquals(List.of(expected), StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void interruptedBranchRestoresItsActualEndpointsAndSupplement(boolean claimed, @TempDir Path root) throws Exception {
         var main = new StructureConnection(WEST, VILLAGE);
         var branch = new StructureConnection(SPAWN, JOIN);
         var roads = List.of(road(WEST, VILLAGE), road(SPAWN, JOIN));
@@ -82,11 +115,13 @@ class SpawnRoadReplayTest {
             StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
             new InitialRoadReceipt(List.of(ORIGINAL), List.of(main), Map.of(key, result)).stage(level, roads);
             RoadShardStorage.addRoads(level, roads);
+            if (claimed) StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(branch), "{}");
         });
         inTemporaryWorld(root, level -> {
             InitialRoadReceipt.recover(level);
-            assertEquals(List.of(new StructureConnection(SPAWN, JOIN, ConnectionStatus.COMPLETED),
-                    new StructureConnection(WEST, VILLAGE, ConnectionStatus.COMPLETED)),
+            var settledMain = new StructureConnection(WEST, VILLAGE, ConnectionStatus.COMPLETED);
+            var settledBranch = new StructureConnection(SPAWN, JOIN, ConnectionStatus.COMPLETED);
+            assertEquals(claimed ? List.of(ORIGINAL, branch, settledMain) : List.of(settledBranch, settledMain),
                     StructureFileStorage.getStructureConnections(level));
         });
     }
@@ -148,6 +183,70 @@ class SpawnRoadReplayTest {
         });
         inTemporaryWorld(root, level -> assertTrue(SpawnFirstRoutes.connected(level,
                 StructureFileStorage.getStructureConnections(level), List.of())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"正常", "村界收口", "缺少起点", "悬空", "借道缺主路", "上下两层", "同层两段"})
+    void spawnReleaseRequiresContinuousStoredPavement(String variant, @TempDir Path root) throws Exception {
+        var middle = SPAWN.east(48);
+        var village = SPAWN.east(96);
+        var two = variant.endsWith("两层") || variant.endsWith("两段");
+        var start = variant.equals("缺少起点") ? SPAWN.east(24) : SPAWN;
+        var end = variant.equals("村界收口") ? village.west(16) : village;
+        var last = road(two ? middle : start, end, two ? middle : SPAWN, village);
+        var heights = variant.equals("悬空") || variant.equals("上下两层")
+                ? Collections.nCopies(last.roadSegmentList().size(), 91) : last.targetY();
+        var spans = variant.equals("借道缺主路")
+                ? List.of(new RoadSpan(SPAWN.east(30), SPAWN.east(50), SpanType.NETWORK_REUSE)) : List.<RoadSpan>of();
+        var approach = new RoadData(3, 0, List.of(), List.of(), last.roadSegmentList(), spans,
+                heights, last.ownerA2dKey(), last.ownerB2dKey());
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.addStructures(level, List.of(new StructureInfo(village, "minecraft:village_plains")),
+                    StructureFileStorage.SOURCE_PREDICTED);
+            RoadShardStorage.addRoads(level, two ? List.of(road(SPAWN, middle), approach) : List.of(approach));
+            var exit = new StructureConnection((two ? middle : SPAWN).atY(0), village.atY(0), ConnectionStatus.COMPLETED);
+            var entry = new StructureConnection(SPAWN.atY(0), middle.atY(0), ConnectionStatus.COMPLETED);
+            StructureFileStorage.setStructureConnections(level, two ? List.of(entry, exit) : List.of(exit));
+        });
+        inTemporaryWorld(root, level -> {
+            var connections = StructureFileStorage.getStructureConnections(level);
+            boolean accessible = Set.of("正常", "村界收口", "同层两段").contains(variant);
+            var pending = List.of(new StructureConnection(SPAWN.south(1500), village.south(1500)));
+            assertEquals(accessible, SpawnFirstRoutes.connected(level, connections, List.of()));
+            assertEquals(accessible, SpawnFirstRoutes.preselect(level, pending, connections).connected());
+            assertEquals(accessible, SpawnFirstRoutes.select(level, pending, connections).connected());
+            var published = new PublishedPavement(level, connections);
+            assertEquals(accessible, published.connects(village.atY(0), SPAWN.atY(0)));
+            assertFalse(published.connects(SPAWN.atY(0), village.atY(98)));
+            assertFalse(published.connects(village.atY(98), SPAWN.atY(0)));
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void branchesUseTwoDifferentInteriorStationsOfTheSameMainRoad(boolean includeMain, @TempDir Path root)
+            throws Exception {
+        var other = JOIN.east(32);
+        var goal = other.north(64);
+        var roads = new ArrayList<>(List.of(road(SPAWN, JOIN), road(goal, other)));
+        if (includeMain) roads.add(road(WEST, VILLAGE));
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.addStructures(level, List.of(new StructureInfo(goal, "minecraft:village_plains")),
+                    StructureFileStorage.SOURCE_PREDICTED);
+            RoadShardStorage.addRoads(level, roads);
+            StructureFileStorage.setStructureConnections(level, roads.stream().map(r -> new StructureConnection(
+                    PlanningUtils.posFrom2dKey(r.ownerA2dKey()), PlanningUtils.posFrom2dKey(r.ownerB2dKey()),
+                    ConnectionStatus.COMPLETED)).toList());
+        });
+        inTemporaryWorld(root, level -> {
+            var saved = StructureFileStorage.getStructureConnections(level);
+            assertEquals(includeMain, walkFromSpawn(RoadShardStorage.loadAll(level)).contains(goal));
+            assertEquals(includeMain, SpawnFirstRoutes.connected(level, saved, List.of()));
+            var pending = List.of(new StructureConnection(SPAWN.south(1500), goal.south(1500)));
+            var split = SpawnFirstRoutes.preselect(level, pending, saved);
+            assertEquals(includeMain, split.connected());
+            assertEquals(includeMain ? pending : List.of(), split.remaining());
+        });
     }
 
     @ParameterizedTest

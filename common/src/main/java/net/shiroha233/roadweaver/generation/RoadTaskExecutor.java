@@ -231,10 +231,10 @@ public final class RoadTaskExecutor {
     private static GenerationOutcome generateReplacement(ServerLevel level, StructureConnection original,
             StructureConnection replacement, boolean persistImmediately) {
         int step = ConfigService.routeSettings().pathfindingCost().effectivePathGridStep();
-        return generateTaskInternal(level, replacement, persistImmediately, step,
-                road -> InitialNetworkAttachment.allowsAutomaticReplacement(level, original)
-                        && InitialNetworkAttachment.allowsAutomaticReplacement(level, replacement)
-                        && reachesOriginalEndpoints(level, original, road));
+        return generateTaskInternal(level, replacement, persistImmediately, step, road -> {
+            var automatic = InitialNetworkAttachment.automaticEdges(level);
+            return automatic.test(original) && automatic.test(replacement) && reachesOriginalEndpoints(level, original, road);
+        });
     }
 
     static boolean reachesOriginalEndpoints(ServerLevel level, StructureConnection original, RoadData candidate) {
@@ -275,14 +275,20 @@ public final class RoadTaskExecutor {
         entries.add(endpoint);
         for (var road : candidate.containsOwner(PlanningUtils.pos2dKey(endpoint)) ? List.of(candidate) : nearby) {
             if (!road.containsOwner(PlanningUtils.pos2dKey(endpoint)) || road.hasProtectedGap()) continue;
-            var stations = road.roadSegmentList();
-            if (stations.size() < 2 || road.targetY().size() != stations.size()) continue;
-            var first = stations.getFirst().middlePos().atY(0);
-            var last = stations.getLast().middlePos().atY(0);
-            int i = first.distSqr(endpoint) <= last.distSqr(endpoint) ? 0 : stations.size() - 1;
-            entries.add(stations.get(i).middlePos().atY(road.targetY().get(i)));
+            var entrance = nearestEnd(endpoint, road);
+            if (entrance != null) entries.add(entrance);
         }
         return entries;
+    }
+
+    /** 按水平距离从道路两端选取最近的定稿站，兼容反向保存和裁到村界的道路。 */
+    static BlockPos nearestEnd(BlockPos endpoint, RoadData road) {
+        var stations = road.roadSegmentList();
+        if (stations.size() < 2 || road.targetY().size() != stations.size()) return null;
+        var first = stations.getFirst().middlePos().atY(0);
+        var last = stations.getLast().middlePos().atY(0);
+        int i = first.distSqr(endpoint) <= last.distSqr(endpoint) ? 0 : stations.size() - 1;
+        return stations.get(i).middlePos().atY(road.targetY().get(i));
     }
 
     public static GenerationOutcome generateTaskInternal(

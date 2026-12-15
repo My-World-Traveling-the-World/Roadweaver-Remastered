@@ -1,175 +1,114 @@
-/* 文件职责：阻止「待建直连边」与已完成的网络路径重复 —— 否则会沿同一条走廊再规划一遍。 */
+/* 文件职责：合并规划候选，只有已发布的通路才能替代仍在等待施工的自动连接。 */
 package net.shiroha233.roadweaver.planning;
 
-import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.model.PlannedPathKey;
-
+import com.google.common.base.Suppliers;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialNetworkConnectivity;
+import net.shiroha233.roadweaver.generation.PublishedPavement;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 
-/** 待建直连边不能重复已完成网络通路，避免在同一连通网重复铺路。 */
+/** 二维端点图只用于筛选可能重复的边。删除待办或放弃补边前还要核对分片与高度。 */
 public final class ConnectionTopologyReconciler {
-    private ConnectionTopologyReconciler() {
+    private ConnectionTopologyReconciler() {}
+
+    public static Result reconcile(List<StructureConnection> existing, List<StructureConnection> incoming) {
+        return reconcile(existing, incoming, edge -> false);
     }
 
-    public static Result reconcile(List<StructureConnection> existing,
-                                   List<StructureConnection> incoming) {
-        return reconcile(existing, incoming, connection -> false);
-    }
-
-    /** 自动补边使用二维拓扑，显式保留的手绘连接继续持有完整施工意图。 */
+    /** 无世界的拓扑对照保留显式分层。实际规划使用带世界的入口。 */
     public static Result reconcile(List<StructureConnection> existing, List<StructureConnection> incoming,
-            java.util.function.Predicate<StructureConnection> preserve) {
-        LinkedHashMap<PlannedPathKey, StructureConnection> normalized = new LinkedHashMap<>();
-        if (existing != null) {
-            for (StructureConnection connection : existing) {
-                if (!valid(connection)) continue;
-                PlannedPathKey key = PlannedPathKey.of(connection);
-                StructureConnection previous = normalized.get(key);
-                if (previous == null || statusPriority(connection.status()) > statusPriority(previous.status())) {
-                    normalized.put(key, connection);
-                }
+                                   Predicate<StructureConnection> preserve) {
+        var heights = new HashMap<Long, Integer>();
+        var layered = new HashSet<Long>();
+        if (existing != null) for (var edge : existing) {
+            if (!valid(edge) || edge.status() != ConnectionStatus.COMPLETED) continue;
+            for (var point : List.of(edge.from(), edge.to())) {
+                if (point.getY() == 0) continue;
+                long key = PlanningUtils.pos2dKey(point);
+                var prior = heights.putIfAbsent(key, point.getY());
+                if (prior != null && prior != point.getY()) layered.add(key);
             }
         }
+        var safe = existing == null ? List.<StructureConnection>of() : existing.stream().filter(edge -> valid(edge)
+                && !layered.contains(PlanningUtils.pos2dKey(edge.from()))
+                && !layered.contains(PlanningUtils.pos2dKey(edge.to()))).toList();
+        var known = InitialNetworkConnectivity.from(safe);
+        return reconcile(existing, incoming, preserve, edge -> known.connected(edge.from(), edge.to()), () -> safe);
+    }
 
-        Components completed = new Components();
-        for (StructureConnection connection : normalized.values()) {
-            if (connection.status() == ConnectionStatus.COMPLETED) {
-                completed.join(connection.from(), connection.to());
+    /** 一个批次只在首次需要丢弃候选时建立铺面索引。 */
+    public static Result reconcile(ServerLevel level, List<StructureConnection> existing,
+                                   List<StructureConnection> incoming) {
+        if (level == null) return reconcile(existing, incoming);
+        var submitted = StructureFileStorage.submittedPlayerEdgeFilter(level);
+        var pavement = Suppliers.memoize(() -> new PublishedPavement(level, existing));
+        return reconcile(existing, incoming, edge -> RouteBuildRegistry.isPlayerRoute(level, edge)
+                || submitted.test(edge), edge -> pavement.get().connects(edge.from(), edge.to()),
+                () -> pavement.get().planningView(existing));
+    }
+
+    private static Result reconcile(List<StructureConnection> existing, List<StructureConnection> incoming,
+                                    Predicate<StructureConnection> preserve, Predicate<StructureConnection> covered,
+                                    Supplier<List<StructureConnection>> reliable) {
+        var merged = new LinkedHashMap<PlannedPathKey, StructureConnection>();
+        if (existing != null) for (var edge : existing) {
+            if (!valid(edge)) continue;
+            merged.merge(PlannedPathKey.of(edge), edge, (old, next) ->
+                    ConnectionStatus.mergePriority(next.status()) > ConnectionStatus.mergePriority(old.status()) ? next : old);
+        }
+        var completed = InitialNetworkConnectivity.from(merged.values());
+        var removed = new ArrayList<StructureConnection>();
+        for (var iterator = merged.values().iterator(); iterator.hasNext();) {
+            var edge = iterator.next();
+            if (edge.status() != null && edge.status().requiresPlannedPath()
+                    && completed.connected(edge.from(), edge.to()) && !preserve.test(edge) && covered.test(edge)) {
+                removed.add(edge);
+                iterator.remove();
             }
         }
-
-        ArrayList<StructureConnection> retained = new ArrayList<>(normalized.size());
-        ArrayList<StructureConnection> removed = new ArrayList<>();
-        for (StructureConnection connection : normalized.values()) {
-            if (isPending(connection.status()) && !preserve.test(connection)
-                    && completed.connected(connection.from(), connection.to())) {
-                removed.add(connection);
-            } else {
-                retained.add(connection);
-            }
-        }
-
-        LinkedHashMap<PlannedPathKey, StructureConnection> merged = new LinkedHashMap<>();
-        var occupiedTopology = new java.util.HashSet<PlannedPathKey>();
-        for (StructureConnection connection : retained) {
-            merged.put(PlannedPathKey.of(connection), connection);
-            occupiedTopology.add(PlanningUtils.topologyKey(connection));
-        }
-
-        Components accepted = completed.copy();
-        ArrayList<StructureConnection> added = new ArrayList<>();
-        if (incoming != null) {
-            for (StructureConnection candidate : incoming) {
-                if (!valid(candidate)) continue;
-                PlannedPathKey key = PlannedPathKey.of(candidate);
-                // 自动补边按水平身份判重，已存的手绘分层连接继续保留其完整坐标。
-                if (!occupiedTopology.add(PlanningUtils.topologyKey(candidate))) continue;
-                if (accepted.connected(candidate.from(), candidate.to())) continue;
-
-                StructureConnection planned = new StructureConnection(
-                        candidate.from(), candidate.to(), ConnectionStatus.PLANNED);
-                merged.put(key, planned);
+        var added = new ArrayList<StructureConnection>();
+        if (incoming != null && !incoming.isEmpty()) {
+            var occupied = new HashSet<PlannedPathKey>();
+            for (var edge : merged.values()) occupied.add(PlanningUtils.topologyKey(edge));
+            // 两条新边可能合成绕行。把旧缺口算进环路会错误地删掉绕行的后一半。
+            var accepted = InitialNetworkConnectivity.from(incoming.size() > 1 && !merged.isEmpty()
+                    ? reliable.get() : List.of());
+            for (var candidate : incoming) {
+                if (!valid(candidate) || !occupied.add(PlanningUtils.topologyKey(candidate))) continue;
+                // 旧端点之间先核对实际铺面，新边形成的环按本轮候选顺序去重。
+                if (completed.connected(candidate.from(), candidate.to()) ? covered.test(candidate)
+                        : accepted.connected(candidate.from(), candidate.to())) continue;
+                var planned = new StructureConnection(candidate.from(), candidate.to());
+                merged.put(PlannedPathKey.of(planned), planned);
                 added.add(planned);
-                accepted.join(planned.from(), planned.to());
+                accepted.join(planned);
             }
         }
         return new Result(List.copyOf(merged.values()), List.copyOf(removed), List.copyOf(added));
     }
 
-    public static List<StructureConnection> filterNewConnections(
-            List<StructureConnection> existing,
-            List<StructureConnection> candidates) {
+    public static List<StructureConnection> filterNewConnections(List<StructureConnection> existing,
+                                                                   List<StructureConnection> candidates) {
         return reconcile(existing, candidates).added();
-    }
-
-    /** 在世界入口一次读取已接纳归属，后台线程与重进世界使用同一持久身份。 */
-    public static Result reconcile(net.minecraft.server.level.ServerLevel level,
-            List<StructureConnection> existing, List<StructureConnection> incoming) {
-        var submitted = net.shiroha233.roadweaver.persistence.files.StructureFileStorage.submittedPlayerEdges(level);
-        return reconcile(existing, incoming, connection -> submitted.contains(
-                net.shiroha233.roadweaver.persistence.files.StructureFileStorage.playerEdge(connection))
-                || net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection));
     }
 
     private static boolean valid(StructureConnection connection) {
         return connection != null && connection.from() != null && connection.to() != null;
     }
 
-    private static boolean isPending(ConnectionStatus status) {
-        return status == ConnectionStatus.PLANNED || status == ConnectionStatus.GENERATING;
-    }
-
-    private static int statusPriority(ConnectionStatus status) {
-        if (status == null) return 0;
-        return switch (status) {
-            case COMPLETED -> 4;
-            case PROTECTED_GAP -> 3;
-            case GENERATING -> 3;
-            case PLANNED -> 2;
-            case FAILED -> 1;
-            // 规划前过滤的连接不再有任何待办工作，优先级等同失败（最低）。
-            case FILTERED -> 0;
-        };
-    }
-
-    public record Result(List<StructureConnection> connections,
-                         List<StructureConnection> removed,
+    public record Result(List<StructureConnection> connections, List<StructureConnection> removed,
                          List<StructureConnection> added) {
-        public boolean changed() {
-            return !removed.isEmpty() || !added.isEmpty();
-        }
-    }
-
-    private static final class Components {
-        private final Map<Long, Long> parent;
-
-        Components() {
-            this(new HashMap<>());
-        }
-
-        private Components(Map<Long, Long> parent) {
-            this.parent = parent;
-        }
-
-        Components copy() {
-            return new Components(new HashMap<>(parent));
-        }
-
-        void join(BlockPos first, BlockPos second) {
-            long firstKey = PlanningUtils.pos2dKey(first);
-            long secondKey = PlanningUtils.pos2dKey(second);
-            long firstRoot = root(firstKey);
-            long secondRoot = root(secondKey);
-            if (firstRoot != secondRoot) parent.put(firstRoot, secondRoot);
-        }
-
-        boolean connected(BlockPos first, BlockPos second) {
-            long firstKey = PlanningUtils.pos2dKey(first);
-            long secondKey = PlanningUtils.pos2dKey(second);
-            if (firstKey == secondKey) return true;
-            if (!parent.containsKey(firstKey) || !parent.containsKey(secondKey)) return false;
-            return root(firstKey) == root(secondKey);
-        }
-
-        private long root(long key) {
-            long current = parent.computeIfAbsent(key, ignored -> key);
-            while (current != parent.get(current)) {
-                current = parent.get(current);
-            }
-            long root = current;
-            current = key;
-            while (current != parent.get(current)) {
-                long next = parent.get(current);
-                parent.put(current, root);
-                current = next;
-            }
-            return root;
-        }
+        public boolean changed() { return !removed.isEmpty() || !added.isEmpty(); }
     }
 }

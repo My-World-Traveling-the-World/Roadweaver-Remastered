@@ -32,7 +32,8 @@ final class InitialConnectivityRepair {
             InitialRouteBatch routes, int edgeLengthLimit) throws InterruptedException {
         var targets = supplementTargets(level, routes);
         if (targets.isEmpty()) return List.of();
-        var settled = knownConnections(current, routes.remaining, routes.resolved);
+        var settled = knownConnections(PublishedPavement.planningView(level, current), routes.remaining, routes.resolved);
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         var topology = InitialNetworkConnectivity.from(settled);
         var candidates = new ArrayList<StructureConnection>();
         var owners = new HashMap<PlannedPathKey, StructureConnection>();
@@ -42,11 +43,11 @@ final class InitialConnectivityRepair {
             // 失败和缺口共享八次检查、四条候补。已接通、手绘和删除的原边均免占预算。
             if (inspected >= MAX_FAILURES_INSPECTED || candidates.size() >= MAX_CANDIDATES) break;
             if (!needsSupplement(failed, topology)) continue;
-            if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, failed)) continue;
+            if (!automatic.test(failed)) continue;
             inspected++;
             for (StructureConnection candidate : ConnectionFallbackService.startupCandidates(
                     level, failed, settled, edgeLengthLimit)) {
-                if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, candidate)) continue;
+                if (!automatic.test(candidate)) continue;
                 long from = flatKey(candidate.from().getX(), candidate.from().getZ());
                 long to = flatKey(candidate.to().getX(), candidate.to().getZ());
                 var key = PlannedPathKey.of(candidate);
@@ -74,12 +75,12 @@ final class InitialConnectivityRepair {
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
             SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
             var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step);
+            // 预热和求坡期间玩家仍可接管原边或候补边，重新读取本轮终验的归属。
+            var afterGeneration = InitialNetworkAttachment.automaticEdges(level);
             for (StructureConnection candidate : candidates) {
                 var key = PlannedPathKey.of(candidate);
                 var result = batch.results().get(key);
-                // 预热和求坡期间，玩家仍可删除原边或接管候补边。
-                boolean suppressed = !InitialNetworkAttachment.allowsAutomaticReplacement(level, owners.get(key))
-                        || !InitialNetworkAttachment.allowsAutomaticReplacement(level, candidate);
+                boolean suppressed = !afterGeneration.test(owners.get(key)) || !afterGeneration.test(candidate);
                 if (suppressed || !usable(candidate, result)) {
                     rejected++;
                     // 用户删除、取消或关服不是高程不合格，不能记成下次永不重试的负样本。

@@ -1,0 +1,188 @@
+/* 文件职责：用已发布的铺面核对首村和补边所依赖的旧路，允许经过多条主路的内部站。 */
+package net.shiroha233.roadweaver.generation;
+
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
+import net.shiroha233.roadweaver.persistence.chunk.RoadChunkKey;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.util.TaskFailures;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey;
+
+/** 一轮选路内复用分片快照。只在起点可达的候选区块里展开实际铺面。 */
+public final class PublishedPavement {
+    private final BlockPos spawn;
+    private final Set<Long> villages = new HashSet<>();
+    private final Map<PlannedPathKey, StructureConnection> confirmed = new LinkedHashMap<>();
+    private final Map<Long, List<RoadSnapshot.Entry>> byOwner = new HashMap<>();
+    private final RoadSnapshot snapshot;
+    private final Map<RoadData, RoadSnapshot.Entry> eligible = new IdentityHashMap<>();
+    private final RoadPavementConnectivity pavement = new RoadPavementConnectivity();
+    private final Set<RoadSnapshot.Entry> indexed = new HashSet<>();
+
+    public PublishedPavement(ServerLevel level, List<StructureConnection> connections) {
+        spawn = level.getSharedSpawnPos();
+        for (var info : StructureFileStorage.getStructureSnapshot(level).locations().structureInfos()) {
+            if (info != null && info.pos() != null && StructureInfo.isVillageId(info.structureId())) {
+                villages.add(pos2dKey(info.pos()));
+            }
+        }
+        villages.remove(pos2dKey(spawn));
+        var owners = new HashMap<PlannedPathKey, StructureConnection>();
+        for (var edge : connections) {
+            if (edge != null && edge.status() == ConnectionStatus.COMPLETED && edge.from() != null && edge.to() != null) {
+                owners.put(PlanningUtils.topologyKey(edge), edge);
+            }
+        }
+        snapshot = owners.isEmpty() ? null : RoadShardStorage.constructionSnapshot(level);
+        if (snapshot == null) return;
+        for (var entry : snapshot.entries().values()) {
+            var road = entry.road();
+            if (!road.hasOwnerPair() || road.hasProtectedGap()) continue;
+            var key = InitialPlanLifecycleOps.ownerKey(road);
+            var edge = owners.get(key);
+            if (edge == null || InitialNetworkAttachment.suppressed(level, road)) continue;
+            confirmed.putIfAbsent(key, edge);
+            eligible.put(road, entry);
+            byOwner.computeIfAbsent(road.ownerA2dKey(), ignored -> new ArrayList<>()).add(entry);
+            byOwner.computeIfAbsent(road.ownerB2dKey(), ignored -> new ArrayList<>()).add(entry);
+        }
+    }
+
+    Set<Long> villages() { return villages; }
+
+    /** 无缺口的完成边可参与候选排序，最终替代待建边前还须核对实际通路。 */
+    List<StructureConnection> confirmed() { return List.copyOf(confirmed.values()); }
+
+    /** 仅修正本次规划所见的连通依据。施工可能晚于连接表发布，同一归属也可能另有完整道路。 */
+    public static List<StructureConnection> planningView(ServerLevel level, List<StructureConnection> connections) {
+        if (connections == null || connections.stream().noneMatch(edge -> edge.status() == ConnectionStatus.COMPLETED)) {
+            return connections;
+        }
+        return new PublishedPavement(level, connections).planningView(connections);
+    }
+
+    public List<StructureConnection> planningView(List<StructureConnection> connections) {
+        var intact = new HashSet<PlannedPathKey>();
+        // 结构点可能只保存 X/Z。同列的二维路口只沿一个可迈步的层扩展，同归属任一整路接通即可。
+        var heights = new HashMap<Long, Integer>();
+        heights.put(pos2dKey(spawn), spawn.getY());
+        for (var candidate : confirmed.entrySet()) {
+            var edge = candidate.getValue();
+            for (var entry : byOwner.get(pos2dKey(edge.from()))) {
+                var road = entry.road();
+                if (!road.containsOwner(pos2dKey(edge.to()))) continue;
+                var first = RoadTaskExecutor.nearestEnd(edge.from(), road);
+                var last = RoadTaskExecutor.nearestEnd(edge.to(), road);
+                if (!matchesLayer(heights, edge.from(), first) || !matchesLayer(heights, edge.to(), last)) continue;
+                // 借道段本身不铺路。主路丢失或旧档缺少端点高度时，核对两端实际可走的铺面。
+                if ((first == null || last == null || road.spans().stream().anyMatch(s -> s.type() == SpanType.NETWORK_REUSE))
+                        && !connects(edge.from(), edge.to())) continue;
+                if (first != null) heights.putIfAbsent(pos2dKey(first), first.getY());
+                if (last != null) heights.putIfAbsent(pos2dKey(last), last.getY());
+                intact.add(candidate.getKey());
+                break;
+            }
+        }
+        var result = new ArrayList<StructureConnection>(connections.size());
+        for (var edge : connections) {
+            if (edge.status() == ConnectionStatus.COMPLETED && !intact.contains(PlanningUtils.topologyKey(edge))) {
+                edge = new StructureConnection(edge.from(), edge.to(), ConnectionStatus.PROTECTED_GAP);
+            }
+            result.add(edge);
+        }
+        return result;
+    }
+
+    private static boolean matchesLayer(Map<Long, Integer> heights, BlockPos endpoint, BlockPos station) {
+        if (station == null || pos2dKey(endpoint) != pos2dKey(station)) return true;
+        var height = heights.get(pos2dKey(endpoint));
+        return height == null || Math.abs((long) height - station.getY()) <= RoadConstants.MAX_HEIGHT_STEP;
+    }
+
+    boolean reachesVillage() {
+        return reaches(spawn, villages, null);
+    }
+
+    /** 出生点还原实际标高，其他端点保留请求层。村庄可在本侧路段的村界入口收口。 */
+    public boolean connects(BlockPos from, BlockPos to) {
+        return reaches(from, Set.of(pos2dKey(to)), to);
+    }
+
+    private boolean reaches(BlockPos from, Set<Long> targets, BlockPos requested) {
+        var start = byOwner.get(pos2dKey(from));
+        if (start == null || targets.stream().noneMatch(byOwner::containsKey)) return false;
+        var pending = new ArrayDeque<>(start);
+        var seen = new HashSet<>(start);
+        var checkedChunks = new LongOpenHashSet();
+        var origins = new HashSet<BlockPos>();
+        var ends = new HashSet<BlockPos>();
+        while (!pending.isEmpty()) {
+            TaskFailures.throwIfInterrupted();
+            var entry = pending.removeFirst();
+            var road = entry.road();
+            if (indexed.add(entry)) pavement.add(road);
+            if (road.containsOwner(pos2dKey(from))) addEntrances(origins, from, road);
+            if (targets.contains(road.ownerA2dKey())) addEntrances(ends,
+                    requested != null ? requested : PlanningUtils.posFrom2dKey(road.ownerA2dKey()), road);
+            if (targets.contains(road.ownerB2dKey())) addEntrances(ends,
+                    requested != null ? requested : PlanningUtils.posFrom2dKey(road.ownerB2dKey()), road);
+            for (var origin : origins) {
+                for (var end : ends) if (pavement.connects(origin, end)) return true;
+            }
+            if (seen.size() < eligible.size()) enqueueNeighbors(entry, checkedChunks, seen, pending);
+        }
+        return false;
+    }
+
+    /** 道路在区块边缘也可迈步相接。每块只查一次，最终由铺面的实际层高决定是否相通。 */
+    private void enqueueNeighbors(RoadSnapshot.Entry entry, LongOpenHashSet checkedChunks,
+                                  Set<RoadSnapshot.Entry> seen, ArrayDeque<RoadSnapshot.Entry> pending) {
+        for (long key : entry.footprint().chunkKeys()) {
+            var chunk = RoadChunkKey.fromPacked(key);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    long neighbor = RoadChunkKey.pack(chunk.x() + dx, chunk.z() + dz);
+                    if (!checkedChunks.add(neighbor)) continue;
+                    for (var adjacent : snapshot.queryChunk(neighbor)) {
+                        var next = eligible.get(adjacent);
+                        if (next != null && seen.add(next)) pending.addLast(next);
+                    }
+                }
+            }
+        }
+    }
+
+    private void addEntrances(Set<BlockPos> entries, BlockPos endpoint, RoadData road) {
+        long key = pos2dKey(endpoint);
+        entries.add(key == pos2dKey(spawn) ? spawn : endpoint);
+        if (!villages.contains(key)) return;
+        var entrance = RoadTaskExecutor.nearestEnd(endpoint, road);
+        if (entrance != null && (endpoint.getY() == 0
+                || Math.abs((long) entrance.getY() - endpoint.getY()) <= RoadConstants.MAX_HEIGHT_STEP)) {
+            entries.add(entrance);
+        }
+    }
+}

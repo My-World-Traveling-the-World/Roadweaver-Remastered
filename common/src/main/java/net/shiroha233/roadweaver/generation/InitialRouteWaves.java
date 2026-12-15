@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -54,11 +55,12 @@ final class InitialRouteWaves {
     void collectOriginalResults(BatchGenerationResult batch) {
         routes.generatedRoads.addAll(batch.roads());
         List<StructureConnection> next = new ArrayList<>();
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         int processed = 0;
         for (StructureConnection task : routes.remaining) {
             GenResult result = batch.results().get(PlannedPathKey.of(task));
             routes.rememberProfileConflict(result);
-            String outcome = acceptOriginal(task, result, next);
+            String outcome = acceptOriginal(task, result, next, automatic);
             InitialGenManager.LOGGER.info("【初始道路当前连接处理进度】 " + "RoadWeaver initial connection [{}/{}] step={} {} -> {} : {} (totalDone={} pending={})",
                     ++processed, routes.remaining.size(), routes.configuredStep,
                     task.from(), task.to(), outcome, routes.resolved.size(), next.size());
@@ -72,7 +74,8 @@ final class InitialRouteWaves {
                 routes.configuredStep, batch.results().size(), routes.resolved.size(), routes.remaining.size());
     }
 
-    private String acceptOriginal(StructureConnection task, GenResult result, List<StructureConnection> next) {
+    private String acceptOriginal(StructureConnection task, GenResult result, List<StructureConnection> next,
+                                  Predicate<StructureConnection> automatic) {
         if (!usable(result)) {
             next.add(task);
             return result == null ? "PENDING(no result)" : "PENDING(retry)";
@@ -86,7 +89,7 @@ final class InitialRouteWaves {
         // 限制局修时只跳过单个短于路宽的内部缺口，长缺口即使只有一段也可能断路。
         boolean skipSmallGap = ConfigService.routeSettings().planning().localRepairOnlyOnUnavoidable()
                 && gaps.internalRuns() == 1 && gaps.longestInternal() < result.road().width();
-        if (skipSmallGap || (level != null && !InitialNetworkAttachment.allowsAutomaticReplacement(level, task))) {
+        if (skipSmallGap || (level != null && !automatic.test(task))) {
             routes.resolved.put(result.originalKey(), result);
             return "PROTECTED_GAP(retained)";
         }

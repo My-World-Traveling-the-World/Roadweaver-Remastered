@@ -49,7 +49,7 @@ final class RoutePreloadWork<C> {
         this(ordered, window, maxAttempts, DEFAULT_PLACEMENT_BUDGET);
     }
 
-    /** 每 tick 至少推进一块；等待施工额度不算失败，也不能重发加载请求。 */
+    /** 区块加载就绪且有施工额度时推进，等待额度期间保留票据和剩余尝试次数。 */
     RoutePreloadWork(List<Long> ordered, int window, int maxAttempts, int placementBudget) {
         for (long key : ordered) waiting.add(new Task(key, 1));
         total = ordered.size();

@@ -84,9 +84,9 @@ final class InitialRoadBatchPublisher {
 
     private PersistedBatch commitAlternatives(List<RoadData> roads, InitialRoadReceipt receipt) {
         var excluded = new HashSet<PlannedPathKey>();
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         for (var option : attachments) {
-            if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, option.original())
-                    || !InitialNetworkAttachment.allowsAutomaticReplacement(level, option.branch())) {
+            if (!automatic.test(option.original()) || !automatic.test(option.branch())) {
                 excluded.add(InitialNetworkAttachment.flatKey(option.branch()));
             }
         }

@@ -17,7 +17,6 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
@@ -35,7 +34,6 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -333,37 +331,6 @@ public final class InitialGenManager {
             if (c.status() == ConnectionStatus.PLANNED) out.add(c);
         }
         return out;
-    }
-
-    /**
-     * 把规划前过滤掉的连接落到终态 FILTERED（内存 + 落库 + 地图补丁）。
-     * FILTERED 不是 PLANNED/GENERATING，因此不会被运行期规划、施工或局部修复重新拾起。
-     */
-    static void markFilteredConnections(WorldDataProvider provider,
-                                                ServerLevel level,
-                                                List<StructureConnection> filtered) {
-        if (filtered == null || filtered.isEmpty()) return;
-        Set<PlannedPathKey> keys = new HashSet<>();
-        for (StructureConnection connection : filtered) {
-            if (connection != null) keys.add(PlannedPathKey.of(connection));
-        }
-        if (keys.isEmpty()) return;
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        if (current == null || current.isEmpty()) return;
-        List<StructureConnection> updated = new ArrayList<>(current);
-        boolean changed = false;
-        for (int i = 0; i < updated.size(); i++) {
-            StructureConnection connection = updated.get(i);
-            if (connection == null || connection.status() != ConnectionStatus.PLANNED
-                    || !keys.contains(PlannedPathKey.of(connection))) continue;
-            if (!active && !InitialNetworkAttachment.allowsAutomaticReplacement(level, connection)) continue;
-            StructureConnection filteredConnection = new StructureConnection(
-                    connection.from(), connection.to(), ConnectionStatus.FILTERED);
-            updated.set(i, filteredConnection);
-            MapPatchService.publishConnection(level, filteredConnection);
-            changed = true;
-        }
-        if (changed) provider.setStructureConnections(level, updated);
     }
 
     /** 在进度面板标记长城等待阶段。前置检查负责确认就绪，兼容等待只将明确的终态失败交回开局流程。 */

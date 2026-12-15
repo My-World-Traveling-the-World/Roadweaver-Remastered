@@ -1,0 +1,175 @@
+/* 文件职责：用落盘分片核对补边、首村放行与连接表重提。 */
+package net.shiroha233.roadweaver.generation;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static net.shiroha233.roadweaver.generation.RoadCommitReplayTest.inTemporaryWorld;
+import static net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PublishedTopologyTest {
+    private static final BlockPos SPAWN = new BlockPos(-32, 68, -208);
+    private static final BlockPos MIDDLE = SPAWN.east(48);
+    private static final BlockPos VILLAGE = SPAWN.east(96);
+    private static final StructureConnection DIRECT = new StructureConnection(SPAWN, VILLAGE);
+    private static final List<StructureConnection> COMPLETED = List.of(
+            new StructureConnection(SPAWN, MIDDLE, ConnectionStatus.COMPLETED),
+            new StructureConnection(VILLAGE, MIDDLE, ConnectionStatus.COMPLETED));
+
+    @Test
+    void lateConstructionGapInvalidatesBothQueuesAcrossReopen(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var first = road(SPAWN, MIDDLE, 68);
+            publish(level, List.of(first, road(MIDDLE, VILLAGE, 68)));
+            checkCoverage(level, true);
+            var report = new ConstructionGapReport(first, List.of(21, 22, 23, 24));
+            RoadShardStorage.mergeConstructionGaps(level,
+                    Map.of(RoadShardStorage.computeFingerprint(first), report::mergeInto));
+            checkCoverage(level, false);
+        });
+        inTemporaryWorld(root, level -> {
+            checkCoverage(level, false);
+            var view = PublishedPavement.planningView(level, COMPLETED);
+            assertEquals(ConnectionStatus.PROTECTED_GAP, view.getFirst().status());
+            assertEquals(COMPLETED.getLast(), view.getLast());
+            assertEquals(COMPLETED, StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test
+    void matchingOwnerKeysCannotBridgeTwoFloorsOrMissingRoads(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            publish(level, List.of(road(SPAWN, MIDDLE, 68)));
+            checkCoverage(level, false);
+            RoadShardStorage.addRoads(level, List.of(road(MIDDLE, VILLAGE, 91)));
+            checkCoverage(level, false);
+            RoadShardStorage.addRoads(level, List.of(road(MIDDLE, VILLAGE, 68)));
+            checkCoverage(level, true);
+        });
+    }
+
+    @Test
+    void missingDonorKeepsBothLegsOfADetourUntilPavingExists(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var first = road(SPAWN, MIDDLE, 68);
+            var span = new RoadSpan(SPAWN.east(15), SPAWN.east(29), SpanType.NETWORK_REUSE);
+            var borrowed = new RoadData(3, 0, List.of(), List.of(), first.roadSegmentList(), List.of(span),
+                    first.targetY(), first.ownerA2dKey(), first.ownerB2dKey());
+            publish(level, List.of(borrowed, road(MIDDLE, VILLAGE, 68)));
+            checkCoverage(level, false);
+            RoadShardStorage.addRoads(level, List.of(first));
+            checkCoverage(level, true);
+            assertEquals(2, new PublishedPavement(level, COMPLETED).confirmed().size());
+        });
+    }
+
+    @Test
+    void mixedBatchSettlesOnceAndSkipsPlayerTakeover(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var first = new StructureConnection(SPAWN, MIDDLE);
+            var taken = new StructureConnection(VILLAGE, MIDDLE);
+            var key = PlannedPathKey.of(first);
+            var result = new InitialGenManager.GenResult(key, first, RoadGenerationService.InitialTaskResult.COMPLETED,
+                    road(SPAWN, MIDDLE, 68));
+            var persisted = new InitialGenManager.PersistedBatch(Set.of(InitialNetworkAttachment.flatKey(first)),
+                    Set.of(), Set.of());
+            var batch = new InitialRoadGenerationCoordinator.PublishedBatch(List.of(DIRECT, taken),
+                    Map.of(key, result), persisted, List.of(), Map.of());
+            StructureFileStorage.setStructureConnections(level, List.of(DIRECT, first));
+            StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(taken), "{}");
+            var current = new ArrayList<>(StructureFileStorage.getStructureConnections(level));
+            assertEquals(2, InitialPlanLifecycleOps.applyBatch(level, current, batch).size());
+            assertTrue(current.contains(new StructureConnection(SPAWN, VILLAGE, ConnectionStatus.FILTERED)));
+            assertTrue(current.contains(COMPLETED.getFirst()));
+            assertTrue(current.contains(taken));
+            assertTrue(InitialPlanLifecycleOps.applyBatch(level, current, batch).isEmpty());
+        });
+    }
+
+    @Test
+    void failedWriteCannotSuppressAnIdenticalRetry(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(DIRECT));
+            var file = FileStoragePathResolver.categoryRoot(level, "structures").resolve("state.json");
+            var saved = Files.move(file, file.resolveSibling("state.before"));
+            Files.createDirectory(file);
+            var blocker = Files.writeString(file.resolve("block"), "阻止替换");
+            assertThrows(IllegalStateException.class, () -> StructureFileStorage.setStructureConnections(level, COMPLETED));
+            Files.delete(blocker);
+            Files.delete(file);
+            Files.move(saved, file);
+            StructureFileStorage.setStructureConnections(level, COMPLETED);
+        });
+        inTemporaryWorld(root, level -> assertEquals(COMPLETED, StructureFileStorage.getStructureConnections(level)));
+    }
+
+    @Test
+    void resubmissionReplacesRequestIdentityWithoutRewritingIdenticalState(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(DIRECT));
+            long version = StructureFileStorage.snapshotVersion(level);
+            var replacement = new StructureConnection(SPAWN, VILLAGE);
+            StructureFileStorage.setStructureConnections(level, List.of(replacement));
+            assertSame(replacement, StructureFileStorage.getStructureConnections(level).getFirst());
+            assertEquals(version, StructureFileStorage.snapshotVersion(level));
+            StructureFileStorage.setStructureConnections(level, COMPLETED);
+            assertNotEquals(version, StructureFileStorage.snapshotVersion(level));
+        });
+        inTemporaryWorld(root, level -> assertEquals(COMPLETED, StructureFileStorage.getStructureConnections(level)));
+    }
+
+    private static void checkCoverage(ServerLevel level, boolean covered) {
+        var existing = StructureFileStorage.getStructureConnections(level);
+        var pending = new ArrayList<>(existing);
+        pending.add(DIRECT);
+        assertEquals(covered, SpawnFirstRoutes.connected(level, existing, List.of()));
+        assertEquals(covered, RoadGenerationService.reconcileConnections(level, pending).removed().contains(DIRECT));
+        assertEquals(!covered, ConnectionTopologyReconciler.reconcile(level, existing, List.of(DIRECT))
+                .added().contains(DIRECT));
+        var bend = MIDDLE.north(32);
+        var detour = List.of(new StructureConnection(SPAWN, bend), new StructureConnection(bend, VILLAGE));
+        assertEquals(covered ? detour.subList(0, 1) : detour,
+                ConnectionTopologyReconciler.reconcile(level, existing, detour).added());
+    }
+
+    private static void publish(ServerLevel level, List<RoadData> roads) {
+        StructureFileStorage.addStructures(level, List.of(new StructureInfo(VILLAGE, "minecraft:village_plains")),
+                StructureFileStorage.SOURCE_PREDICTED);
+        RoadShardStorage.addRoads(level, roads);
+        StructureFileStorage.setStructureConnections(level, COMPLETED);
+    }
+
+    private static RoadData road(BlockPos start, BlockPos end, int height) {
+        var placements = new ArrayList<RoadSegmentPlacement>();
+        for (int x = start.getX(); x <= end.getX(); x++) {
+            var point = new BlockPos(x, height, start.getZ());
+            placements.add(new RoadSegmentPlacement(point, List.of(point.north(), point, point.south())));
+        }
+        return new RoadData(3, 0, List.of(), List.of(), placements, List.of(),
+                Collections.nCopies(placements.size(), height), pos2dKey(start), pos2dKey(end));
+    }
+}

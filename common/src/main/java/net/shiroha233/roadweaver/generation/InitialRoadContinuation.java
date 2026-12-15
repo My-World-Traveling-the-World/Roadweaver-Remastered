@@ -1,11 +1,15 @@
 /* 文件职责：出生点放行后按运行期负载继续开局路网，只在服务端线程结算已提交批次。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -19,6 +23,7 @@ import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.route.RouteBuildRegistry;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -33,17 +38,20 @@ final class InitialRoadContinuation {
     private final Set<PlannedPathKey> owned;
     private final List<StructureConnection> junctions;
     private final int total;
+    private final BatchRetries retries = new BatchRetries();
+    private volatile List<StructureConnection> pending;
+    private List<StructureConnection> selected = List.of();
     private FutureTask<PublishedBatch> work;
     private long epoch;
     private int retryTicks;
-    private boolean recoverReceipt;
+    private volatile boolean recoverReceipt;
 
     private InitialRoadContinuation(ServerLevel level, List<StructureConnection> pending,
                                     List<StructureConnection> junctions, int total) {
         this.level = level;
         this.coordinator = new InitialRoadGenerationCoordinator(level);
-        this.owned = pending.stream().filter(edge -> InitialNetworkAttachment.allowsAutomaticReplacement(level, edge))
-                .map(PlannedPathKey::of).collect(Collectors.toUnmodifiableSet());
+        this.pending = pending.stream().filter(InitialNetworkAttachment.automaticEdges(level)).toList();
+        this.owned = this.pending.stream().map(PlannedPathKey::of).collect(Collectors.toUnmodifiableSet());
         this.junctions = new ArrayList<>(junctions);
         this.total = total;
     }
@@ -63,6 +71,25 @@ final class InitialRoadContinuation {
                 && !RouteBuildRegistry.isPlayerRoute(level, edge);
     }
 
+    /** 区域规划会向四周各扩一圈。只让与待建走廊重叠的区域等续建，其他区域照常排队。 */
+    static boolean blocksPlanning(ServerLevel level, RadialRegionOrder.Region region) {
+        var session = current;
+        return session != null && session.level == level && (session.recoverReceipt || touches(session.pending, region));
+    }
+
+    static boolean touches(List<StructureConnection> pending, RadialRegionOrder.Region region) {
+        int size = RoadPlanningReadinessIndex.REGION_CHUNKS * 16;
+        int minX = (region.x() - 1) * size, minZ = (region.z() - 1) * size;
+        int endX = minX + 3 * size, endZ = minZ + 3 * size;
+        for (var edge : pending) {
+            var a = edge.from();
+            var b = edge.to();
+            if (Math.max(a.getX(), b.getX()) >= minX && Math.min(a.getX(), b.getX()) < endX
+                    && Math.max(a.getZ(), b.getZ()) >= minZ && Math.min(a.getZ(), b.getZ()) < endZ) return true;
+        }
+        return false;
+    }
+
     static void stop() {
         var session = current;
         current = null;
@@ -80,12 +107,16 @@ final class InitialRoadContinuation {
         } catch (ExecutionException | RuntimeException failure) {
             if (TaskFailures.unwrap(failure) instanceof Error fatal) throw fatal;
             session.recoverReceipt = true;
-            session.retryTicks = 100;
+            // 只有已选中批次的计算失败可局部让位。读表、恢复回执、发布和线程池故障仍整体退避。
+            if (!(failure instanceof ExecutionException) || !session.retries.defer(session.selected, failure)) {
+                session.retryTicks = BatchRetries.INTERVAL;
+            }
             InitialGenManager.LOGGER.warn("【开局余路暂缓，保留待建边稍后续算】 [INITIAL-CONTINUE-RETRY]", failure);
         }
     }
 
     private void advance() throws ExecutionException, InterruptedException {
+        retries.advanceTick();
         if (retryTicks > 0) {
             retryTicks--;
             return;
@@ -109,7 +140,7 @@ final class InitialRoadContinuation {
         if (paused && !completed) return;
         StructureFileStorage.requireReadableConnections(level);
         var connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        var pending = remaining(owned, connections, edge -> InitialNetworkAttachment.allowsAutomaticReplacement(level, edge));
+        pending = remaining(owned, connections, InitialNetworkAttachment.automaticEdges(level));
         if (pending.isEmpty()) {
             InitialPlanLifecycleOps.flushAndFinish(level, junctions);
             current = null;
@@ -118,6 +149,11 @@ final class InitialRoadContinuation {
         if (completed) InitialGenerationCheckpointStore.recordProgress(level, InitialGenerationStage.ROAD_GENERATION.name(),
                 total - pending.size(), total);
         if (paused) return;
+        var ready = retries.ready(pending);
+        if (ready.isEmpty()) {
+            retryTicks = retries.waitTicks();
+            return;
+        }
         int limit = Math.min(RoadGenerationService.runtimeGenerationLimit(), RuntimeLoadPolicy.recommendedRoadWorkerThreads());
         var permit = RoadGenerationService.tryAcquireRuntimeSlot(limit);
         if (permit == null) {
@@ -128,12 +164,13 @@ final class InitialRoadContinuation {
         epoch = ThreadPoolManager.currentEpoch();
         long batchEpoch = epoch;
         var settings = ConfigService.captureRouteSettings();
+        selected = List.of();
         work = new FutureTask<>(() -> {
             try (permit; var scope = ConfigService.useRouteSettings(settings)) {
                 ThreadPoolManager.requireCurrentEpoch(batchEpoch);
                 RuntimeLoadPolicy.beforeBackgroundUnit(false);
-                var batch = SpawnFirstRoutes.nextBatch(level, pending, 1);
-                return coordinator.generate(batch, connections, batchEpoch);
+                selected = SpawnFirstRoutes.nextBatch(level, ready, 1);
+                return coordinator.generate(selected, connections, batchEpoch);
             } finally {
                 TerrainSamplingSessions.forLevel(level).clearInitialBand();
             }
@@ -144,6 +181,38 @@ final class InitialRoadContinuation {
             work = null;
             permit.close();
             throw failure;
+        }
+    }
+
+    /** 同批共桥、借道边共享到期刻。重选依旧使用当前连接表与粗稿，手绘接管和删除即时生效。 */
+    static final class BatchRetries {
+        private static final int INTERVAL = 100;
+        private final HashMap<PlannedPathKey, Long> deadlines = new HashMap<>();
+        private long tick;
+
+        void advanceTick() {
+            tick++;
+        }
+
+        boolean defer(List<StructureConnection> batch, Throwable failure) {
+            if (batch.isEmpty()) return false;
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof IOException || cause instanceof InterruptedException
+                        || cause instanceof CancellationException || cause instanceof RejectedExecutionException) return false;
+            }
+            for (var edge : batch) deadlines.put(PlannedPathKey.of(edge), tick + INTERVAL);
+            return true;
+        }
+
+        List<StructureConnection> ready(List<StructureConnection> pending) {
+            if (deadlines.isEmpty()) return pending;
+            deadlines.values().removeIf(deadline -> deadline <= tick);
+            if (deadlines.isEmpty()) return pending;
+            return pending.stream().filter(edge -> !deadlines.containsKey(PlannedPathKey.of(edge))).toList();
+        }
+
+        int waitTicks() {
+            return (int) (java.util.Collections.min(deadlines.values()) - tick - 1);
         }
     }
 

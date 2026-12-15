@@ -1,4 +1,4 @@
-/* 文件职责：施工只在区块边界让出主线程，单块内部不强制中断。 */
+/* 文件职责：计量当刻回填的软预算，区块之间及完整站之间可暂停，单次操作可能超出预算。 */
 package net.shiroha233.roadweaver.util;
 import java.util.function.LongSupplier;
 /** 每轮至少允许一次尝试；不能用预算耗尽冒充施工失败或完成。 */

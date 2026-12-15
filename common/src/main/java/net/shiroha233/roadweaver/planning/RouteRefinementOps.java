@@ -1,9 +1,10 @@
 /* 文件职责：路线精化 —— 初始路线与局部窗口的异步精化、预取。 */
 package net.shiroha233.roadweaver.planning;
-import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
+
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -17,6 +18,8 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalRouteSlice;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalSamplingWindow;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
@@ -68,12 +71,19 @@ public final class RouteRefinementOps {
 
     /** 新候补边需要和常规规划一样先认出村庄边界，进度仍留在道路补边。 */
     public static CompletableFuture<Void> prepareConnectivityCandidates(ServerLevel level, List<StructureConnection> candidates) {
-        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, candidates, null, false);
+        if (level == null || candidates == null || !ConfigService.routeSettings().structureAvoidanceEnabled()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        // 建筑快照按端点对独立准备。全部命中时省去一次服务端调度和结构存档读取。
+        var missing = candidates.stream().filter(edge -> !StructureAvoidanceService.hasPlanningSnapshot(level, edge)).toList();
+        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, missing, null, false);
     }
 
-    /** 延后生成的边只发布过拓扑。先认出走廊内的建筑，再把本批粗稿交给原有精修流程。 */
-    public static CompletableFuture<Void> prepareDeferredRoutes(ServerLevel level, List<StructureConnection> tasks) {
+    /** 逐路直搜跳过粗稿查询。其余模式缺稿时按整批地形范围交接，保留共桥与村口借道协商。 */
+    public static CompletableFuture<Void> prepareDeferredRoutes(ServerLevel level, List<StructureConnection> tasks,
+                                                                BooleanSupplier draftsReady) {
         var settings = ConfigService.captureRouteSettings();
+        if (!usesBatchTerrain(settings) || draftsReady.getAsBoolean()) return prepareConnectivityCandidates(level, tasks);
         long epoch = ThreadPoolManager.currentEpoch();
         return prepareConnectivityCandidates(level, tasks).thenCompose(ignored -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
@@ -82,6 +92,11 @@ public final class RouteRefinementOps {
                         settings.pathfindingCost().effectivePathGridStep(), RoadTerrainPlanningPort.InitialSolvePass.CAPTURE);
             }
         });
+    }
+
+    private static boolean usesBatchTerrain(ModConfig settings) {
+        var mode = settings.planning().terrainSamplingMode();
+        return mode != null && mode != TerrainSamplingMode.LEGACY_DIRECT;
     }
 
     public static CompletableFuture<Void> refineInitialRoutesAsync(
@@ -417,8 +432,7 @@ public final class RouteRefinementOps {
             return CompletableFuture.completedFuture(null);
         }
         ModConfig config = ConfigService.captureRouteSettings();
-        TerrainSamplingMode mode = config.planning().terrainSamplingMode();
-        if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) {
+        if (!usesBatchTerrain(config)) {
             return CompletableFuture.completedFuture(null);
         }
         int[] bounds = PlanningBoundsOps.normalizedBounds(

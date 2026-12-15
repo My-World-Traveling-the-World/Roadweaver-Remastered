@@ -62,7 +62,7 @@ class AdaptivePlanningRetryTest {
         state.expand();
         var incoming = state.connectionsNeedingPaths(CONNECTIONS);
         assertEquals(List.of(SECOND), incoming);
-        assertEquals(CONNECTIONS, state.pendingTopology(List.of(), incoming));
+        assertEquals(CONNECTIONS, state.pendingTopology(null, List.of(), incoming));
         assertTrue(new AdaptivePlanningSession.PlannedRegionResult(incoming).firstBatch(split).terrainTasks().isEmpty());
         state.rewind(PlannedPathKey.of(FIRST));
         var retry = new AdaptivePlanningSession.PlannedRegionResult(state.connectionsNeedingPaths(CONNECTIONS));
@@ -76,7 +76,7 @@ class AdaptivePlanningRetryTest {
         var done = new StructureConnection(SECOND.to(), SECOND.to().north(), ConnectionStatus.COMPLETED);
         var newLeg = new StructureConnection(FIRST.to(), FIRST.to().east(24));
         var missing = List.of(manual, SECOND, newLeg);
-        var pending = state.pendingTopology(List.of(FIRST, manual, done), missing);
+        var pending = state.pendingTopology(null, List.of(FIRST, manual, done), missing);
         assertEquals(List.of(FIRST, manual, SECOND, newLeg), pending);
         var region = new AdaptivePlanningSession.PlannedRegionResult(missing);
         var split = new SpawnFirstRoutes(List.of(FIRST, newLeg), List.of(manual, SECOND), false);

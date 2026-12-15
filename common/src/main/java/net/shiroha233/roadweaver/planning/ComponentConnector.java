@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Set;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 /**
@@ -58,9 +59,7 @@ public final class ComponentConnector {
         Set<Long> keys = new HashSet<>();
         if (base != null) {
             for (StructureConnection c : base) {
-                if (c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.FILTERED
-                        || c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.FAILED
-                        || c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.PROTECTED_GAP) continue;
+                if (c.status() == ConnectionStatus.FILTERED || c.status() == ConnectionStatus.FAILED) continue;
                 Integer ia = index.get(PlanningUtils.pos2dKey(c.from()));
                 Integer ib = index.get(PlanningUtils.pos2dKey(c.to()));
                 if (ia == null || ib == null) continue;
@@ -68,6 +67,8 @@ public final class ComponentConnector {
                 int b = Math.max(ia, ib);
                 long key = (((long) a) << 32) ^ (long) b;
                 keys.add(key);
+                // 缺口原边仍占用连接键。重选原边会在发布时被去重，还会提前挤掉其他绕行候选。
+                if (c.status() == ConnectionStatus.PROTECTED_GAP) continue;
                 unite.accept(ia, ib);
                 adj.get(ia).add(ib);
                 adj.get(ib).add(ia);

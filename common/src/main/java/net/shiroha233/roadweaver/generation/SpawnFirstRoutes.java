@@ -7,14 +7,8 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
-import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -98,10 +92,10 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     private static SpawnFirstRoutes select(ServerLevel level, List<StructureConnection> tasks,
                                           List<StructureConnection> connections, boolean readCache) {
         BlockPos spawn = level.getSharedSpawnPos();
-        var villages = villages(level, spawn);
+        var existing = new PublishedPavement(level, connections);
+        var villages = existing.villages();
         if (villages.isEmpty()) return all(tasks);
-        var existing = completed(level, spawn, villages, connections, List.of());
-        if (existing.connected()) return new SpawnFirstRoutes(List.of(), List.copyOf(tasks), true);
+        if (existing.reachesVillage()) return new SpawnFirstRoutes(List.of(), List.copyOf(tasks), true);
         var settings = ConfigService.routeSettings();
         var mode = readCache ? TerrainSamplingSessions.forLevel(level).effectiveMode() : null;
         var paths = new HashMap<StructureConnection, List<BlockPos>>();
@@ -111,7 +105,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
                     : List.<BlockPos>of();
             paths.put(edge, path);
         }
-        return choose(spawn, villages, tasks, existing.edges(), paths, settings.roadAppearance().roadWidth(),
+        return choose(spawn, villages, tasks, existing.confirmed(), paths, settings.roadAppearance().roadWidth(),
                 readCache ? 0 : shareRadius(settings));
     }
 
@@ -122,9 +116,10 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
 
     private static Set<StructureConnection> automatic(ServerLevel level, List<StructureConnection> tasks) {
         var eligible = new HashSet<StructureConnection>();
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         for (var edge : tasks) {
             TaskFailures.throwIfInterrupted();
-            if (InitialNetworkAttachment.allowsAutomaticReplacement(level, edge)) eligible.add(edge);
+            if (automatic.test(edge)) eligible.add(edge);
         }
         return eligible;
     }
@@ -149,7 +144,9 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         for (var step = target; step.edge != null; step = step.previous) {
             if (step.edge.status() == ConnectionStatus.PLANNED) selected.add(step.edge);
         }
-        if (selected.isEmpty()) return new SpawnFirstRoutes(List.of(), List.copyOf(tasks), true);
+        // 已完成的二维边只用于估算里程，旧路的实际连通性已在选路前核对。
+        // 旧路单独到村却缺少可通铺面时，再选一遍独立待建线，避免把远端也拉入首批。
+        if (selected.isEmpty()) return choose(spawn, villages, tasks, List.of(), paths, width, preselectShareRadius);
         if (hasDrafts) includeSharedSections(paths, selected, Math.max(1, width));
         else if (preselectShareRadius > 0) includeBridgeCandidates(paths.keySet(), selected, preselectShareRadius);
         var first = new ArrayList<StructureConnection>();
@@ -314,87 +311,12 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         related.computeIfAbsent(other, ignored -> new HashSet<>()).add(edge);
     }
 
-    /** 只有已验收且实际提交的支路才允许通过其共用段接入原目标。 */
+    /** 本批和重进都用已落库的主路、支路核对，统计用的虚拟接点不能替代实际铺面。 */
     public static boolean connected(ServerLevel level, List<StructureConnection> connections, List<StructureConnection> junctions) {
-        BlockPos spawn = level.getSharedSpawnPos();
-        return completed(level, spawn, villages(level, spawn), connections, junctions).connected();
+        return new PublishedPavement(level, connections).reachesVillage();
     }
 
     private static SpawnFirstRoutes all(List<StructureConnection> tasks) {
         return new SpawnFirstRoutes(List.copyOf(tasks), List.of(), false);
-    }
-
-    private static Set<Long> villages(ServerLevel level, BlockPos spawn) {
-        var result = new HashSet<Long>();
-        for (var info : StructureFileStorage.getStructureSnapshot(level).locations().structureInfos()) {
-            if (info != null && info.pos() != null && StructureInfo.isVillageId(info.structureId())) {
-                result.add(pos2dKey(info.pos()));
-            }
-        }
-        result.remove(pos2dKey(spawn));
-        return result;
-    }
-
-    private record Completed(List<StructureConnection> edges, boolean connected) {}
-
-    private static Completed completed(ServerLevel level, BlockPos spawn, Set<Long> villages,
-                                       List<StructureConnection> connections, List<StructureConnection> junctions) {
-        var owners = new HashMap<PlannedPathKey, StructureConnection>();
-        for (var edge : connections) {
-            if (edge.status() == ConnectionStatus.COMPLETED) owners.put(PlanningUtils.topologyKey(edge), edge);
-        }
-        if (owners.isEmpty() || villages.isEmpty()) return new Completed(List.of(), false);
-        var confirmed = new ArrayList<StructureConnection>();
-        var spawnRoads = new ArrayList<RoadSnapshot.Entry>();
-        var villageRoads = new ArrayList<RoadSnapshot.Entry>();
-        for (var entry : RoadShardStorage.storedEntries(level)) {
-            var road = entry.road();
-            if (!road.hasOwnerPair() || road.hasProtectedGap()) continue;
-            var edge = owners.get(InitialPlanLifecycleOps.ownerKey(road));
-            if (edge == null || InitialNetworkAttachment.suppressed(level, road)) continue;
-            confirmed.add(edge);
-            if (road.containsOwner(pos2dKey(spawn))) spawnRoads.add(entry);
-            else if (villages.contains(road.ownerA2dKey()) || villages.contains(road.ownerB2dKey())) {
-                villageRoads.add(entry);
-            }
-        }
-        confirmed.addAll(junctions);
-        return new Completed(confirmed, reachesVillage(spawn, villages, confirmed)
-                || restoredJunction(level, spawn, villages, spawnRoads, villageRoads));
-    }
-
-    /** 存档只保留支路和完整主路。先用分片位图筛出接点，再按两条路的定稿铺面验证到村界的通路。 */
-    private static boolean restoredJunction(ServerLevel level, BlockPos spawn, Set<Long> villages,
-                                            List<RoadSnapshot.Entry> spawnRoads, List<RoadSnapshot.Entry> villageRoads) {
-        for (var origin : spawnRoads) {
-            var road = origin.road();
-            long anchor = road.ownerA2dKey() == pos2dKey(spawn) ? road.ownerB2dKey() : road.ownerA2dKey();
-            for (var destination : villageRoads) {
-                TaskFailures.throwIfInterrupted();
-                var approach = destination.road();
-                // 出生点既可能在支路，也可能在主路。两个方向都只认落在另一条道路上的端点。
-                if (!covers(destination, anchor) && !covers(origin, approach.ownerA2dKey())
-                        && !covers(origin, approach.ownerB2dKey())) continue;
-                for (long village : new long[]{approach.ownerA2dKey(), approach.ownerB2dKey()}) {
-                    if (!villages.contains(village)) continue;
-                    var original = new StructureConnection(spawn, PlanningUtils.posFrom2dKey(village));
-                    if (RoadTaskExecutor.reachesOriginalEndpoints(level, original, road, List.of(approach))) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean covers(RoadSnapshot.Entry entry, long owner) {
-        var point = PlanningUtils.posFrom2dKey(owner);
-        return entry.footprint().intersectsRect(point.getX(), point.getZ(), point.getX(), point.getZ());
-    }
-
-    static boolean reachesVillage(BlockPos spawn, Set<Long> villages, List<StructureConnection> existing) {
-        var graph = InitialNetworkConnectivity.from(existing);
-        for (long village : villages) {
-            if (village != pos2dKey(spawn) && graph.connected(spawn, PlanningUtils.posFrom2dKey(village))) return true;
-        }
-        return false;
     }
 }

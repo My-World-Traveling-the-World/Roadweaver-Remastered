@@ -25,6 +25,21 @@ final class InitialConnectivityCandidateTest {
     }
 
     @Test
+    void aStoredOwnerCannotRestoreARejectedJunctionInThePlanningView() {
+        var anchor = BlockPos.ZERO;
+        var loose = anchor.east(300);
+        var useful = anchor.east(160);
+        var other = anchor.north(20);
+        var failed = new StructureConnection(anchor, loose, ConnectionStatus.FAILED);
+        var existing = List.of(new StructureConnection(anchor, useful, ConnectionStatus.COMPLETED),
+                new StructureConnection(anchor, other, ConnectionStatus.PROTECTED_GAP),
+                new StructureConnection(other, loose, ConnectionStatus.COMPLETED));
+        var stored = new StructureConnection(other, anchor, ConnectionStatus.COMPLETED);
+        assertEquals(List.of(new StructureConnection(loose, useful)), ConnectionFallbackService.rankCandidates(
+                failed, List.of(useful), Set.of(), existing, List.of(stored), true, 160));
+    }
+
+    @Test
     void onlyTheOppositeConfirmedComponentCanReceiveABoundedStartupRepair() {
         BlockPos anchor = BlockPos.ZERO, loose = anchor.east(300), useful = new BlockPos(160, 0, 32);
         BlockPos gap = anchor.east(240), pending = anchor.east(260), unconnected = anchor.east(280);

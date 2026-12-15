@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 结构文件存储：世界级 JSON 状态文件。
@@ -96,15 +97,22 @@ public final class StructureFileStorage {
         if (state(level).readFailed) throw new IllegalStateException("暂时无法读取道路连接表");
     }
 
+    /** 所有权、删除标记或连接状态变动时让主线程丢弃上一轮去重结果。 */
+    public static long snapshotVersion(ServerLevel level) {
+        return SNAPSHOT_CACHE.version(level);
+    }
+
     public static synchronized void setStructureConnections(ServerLevel level, List<StructureConnection> connections) {
         if (!RoadLifecycle.allowsWrites()) return;
         StateData state = state(level);
+        var previous = state.connections;
         state.connections = normalizeConnections(connections);
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
         if (!state.readFailed) {
-            state.meta.put("legacy_connections_migrated", "1");
-            PlayerRouteSubmissions.retainCurrentEdges(state.meta,
-                    state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
+            var migrated = state.meta.put("legacy_connections_migrated", "1");
+            boolean ownersChanged = PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+            // 内容相同时仍替换内存中的请求实例，待生成任务按对象身份识别取消后的重提。
+            if ("1".equals(migrated) && !ownersChanged && previous.equals(state.connections)) return;
         }
         save(level, state);
     }
@@ -162,6 +170,18 @@ public final class StructureFileStorage {
         return Set.copyOf(edges);
     }
 
+    /** 一轮顺序筛选共享同一份接纳记录，空批次跳过解析。异步求解后再发布时重新创建。 */
+    public static Predicate<StructureConnection> submittedPlayerEdgeFilter(ServerLevel level) {
+        return new Predicate<>() {
+            private Set<String> submitted;
+
+            @Override public boolean test(StructureConnection edge) {
+                if (submitted == null) submitted = submittedPlayerEdges(level);
+                return !submitted.isEmpty() && submitted.contains(playerEdge(edge));
+            }
+        };
+    }
+
     static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route,
             List<StructureConnection> proposed, String submittedRoute) {
         var occupied = new HashSet<PlannedPathKey>();
@@ -172,8 +192,7 @@ public final class StructureFileStorage {
         }
         if (accepted.isEmpty()) return List.of();
         // 老版本取消可能只删连接；新边接纳前先裁旧所有权，再与本次接纳结果一起落盘。
-        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta,
-                state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
+        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
         if (!state.readFailed) state.meta.put("legacy_connections_migrated", "1");
         var acceptedEdges = new java.util.LinkedHashSet<String>();
         for (var connection : accepted) acceptedEdges.add(playerEdge(connection));

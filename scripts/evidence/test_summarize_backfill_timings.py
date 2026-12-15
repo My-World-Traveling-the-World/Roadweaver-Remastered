@@ -46,6 +46,41 @@ class BackfillTimingTest(unittest.TestCase):
         self.assertEqual(360, metrics["CHUNK-PHASE-TIMING/returned/totalUs"]["max"])
         self.assertEqual(250000, metrics["CHUNK-PHASE-TIMING/exception/totalUs"]["max"])
 
+    def test_pause_and_dependency_wait_do_not_share_percentiles(self):
+        prefix = "[CHUNK-REPLAY-TIMING] outcome=DEFERRED replayUs="
+        result = summarize([prefix + "4000 paused=true", prefix + "12 paused=false", prefix + "70",
+                            prefix + "9900 paused=", prefix + "9900 paused=no"])
+        self.assertEqual(2, result["malformed"])
+        metrics = result["metricsInMicroseconds"]
+        self.assertEqual(4000, metrics["CHUNK-REPLAY-TIMING/DEFERRED/paused=true/replayUs"]["max"])
+        self.assertEqual(12, metrics["CHUNK-REPLAY-TIMING/DEFERRED/paused=false/replayUs"]["max"])
+        self.assertEqual(1, metrics["CHUNK-REPLAY-TIMING/DEFERRED/replayUs"]["count"])
+
+    def test_phase_elapsed_includes_explicit_wait_only(self):
+        prefix = ("[CHUNK-PHASE-TIMING] outcome=returned planReadUs=1 prepareUs=1 paintUs=4 repairUs=1 "
+                  "decorateUs=1 ledgerUs=1 finishUs=1 releaseUs=1 totalUs=")
+        result = summarize([prefix + "4007 waitUs=100000", prefix + "8000 waitUs=0", prefix + "20",
+                            prefix + "9900 waitUs=-1", prefix + "9900 waitUs="])
+        self.assertEqual(2, result["malformed"])
+        metrics = result["metricsInMicroseconds"]
+        self.assertEqual(3, metrics["CHUNK-PHASE-TIMING/returned/totalUs"]["count"])
+        self.assertEqual(2, metrics["CHUNK-PHASE-TIMING/returned/waitUs"]["count"])
+        self.assertEqual(100000, metrics["CHUNK-PHASE-TIMING/returned/waitUs"]["max"])
+        self.assertEqual(104007, metrics["CHUNK-PHASE-TIMING/returned/elapsedUs"]["max"])
+
+    def test_processed_and_settled_counts_do_not_double_count_selection(self):
+        prefix = "[BACKFILL-PASS-TIMING] flushRequested=true selectionUs=1 checkAndReplayUs=2 settlementUs=3 totalUs=6"
+        result = summarize([prefix + " processed=2", prefix + " processed=4", prefix + " processed=-1",
+                            "[DEFERRED-CHUNK-TIMING] pending=16 buildable=3 settled=1 selectUs=4",
+                            "RoadWeaver deferred initial construction drain: pending=12 sample=3 placed=2 settled=3"])
+        self.assertEqual(1, result["malformed"])
+        self.assertEqual(2, result["metricsInMicroseconds"]["BACKFILL-PASS-TIMING/true/selectionUs"]["count"])
+        totals = result["totals"]
+        self.assertEqual(6, totals["BACKFILL-PASS-TIMING/processed"])
+        self.assertEqual(1, totals["DEFERRED-CHUNK-TIMING/settled"])
+        self.assertEqual(3, totals["DEFERRED-DRAIN/settled"])
+        self.assertEqual(2, totals["DEFERRED-DRAIN/placed"])
+
 
 if __name__ == "__main__":
     unittest.main()

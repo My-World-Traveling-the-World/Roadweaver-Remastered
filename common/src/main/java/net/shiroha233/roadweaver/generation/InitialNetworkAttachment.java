@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.LongFunction;
+import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -52,12 +53,21 @@ final class InitialNetworkAttachment {
     record Candidate(StructureConnection original, StructureConnection branch, PlannedPathKey donor,
                      long savedDonor, BlockPos anchor, double score, double donorLength, RoadData donorDraft) {}
 
-    /** 借道和补边都要尊重玩家手绘与主动删除的连接。 */
+    /** 第一条可用边才读手绘提交。删除标记和在线接管仍逐边查询，发布时重新取归属。 */
+    static Predicate<StructureConnection> automaticEdges(ServerLevel level) {
+        var submitted = StructureFileStorage.submittedPlayerEdgeFilter(level);
+        return edge -> available(level, edge) && !submitted.test(edge);
+    }
+
+    /** 借道和补边提交前复核玩家手绘与主动删除的连接。 */
     static boolean allowsAutomaticReplacement(ServerLevel level, StructureConnection edge) {
+        return automaticEdges(level).test(edge);
+    }
+
+    private static boolean available(ServerLevel level, StructureConnection edge) {
         return level != null && edge != null && net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())
                 && !ConnectionDeletionService.shouldAbort(level, edge) && !RouteBuildRegistry.isPlayerRoute(level, edge)
-                && !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to())
-                && !StructureFileStorage.submittedPlayerEdges(level).contains(StructureFileStorage.playerEdge(edge));
+                && !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to());
     }
 
     /** 删除标记先于分片清理生效。回读旧主路时也要查询同一份标记。 */
@@ -76,11 +86,12 @@ final class InitialNetworkAttachment {
         for (var edge : current) occupied.add(flatKey(edge));
         var comparisons = new LinkedHashSet<>(pending);
         comparisons.addAll(requested);
+        var automatic = automaticEdges(level);
         var proposed = new ArrayList<Candidate>();
         int inspected = 0;
         for (var edge : comparisons) {
             if (proposed.size() >= MAX_PER_BATCH || inspected++ >= MAX_PER_BATCH) break;
-            if (!allowsAutomaticReplacement(level, edge)) continue;
+            if (!automatic.test(edge)) continue;
             var donors = new LinkedHashSet<>(generated);
             var direct = directRoad(edge, resolved);
             boolean compareDirect = direct != null && !direct.hasProtectedGap();
@@ -99,7 +110,7 @@ final class InitialNetworkAttachment {
                 if (proposed.size() >= MAX_PER_BATCH) break;
                 double lowerBound = distance(candidate.branch().from(), candidate.anchor());
                 if (compareDirect && !worthReplacing(directLength, lowerBound, candidate.donorLength())) continue;
-                if (occupied.add(flatKey(candidate.branch())) && allowsAutomaticReplacement(level, candidate.branch())) {
+                if (occupied.add(flatKey(candidate.branch())) && automatic.test(candidate.branch())) {
                     proposed.add(candidate);
                 }
             }

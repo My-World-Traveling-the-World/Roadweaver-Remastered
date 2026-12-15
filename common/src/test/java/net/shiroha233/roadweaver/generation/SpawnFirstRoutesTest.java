@@ -52,24 +52,22 @@ class SpawnFirstRoutesTest {
         var tasks = List.of(FAR, new StructureConnection(SPAWN.east(), VILLAGE));
         assertEquals(tasks, topology(tasks, List.of(), VILLAGES).first());
         assertTrue(topology(List.of(DIRECT, FAR), List.of(), Set.of()).remaining().isEmpty());
-        assertFalse(SpawnFirstRoutes.reachesVillage(SPAWN, Set.of(pos2dKey(SPAWN)), List.of()));
+        assertFalse(topology(tasks, List.of(), Set.of(pos2dKey(SPAWN))).connected());
     }
 
     @Test
-    void recoveredNetworkOnlyUsesConfirmedRoadsAndPublishedJunctions() {
+    void aTopologyPathCannotReleaseSpawnWhenPavementWasNotConfirmed() {
         var branch = new StructureConnection(SPAWN, GATE, ConnectionStatus.COMPLETED);
         var junction = new StructureConnection(GATE.atY(80), VILLAGE, ConnectionStatus.COMPLETED);
         var tasks = List.of(DIRECT, FAR);
         var restored = topology(tasks, List.of(branch, junction), VILLAGES);
-        assertTrue(restored.connected());
-        assertTrue(restored.first().isEmpty());
-        assertEquals(tasks, restored.remaining());
-        assertTrue(SpawnFirstRoutes.reachesVillage(SPAWN, VILLAGES, List.of(branch, junction)));
+        assertFalse(restored.connected());
+        assertEquals(List.of(DIRECT), restored.first());
+        assertEquals(List.of(FAR), restored.remaining());
         for (var state : ConnectionStatus.values()) {
             if (state == ConnectionStatus.COMPLETED) continue;
             var incomplete = new StructureConnection(GATE, VILLAGE, state);
             var existing = List.of(branch, incomplete);
-            assertFalse(SpawnFirstRoutes.reachesVillage(SPAWN, VILLAGES, existing));
             assertEquals(List.of(DIRECT), topology(tasks, existing, VILLAGES).first());
         }
     }

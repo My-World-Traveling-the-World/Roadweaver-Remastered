@@ -10,6 +10,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConnectionTopologyReconcilerTest {
     @Test
+    void stackedJunctionCannotSuppressADetourOrDisableUnrelatedDeduplication() {
+        var a = new BlockPos(0, 68, 0);
+        var b = a.east(32);
+        var c = a.east(64);
+        var existing = List.of(new StructureConnection(a, b, ConnectionStatus.COMPLETED),
+                new StructureConnection(b.atY(91), c, ConnectionStatus.COMPLETED),
+                new StructureConnection(a.north(96), b.north(96), ConnectionStatus.COMPLETED),
+                new StructureConnection(b.north(96), c.north(96), ConnectionStatus.COMPLETED));
+        var direct = new StructureConnection(a, c);
+        var redundant = new StructureConnection(a.north(96), c.north(96));
+        assertEquals(List.of(direct), ConnectionTopologyReconciler.filterNewConnections(existing, List.of(direct, redundant)));
+    }
+
+    @Test
     void pendingPlayerRouteIsNotRemovedByAnAutomaticRoadBelowIt() {
         var low = edge(64, ConnectionStatus.COMPLETED);
         var high = edge(90, ConnectionStatus.PLANNED);

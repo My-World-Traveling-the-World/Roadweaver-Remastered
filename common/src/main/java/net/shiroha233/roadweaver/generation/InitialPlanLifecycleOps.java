@@ -3,7 +3,7 @@ package net.shiroha233.roadweaver.generation;
 import net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.HashSet;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -26,50 +26,64 @@ import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 /** 收尾开局结果、连接状态与就绪检查点。 */
 public final class InitialPlanLifecycleOps {
-    public static void batchUpdateConnectionStatus(WorldDataProvider provider,
-                                                    ServerLevel level,
-                                                    Map<PlannedPathKey, GenResult> results,
-                                                    PersistedBatch persisted,
-                                                    List<StructureConnection> supplementalConnections,
-                                                    Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments) {
-        if ((results == null || results.isEmpty())
-                && (supplementalConnections == null || supplementalConnections.isEmpty())) return;
-
-        List<StructureConnection> current = provider.getStructureConnections(level);
+    /** 过滤、候补和生成结果共用一次读写。连接表成功落盘后再发布地图变化。 */
+    static void batchUpdateConnectionStatus(WorldDataProvider provider, ServerLevel level,
+                                            InitialRoadGenerationCoordinator.PublishedBatch batch) {
+        if (batch.filtered().isEmpty() && batch.results().isEmpty() && batch.supplements().isEmpty()) return;
+        var current = provider.getStructureConnections(level);
         if (current == null) return;
-
-        List<StructureConnection> updated = new ArrayList<>(current);
-        List<ConnectionChange> changedConnections = new ArrayList<>();
-        boolean changed = false;
-        if (supplementalConnections != null) {
-            for (StructureConnection supplemental : supplementalConnections) {
-                if (supplemental == null) continue;
-                PlannedPathKey key = PlannedPathKey.of(supplemental);
-                boolean alreadyPresent = updated.stream().anyMatch(existing ->
-                        existing != null && PlannedPathKey.of(existing).equals(key));
-                if (!alreadyPresent && persisted.edges().contains(key)) {
-                    StructureConnection completed = new StructureConnection(
-                            supplemental.from(), supplemental.to(), terminalStatus(true, key, persisted));
-                    updated.add(completed);
-                    changedConnections.add(new ConnectionChange(null, completed));
-                    changed = true;
-                    InitialGenManager.LOGGER.info("【已加入保留的候补路网边】 " + "RoadWeaver added retained candidate network edge {} -> {}",
-                            completed.from(), completed.to());
-                }
+        var updated = new ArrayList<>(current);
+        var changes = applyBatch(level, updated, batch);
+        if (changes.isEmpty()) return;
+        provider.setStructureConnections(level, updated);
+        for (var change : changes) {
+            if (change.original() != null && !PlanningUtils.sameEdge(change.original(), change.updated())) {
+                MapPatchService.publishConnectionReplacement(level, change.original(), change.updated());
+            } else {
+                MapPatchService.publishConnection(level, change.updated());
+            }
+            if (change.updated().status() == ConnectionStatus.COMPLETED
+                    || change.updated().status() == ConnectionStatus.PROTECTED_GAP) {
+                MapPatchService.publishRoadForConnectionAsync(level, change.updated());
             }
         }
+    }
+
+    /** 发布时重新核对玩家归属，保留异步计算期间接管的原边和支路。 */
+    static List<ConnectionChange> applyBatch(ServerLevel level, List<StructureConnection> updated,
+                                              InitialRoadGenerationCoordinator.PublishedBatch batch) {
+        var changes = new ArrayList<ConnectionChange>();
+        var persisted = batch.persisted();
+        var automatic = InitialGenManager.active ? null : InitialNetworkAttachment.automaticEdges(level);
+        var filtered = new HashSet<PlannedPathKey>();
+        for (var edge : batch.filtered()) filtered.add(PlannedPathKey.of(edge));
+        for (var supplemental : batch.supplements()) {
+            var key = PlannedPathKey.of(supplemental);
+            if (!persisted.edges().contains(key) || (automatic != null && !automatic.test(supplemental))) continue;
+            if (updated.stream().anyMatch(existing -> PlannedPathKey.of(existing).equals(key))) continue;
+            var completed = new StructureConnection(supplemental.from(), supplemental.to(), terminalStatus(true, key, persisted));
+            updated.add(completed);
+            changes.add(new ConnectionChange(null, completed));
+            InitialGenManager.LOGGER.info("【已加入保留的候补路网边】 RoadWeaver added retained candidate network edge {} -> {}",
+                    completed.from(), completed.to());
+        }
         for (int i = 0; i < updated.size(); i++) {
-            StructureConnection original = updated.get(i);
-            PlannedPathKey k = PlannedPathKey.of(original);
-            GenResult result = results == null ? null : results.get(k);
-            if (result == null || original.status() != ConnectionStatus.PLANNED) continue;
-            if (!InitialGenManager.active && !InitialNetworkAttachment.allowsAutomaticReplacement(level, original)) continue;
-            var changedConnection = settledConnection(original, result, attachments.get(k), persisted);
-            ConnectionStatus newStatus = changedConnection.status();
+            var original = updated.get(i);
+            if (original.status() != ConnectionStatus.PLANNED) continue;
+            var key = PlannedPathKey.of(original);
+            var result = batch.results().get(key);
+            boolean skipped = filtered.contains(key);
+            if (!skipped && result == null) continue;
+            if (automatic != null && !automatic.test(original)) continue;
+            var changedConnection = skipped
+                    ? new StructureConnection(original.from(), original.to(), ConnectionStatus.FILTERED)
+                    : settledConnection(original, result, batch.attachments().get(key), persisted);
+            if (automatic != null && !PlanningUtils.sameEdge(original, changedConnection)
+                    && !automatic.test(changedConnection)) continue;
             updated.set(i, changedConnection);
-            changedConnections.add(new ConnectionChange(original, changedConnection));
-            changed = true;
-            // 每条连接的最终状态单独一行，便于玩家/我们按端点定位到具体哪条路失败。
+            changes.add(new ConnectionChange(original, changedConnection));
+            if (skipped) continue;
+            var newStatus = changedConnection.status();
             if (newStatus == ConnectionStatus.FAILED) {
                 if (result.road() == null) {
                     InitialGenManager.LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
@@ -87,22 +101,7 @@ public final class InitialPlanLifecycleOps {
                         result.road() == null ? -1 : InitialGenManager.roadStationCount(result.road()));
             }
         }
-        if (changed) {
-            provider.setStructureConnections(level, updated);
-            for (ConnectionChange change : changedConnections) {
-                if (change.original() == null) {
-                    MapPatchService.publishConnection(level, change.updated());
-                } else if (!PlanningUtils.sameEdge(change.original(), change.updated())) {
-                    MapPatchService.publishConnectionReplacement(level, change.original(), change.updated());
-                } else {
-                    MapPatchService.publishConnection(level, change.updated());
-                }
-                if (change.updated().status() == ConnectionStatus.COMPLETED
-                        || change.updated().status() == ConnectionStatus.PROTECTED_GAP) {
-                    MapPatchService.publishRoadForConnectionAsync(level, change.updated());
-                }
-            }
-        }
+        return changes;
     }
 
     /** 原线和暂选支路分别终验。恢复原线时取回请求中的完整端点，保留原来的高度与方向。 */
@@ -198,8 +197,7 @@ public final class InitialPlanLifecycleOps {
 
     public static void abort(String phase, Throwable failure) {
         InitialGenManager.LOGGER.error("【初始道路生成阶段异常中止】 " + "Initial RoadWeaver generation aborted during {}", phase, failure);
-        // 中止时保留 checkpoint（不 markCompleted），下一次世界加载会按
-        // phase/done/total 续接，而不是从头重跑。
+        // 保留检查点中的阶段和进度计数供显示。重进时根据连接表、提交回执和已落盘分片恢复待建工作。
         InitialGenManager.LOGGER.warn("【保留最近检查点，下次加载继续未完成阶段】 " + "RoadWeaver initial generation aborted; checkpoint kept at the last recorded progress "
                 + "so the next world load can resume instead of restarting. phase={} done={}/{}",
                 phase, InitialGenManager.done.get(), InitialGenManager.total.get());

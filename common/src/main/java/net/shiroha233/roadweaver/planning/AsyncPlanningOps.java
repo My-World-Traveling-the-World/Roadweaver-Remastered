@@ -6,6 +6,7 @@ import java.util.concurrent.CompletableFuture;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.PublishedPavement;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
@@ -44,7 +45,8 @@ public final class AsyncPlanningOps {
         {
             WorldDataProvider prov = WorldDataProvider.getInstance();
             List<StructureConnection> ex = prov.getStructureConnections(level);
-            existingSnapshot = ConnectionTopologyReconciler.reconcile(level, ex, List.of()).connections();
+            var current = ConnectionTopologyReconciler.reconcile(level, ex, List.of()).connections();
+            existingSnapshot = PublishedPavement.planningView(level, current);
         }
         return new AdaptivePlanningSession(level, epoch, coreBounds, taskRole, requireCompletePaths, existingSnapshot).run();
     }

@@ -25,4 +25,15 @@ class ComponentConnectorTest {
         assertEquals(1, ComponentConnector.connectComponents(List.of(a, b),
                 List.of(new StructureConnection(a, b, ConnectionStatus.FILTERED)), 256, 0, 3).size());
     }
+
+    @Test
+    void occupiedGapLeavesSpaceForTheLongerDetour() {
+        var a = BlockPos.ZERO;
+        var b = a.east(16);
+        var c = a.north(48);
+        var added = ComponentConnector.connectComponents(List.of(a, b, c), List.of(
+                new StructureConnection(a, b, ConnectionStatus.PROTECTED_GAP),
+                new StructureConnection(a, c, ConnectionStatus.COMPLETED)), 64, 0, 3);
+        assertEquals(List.of(new StructureConnection(b, c)), added);
+    }
 }

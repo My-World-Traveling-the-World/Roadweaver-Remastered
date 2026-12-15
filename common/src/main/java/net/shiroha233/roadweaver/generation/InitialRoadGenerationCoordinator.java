@@ -103,11 +103,8 @@ final class InitialRoadGenerationCoordinator {
     /** 首批、首村候补和后台续建共用同一条求坡、局修、借道及入库链。 */
     PublishedBatch generate(List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        if (!SpawnFirstRoutes.hasDrafts(level, tasks)) {
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareDeferredRoutes(level, tasks));
-        } else if (tasks.stream().anyMatch(edge -> !StructureAvoidanceService.hasPlanningSnapshot(level, edge))) {
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, tasks));
-        }
+        InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareDeferredRoutes(
+                level, tasks, () -> SpawnFirstRoutes.hasDrafts(level, tasks)));
         ThreadPoolManager.requireCurrentEpoch(epoch);
         var filter = StructureAvoidanceService.filterUnknownEndpointInsideVillage(level, tasks);
         if (filter.kept().isEmpty()) return PublishedBatch.filteredOnly(filter.filtered());
@@ -132,9 +129,7 @@ final class InitialRoadGenerationCoordinator {
 
     /** 与玩家改线和运行期发布串行，始终在服务端线程读取最新连接表。 */
     List<StructureConnection> publish(PublishedBatch batch) {
-        InitialGenManager.markFilteredConnections(provider, level, batch.filtered());
-        InitialPlanLifecycleOps.batchUpdateConnectionStatus(provider, level, batch.results(), batch.persisted(),
-                batch.supplements(), batch.attachments());
+        InitialPlanLifecycleOps.batchUpdateConnectionStatus(provider, level, batch);
         DeferredInitialRoadConstructionService.enqueue(level, batch.persisted().chunkKeys());
         if (!batch.results().isEmpty()) InitialRoadReceipt.clear(level);
         return InitialNetworkAttachment.publishedJunctions(batch.attachments().values(), batch.persisted());

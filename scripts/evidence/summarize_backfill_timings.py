@@ -1,6 +1,6 @@
 """按文件统计道路回填尾延迟。每个文件应只包含一次场景运行。"""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
@@ -19,34 +19,60 @@ OUTCOMES = {
     "CHUNK-REPLAY-TIMING": {"PLACED", "EMPTY_PLAN", "NO_PLACEMENT", "DEFERRED", "exception"},
     "CHUNK-PHASE-TIMING": {"returned", "exception"},
 }
-MARKER = re.compile(r"\[(" + "|".join(FIELDS) + r")\]\s*(.*)")
+# 选块时已结案的数量也计入同轮 drain 的 settled。两种来源各自合计，避免重复计算。
+COUNTS = {
+    "BACKFILL-PASS-TIMING": ("candidates", "loaded", "processed"),
+    "DEFERRED-CHUNK-TIMING": ("buildable", "settled"),
+    "DEFERRED-DRAIN": ("sample", "placed", "settled"),
+}
+MARKER = re.compile(r"(?:\[(" + "|".join(FIELDS) + r")\]|RoadWeaver deferred initial construction drain:)\s*(.*)")
+
+
+def parse_sample(marker, fields):
+    group, metrics = FIELDS.get(marker, (None, ()))
+    label = fields[group] if group else "all"
+    if group in {"flushRequested", "written"} and label not in {"true", "false"}:
+        raise ValueError(label)
+    if group == "outcome" and label not in OUTCOMES[marker]:
+        raise ValueError(label)
+    durations = {key: int(fields[key]) for key in metrics}
+    # 旧日志缺少暂停标记和等待时长时沿用原分组，缺失值不补成零。
+    if marker == "CHUNK-REPLAY-TIMING" and "paused" in fields:
+        paused = fields["paused"]
+        if paused not in {"true", "false"}:
+            raise ValueError(paused)
+        if label == "DEFERRED":
+            label += f"/paused={paused}"
+    if marker == "CHUNK-PHASE-TIMING" and "waitUs" in fields:
+        durations["waitUs"] = int(fields["waitUs"])
+        durations["elapsedUs"] = durations["totalUs"] + durations["waitUs"]
+    counts = {key: int(fields[key]) for key in COUNTS.get(marker, ())
+              if key in fields or marker == "DEFERRED-DRAIN"}
+    if any(value < 0 for value in (*durations.values(), *counts.values())):
+        raise ValueError(fields)
+    return label, durations, counts
 
 
 def summarize(lines):
     samples = defaultdict(list)
+    totals = Counter()
     malformed = 0
     for line in lines:
         match = MARKER.search(line)
         if not match:
             continue
-        marker, body = match.groups()
-        fields = dict(re.findall(r"\b(\w+)=(\S+)", body))
-        group, metrics = FIELDS[marker]
+        marker, body = match.groups(default="DEFERRED-DRAIN")
+        fields = dict(re.findall(r"\b(\w+)=(\S*)", body))
         try:
-            label = fields[group] if group else "all"
-            if group in {"flushRequested", "written"} and label not in {"true", "false"}:
-                raise ValueError(label)
-            if group == "outcome" and label not in OUTCOMES[marker]:
-                raise ValueError(label)
-            values = [int(fields[key]) for key in metrics]
-            if min(values) < 0:
-                raise ValueError(values)
+            label, durations, counts = parse_sample(marker, fields)
         except (KeyError, ValueError):
             # 一行记录要么完整计入，要么标错；避免截断日志只污染部分指标。
             malformed += 1
             continue
-        for metric, value in zip(metrics, values):
+        for metric, value in durations.items():
             samples[f"{marker}/{label}/{metric}"].append(value)
+        for key, value in counts.items():
+            totals[f"{marker}/{key}"] += value
 
     result = {}
     for key, values in sorted(samples.items()):
@@ -54,7 +80,7 @@ def summarize(lines):
         count = len(values)
         result[key] = {"count": count, "max": values[-1],
                        **{f"p{p}": values[(count * p + 99) // 100 - 1] for p in (50, 95, 99)}}
-    return {"malformed": malformed, "metricsInMicroseconds": result}
+    return {"malformed": malformed, "metricsInMicroseconds": result, "totals": dict(totals)}
 
 
 def main():

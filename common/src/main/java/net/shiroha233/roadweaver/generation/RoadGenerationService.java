@@ -28,6 +28,9 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCac
 import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
+import net.shiroha233.roadweaver.persistence.files.RoadFileStorage;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
@@ -61,7 +64,9 @@ public final class RoadGenerationService {
     static long CURRENT_TICK = 0L;
     /** 在IO通道预热即将被队列读取的持久粗路径，降低首批tick同步读盘。 */
     static final AtomicBoolean PLANNED_PATH_PREWARM_STARTED = new AtomicBoolean();
-    /** 拓扑协调结果仅在连接表变化时重算；缓存按主线程生命周期使用，避免每tick重复全表协调。 */
+    /** 施工缺口可单独替换分片，手绘接管也可能保留原端点。三个输入都相同才能复用去重结果。 */
+    private static RoadSnapshot reconciledRoads;
+    private static long reconciledVersion;
     static ServerLevel reconciledLevel;
     static List<StructureConnection> reconciledInput;
     static ConnectionTopologyReconciler.Result reconciledResult;
@@ -161,6 +166,7 @@ public final class RoadGenerationService {
         RoadPathCalculator.clearRuntimeHints();
         IdleRoadGenerationService.onServerStopping();
         reconciledLevel = null;
+        reconciledRoads = null;
         reconciledInput = null;
         reconciledResult = null;
         PLANNED_PATH_PREWARM_STARTED.set(false);
@@ -454,12 +460,17 @@ public final class RoadGenerationService {
 
     static ConnectionTopologyReconciler.Result reconcileConnections(ServerLevel level,
                                                                             List<StructureConnection> list) {
-        if (level == reconciledLevel && list.equals(reconciledInput)) {
+        var roads = RoadFileStorage.peekSnapshot(level);
+        long version = StructureFileStorage.snapshotVersion(level);
+        if (level == reconciledLevel && roads == reconciledRoads && version == reconciledVersion
+                && list.equals(reconciledInput) && reconciledResult.removed().isEmpty()) {
             return reconciledResult;
         }
         ConnectionTopologyReconciler.Result result = ConnectionTopologyReconciler.reconcile(level, list, List.of());
         reconciledLevel = level;
-        reconciledInput = new ArrayList<>(list);
+        reconciledRoads = roads;
+        reconciledVersion = version;
+        reconciledInput = List.copyOf(list);
         reconciledResult = result;
         return result;
     }

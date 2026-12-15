@@ -31,26 +31,45 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
     void stage(ServerLevel level, List<RoadData> roads) {
         if (roads.isEmpty()) return;
         StructureFileStorage.requireReadableConnections(level);
-        var pending = StructureFileStorage.getStructureConnections(level);
+        boolean continuing = !InitialGenManager.active;
+        var pending = continuing ? StructureFileStorage.getStructureConnections(level) : List.<StructureConnection>of();
+        var indices = indexByEndpoints(pending);
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         var byOwner = new HashMap<PlannedPathKey, Long>();
         for (var road : roads) byOwner.put(InitialPlanLifecycleOps.ownerKey(road), RoadShardStorage.computeFingerprint(road));
         var entries = new ArrayList<Entry>();
         for (var original : originals) {
-            if (!InitialGenManager.active && (!pending.contains(original)
-                    || !InitialNetworkAttachment.allowsAutomaticReplacement(level, original))) {
-                throw new CancellationException("续建期间原连接已变更，按新连接表重选");
-            }
-            var result = results.get(PlannedPathKey.of(original));
+            var key = PlannedPathKey.of(original);
+            var result = results.get(key);
             var effective = result == null ? null : result.effectiveConnection();
             if (effective == null || !byOwner.containsKey(InitialNetworkAttachment.flatKey(effective))) effective = original;
+            if (continuing) {
+                var index = indices.get(key);
+                if (index == null || pending.get(index).status() != ConnectionStatus.PLANNED
+                        || !automatic.test(original) || (effective != original && !automatic.test(effective))) {
+                    throw new CancellationException("续建期间原连接已变更，按新连接表重选");
+                }
+            }
             add(entries, byOwner, original, effective, false);
         }
-        for (var edge : supplements) add(entries, byOwner, edge, edge, true);
+        for (var edge : supplements) {
+            if (continuing && byOwner.containsKey(InitialNetworkAttachment.flatKey(edge)) && !automatic.test(edge)) {
+                throw new CancellationException("续建期间候补连接归属已变更");
+            }
+            add(entries, byOwner, edge, edge, true);
+        }
         try {
             FileStorageIO.writeStringAtomic(path(level), GSON.toJson(entries));
         } catch (IOException failure) {
             throw new UncheckedIOException("无法保存开局道路提交回执", failure);
         }
+    }
+
+    /** 恢复与正常发布共用无向三维端点，避免反向失配或误认同列其他层的待建边。 */
+    private static Map<PlannedPathKey, Integer> indexByEndpoints(List<StructureConnection> connections) {
+        var indices = new HashMap<PlannedPathKey, Integer>();
+        for (int i = 0; i < connections.size(); i++) indices.put(PlannedPathKey.of(connections.get(i)), i);
+        return indices;
     }
 
     private static void add(List<Entry> entries, Map<PlannedPathKey, Long> byOwner,
@@ -67,24 +86,33 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
         StructureFileStorage.requireReadableConnections(level);
         if (!RoadShardStorage.readyForRecovery(level)) throw new IllegalStateException("道路分片尚未读全，保留开局回执");
         var connections = StructureFileStorage.getStructureConnections(level);
+        var indices = indexByEndpoints(connections);
+        var automatic = InitialNetworkAttachment.automaticEdges(level);
         boolean changed = false;
         try {
             for (var entry : GSON.fromJson(Files.readString(file), Entry[].class)) {
                 var original = new StructureConnection(BlockPos.of(entry.from()), BlockPos.of(entry.to()));
                 var actual = new StructureConnection(BlockPos.of(entry.actualFrom()), BlockPos.of(entry.actualTo()));
+                var key = PlannedPathKey.of(original);
+                var index = indices.get(key);
+                if (index == null && !entry.supplement()) continue;
+                if (index != null && connections.get(index).status() != ConnectionStatus.PLANNED) continue;
+                if (!automatic.test(original) || !automatic.test(actual)) continue;
                 var road = RoadShardStorage.loadByFingerprint(level, entry.fingerprint());
-                if (road == null || !InitialPlanLifecycleOps.ownerKey(road).equals(InitialNetworkAttachment.flatKey(actual))
-                        || !InitialNetworkAttachment.allowsAutomaticReplacement(level, original)
-                        || !InitialNetworkAttachment.allowsAutomaticReplacement(level, actual)) continue;
-                int index = connections.indexOf(original);
-                if (index < 0 && !entry.supplement()) continue;
-                if (!actual.equals(original) && !RoadTaskExecutor.reachesOriginalEndpoints(level, original, road)) continue;
+                if (road == null || !InitialPlanLifecycleOps.ownerKey(road).equals(InitialNetworkAttachment.flatKey(actual))) continue;
+                var finalKey = PlannedPathKey.of(actual);
+                if (!finalKey.equals(key)) {
+                    if (indices.containsKey(finalKey) || !RoadTaskExecutor.reachesOriginalEndpoints(level, original, road)) continue;
+                    indices.remove(key);
+                } else if (index != null) {
+                    // 只改了朝向时沿用最新存档的端点顺序。
+                    actual = connections.get(index);
+                }
                 var status = road.hasProtectedGap() ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
                 var settled = new StructureConnection(actual.from(), actual.to(), status);
-                if (index >= 0) connections.set(index, settled);
-                else if (connections.stream().noneMatch(edge -> PlannedPathKey.of(edge).equals(PlannedPathKey.of(actual)))) {
-                    connections.add(settled);
-                }
+                indices.put(finalKey, index == null ? connections.size() : index);
+                if (index == null) connections.add(settled);
+                else connections.set(index, settled);
                 changed = true;
             }
             if (changed) StructureFileStorage.setStructureConnections(level, connections);

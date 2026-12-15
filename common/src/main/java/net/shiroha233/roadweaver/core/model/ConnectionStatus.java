@@ -1,9 +1,6 @@
-/* 文件职责：结构连接状态枚举。 */
+/* 文件职责：定义结构连接的状态、待规划范围和合并优先级。 */
 package net.shiroha233.roadweaver.core.model;
 
-/**
- * 结构连接状态枚举
- */
 public enum ConnectionStatus {
     PLANNED,
     GENERATING,
@@ -20,5 +17,17 @@ public enum ConnectionStatus {
     /** 只有仍待生成或正在生成的连接需要提供规划路径。 */
     public boolean requiresPlannedPath() {
         return this == PLANNED || this == GENERATING;
+    }
+
+    /** 同一三维连接的存档、自动拓扑和地图合并共用优先级，同级的保留顺序由调用方决定。 */
+    public static int mergePriority(ConnectionStatus status) {
+        return switch (status) {
+            case COMPLETED -> 4;
+            case PROTECTED_GAP, GENERATING -> 3;
+            case PLANNED -> 2;
+            case FAILED -> 1;
+            case FILTERED -> 0;
+            case null -> 0;
+        };
     }
 }
