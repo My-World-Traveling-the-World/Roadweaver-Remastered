@@ -1,6 +1,7 @@
 /* 文件职责：从世界存储入口验证连接分页、只读队列、旧格式迁移和中断重试。 */
 package net.shiroha233.roadweaver.generation;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 import java.io.IOException;
@@ -27,6 +28,156 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConnectionPageReplayTest {
     private static final List<StructureConnection> EDGES = IntStream.range(0, 1550)
             .mapToObj(i -> edge(i, ConnectionStatus.COMPLETED)).toList();
+
+    @Test
+    void activeOrderTracksSingleAndBatchUpdatesWithoutChangingOldViews(@TempDir Path root) throws Exception {
+        var first = edge(1, ConnectionStatus.PLANNED);
+        var last = edge(1549, ConnectionStatus.GENERATING);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, EDGES);
+            assertSame(last, StructureFileStorage.updateStructureConnection(level, last, last));
+            assertSame(first, StructureFileStorage.updateStructureConnection(level, first, first));
+            var snapshot = StructureFileStorage.connectionSnapshot(level);
+            assertEquals(List.of(first, last), snapshot.active());
+            var batch = StructureFileStorage.getStructureConnections(level);
+            batch.set(1, EDGES.get(1));
+            batch.set(700, edge(700, ConnectionStatus.PLANNED));
+            StructureFileStorage.setStructureConnections(level, batch);
+            assertSame(EDGES.getLast(), StructureFileStorage.updateStructureConnection(level, last, EDGES.getLast()));
+            assertEquals(List.of(batch.get(700)), StructureFileStorage.connectionSnapshot(level).active());
+            assertEquals(List.of(first, last), snapshot.active());
+        });
+        inTemporaryWorld(root, level -> assertEquals(List.of(edge(700, ConnectionStatus.PLANNED)),
+                StructureFileStorage.connectionSnapshot(level).active()));
+    }
+
+    @Test
+    void statusUpdateChecksBothHeightsAndFindsTheRightPageAfterRemoval(@TempDir Path root) throws Exception {
+        var work = new ArrayList<>(EDGES);
+        var original = work.get(512);
+        var reverse = new StructureConnection(original.to(), original.from());
+        var generating = edge(512, ConnectionStatus.GENERATING);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, work);
+            var unchanged = StructureFileStorage.connectionSnapshot(level);
+            long version = StructureFileStorage.snapshotVersion(level);
+            assertNull(StructureFileStorage.updateStructureConnection(level, reverse, generating, ConnectionStatus.PLANNED));
+            assertNull(StructureFileStorage.updateStructureConnection(level,
+                    new StructureConnection(original.from(), original.to().above()), generating));
+            assertSame(unchanged, StructureFileStorage.connectionSnapshot(level));
+            assertEquals(version, StructureFileStorage.snapshotVersion(level));
+            work.removeFirst();
+            StructureFileStorage.setStructureConnections(level, work);
+            var pages = pages(level);
+            assertSame(generating, StructureFileStorage.updateStructureConnection(level, reverse, generating, ConnectionStatus.COMPLETED));
+            work.set(511, generating);
+            assertOnlySecondChanged(pages, pages(level));
+            assertSame(generating, StructureFileStorage.connectionSnapshot(level).active().getFirst());
+            assertTrue(unchanged.active().isEmpty());
+            assertEquals(original, unchanged.all().get(512));
+        });
+        inTemporaryWorld(root, level -> assertEquals(work, StructureFileStorage.getStructureConnections(level)));
+    }
+
+    @Test
+    void scanAndPreloadKeepBothConnectionViewsAndTopologyVersion(@TempDir Path root) throws Exception {
+        var route = UUID.randomUUID();
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, EDGES);
+            var snapshot = StructureFileStorage.connectionSnapshot(level);
+            var original = pages(level);
+            long version = StructureFileStorage.snapshotVersion(level);
+            assertTrue(StructureFileStorage.claimScanWindow(level, 0, 0, 127, 127));
+            StructureFileStorage.addStructuresAndMarkScanWindowDone(level, List.of(),
+                    StructureFileStorage.SOURCE_PREDICTED, 0, 0, 127, 127);
+            StructureFileStorage.setPlayerPreload(level, route, true);
+            StructureFileStorage.recordFailedFallbackAttempt(level, EDGES.getFirst(), EDGES.getLast());
+            assertSame(snapshot, StructureFileStorage.connectionSnapshot(level));
+            assertEquals(version, StructureFileStorage.snapshotVersion(level));
+            assertEquals(original, pages(level));
+            var edge = EDGES.getFirst();
+            StructureFileStorage.suppressConnection(level, edge.from(), edge.to());
+            assertNotEquals(version, StructureFileStorage.snapshotVersion(level));
+            assertNull(StructureFileStorage.updateStructureConnection(level, edge, edge));
+        });
+        inTemporaryWorld(root, level -> {
+            assertFalse(StructureFileStorage.claimScanWindow(level, 0, 0, 127, 127));
+            assertTrue(StructureFileStorage.hasPlayerPreload(level, route));
+            assertTrue(StructureFileStorage.hasFailedFallbackAttempt(level, EDGES.getFirst(), EDGES.getLast()));
+            assertEquals(EDGES.subList(1, EDGES.size()), StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test
+    void cancelledOrReplacedManualEdgeCannotRegainItsOwner(@TempDir Path root) throws Exception {
+        var route = UUID.randomUUID();
+        var manual = edge(2000, ConnectionStatus.PLANNED);
+        var generating = edge(2000, ConnectionStatus.GENERATING);
+        var attached = edge(3000, ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, EDGES);
+            StructureFileStorage.addPlayerConnections(level, route, List.of(manual), "手绘");
+            assertSame(generating, StructureFileStorage.updateStructureConnection(level, manual, generating));
+            assertTrue(StructureFileStorage.submittedPlayerEdgeFilter(level).test(generating));
+            assertSame(attached, StructureFileStorage.updateStructureConnection(level, manual, attached, ConnectionStatus.GENERATING));
+            assertTrue(StructureFileStorage.playerRouteSubmissions(level, route).isEmpty());
+            assertNull(StructureFileStorage.updateStructureConnection(level, manual, generating));
+            StructureFileStorage.mergeStructureConnections(level, List.of(manual));
+        });
+        inTemporaryWorld(root, level -> {
+            assertFalse(StructureFileStorage.submittedPlayerEdgeFilter(level).test(manual));
+            assertEquals(List.of(manual), StructureFileStorage.connectionSnapshot(level).active());
+            assertTrue(StructureFileStorage.getStructureConnections(level).contains(attached));
+        });
+    }
+
+    @Test
+    void replacementPublishesTheStoredWinnerOnEitherSideOfAPageBoundary(@TempDir Path root) throws Exception {
+        var first = edge(1, ConnectionStatus.GENERATING);
+        var last = edge(1549, ConnectionStatus.GENERATING);
+        var existing = EDGES.get(700);
+        var reversed = new StructureConnection(existing.to(), existing.from(), ConnectionStatus.PROTECTED_GAP);
+        var work = new ArrayList<>(EDGES);
+        work.set(1, first);
+        work.set(1549, last);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, work);
+            assertSame(existing, StructureFileStorage.updateStructureConnection(level, first, reversed, ConnectionStatus.GENERATING));
+            assertSame(existing, StructureFileStorage.updateStructureConnection(level, last, reversed, ConnectionStatus.GENERATING));
+            work.removeLast();
+            work.remove(700);
+            work.set(1, existing);
+            assertEquals(work, StructureFileStorage.connectionSnapshot(level).all());
+            assertTrue(StructureFileStorage.connectionSnapshot(level).active().isEmpty());
+        });
+        inTemporaryWorld(root, level -> assertEquals(work, StructureFileStorage.getStructureConnections(level)));
+    }
+
+    @Test
+    void interruptedFirstMigrationReplacesPartialPagesAndPublishesMarkerOnlyOnSuccess(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var path = state(level);
+            Files.createDirectories(path.getParent());
+            var legacy = "{\"connections\":" + new Gson().toJson(EDGES) + ",\"meta\":{\"sentinel\":\"旧档\"}}";
+            Files.writeString(path, legacy);
+            var blocked = Files.createDirectory(path.resolveSibling("state.json.connections-1-0.json"));
+            var blocker = Files.writeString(blocked.resolve("block"), "阻止首次分表");
+            assertThrows(IllegalStateException.class, () -> StructureFileStorage.migrateLegacyConnections(level,
+                    () -> fail("旧档内联表优先")));
+            assertEquals(legacy, Files.readString(path));
+            assertEquals(EDGES, StructureFileStorage.getStructureConnections(level));
+            var partial = path.resolveSibling("state.json.connections-0-0.json");
+            assertTrue(Files.isRegularFile(partial));
+            Files.writeString(partial, "[{");
+            Files.delete(blocker);
+            Files.delete(blocked);
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("重试需要保留内联表"));
+            var meta = JsonParser.parseString(Files.readString(path)).getAsJsonObject().getAsJsonObject("meta");
+            assertEquals("1", meta.get("legacy_connections_migrated").getAsString());
+            assertEquals("旧档", meta.get("sentinel").getAsString());
+        });
+        inTemporaryWorld(root, level -> assertEquals(EDGES, StructureFileStorage.getStructureConnections(level)));
+    }
 
     @Test
     void onlyChangedPageIsRewrittenOnUpdateOrRemoval(@TempDir Path root) throws Exception {
@@ -71,6 +222,31 @@ class ConnectionPageReplayTest {
             assertEquals(4, pages(level).size());
         });
         inTemporaryWorld(root, level -> assertEquals(work, StructureFileStorage.getStructureConnections(level)));
+    }
+
+    @Test
+    void oldCancelledOwnerIsPrunedBeforeAnAutomaticLineReusesTheEdge(@TempDir Path root) throws Exception {
+        var route = UUID.randomUUID();
+        var cancelled = edge(0, ConnectionStatus.PLANNED);
+        var retained = edge(1, ConnectionStatus.PLANNED);
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.addPlayerConnections(level, route, List.of(cancelled, retained), "旧手绘");
+            var header = JsonParser.parseString(Files.readString(state(level))).getAsJsonObject();
+            header.getAsJsonArray("connections").remove(0);
+            Files.writeString(state(level), header.toString());
+        });
+        inTemporaryWorld(root, level -> {
+            var original = Files.readAllBytes(state(level));
+            assertFalse(StructureFileStorage.submittedPlayerEdgeFilter(level).test(cancelled));
+            assertArrayEquals(original, Files.readAllBytes(state(level)));
+            StructureFileStorage.mergeStructureConnections(level, List.of(cancelled));
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(List.of(retained, cancelled), StructureFileStorage.connectionSnapshot(level).all());
+            var owned = StructureFileStorage.submittedPlayerEdgeFilter(level);
+            assertTrue(owned.test(retained));
+            assertFalse(owned.test(cancelled));
+        });
     }
 
     @Test
@@ -136,14 +312,19 @@ class ConnectionPageReplayTest {
         changed.set(700, edge(700, ConnectionStatus.GENERATING));
         inTemporaryWorld(root, level -> {
             StructureFileStorage.setStructureConnections(level, EDGES);
+            // 两个槽位都有数据时，提交失败仍只能看到当前主文件引用的页。
+            var running = edge(700, ConnectionStatus.PLANNED);
+            assertSame(running, StructureFileStorage.updateStructureConnection(level, EDGES.get(700), running));
+            var previous = StructureFileStorage.connectionSnapshot(level);
             var path = state(level);
             var saved = Files.move(path, path.resolveSibling("before.json"));
             var blocker = Files.writeString(Files.createDirectory(path).resolve("keep"), "阻止提交");
-            assertThrows(IllegalStateException.class, () -> StructureFileStorage.setStructureConnections(level, changed));
+            assertThrows(IllegalStateException.class, () -> StructureFileStorage.updateStructureConnection(
+                    level, running, changed.get(700), ConnectionStatus.PLANNED));
             Files.delete(blocker);
             Files.delete(path);
             Files.move(saved, path);
-            assertEquals(EDGES, StructureFileStorage.connectionSnapshot(level).all());
+            assertEquals(previous, StructureFileStorage.connectionSnapshot(level));
             StructureFileStorage.setStructureConnections(level, changed);
         });
         inTemporaryWorld(root, level -> assertEquals(changed, StructureFileStorage.getStructureConnections(level)));

@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
+import net.shiroha233.roadweaver.planning.terrain.DeferredRouteBatch;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import java.util.*;
@@ -145,13 +146,14 @@ public final class PlanningBoundsOps {
                                                ConnectionTopologyReconciler.Result result) {
         if (level == null || result == null) return;
         for (StructureConnection removed : result.removed()) {
-            MapPatchService.publishConnectionRemoval(level, removed);
             RoadPlanningService.LOGGER.info("【已移除冗余待处理拓扑边】 " + "RoadWeaver pruned redundant pending topology edge: {} -> {} status={}",
                     removed.from(), removed.to(), removed.status());
         }
-        for (StructureConnection added : result.added()) {
-            MapPatchService.publishConnection(level, added);
-        }
+        if (level.players().isEmpty()) return;
+        var patches = new MapPatchService.ConnectionBatch();
+        result.removed().forEach(patches::remove);
+        result.added().forEach(patches::add);
+        patches.publish(level, false);
     }
 
     /** 兼容按矩形坐标调用的外部入口，仓内批次直接传入已冻结的规划请求。 */
@@ -203,6 +205,9 @@ public final class PlanningBoundsOps {
             result = SharedEndpointPathReuse.reuseSharedEndpointTails(
                     level, result, request.pathfinding().effectivePathGridStep());
             PlannedPathCache.register(level, result.mode(), request.pathfinding(), result.paths());
+            if (request.initialSolvePass() == RoadTerrainPlanningPort.InitialSolvePass.CAPTURE) {
+                DeferredRouteBatch.published(request, result);
+            }
         }
         if (partsOut != null && partsOut.length > 1) {
             partsOut[1] = System.nanoTime() - tailStartedAt;

@@ -4,15 +4,12 @@ package net.shiroha233.roadweaver.persistence.files;
 import com.google.common.hash.Hashing;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonDeserializationContext;
-import com.google.gson.JsonDeserializer;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import com.google.gson.JsonSerializationContext;
-import com.google.gson.JsonSerializer;
+import com.google.gson.JsonParser;
+import com.google.gson.TypeAdapter;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonWriter;
 import java.io.IOException;
-import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,28 +30,19 @@ final class StructureFileCodec {
     private record StructureTable(StructureLocationData structureLocations, Map<Long, Integer> structureSources) {}
     /* 显式按x、y、z序列化BlockPos，避免Gson反射进入JDK内部，并兼容旧存档坐标格式。 */
     private static final Gson GSON = new GsonBuilder()
-            .registerTypeHierarchyAdapter(BlockPos.class, new BlockPosAdapter())
-            .setPrettyPrinting()
+            .registerTypeHierarchyAdapter(BlockPos.class, new BlockPosAdapter().nullSafe())
             .create();
     private StructureFileCodec() {}
 
-    private static final class BlockPosAdapter implements JsonSerializer<BlockPos>, JsonDeserializer<BlockPos> {
+    private static final class BlockPosAdapter extends TypeAdapter<BlockPos> {
         @Override
-        public JsonElement serialize(BlockPos pos, Type type, JsonSerializationContext context) {
-            JsonObject out = new JsonObject();
-            out.addProperty("x", pos.getX());
-            out.addProperty("y", pos.getY());
-            out.addProperty("z", pos.getZ());
-            return out;
+        public void write(JsonWriter out, BlockPos pos) throws IOException {
+            out.beginObject().name("x").value(pos.getX()).name("y").value(pos.getY()).name("z").value(pos.getZ()).endObject();
         }
 
         @Override
-        public BlockPos deserialize(JsonElement json, Type type, JsonDeserializationContext context)
-                throws JsonParseException {
-            if (json == null || !json.isJsonObject()) {
-                throw new JsonParseException("expected BlockPos object");
-            }
-            JsonObject in = json.getAsJsonObject();
+        public BlockPos read(JsonReader reader) {
+            var in = JsonParser.parseReader(reader).getAsJsonObject();
             if (!in.has("x") || !in.has("y") || !in.has("z")) {
                 throw new JsonParseException("BlockPos is missing x, y, or z");
             }
@@ -122,14 +110,15 @@ final class StructureFileCodec {
     }
 
     /** 世界存储锁内先写变化页，最后一次原子替换同时发布连接、结构来源和手绘归属。 */
-    static void write(Path path, StateData state) throws IOException {
+    static void write(Path path, StateData state, int change) throws IOException {
         if (state.readFailed) throw new IllegalStateException("结构状态尚未读全，拒绝覆盖原文件: " + path);
         var edges = state.connections;
         var previousPages = state.connectionPages;
         var previousTable = state.structureTable;
         var previousHash = state.structureSha256;
         try {
-            state.connectionPages = ConnectionPage.stage(path, previousPages, edges, GSON);
+            state.connectionPages = ConnectionPage.stage(path, previousPages, edges,
+                    state.pagesNeedRefresh ? ConnectionPage.COMPARE_ALL : change, GSON);
             if (state.connectionPages != null) state.connections = null;
             boolean separate = previousTable != null || state.structureLocations.structureInfos().size() >= SEPARATE_TABLE_SIZE
                     || state.structureLocations.structureLocations().size() >= SEPARATE_TABLE_SIZE
@@ -145,6 +134,7 @@ final class StructureFileCodec {
             }
             FileStorageIO.writeStringAtomic(path, GSON.toJson(state, separate ? StateHeader.class : StateData.class));
             state.structuresChanged = false;
+            state.pagesNeedRefresh = false;
         } catch (IOException | RuntimeException failed) {
             state.connectionPages = previousPages;
             state.structureTable = previousTable;

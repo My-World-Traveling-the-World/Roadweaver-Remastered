@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.persistence;
 import dev.architectury.injectables.annotations.ExpectPlatform;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
@@ -27,6 +28,9 @@ public abstract class WorldDataProvider {
 
     public abstract List<StructureConnection> getStructureConnections(ServerLevel level);
     public abstract void setStructureConnections(ServerLevel level, List<StructureConnection> connections);
+    /** 返回提交后实际保留的连接，改线重合时以归并结果为准。原边已删除或状态过期时返回 null。 */
+    public abstract StructureConnection updateStructureConnection(ServerLevel level, StructureConnection original,
+            StructureConnection updated, ConnectionStatus... allowedFrom);
 
     /** 同一版连接表的只读视图。恢复和调度都保留原请求对象及其顺序。 */
     public record ConnectionSnapshot(List<StructureConnection> all, List<StructureConnection> active) {

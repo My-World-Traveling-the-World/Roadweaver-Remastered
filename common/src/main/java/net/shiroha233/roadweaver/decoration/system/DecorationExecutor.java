@@ -1,6 +1,8 @@
 /* 文件职责：装饰执行器。 */
 package net.shiroha233.roadweaver.decoration.system;
 
+import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.material.BiomeWoodAware;
 import net.shiroha233.roadweaver.decoration.material.WoodSelector;
@@ -17,30 +19,28 @@ public final class DecorationExecutor {
     private DecorationExecutor() {}
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
-    public static void tryPlaceDecorations(Set<Decoration> positions, net.minecraft.world.level.ChunkPos chunk) {
-        if (positions.isEmpty()) return;
-        Iterator<Decoration> it = positions.iterator();
-        while (it.hasNext()) {
-            Decoration dec = it.next();
-            if (dec == null) { it.remove(); continue; }
-                if (dec.getPos() != null
-                        && net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksWithinFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.DECO,
-                                dec.getPos().getX(), dec.getPos().getY(), dec.getPos().getZ(), 3)) {
-                    it.remove();
-                    continue;
-                }
-            try {
-                dec.restrictToChunk(chunk);
-                if (dec instanceof BiomeWoodAware aware) {
-                    aware.setWoodType(WoodSelector.forBiome(dec.getWorld(), dec.getPos()));
-                }
-                dec.place();
-            } catch (Throwable t) {
-                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
-                LOGGER.warn("【道路装饰放置失败】 " + "Decoration placement failed: {}", dec.getClass().getSimpleName(), t);
-            } finally {
-                it.remove();
+    public static void tryPlaceDecorations(Set<Decoration> positions, ChunkPos chunk) {
+        var pending = positions.iterator();
+        while (pending.hasNext()) tryPlaceNext(pending, chunk);
+    }
+
+    /** 沿同一迭代器逐件消费，回填可在完整装饰之间按预算暂停。 */
+    public static void tryPlaceNext(Iterator<Decoration> pending, ChunkPos chunk) {
+        Decoration dec = pending.next();
+        pending.remove();
+        if (dec == null) return;
+        var pos = dec.getPos();
+        if (pos != null && GreatWallRoadGuard.blocksWithinFor(GreatWallRoadGuard.Ch.DECO,
+                pos.getX(), pos.getY(), pos.getZ(), 3)) return;
+        try {
+            dec.restrictToChunk(chunk);
+            if (dec instanceof BiomeWoodAware aware) {
+                aware.setWoodType(WoodSelector.forBiome(dec.getWorld(), pos));
             }
+            dec.place();
+        } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            LOGGER.warn("【道路装饰放置失败】 Decoration placement failed: {}", dec.getClass().getSimpleName(), t);
         }
     }
 }

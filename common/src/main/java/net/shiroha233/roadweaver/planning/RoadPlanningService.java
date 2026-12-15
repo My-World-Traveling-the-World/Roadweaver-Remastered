@@ -41,8 +41,7 @@ public final class RoadPlanningService {
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     /** 生成前汇总未知节点全部来路的接近高度并定共同入口；出生点与村庄继续使用原锁高。 */
-        public static void preplanUnknownEndpointHeights(ServerLevel level,
-                                                      List<StructureConnection> tasks) {
+    public static void preplanUnknownEndpointHeights(ServerLevel level, List<StructureConnection> tasks) {
         if (level == null || tasks == null || tasks.isEmpty()) return;
         Map<Long, List<StructureConnection>> byEndpoint = new HashMap<>();
         Map<Long, BlockPos> endpointPos = new HashMap<>();
@@ -60,20 +59,15 @@ public final class RoadPlanningService {
             }
         }
         if (byEndpoint.isEmpty()) return;
-        TerrainSamplingMode mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        PathfindingCostConfig cfg = ConfigService.routeSettings().pathfindingCost();
+        var readDraft = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                ConfigService.routeSettings().pathfindingCost());
         AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
         for (Map.Entry<Long, List<StructureConnection>> entry : byEndpoint.entrySet()) {
             BlockPos ep = endpointPos.get(entry.getKey());
             if (ep == null) continue;
-            String classification = classifyUnknownEndpoint(level, ep);
             var approaches = new UnknownEndpointApproaches();
             for (StructureConnection conn : entry.getValue()) {
-                Optional<List<BlockPos>> planned = PlannedPathCache.find(level, conn, mode, cfg);
-                if (planned.isEmpty()) continue;
-                List<BlockPos> path = planned.get();
-                if (path.size() < 2) continue;
-                approaches.add(path, ep, point -> sampler.surfaceHeight(point.getX(), point.getZ()));
+                approaches.add(readDraft.apply(conn), ep, point -> sampler.surfaceHeight(point.getX(), point.getZ()));
             }
             int[] shared = approaches.sharedProfile();
             if (shared != null) {
@@ -82,7 +76,7 @@ public final class RoadPlanningService {
                 LOGGER.info("【未知端点预规划共享高度已确定】 " + "RoadWeaver unknown endpoint preplanned agreed height={} endpoint=({},{}) "
                                 + "incoming={} class={} windowLowest={} sharedStations={}",
                         agreed, ep.getX(), ep.getZ(), entry.getValue().size(),
-                        classification, approaches.lowest(), shared.length);
+                        classifyUnknownEndpoint(level, ep), approaches.lowest(), shared.length);
             }
         }
     }

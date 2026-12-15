@@ -336,7 +336,7 @@ final class AccurateSampleRecheckTest {
         Harness() { this(() -> 5_000); }
         Harness(java.util.function.LongSupplier timeout) { batch = new AccurateColumnBatch(backend, store, this, timeout); }
         AccurateHeightGrid grid(AccurateHeightGridRequest request) { return batch.sampleGridInternal(request, AccurateSamplingProgress.NONE, false); }
-        Map<Long, AccurateHeightSample> columns(List<BlockPos> points) { return batch.samplePositionsInternal(points, AccurateSamplingProgress.NONE, true, false); }
+        Map<Long, AccurateHeightSample> columns(List<BlockPos> points) { return batch.samplePositions(points, AccurateSamplingProgress.NONE, false); }
         @Override
         public AccurateHeightSample get(long key, int x, int z) { gets.incrementAndGet(); return values.get(key); }
         @Override

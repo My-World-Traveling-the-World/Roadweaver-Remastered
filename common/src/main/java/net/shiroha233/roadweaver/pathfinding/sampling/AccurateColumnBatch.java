@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -31,10 +32,6 @@ final class AccurateColumnBatch {
     private final Cache cache;
     private final AccurateTileClaims claims;
     private final AccurateSamplePublications publications;
-
-    AccurateColumnBatch(AccurateHeightBackend backend, AccurateSampleStore store, Cache cache) {
-        this(backend, store, cache, SamplerStatics::inFlightTimeoutMs);
-    }
 
     /** 只注入等待预算，生产仍读取同一配置，不更换任何高度计算实现。 */
     AccurateColumnBatch(AccurateHeightBackend backend, AccurateSampleStore store, Cache cache,
@@ -196,10 +193,9 @@ final class AccurateColumnBatch {
         return new AccurateHeightGrid(request, worldSurface, oceanFloor, motionBlocking);
     }
 
-    Map<Long, AccurateHeightSample> samplePositionsInternal(Collection<BlockPos> positions,
-                                                             AccurateSamplingProgress progress,
-                                                             boolean recordStats,
-                                                             boolean acceleratedOnly) {
+    /** 只读与补采共用内存、磁盘和发布顺序。只读查询剔除缺列，不参与采样计数和后端认领。 */
+    Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions,
+                                                    AccurateSamplingProgress progress, boolean cacheOnly) {
         if (positions == null || positions.isEmpty()) {
             return Map.of();
         }
@@ -216,20 +212,20 @@ final class AccurateColumnBatch {
             AccurateHeightSample cached = cache.get(key, position.getX(), position.getZ());
             result.put(key, cached);
             if (cached != null) {
-                if (recordStats) {
-                    AccurateSamplingStats.recordColumnCacheHit();
-                }
+                if (!cacheOnly) AccurateSamplingStats.recordColumnCacheHit();
                 continue;
             }
-            if (recordStats) {
-                AccurateSamplingStats.recordColumnCacheMiss();
-            }
+            if (!cacheOnly) AccurateSamplingStats.recordColumnCacheMiss();
             unresolved.put(key, position);
         }
 
         if (result.isEmpty()) return Map.of();
         observedVersion = resolveStoredColumns(unresolved, result, observedVersion);
-        resolveMisses(unresolved, result, observedVersion, progress, acceleratedOnly);
+        if (cacheOnly) {
+            for (long key : unresolved.keySet()) result.remove(key);
+        } else {
+            resolveMisses(unresolved, result, observedVersion, progress, false);
+        }
         return Collections.unmodifiableMap(result);
     }
 
@@ -269,13 +265,13 @@ final class AccurateColumnBatch {
     }
 
     private void sampleOwnedColumns(
-            Map<Long, LinkedHashMap<Long, BlockPos>> positionsByTile,
+            Map<Long, List<BlockPos>> positionsByTile,
             int columnCount,
             Map<Long, AccurateHeightSample> result,
             AccurateSamplingProgress progress,
             boolean acceleratedOnly) {
         var requested = new ArrayList<BlockPos>(columnCount);
-        for (var columns : positionsByTile.values()) requested.addAll(columns.values());
+        for (var columns : positionsByTile.values()) requested.addAll(columns);
         AccurateSamplingProgress sink = progress == null ? AccurateSamplingProgress.NONE : progress;
         Map<Long, AccurateHeightSample> sampled = acceleratedOnly
                 ? backend.sampleAcceleratedPositions(requested, sink)

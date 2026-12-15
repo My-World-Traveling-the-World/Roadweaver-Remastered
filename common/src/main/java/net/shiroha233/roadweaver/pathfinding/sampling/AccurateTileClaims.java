@@ -87,7 +87,7 @@ final class AccurateTileClaims {
         Set<Long> keys() { return Collections.unmodifiableSet(owned.keySet()); }
 
         void await() {
-            if (!waiting.isEmpty()) SamplerStatics.joinWaitingTiles(waiting, lane, timeoutMs.getAsLong());
+            if (!waiting.isEmpty()) SamplerStatics.joinWaiting(waiting, lane, timeoutMs.getAsLong(), (key, value) -> {});
         }
 
         void succeed() { owned.values().forEach(future -> future.complete(null)); }

@@ -36,17 +36,19 @@ public final class InitialPlanLifecycleOps {
         var changes = applyBatch(level, updated, batch);
         if (changes.isEmpty()) return;
         provider.setStructureConnections(level, updated);
+        // 批次在服务端线程提交，当前维度无人时后续开图直接读取已保存结果。
+        if (level.players().isEmpty()) return;
+        var patches = new MapPatchService.ConnectionBatch();
+        boolean rerouted = false;
         for (var change : changes) {
             if (change.original() != null && !PlanningUtils.sameEdge(change.original(), change.updated())) {
-                MapPatchService.publishConnectionReplacement(level, change.original(), change.updated());
-            } else {
-                MapPatchService.publishConnection(level, change.updated());
+                patches.remove(change.original());
+                rerouted = true;
             }
-            if (change.updated().status() == ConnectionStatus.COMPLETED
-                    || change.updated().status() == ConnectionStatus.PROTECTED_GAP) {
-                MapPatchService.publishRoadForConnectionAsync(level, change.updated());
-            }
+            patches.add(change.updated());
         }
+        if (rerouted) patches.reconcile(provider.connectionSnapshot(level).all());
+        patches.publish(level, true);
     }
 
     /** 发布时重新核对玩家归属，保留异步计算期间接管的原边和支路。 */
@@ -136,6 +138,7 @@ public final class InitialPlanLifecycleOps {
         InitialGenManager.active = false;
         SamplingTelemetry.finish();
         update(level);
+        InitialGenManager.logWarmup("spawn_ready");
         InitialGenManager.LOGGER.info("【出生点通往首村，余路转入后台】 [INITIAL-SPAWN-READY] processed={} remaining={}",
                 processed, total - processed);
     }
@@ -159,6 +162,7 @@ public final class InitialPlanLifecycleOps {
         PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
         ThreadPoolManager.requireCurrentEpoch(epoch);
         InitialGenerationCheckpointStore.markCompleted(level);
+        InitialGenManager.logWarmup("network_saved");
         InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
                 flushMs, InitialRoutePersistOps.elapsedMs(startedAt));
         // 收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
@@ -196,6 +200,7 @@ public final class InitialPlanLifecycleOps {
     }
 
     public static void abort(String phase, Throwable failure) {
+        InitialGenManager.logWarmup("aborted");
         InitialGenManager.LOGGER.error("【初始道路生成阶段异常中止】 " + "Initial RoadWeaver generation aborted during {}", phase, failure);
         // 保留检查点中的阶段和进度计数供显示。重进时根据连接表、提交回执和已落盘分片恢复待建工作。
         InitialGenManager.LOGGER.warn("【保留最近检查点，下次加载继续未完成阶段】 " + "RoadWeaver initial generation aborted; checkpoint kept at the last recorded progress "

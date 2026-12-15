@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.persistence.fabric;
 
 import net.fabricmc.fabric.api.attachment.v1.AttachmentTarget;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -55,6 +56,14 @@ public class FabricWorldDataProvider extends WorldDataProvider {
     }
 
     @Override
+    public StructureConnection updateStructureConnection(ServerLevel level, StructureConnection original,
+            StructureConnection updated, ConnectionStatus... allowedFrom) {
+        StructureFileStorage.migrateLegacyConnections(level,
+                () -> ((AttachmentTarget) level).getAttached(WorldDataAttachment.CONNECTED_STRUCTURES));
+        return StructureFileStorage.updateStructureConnection(level, original, updated, allowedFrom);
+    }
+
+    @Override
     public Set<Long> getPlannedTileKeys(ServerLevel level) {
         Set<Long> current = StructureFileStorage.getPlannedTileKeys(level);
         if (!current.isEmpty()) return current;
@@ -92,5 +101,4 @@ public class FabricWorldDataProvider extends WorldDataProvider {
         return data != null
                 && ((!data.structureLocations().isEmpty()) || (!data.structureInfos().isEmpty()));
     }
-
-    }
+}

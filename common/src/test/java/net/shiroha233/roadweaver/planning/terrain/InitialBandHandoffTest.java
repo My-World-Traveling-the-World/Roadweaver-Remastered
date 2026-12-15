@@ -7,6 +7,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
@@ -63,6 +64,37 @@ final class InitialBandHandoffTest {
         assertNotSame(captured, session.initialBand(CAPTURE));
         session.clearInitialBand();
         assertNull(session.initialBand(REPLAY), "中止和空任务需要丢弃本轮结果");
+    }
+
+    @Test
+    void skippingAWholeBatchRequiresThisPassAndVerifiedWaterAndProtection() {
+        var session = new TerrainSamplingSession(TerrainSamplingMode.COARSE_CORRIDOR);
+        var tile = tile(0);
+        var region = new CoarseTerrainRegion(CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4),
+                63, Map.of(tile.key(), tile));
+        var terrain = region.solveTerrain();
+        var water = StreamsSamplingFixture.open((x, z) -> StreamsSamplingFixture.NO_RIVER,
+                (x, z) -> StreamsSamplingFixture.NO_LAKE);
+        water.sample(8, 0);
+        var memo = session.initialBand(CAPTURE);
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, water, terrain));
+        memo.inPass(false, region, terrain, "step4", () -> InitialBandSolveReuse.wholeDraft(
+                START, END, PROTECTION, 9L, () -> List.of(START, END), () -> () -> {},
+                new InitialBandSolveReuse.DraftWater<>(water::planningEvidence,
+                        StreamsReflowingCompat.SamplingSession.PlanningEvidence.class, saved -> saved.matches(water)),
+                () -> true));
+        assertFalse(session.needsReview(EDGE, PROTECTION, 9L, water, terrain));
+        var changed = StreamsSamplingFixture.open((x, z) -> new dev.streamsreflowing.api.RiverPlanApi.Column(
+                true, true, 67, 60, 3, 2), (x, z) -> StreamsSamplingFixture.NO_LAKE);
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, changed, terrain));
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, StreamsSamplingFixture.failedSession(), terrain));
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, water, region.solveTerrain()));
+        assertTrue(session.needsReview(EDGE, PlanningSnapshot.EMPTY, 9L, water, terrain));
+        assertTrue(session.needsReview(EDGE, PROTECTION, 10L, water, terrain));
+        session.requireReview(EDGE);
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, water, terrain));
+        session.clearInitialBand();
+        assertTrue(session.needsReview(EDGE, PROTECTION, 9L, water, terrain));
     }
 
     @Test

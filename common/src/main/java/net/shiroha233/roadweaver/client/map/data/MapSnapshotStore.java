@@ -31,9 +31,10 @@ public final class MapSnapshotStore {
     private final LinkedHashMap<Long, String> structureNamesByPos = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Integer> structureSourcesByPos = new LinkedHashMap<>();
     private final LinkedHashMap<ConnectionKey, StructureConnection> connectionsByKey = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, List<BlockPos>> roadsByKey = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, MapSnapshotPatch.RoadPolylinePatch> roadsByKey = new LinkedHashMap<>();
     private final EnumMap<MapLoadPhase, List<MapRequestRect>> loadedRects = new EnumMap<>(MapLoadPhase.class);
     private final MapSnapshotPatch.Assembly patchAssembly = new MapSnapshotPatch.Assembly();
+    private MapSnapshot cachedSnapshot;
 
     public MapSnapshotStore() {
         for (MapLoadPhase phase : MapLoadPhase.values()) {
@@ -72,6 +73,7 @@ public final class MapSnapshotStore {
     public synchronized void apply(MapSnapshotPatch patch) {
         if (patch == null) return;
         patchAssembly.discard();
+        cachedSnapshot = null;
         mergeStructureInfos(patch.structures(), patch.structureSources());
         removeConnections(patch.removedConnections());
         removeRoadPatches(patch.removedRoadKeys());
@@ -87,18 +89,22 @@ public final class MapSnapshotStore {
     /** 道路按请求区域重新生成。结构点和规划连线不受施工缺口影响。 */
     public synchronized void clearRoadLayer() {
         patchAssembly.discard();
+        if (!roadsByKey.isEmpty()) cachedSnapshot = null;
         roadsByKey.clear();
         loadedRects.get(MapLoadPhase.ROADS).clear();
     }
 
     public synchronized void mergeData(MapSnapshot snapshot) {
         if (snapshot == null) return;
+        cachedSnapshot = null;
         mergeStructures(snapshot);
         mergeConnections(snapshot.connections());
         mergeRoadPatches(snapshot.roadPatches());
     }
 
+    /** 分包按到达顺序修改仓库，下一次读取才为这一帧构造整图。 */
     public synchronized MapSnapshot snapshot() {
+        if (cachedSnapshot != null) return cachedSnapshot;
         ArrayList<BlockPos> structures = new ArrayList<>(structuresByPos.values());
         ArrayList<StructureConnection> connections = new ArrayList<>(connectionsByKey.values());
         ArrayList<StructureInfo> infos = new ArrayList<>(structureNamesByPos.size());
@@ -113,9 +119,9 @@ public final class MapSnapshotStore {
             Integer source = structureSourcesByPos.get(entry.getKey());
             if (source != null) sources.put(entry.getValue(), source);
         }
-        ArrayList<MapSnapshotPatch.RoadPolylinePatch> roads = new ArrayList<>(roadsByKey.size());
-        roadsByKey.forEach((key, points) -> roads.add(new MapSnapshotPatch.RoadPolylinePatch(key, points)));
-        return MapSnapshot.withRoadPatches(structures, connections, infos, roads, sources);
+        cachedSnapshot = MapSnapshot.withRoadPatches(structures, connections, infos,
+                new ArrayList<>(roadsByKey.values()), sources);
+        return cachedSnapshot;
     }
 
     public synchronized List<MapRequestRect> loadedRects(MapLoadPhase phase) {
@@ -143,6 +149,7 @@ public final class MapSnapshotStore {
 
     private void clearPhaseData(MapLoadPhase phase, MapRequestRect rect) {
         if (phase == null || rect == null) return;
+        cachedSnapshot = null;
         switch (phase) {
             case STRUCTURES -> {
                 var iterator = structuresByPos.entrySet().iterator();
@@ -156,7 +163,7 @@ public final class MapSnapshotStore {
                 }
             }
             case CONNECTIONS -> connectionsByKey.entrySet().removeIf(entry -> intersects(entry.getValue(), rect));
-            case ROADS -> roadsByKey.entrySet().removeIf(entry -> intersects(entry.getValue(), rect));
+            case ROADS -> roadsByKey.values().removeIf(road -> intersects(road.points(), rect));
         }
     }
 
@@ -285,30 +292,23 @@ public final class MapSnapshotStore {
         return false;
     }
 
-    private void mergeRoads(List<List<BlockPos>> roads) {
-        if (roads == null || roads.isEmpty()) return;
-        for (List<BlockPos> road : roads) {
-            if (road == null || road.size() < 2) continue;
-            ArrayList<BlockPos> normalized = new ArrayList<>(road.size());
-            for (BlockPos pos : road) {
-                if (pos != null) normalized.add(normalize(pos));
-            }
-            if (normalized.size() < 2) continue;
-            roadsByKey.put(roadKey(normalized), List.copyOf(normalized));
-        }
-    }
-
     private void mergeRoadPatches(List<MapSnapshotPatch.RoadPolylinePatch> roads) {
         if (roads == null || roads.isEmpty()) return;
         for (MapSnapshotPatch.RoadPolylinePatch road : roads) {
             if (road == null || road.points().size() < 2) continue;
-            ArrayList<BlockPos> normalized = new ArrayList<>(road.points().size());
-            for (BlockPos pos : road.points()) {
-                if (pos != null) normalized.add(normalize(pos));
-            }
-            if (normalized.size() < 2) continue;
-            roadsByKey.put(road.key(), List.copyOf(normalized));
+            roadsByKey.put(road.key(), flatten(road));
         }
+    }
+
+    /** 网络折线通常已经投影到地图平面。只有带高度或可变坐标的输入才需要另存副本。 */
+    private static MapSnapshotPatch.RoadPolylinePatch flatten(MapSnapshotPatch.RoadPolylinePatch road) {
+        for (var point : road.points()) {
+            if (point.getY() != 0 || point instanceof BlockPos.MutableBlockPos) {
+                return new MapSnapshotPatch.RoadPolylinePatch(road.key(),
+                        road.points().stream().map(MapSnapshotStore::normalize).toList());
+            }
+        }
+        return road;
     }
 
     private static BlockPos normalize(BlockPos pos) {
@@ -322,20 +322,6 @@ public final class MapSnapshotStore {
     private static long posKey(BlockPos pos) {
         return (((long) pos.getX()) << 32) ^ (pos.getZ() & 0xffffffffL);
     }
-
-    private static long roadKey(List<BlockPos> road) {
-        long hash = 0xcbf29ce484222325L;
-        for (BlockPos pos : road) {
-            hash ^= pos.getX();
-            hash *= 0x100000001b3L;
-            hash ^= pos.getZ();
-            hash *= 0x100000001b3L;
-        }
-        hash ^= road.size();
-        hash *= 0x100000001b3L;
-        return hash;
-    }
-
 
     private static boolean inside(BlockPos pos, MapRequestRect rect) {
         return pos != null

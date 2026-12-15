@@ -65,8 +65,16 @@ public final class InitialBandSolveReuse {
     /** 开局已有首稿时，补稿筛选也要核实它曾查过的水文列和建筑占地。 */
     public boolean retainedInputsMatch(BlockPos from, BlockPos to, PlanningSnapshot snapshot, long trees,
                                        Predicate<Object> waterMatches) {
+        return retainedInputsMatch(from, to, snapshot, trees, waterMatches, null);
+    }
+
+    /** 补稿可沿用历史路径，免去整批复核则必须有本轮同一地形视图上的完整解。 */
+    public boolean retainedInputsMatch(BlockPos from, BlockPos to, PlanningSnapshot snapshot, long trees,
+                                       Predicate<Object> waterMatches, CoarseTerrainRegion.SolveTerrain requiredTerrain) {
         var draft = drafts.get(new Endpoints(from, to));
-        return draft == null || draft.complete() != null && draft.trees() == trees
+        if (draft == null) return requiredTerrain == null;
+        return (requiredTerrain == null || draft.terrain() == requiredTerrain) && snapshot != PlanningSnapshot.EMPTY
+                && draft.complete() != null && draft.trees() == trees
                 && draft.structures().sameRoutingObstacles(snapshot) && waterMatches.test(draft.water());
     }
 

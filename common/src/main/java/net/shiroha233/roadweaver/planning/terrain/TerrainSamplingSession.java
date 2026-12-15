@@ -4,9 +4,11 @@ package net.shiroha233.roadweaver.planning.terrain;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +23,7 @@ public final class TerrainSamplingSession {
     // 初次规划与初次精修只在同一个世界会话交接，防止命中更早存档或游玩期的路径。
     private final AtomicReference<InitialBandSolveReuse> initialBand = new AtomicReference<>();
     private final AtomicReference<DeferredRouteBatch> deferred = new AtomicReference<>();
+    private final AtomicReference<DeferredRouteBatch.Capture> captured = new AtomicReference<>();
     private final Set<StructureConnection> pendingReview = ConcurrentHashMap.newKeySet();
 
     public TerrainSamplingSession(TerrainSamplingMode configuredMode) {
@@ -58,6 +61,7 @@ public final class TerrainSamplingSession {
     }
 
     InitialBandSolveReuse initialBand(RoadTerrainPlanningPort.InitialSolvePass pass) {
+        if (pass == RoadTerrainPlanningPort.InitialSolvePass.CAPTURE) captured.set(null);
         return switch (pass) {
             case NONE, SUPPLEMENT -> null;
             case CAPTURE -> initialBand.updateAndGet(previous ->
@@ -71,11 +75,17 @@ public final class TerrainSamplingSession {
 
     boolean needsReview(StructureConnection edge, PlanningSnapshot snapshot, long trees,
                         StreamsReflowingCompat.SamplingSession rivers) {
+        return needsReview(edge, snapshot, trees, rivers, null);
+    }
+
+    boolean needsReview(StructureConnection edge, PlanningSnapshot snapshot, long trees,
+                        StreamsReflowingCompat.SamplingSession rivers, CoarseTerrainRegion.SolveTerrain requiredTerrain) {
+        if (pendingReview.contains(edge)) return true;
         var startup = initialBand.get();
-        return pendingReview.contains(edge) || startup != null && !startup.retainedInputsMatch(
-                edge.from(), edge.to(), snapshot, trees,
+        if (startup == null) return requiredTerrain != null;
+        return !startup.retainedInputsMatch(edge.from(), edge.to(), snapshot, trees,
                 water -> water instanceof StreamsReflowingCompat.SamplingSession.PlanningEvidence evidence
-                        && evidence.matches(rivers));
+                        && evidence.matches(rivers), requiredTerrain);
     }
 
     /** 开局、候补和后台续建按世界串行推进，每轮补稿只交接一次。 */
@@ -85,9 +95,20 @@ public final class TerrainSamplingSession {
 
     DeferredRouteBatch deferred() { return deferred.get(); }
 
+    DeferredRouteBatch.Capture exchangeCapture(DeferredRouteBatch.Capture batch) {
+        return captured.getAndSet(batch);
+    }
+
+    void capture(RoadTerrainPlanningPort.Request request, CoarseTerrainRegion.SolveTerrain terrain, String inputs) {
+        if (terrain != null && inputs != null && request.connections().stream().noneMatch(pendingReview::contains)) {
+            captured.set(new DeferredRouteBatch.Capture(request, terrain, inputs, Map.of()));
+        }
+    }
+
     public void clearInitialBand() {
         pendingReview.clear();
         deferred.set(null);
+        captured.set(null);
         initialBand.set(null);
     }
 

@@ -10,12 +10,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
 
 import static net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics.orderedChunks;
@@ -131,7 +127,7 @@ final class AccurateChunkBatch {
                 unresolved.removeAll(owned.keySet());
             }
             if (!waiting.isEmpty()) {
-                joinWaiting(waiting, result);
+                SamplerStatics.joinWaiting(waiting, inFlight, timeoutMs.getAsLong(), result::put);
                 // 超时项尚未得到结果，必须留给下一轮接管，不能仅因等待过就宣告完成。
                 unresolved.removeAll(result.keySet());
                 resolveStoredChunks(unresolved, result);
@@ -176,29 +172,6 @@ final class AccurateChunkBatch {
         } finally {
             for (Map.Entry<Long, CompletableFuture<AccurateHeightChunk>> entry : owned.entrySet()) {
                 inFlight.remove(entry.getKey(), entry.getValue());
-            }
-        }
-    }
-
-    /** 等待有超时上限，失联认领必须可释放，避免整条路线永久阻塞。 */
-    void joinWaiting(Map<Long, CompletableFuture<AccurateHeightChunk>> waiting,
-                             Map<Long, AccurateHeightChunk> result) {
-        long timeoutMs = this.timeoutMs.getAsLong();
-        for (Map.Entry<Long, CompletableFuture<AccurateHeightChunk>> entry : waiting.entrySet()) {
-            try {
-                result.put(entry.getKey(), entry.getValue().get(timeoutMs, TimeUnit.MILLISECONDS));
-            } catch (TimeoutException timedOut) {
-                inFlight.remove(entry.getKey(), entry.getValue());
-            } catch (InterruptedException interrupted) {
-                // Future 属于共享求值；只取消当前等待者，否则其他道路也会收到取消。
-                Thread.currentThread().interrupt();
-                throw new CancellationException("interrupted while waiting for accurate height chunk");
-            } catch (ExecutionException failure) {
-                Throwable cause = failure.getCause();
-                if (cause instanceof CancellationException cancelled) throw cancelled;
-                if (cause instanceof RuntimeException runtime) throw runtime;
-                if (cause instanceof Error error) throw error;
-                throw new IllegalStateException("accurate height chunk sampling failed", cause);
             }
         }
     }

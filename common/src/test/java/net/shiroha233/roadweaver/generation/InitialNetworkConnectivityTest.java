@@ -77,7 +77,7 @@ final class InitialNetworkConnectivityTest {
     @Test
     void 已保留的内部缺口在局修队列清空后仍需查补边() {
         var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(200));
-        var routes = new InitialRouteBatch(null, List.of(edge), List.of());
+        var routes = new InitialRouteBatch(null, List.of(edge));
         var original = gapResult(edge, 5, 110);
         routes.resolved.put(original.originalKey(), original);
         routes.generatedRoads.add(original.road());
@@ -102,7 +102,7 @@ final class InitialNetworkConnectivityTest {
         var endpoint = new StructureConnection(gap.to(), gap.to().east(200));
         var attached = new StructureConnection(endpoint.to(), endpoint.to().east(200));
         var failed = new StructureConnection(attached.to(), attached.to().east(200));
-        var routes = new InitialRouteBatch(null, List.of(gap, endpoint, attached, failed), List.of());
+        var routes = new InitialRouteBatch(null, List.of(gap, endpoint, attached, failed));
         routes.remaining = List.of(failed);
         routes.resolved.put(PlannedPathKey.of(gap), gapResult(gap, 65, 75));
         routes.resolved.put(PlannedPathKey.of(endpoint), gapResult(endpoint, 0, 10));

@@ -75,9 +75,9 @@ public class MapSnapshot {
         if (roadPatches != null) {
             for (MapSnapshotPatch.RoadPolylinePatch patch : roadPatches) {
                 if (patch == null || patch.points() == null || patch.points().size() < 2) continue;
-                List<BlockPos> points = Collections.unmodifiableList(new ArrayList<>(patch.points()));
-                keyed.add(new MapSnapshotPatch.RoadPolylinePatch(patch.key(), points));
-                rp.add(points);
+                // 折线构造时已冻结点序，两种读取入口共享同一份数据。
+                keyed.add(patch);
+                rp.add(patch.points());
             }
         }
         this.roadPatches = Collections.unmodifiableList(keyed);

@@ -207,8 +207,8 @@ final class AccurateColumnBatchTest {
     @Test
     void progressCancellationDoesNotPublishAndNextRequestCanRetry() {
         Harness h = new Harness();
-        assertThrows(CancellationException.class, () -> h.batch.samplePositionsInternal(positions(GRID),
-                batch -> { throw new CancellationException("controlled progress cancellation"); }, true, false));
+        assertThrows(CancellationException.class, () -> h.batch.samplePositions(positions(GRID),
+                batch -> { throw new CancellationException("controlled progress cancellation"); }, false));
         assertTrue(h.values.isEmpty());
         assertEquals(0, h.store.saves.get());
         assertSamples(positions(GRID), h.columns(positions(GRID)));
@@ -415,15 +415,19 @@ final class AccurateColumnBatchTest {
         Store store = new Store();
         AccurateHeightSampler sampler = new AccurateHeightSampler(null, backend, store);
         List<BlockPos> points = new ArrayList<>();
-        // 使用生产分片容量和索引，真实触发单桶驱逐；不以手工clear冒充容量压力。
-        for (int i = 0; i < AccurateHeightSampler.COLUMN_SHARD_CAPACITY; i++) points.add(new BlockPos(i * 16, 0, 0));
+        // 按实际分片挑出容量加一列，确保无论散列分布如何都触发同一分片的淘汰。
+        int target = AccurateHeightSampler.COLUMN_SHARD_CAPACITY + 1;
+        for (int x = 0; points.size() < target && x < AccurateHeightSampler.COLUMN_CACHE_CAPACITY * 2; x++) {
+            if (AccurateHeightSampler.shardIndex(AccurateHeightSample.key(x, 0)) == 0) points.add(new BlockPos(x, 0, 0));
+        }
+        assertEquals(target, points.size());
+        BlockPos extra = points.removeLast();
         try {
             assertSamples(points, sampler.samplePositions(points));
             long first = key(points.get(0)), second = key(points.get(1));
             var shard = sampler.columnShard(first);
             assertEquals(AccurateHeightSampler.COLUMN_SHARD_CAPACITY, shard.size());
             assertEquals(sample(points.getFirst()), sampler.cachedSample(points.getFirst().getX(), 0));
-            BlockPos extra = new BlockPos(points.size() * 16, 0, 0);
             assertSamples(List.of(extra), sampler.samplePositions(List.of(extra)));
             assertNotNull(shard.get(first), "访问过的首列不能被当成最旧项");
             assertNull(shard.get(second), "必须证明真实驱逐发生，再验证重载");
@@ -573,7 +577,7 @@ final class AccurateColumnBatchTest {
         Harness() { this(() -> 5_000); }
         Harness(LongSupplier timeout) { batch = new AccurateColumnBatch(backend, store, this, timeout); }
         AccurateHeightGrid grid(AccurateHeightGridRequest request) { return batch.sampleGridInternal(request, AccurateSamplingProgress.NONE, false); }
-        Map<Long, AccurateHeightSample> columns(List<BlockPos> positions) { return batch.samplePositionsInternal(positions, AccurateSamplingProgress.NONE, true, false); }
+        Map<Long, AccurateHeightSample> columns(List<BlockPos> positions) { return batch.samplePositions(positions, AccurateSamplingProgress.NONE, false); }
         void close() { closed.set(true); values.clear(); batch.close(new IllegalStateException("controlled close")); }
         @Override
         public AccurateHeightSample get(long key, int x, int z) { return values.get(key); }

@@ -54,7 +54,8 @@ final class InitialRoadGenerationCoordinator {
         var junctions = new ArrayList<StructureConnection>();
         boolean prioritize = ConfigService.routeSettings().performance().spawnFirst();
         int total = pending.size();
-        InitialGenManager.logPersistedReuse(level, total);
+        InitialGenManager.logWarmup("planned");
+        InitialGenManager.logPersistedReuse(connections, total);
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, total);
         while (!pending.isEmpty()) {
             var split = prioritize ? SpawnFirstRoutes.select(level, pending, connections)
@@ -88,7 +89,7 @@ final class InitialRoadGenerationCoordinator {
         SamplingTelemetry.beginRoutePhase(
                 SamplingTelemetry.RoutePhase.ORIGINAL, roadTasks.size(),
                 "waiting_for_initial_routes");
-        var prewarmedRoutePositions = InitialGenManager.prewarmInitialRiverPlates(level, roadTasks);
+        InitialGenManager.prewarmInitialRiverPlates(level, roadTasks);
         if (InitialGenManager.active && !riversNotified) {
             InitialGenerationEvents.fireRiversPrewarmed();
             riversNotified = true;
@@ -97,12 +98,13 @@ final class InitialRoadGenerationCoordinator {
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating_original_routes");
 
-        return new InitialRouteBatch(level, roadTasks, prewarmedRoutePositions);
+        return new InitialRouteBatch(level, roadTasks);
     }
 
     /** 首批、首村候补和后台续建共用同一条求坡、局修、借道及入库链。 */
     PublishedBatch generate(List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
         ThreadPoolManager.requireCurrentEpoch(epoch);
+        long batchStart = System.nanoTime();
         InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareDeferredRoutes(
                 level, tasks, () -> SpawnFirstRoutes.hasDrafts(level, tasks)));
         ThreadPoolManager.requireCurrentEpoch(epoch);
@@ -112,6 +114,7 @@ final class InitialRoadGenerationCoordinator {
         long startedAt = System.nanoTime();
         var waves = new InitialRouteWaves(level, routes);
         waves.runOriginal();
+        long originalEnd = System.nanoTime();
         summarizeOriginal(routes, startedAt, filter.filteredCount());
         // 借道保留为备选，原边继续局修，最终发布时按实际接通结果决定取舍。
         var attachments = attach(routes, connections);
@@ -121,9 +124,13 @@ final class InitialRoadGenerationCoordinator {
         BatchGenerationResult finalBatch = routes.finish();
         DetailedRoadGenerationStats.logSummary(System.nanoTime() - startedAt);
         ThreadPoolManager.requireCurrentEpoch(epoch);
+        long persistStart = System.nanoTime();
         var receipt = new InitialRoadReceipt(routes.tasks, supplements, finalBatch.results());
         PersistedBatch persisted = InitialRoutePersistOps.persistInitialRoadBatch(level, finalBatch, attachments.values(), receipt);
         for (var road : persisted.roads()) PublishedRoadsideContent.prepare(level, road);
+        InitialGenManager.LOGGER.info("【开局道路批次耗时】 [INITIAL-BATCH] background={} routes={} prepareUs={} originalUs={} repairUs={} persistUs={}",
+                routes.continuation, routes.tasks.size(), (startedAt - batchStart) / 1_000L, (originalEnd - startedAt) / 1_000L,
+                (persistStart - originalEnd) / 1_000L, (System.nanoTime() - persistStart) / 1_000L);
         return new PublishedBatch(filter.filtered(), finalBatch.results(), persisted, supplements, attachments);
     }
 

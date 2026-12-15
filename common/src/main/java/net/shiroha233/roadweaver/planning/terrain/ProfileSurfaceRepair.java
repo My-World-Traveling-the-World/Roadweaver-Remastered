@@ -158,6 +158,7 @@ public final class ProfileSurfaceRepair {
             var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
                     : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
             var searchWindow = new LocalRouteSearch.Window(radius, step, null, center);
+            var search = new LocalRouteSearch(original, sampler, repairConfig, searchWindow);
             // 地表候选被拒后在同一窗口继续比较洞内和混合走法。
             for (boolean tunnel : new boolean[]{false, true}) {
                 List<BlockPos> replacement;
@@ -168,8 +169,7 @@ public final class ProfileSurfaceRepair {
                 try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
                     var constraints = constraints(original, exterior, tunnel, perTwo);
                     // 整路复核沿用外层保护范围，避免局部追加的路宽影响窗口以外的桥隧。
-                    replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig, searchWindow,
-                            constraints, route -> scope.testInParent(() -> {
+                    replacement = search.findLocalRoute(constraints, route -> scope.testInParent(() -> {
                                 if (check.test(route)) return true;
                                 LOGGER.info("【纵断面局部候选淘汰原因】 [ROAD-PROFILE-CANDIDATE] mode={} grade={} perTwo={} center={} candidate={} reason={} stations={}",
                                         mode, grade, perTwo, center, check.attempts, check.verdict, route.size());

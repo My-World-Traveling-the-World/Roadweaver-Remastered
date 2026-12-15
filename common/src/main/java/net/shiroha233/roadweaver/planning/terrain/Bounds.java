@@ -1,10 +1,9 @@
 /* 文件职责：XZ 平面上的矩形搜索边界与坐标工具 —— 从 AccurateGradeRepairPlanner 抽出。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -87,39 +86,41 @@ public record Bounds(int minX, int minZ, int maxX, int maxZ) {
 
     /** 枚举边界内所有网格点（y 恒为 0，调用方按需补高度）。 */
     Collection<BlockPos> positions(int step) {
-        Map<Long, BlockPos> unique = new LinkedHashMap<>();
-        for (int x = minX; x <= maxX; x += step) {
-            for (int z = minZ; z <= maxZ; z += step) {
-                unique.put(key(x, z), new BlockPos(x, 0, z));
-            }
-        }
-        return unique.values();
+        return positionsForRoute(step, null, 0, null, null, false);
     }
 
     /** 枚举边界内、且落在以 {@code center} 为心 {@code radius} 圆内的网格点。 */
     Collection<BlockPos> positionsWithinRadius(int step, BlockPos center, int radius) {
-        Map<Long, BlockPos> unique = new LinkedHashMap<>();
-        long radiusSquared = (long) radius * radius;
-        for (int x = minX; x <= maxX; x += step) {
-            for (int z = minZ; z <= maxZ; z += step) {
-                if (horizontalDistanceSquared(x, z, center.getX(), center.getZ()) <= radiusSquared) {
-                    unique.put(key(x, z), new BlockPos(x, 0, z));
-                }
-            }
-        }
-        return unique.values();
+        return positionsForRoute(step, center, radius, null, null, false);
     }
 
     /** 保留圆域或定高路口的实际端点请求，网格外短接仍需要其精确样本。 */
     Collection<BlockPos> positionsForRoute(int step, BlockPos center, int radius,
             BlockPos start, BlockPos goal, boolean pinnedEndpoints) {
-        Collection<BlockPos> requests = center == null ? positions(step) : positionsWithinRadius(step, center, radius);
-        if (center == null && !pinnedEndpoints) return requests;
-        Map<Long, BlockPos> unique = new LinkedHashMap<>();
-        for (BlockPos request : requests) unique.put(key(request.getX(), request.getZ()), request);
-        if (contains(start.getX(), start.getZ())) unique.put(key(start.getX(), start.getZ()), start);
-        if (contains(goal.getX(), goal.getZ())) unique.put(key(goal.getX(), goal.getZ()), goal);
-        return unique.values();
+        // 规则网格本身无重复列。端点在网格内时原位替换，离网时按起终点顺序追加，同列取终点。
+        var requests = new ArrayList<BlockPos>();
+        boolean endpoints = center != null || pinnedEndpoints;
+        boolean addGoal = endpoints && goal != null && contains(goal.getX(), goal.getZ());
+        boolean addStart = endpoints && start != null && contains(start.getX(), start.getZ())
+                && (!addGoal || start.getX() != goal.getX() || start.getZ() != goal.getZ());
+        long radiusSquared = (long) radius * radius;
+        for (int x = minX; x <= maxX; x += step) {
+            for (int z = minZ; z <= maxZ; z += step) {
+                if (center != null && horizontalDistanceSquared(x, z, center.getX(), center.getZ()) > radiusSquared) continue;
+                if (addStart && x == start.getX() && z == start.getZ()) {
+                    requests.add(start);
+                    addStart = false;
+                } else if (addGoal && x == goal.getX() && z == goal.getZ()) {
+                    requests.add(goal);
+                    addGoal = false;
+                } else {
+                    requests.add(new BlockPos(x, 0, z));
+                }
+            }
+        }
+        if (addStart) requests.add(start);
+        if (addGoal) requests.add(goal);
+        return requests;
     }
 
     /** 该 XZ 是否落在边界内（含边界本身）。 */

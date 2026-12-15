@@ -2,10 +2,13 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.core.BlockPos;
@@ -21,6 +24,40 @@ import net.shiroha233.roadweaver.util.WeakIdentityCache;
 
 /** 将隧道站点剖面转成挖空、衬墙、洞口和灯位计划。 */
 public final class PlannedSectionBuilder {
+    /** 施工中心线随建造帧冻结，端点反查只做一次，普通调用仍按传入的实时站序查找。 */
+    public static List<BlockPos> constructionCenters(List<BlockPos> centers, List<RoadSpan> spans) {
+        var frozen = List.copyOf(centers);
+        for (var span : spans) {
+            if (span.type() == SpanType.TUNNEL || span.type() == SpanType.TUNNEL_JUNCTION) {
+                return new IndexedCenters(frozen, spans);
+            }
+        }
+        return frozen;
+    }
+
+    private static final class IndexedCenters extends AbstractList<BlockPos> implements RandomAccess {
+        private final List<BlockPos> centers;
+        private final Map<RoadSpan, Span> ranges = new HashMap<>();
+
+        IndexedCenters(List<BlockPos> centers, List<RoadSpan> spans) {
+            this.centers = centers;
+            // 同列等距和重复坐标都沿用最早站，未命中列才按旧档容差找邻站。
+            var index = RoadSpanStationIndex.lastMatch(centers);
+            for (var span : spans) {
+                if (span.type() != SpanType.TUNNEL && span.type() != SpanType.TUNNEL_JUNCTION) continue;
+                ranges.put(span, range(resolve(index, span.start()), resolve(index, span.end())));
+            }
+        }
+
+        private int resolve(RoadSpanStationIndex index, BlockPos target) {
+            Integer station = index.findFirstOnTie(target);
+            return station != null ? station : PlannedSectionBuilder.indexOf(centers, target);
+        }
+
+        @Override public BlockPos get(int index) { return centers.get(index); }
+        @Override public int size() { return centers.size(); }
+    }
+
     public static boolean columnAvailableWithoutLoading(WorldGenLevel world, BlockPos position) {
         if (!(world instanceof ServerLevel level) || position == null) return true;
         return level.getChunkSource().getChunkNow(position.getX() >> 4, position.getZ() >> 4) != null;
@@ -67,8 +104,18 @@ public final class PlannedSectionBuilder {
     /** 发布与施工按同一规则绑定跨度，保持末次改线后的站序一致。 */
     static Span tunnelRange(List<BlockPos> centers, RoadSpan item) {
         if (item == null || item.type() != SpanType.TUNNEL) return null;
-        int a = indexOf(centers, item.start());
-        int b = indexOf(centers, item.end());
+        return range(centers, item);
+    }
+
+    private static Span range(List<BlockPos> centers, RoadSpan item) {
+        // 旧档中有些端点超出容差。连同未匹配结果一起复用，避免逐站重查。
+        if (centers instanceof IndexedCenters indexed && indexed.ranges.containsKey(item)) {
+            return indexed.ranges.get(item);
+        }
+        return range(indexOf(centers, item.start()), indexOf(centers, item.end()));
+    }
+
+    private static Span range(int a, int b) {
         return a < 0 || b < 0 ? null : new Span(Math.min(a, b), Math.max(a, b));
     }
 
@@ -81,10 +128,8 @@ public final class PlannedSectionBuilder {
         if (spans == null || type == null) return false;
         for (RoadSpan candidate : spans) {
             if (candidate == null || candidate.type() != type) continue;
-            int start = indexOf(centers, candidate.start());
-            int end = indexOf(centers, candidate.end());
-            if (start < 0 || end < 0) continue;
-            if (index >= Math.min(start, end) && index <= Math.max(start, end)) return true;
+            var span = range(centers, candidate);
+            if (span != null && index >= span.start() && index <= span.end()) return true;
         }
         return false;
     }

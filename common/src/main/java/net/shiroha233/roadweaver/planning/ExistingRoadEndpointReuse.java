@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.planning;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -17,21 +16,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
-import java.util.Optional;
+import java.util.function.Function;
 
 /** 复用共享端点的既有道路，缩短本批新增接入段。 */
 public final class ExistingRoadEndpointReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /**
-     * 接入点搜索半径（格）。
-     *
-     * <p><b>0.9.082：12 → 48。</b>12 来自 {@code RoadConstants.ROAD_SNAP_THRESHOLD}，
-     * 那个值是给「路已经建好、只差几格接上」用的。这里的场景完全不同 ——
-     * <b>两条同时规划的路互相找交汇点</b>。真机取证（存档 20261111 1704）：
-     * 三条连接 {@code (2880,-1152)->(1936,-400)}、{@code (1728,-544)->(1936,-400)}、
-     * {@code (1936,-400)->(2464,-672)} 汇聚到同一村庄，但它们各自的路径在村口
-     * 几十格内并不重合（可复用站只有 9 个），12 格结构性找不到接入点。</p>
-     */
+    /** 同村来路常在村口前数十格分开，按水平切比雪夫距离寻找可提前接入的内点。 */
     static final int APPROACH_THRESHOLD = 48;
 
     private ExistingRoadEndpointReuse() {
@@ -45,13 +35,10 @@ public final class ExistingRoadEndpointReuse {
         }
         if (isManualEndpoint(level, original.from()) || isManualEndpoint(level, original.to())) return null;
 
-        ModConfig config = ConfigService.routeSettings();
-        Optional<List<BlockPos>> planned = PlannedPathCache.find(
-                level,
-                original,
-                TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                config.pathfindingCost());
-        if (planned.isEmpty() || planned.get().size() < 4) return null;
+        var readDraft = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                ConfigService.routeSettings().pathfindingCost());
+        var planned = readDraft.apply(original);
+        if (planned.size() < 4) return null;
 
         List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
         if (connections == null || connections.isEmpty()) return null;
@@ -59,19 +46,16 @@ public final class ExistingRoadEndpointReuse {
         for (StructureConnection existing : connections) {
             if (existing == null || !isReusableStatus(existing.status())
                     || PlanningUtils.sameEdge(existing, original)) continue;
-            // existing 还没建完时，必须确认它确实有规划路径 ——
-            // 否则它一旦最终失败，被改接的 original 就会变成断头路。
-            if (!isSettled(existing.status()) && !hasPlannedPath(level, existing, config)) continue;
-
             SharedEndpoint shared = sharedEndpoint(existing, original);
             if (shared == null || isManualEndpoint(level, shared.replacementEndpoint())) continue;
+            int routeIndex = nearestInteriorIndex(planned, shared.replacementEndpoint());
+            if (routeIndex < 0) continue;
             StructureConnection replacement = new StructureConnection(
                     shared.replacementEndpoint(), shared.otherOriginalEndpoint(), ConnectionStatus.PLANNED);
             if (same2d(replacement.from(), replacement.to()) || hasEdge(connections, replacement)) continue;
-
-            int routeIndex = nearestInteriorIndex(planned.get(), shared.replacementEndpoint());
-            if (routeIndex < 0) continue;
-            int distance = horizontalDistance(planned.get().get(routeIndex), shared.replacementEndpoint());
+            // 共享端点且能接入的待建邻路才需查稿，避免遍历路网时逐条读盘。
+            if (existing.status().requiresPlannedPath() && !hasPlannedPath(existing, readDraft)) continue;
+            int distance = horizontalDistance(planned.get(routeIndex), shared.replacementEndpoint());
             Candidate candidate = new Candidate(replacement, distance, routeIndex,
                     PlannedPathKey.of(existing));
             if (best == null || candidate.betterThan(best)) best = candidate;
@@ -95,19 +79,10 @@ public final class ExistingRoadEndpointReuse {
         };
     }
 
-    /** 这条连接的路是否已经落地（不需要再验证规划路径）。 */
-    private static boolean isSettled(ConnectionStatus status) {
-        return status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP;
-    }
-
-    /** 这条连接是否已经有可用规划路径。 */
-    private static boolean hasPlannedPath(ServerLevel level, StructureConnection connection, ModConfig config) {
+    private static boolean hasPlannedPath(StructureConnection connection,
+                                          Function<StructureConnection, List<BlockPos>> readDraft) {
         try {
-            Optional<List<BlockPos>> path = PlannedPathCache.find(
-                    level, connection,
-                    TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                    config.pathfindingCost());
-            return path.isPresent() && path.get().size() >= 4;
+            return readDraft.apply(connection).size() >= 4;
         } catch (RuntimeException couldNotRead) {
             TaskFailures.rethrowIfCancelledOrFatal(couldNotRead);
             return false;

@@ -221,7 +221,7 @@ class InitialRouteWavesTest {
     @Test
     void originalSuccessAndMissingResultHaveDifferentHandoffs() {
         var other = new StructureConnection(BlockPos.ZERO.north(200), BlockPos.ZERO.north(300));
-        var routes = new InitialRouteBatch(null, List.of(CONNECTION, other), List.of());
+        var routes = new InitialRouteBatch(null, List.of(CONNECTION, other));
         var success = completed(road(0));
         new InitialRouteWaves(null, routes).collectOriginalResults(
                 new BatchGenerationResult(Map.of(KEY, success), List.of(success.road())));
@@ -231,7 +231,7 @@ class InitialRouteWavesTest {
     }
 
     private static InitialRouteBatch routes() {
-        return new InitialRouteBatch(null, List.of(CONNECTION), List.of());
+        return new InitialRouteBatch(null, List.of(CONNECTION));
     }
 
     @ParameterizedTest

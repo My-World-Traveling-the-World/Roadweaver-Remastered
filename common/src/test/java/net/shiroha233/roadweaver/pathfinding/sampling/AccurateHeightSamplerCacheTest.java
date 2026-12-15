@@ -73,6 +73,25 @@ final class AccurateHeightSamplerCacheTest {
     }
 
     @Test
+    void diagonalAndGridColumnsSurviveBetweenPrefetchAndValidation() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var points = new ArrayList<BlockPos>();
+        for (int i = 1; i <= AccurateHeightSampler.COLUMN_SHARD_CAPACITY + 128; i++) {
+            points.add(new BlockPos(-i, 0, -i));
+            points.add(new BlockPos(i * 16, 0, 0));
+        }
+        try {
+            var first = sampler.samplePositions(points);
+            assertEquals(points.size(), sampler.cachedSamples(points).size());
+            assertEquals(first, sampler.samplePositions(points));
+            assertEquals(points.size(), backend.columnsRequested.get(), "整幅复查应复用两条路线的预取列");
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    @Test
     void fullyCachedBatchKeepsFirstOccurrenceOrderAndReadOnlyResults() {
         var backend = new CountingBackend();
         var sampler = sampler(backend);
@@ -121,13 +140,13 @@ final class AccurateHeightSamplerCacheTest {
         }
 
         Map<Long, AccurateHeightSample> first = sampler.samplePositions(positions);
-        int callsAfterFirst = backend.chunkCalls.get();
+        int callsAfterFirst = backend.positionCalls.get();
         Map<Long, AccurateHeightSample> second = sampler.samplePositions(positions);
 
         assertEquals(positions.size(), first.size(), "first request must resolve every column");
         assertEquals(first, second, "second request must return identical samples");
-        assertEquals(callsAfterFirst, backend.chunkCalls.get(),
-                "second identical request must not resample any chunk");
+        assertEquals(1, callsAfterFirst);
+        assertEquals(callsAfterFirst, backend.positionCalls.get(), "重复请求应复用上次取得的所有列");
     }
 
     @Test

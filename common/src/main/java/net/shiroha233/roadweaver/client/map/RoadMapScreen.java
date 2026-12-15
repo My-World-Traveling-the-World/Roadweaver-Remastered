@@ -55,6 +55,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private ResourceLocation currentDimensionId;
     private MapSnapshotStore snapshotStore = new MapSnapshotStore();
     private MapLoadSession loadSession;
+    private boolean roadRefreshPending;
 
     // 组件
     private final MapState state = new MapState();
@@ -148,7 +149,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         xaeroBackground.reset();
         terrainBackground.reset();
         loadSession = null;
-        MapSnapshotCache.putStoreSnapshot(currentDimensionId, snapshotStore);
+        roadRefreshPending = false;
     }
 
     @Override
@@ -159,9 +160,11 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     @Override
     public void tick() {
         super.tick();
-        if (minecraft == null || minecraft.getSingleplayerServer() != null) return;
+        if (minecraft == null) return;
         long now = System.currentTimeMillis();
-        if (snapshotStore.retryIncompletePatch(now) || (loadSession != null && loadSession.needsRetry(now))) onRequestView();
+        boolean retry = minecraft.getSingleplayerServer() == null
+                && (snapshotStore.retryIncompletePatch(now) || (loadSession != null && loadSession.needsRetry(now)));
+        if (roadRefreshPending || retry) onRequestView();
     }
 
     // ========== 渲染 ==========
@@ -171,6 +174,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         view.lockAspect(mapBounds.width(), mapBounds.height());
         TerrainSamplingSessionSnapshot samplingSession = MapScreenQueries.terrainSamplingSession(minecraft);
         search.tick(System.currentTimeMillis(), currentDimensionId);
+        snapshot = snapshotStore.snapshot();
         MapSnapshot visibleSnapshot = visibleSnapshot();
         dockLayout = MapDockRenderer.layout(width, height);
         int workspaceBottom = workspaceBottomLimit(dockLayout);
@@ -561,7 +565,6 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         }
         snapshot = snapshotStore.snapshot();
         invalidateFilteredSnapshot();
-        MapSnapshotCache.put(currentDimensionId, snapshot);
         loadSession = null;
         onRequestView();
     }
@@ -617,12 +620,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         Minecraft mc = this.minecraft;
         if (mc == null) return;
 
+        roadRefreshPending = false;
         var requestRect = MapViewportController.currentRequestRect(view);
-        currentDimensionId = MapViewportController.syncDimensionAndRestoreCache(mc, currentDimensionId, cached -> {
-            snapshotStore = MapSnapshotCache.store(mc.level.dimension().location());
-            this.snapshot = snapshotStore.snapshot();
-        });
-
         ResourceLocation did = (mc.level != null) ? mc.level.dimension().location() : currentDimensionId;
         if (did == null) {
             did = ResourceLocation.fromNamespaceAndPath("minecraft", "overworld");
@@ -648,8 +647,6 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
             requests = MapLoadSession.ResponseRequest.fromRects(List.of(), List.of(), connectionRects);
         } else {
             loadSession = null;
-            snapshot = snapshotStore.snapshot();
-            MapSnapshotCache.put(did, snapshot);
             return;
         }
 
@@ -701,8 +698,6 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         if (dimensionId == null || patch == null) return;
         if (currentDimensionId != null && !dimensionId.equals(currentDimensionId)) return;
         snapshotStore.apply(patch);
-        this.snapshot = snapshotStore.snapshot();
-        MapSnapshotCache.put(dimensionId, this.snapshot);
     }
 
     /** 作废当前请求号，已在途的旧道路快照返回后不能盖掉新缺口。 */
@@ -712,10 +707,9 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
             return;
         }
         snapshotStore.clearRoadLayer();
-        this.snapshot = snapshotStore.snapshot();
-        MapSnapshotCache.put(dimensionId, this.snapshot);
         loadSession = null;
-        onRequestView();
+        // 同刻连续收到缺口通知时，旧请求立即失效，下一刻只重取一次当前视口。
+        roadRefreshPending = true;
     }
 
     public void acceptSearchResults(int requestSeq,
@@ -744,8 +738,6 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
         if (!loadSession.markReceived(phase, responseIndex, snapshot)) return;
         snapshotStore.merge(phase, loadSession.requestAt(responseIndex).rect(), snapshot);
-        this.snapshot = snapshotStore.snapshot();
-        MapSnapshotCache.put(dimensionId, this.snapshot);
         if (loadSession.isComplete()) {
             loadSession = null;
             onRequestView();

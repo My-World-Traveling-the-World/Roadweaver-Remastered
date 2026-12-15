@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 
 import net.minecraft.server.level.ServerLevel;
 
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -63,8 +64,10 @@ public final class StructureFileStorage {
     static final class StateData extends StateHeader {
         transient boolean readFailed; // 本次读取的标志不得写入存档。
         transient boolean structuresChanged;
+        transient boolean pagesNeedRefresh;
         private transient ConnectionSnapshot connectionSnapshot;
-        // 旧档可能残留已撤销的归属。首次写回核对一次，之后仅增删或换端点时重查。
+        private transient StoredStructureConnections.Index connectionIndex;
+        // 读档核对旧归属，之后仅增删或换端点时重查。
         private transient boolean ownersChecked;
         StructureLocationData structureLocations = new StructureLocationData(new ArrayList<>(), new ArrayList<>());
         Map<Long, Integer> structureSources = new HashMap<>();
@@ -107,7 +110,10 @@ public final class StructureFileStorage {
     /** 同一版连接表只筛一次活动项，旧版视图可以安全地交给尚在计算的任务。 */
     public static synchronized ConnectionSnapshot connectionSnapshot(ServerLevel level) {
         var state = state(level);
-        if (state.connectionSnapshot == null) state.connectionSnapshot = ConnectionSnapshot.of(state.connections);
+        if (state.connectionSnapshot == null) {
+            state.connectionSnapshot = state.connectionIndex == null ? ConnectionSnapshot.of(state.connections)
+                    : state.connectionIndex.snapshot(state.connections);
+        }
         return state.connectionSnapshot;
     }
 
@@ -125,21 +131,60 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites()) return;
         StateData state = state(level);
         var previous = state.connections;
-        state.connectionSnapshot = null;
-        boolean sameEndpoints = StoredStructureConnections.sameEndpoints(previous, connections);
-        state.connections = sameEndpoints ? new ArrayList<>(connections) : normalizeConnections(connections);
-        if (!sameEndpoints && !state.suppressedConnections.isEmpty()) {
+        var change = StoredStructureConnections.compare(previous, connections);
+        if (change.index() >= 0) {
+            replaceAt(level, state, change.index(), connections.get(change.index()));
+            return;
+        }
+        if (!change.sameEndpoints()) {
+            state.connections = normalizeConnections(connections);
             state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+            state.ownersChecked = false;
+        } else if (change.index() != ConnectionPage.UNCHANGED) {
+            state.connections = new ArrayList<>(connections);
         }
-        if (!state.readFailed) {
-            var migrated = state.meta.put("legacy_connections_migrated", "1");
-            boolean ownersChanged = (!sameEndpoints || !state.ownersChecked)
-                    && PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
-            state.ownersChecked = true;
-            // 内容相同时仍替换内存中的请求实例，待生成任务按对象身份识别取消后的重提。
-            if ("1".equals(migrated) && !ownersChanged && previous.equals(state.connections)) return;
+        if (change.index() == ConnectionPage.COMPARE_ALL) state.connectionIndex = null;
+        publishConnections(level, state, change.index(), previous.equals(state.connections));
+    }
+
+    /** 同端点的状态切换只改一个槽位。三维端点索引在首次查找时建立，增删改线后失效。 */
+    public static synchronized StructureConnection updateStructureConnection(ServerLevel level, StructureConnection original,
+            StructureConnection updated, ConnectionStatus... allowedFrom) {
+        if (!RoadLifecycle.allowsWrites() || !validConnection(original) || !validConnection(updated)) return null;
+        var state = state(level);
+        if (state.readFailed || isSuppressed(state, updated.from(), updated.to())) return null;
+        if (state.connectionIndex == null) state.connectionIndex = new StoredStructureConnections.Index(state.connections);
+        var key = PlannedPathKey.of(original);
+        var index = state.connectionIndex.positions.get(key);
+        if (index == null) return null;
+        if (allowedFrom.length > 0 && !List.of(allowedFrom).contains(state.connections.get(index).status())) return null;
+        var target = PlannedPathKey.of(updated);
+        if (key.equals(target)) {
+            replaceAt(level, state, index, StoredStructureConnections.stable(updated));
+            return state.connections.get(index);
         }
-        save(level, state);
+        // 归并保留同键首次出现的位置，状态和方向取优先级胜出的记录。
+        int retained = Math.min(index, state.connectionIndex.positions.getOrDefault(target, index));
+        var next = new ArrayList<>(state.connections);
+        next.set(index, updated);
+        setStructureConnections(level, next);
+        return state.connections.get(retained);
+    }
+
+    private static void replaceAt(ServerLevel level, StateData state, int index, StructureConnection next) {
+        var previous = state.connections.set(index, next);
+        if (state.connectionIndex != null) state.connectionIndex.setStatus(index, next.status());
+        publishConnections(level, state, index, previous.equals(next));
+    }
+
+    private static void publishConnections(ServerLevel level, StateData state, int change, boolean sameContent) {
+        // 内容相同时仍替换内存中的请求实例，待生成任务按对象身份识别取消后的重提。
+        if (change != ConnectionPage.UNCHANGED) state.connectionSnapshot = null;
+        var migrated = state.meta.put("legacy_connections_migrated", "1");
+        boolean ownersChanged = !state.ownersChecked && PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+        state.ownersChecked = true;
+        if ("1".equals(migrated) && !ownersChanged && sameContent) return;
+        save(level, state, sameContent ? ConnectionPage.UNCHANGED : change, ownersChanged);
     }
 
     /** 空表可能来自主动取消；只有首次成功读到旧源时才迁移，并与连接同次落盘。 */
@@ -148,7 +193,8 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites()) return;
         var state = state(level);
         if (state.readFailed || state.meta.containsKey("legacy_connections_migrated")) return;
-        if (state.connections.isEmpty() && PlayerRouteSubmissions.ids(state.meta).isEmpty()) {
+        boolean importing = state.connections.isEmpty() && PlayerRouteSubmissions.ids(state.meta).isEmpty();
+        if (importing) {
             var legacy = legacySource.get();
             if (legacy != null) {
                 state.connections = normalizeConnections(legacy);
@@ -156,7 +202,8 @@ public final class StructureFileStorage {
             }
         }
         state.meta.put("legacy_connections_migrated", "1");
-        save(level, state);
+        if (importing && !state.connections.isEmpty()) saveConnections(level, state);
+        else save(level, state);
         LOGGER.info("旧版连接附件已迁移或由当前存档接管，后续空表保留取消语义 connections={}", state.connections.size());
     }
 
@@ -166,7 +213,7 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites() || proposed.isEmpty()) return List.of();
         var state = state(level);
         var accepted = claimPlayerEdges(state, route, proposed, submittedRoute);
-        if (!accepted.isEmpty()) save(level, state);
+        if (!accepted.isEmpty()) saveConnections(level, state);
         return accepted;
     }
 
@@ -266,7 +313,7 @@ public final class StructureFileStorage {
         allowed.removeIf(connection -> connection != null
                 && isSuppressed(state, connection.from(), connection.to()));
         mergeConnections(state.connections, allowed);
-        save(level, state);
+        saveConnections(level, state);
     }
 
     public static synchronized boolean isConnectionSuppressed(ServerLevel level, BlockPos from, BlockPos to) {
@@ -285,7 +332,7 @@ public final class StructureFileStorage {
         markStructuresChanged(state);
         state.structureSources.keySet().removeIf(key -> removed.contains(key.longValue()));
         removeEdges(state, connection -> removed.contains(posKey(connection.from())) || removed.contains(posKey(connection.to())));
-        save(level, state);
+        saveConnections(level, state);
         LOGGER.info("【已清理不属于出生点的未知端点】 " + "RoadWeaver pruned unknown non-spawn endpoints removed={} spawn={}",
                 removed.size(), spawn);
         return removed.size();
@@ -314,7 +361,7 @@ public final class StructureFileStorage {
         StateData state = state(level);
         state.suppressedConnections.add(connectionKey(from, to));
         removeEdges(state, connection -> sameEdge2d(connection, from, to));
-        save(level, state);
+        saveConnections(level, state);
     }
 
     /** 删边和撤销手绘归属必须同次发布，否则重开后同端点的自动补路会继承旧控制点。 */
@@ -329,7 +376,7 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites() || level == null || from == null || to == null) return;
         StateData state = state(level);
         if (state.suppressedConnections.remove(connectionKey(from, to))) {
-            save(level, state);
+            save(level, state, ConnectionPage.UNCHANGED, true);
         }
     }
 
@@ -650,7 +697,8 @@ public final class StructureFileStorage {
         } else {
             state.structureLocations = normalizeStructureLocations(state.structureLocations);
         }
-        state.connections = normalizeConnections(state.connections);
+        var loaded = state.connections;
+        state.connections = normalizeConnections(loaded);
         if (state.plannedTileKeys == null) state.plannedTileKeys = new HashSet<>();
         if (state.plannedTileCenters == null) state.plannedTileCenters = new HashMap<>();
         if (state.structureSources == null) state.structureSources = new HashMap<>();
@@ -659,6 +707,11 @@ public final class StructureFileStorage {
         if (state.suppressedConnections == null) state.suppressedConnections = new HashSet<>();
         if (state.failedFallbackAttempts == null) state.failedFallbackAttempts = new HashSet<>();
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+        // 旧档取消可能只删连接。先按已提交的边裁剪内存归属，避免新自动线接回旧控制点。
+        PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
+        state.ownersChecked = true;
+        // 旧页可能含重复、禁用或缺状态的边，修正后首次提交必须重对页边界。
+        state.pagesNeedRefresh = state.connectionPages != null && !state.connections.equals(loaded);
         if (state.structureSources.isEmpty()) {
             state.structureSources = rebuildSources(state.structureLocations, Map.of(), SOURCE_PREDICTED);
         }
@@ -706,7 +759,7 @@ public final class StructureFileStorage {
     }
 
     private static boolean isSuppressed(StateData state, BlockPos from, BlockPos to) {
-        return state.suppressedConnections.contains(connectionKey(from, to));
+        return !state.suppressedConnections.isEmpty() && state.suppressedConnections.contains(connectionKey(from, to));
     }
 
     private static boolean sameEdge2d(StructureConnection connection, BlockPos from, BlockPos to) {
@@ -729,12 +782,23 @@ public final class StructureFileStorage {
     }
 
     private static void save(ServerLevel level, StateData state) {
-        if (!RoadLifecycle.allowsWrites()) return;
+        save(level, state, ConnectionPage.UNCHANGED, false);
+    }
+
+    private static void saveConnections(ServerLevel level, StateData state) {
+        state.connectionIndex = null;
         state.connectionSnapshot = null;
+        save(level, state, ConnectionPage.COMPARE_ALL, true);
+    }
+
+    private static void save(ServerLevel level, StateData state, int change, boolean topologyChanged) {
+        if (!RoadLifecycle.allowsWrites()) return;
         boolean structuresChanged = state.structuresChanged;
         try {
-            writeFileState(statePath(level), state);
-            SNAPSHOT_CACHE.bump(level, structuresChanged);
+            StructureFileCodec.write(statePath(level), state, change);
+            if (structuresChanged || topologyChanged || change != ConnectionPage.UNCHANGED) {
+                SNAPSHOT_CACHE.bump(level, structuresChanged);
+            }
         } catch (IOException | RuntimeException e) {
             // 修改的是缓存中的可变对象，落盘失败后必须丢弃它，下次以磁盘为准。
             STATE_CACHE.remove(level);
@@ -744,7 +808,7 @@ public final class StructureFileStorage {
     }
 
     static void writeFileState(Path path, StateData state) throws IOException {
-        StructureFileCodec.write(path, state);
+        StructureFileCodec.write(path, state, ConnectionPage.COMPARE_ALL);
     }
 
     /**

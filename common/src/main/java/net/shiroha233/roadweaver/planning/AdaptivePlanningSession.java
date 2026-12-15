@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -67,7 +68,7 @@ final class AdaptivePlanningSession {
             SamplingTelemetry.beginPlanningRound(state.rounds());
             SamplingTelemetry.setPlanningTilePlan(1, "discovering_structures");
         }
-        return ComputeService.supplyAsync(taskRole, () -> selectTerrainTasks(discoverTopology(candidateBounds)))
+        return ComputeService.supplyAsync(taskRole, () -> discoverTopology(candidateBounds))
                 .thenCompose(this::planTerrain)
                 .thenCompose(this::prepareCorridor);
     }
@@ -117,19 +118,14 @@ final class AdaptivePlanningSession {
 
             ModConfig cfg0 = ConfigService.routeSettings();
             ArrayList<StructureConnection> existingInRect = new ArrayList<>();
-            ArrayList<StructureConnection> missingExistingPaths = new ArrayList<>();
+            var existingCandidates = new LinkedHashSet<StructureConnection>();
             for (StructureConnection c : existingSnapshot) {
                 if (PlanningBoundsOps.inRect2d(c.from(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3]) &&
                         PlanningBoundsOps.inRect2d(c.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                     existingInRect.add(c);
                     if (PlanningBoundsOps.edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
-                            && (c.status() == null || c.status().requiresPlannedPath())
-                            && PlannedPathCache.find(
-                                    level,
-                                    c,
-                                    TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                                    cfg0.pathfindingCost()).orElse(List.of()).size() < 2) {
-                        missingExistingPaths.add(c);
+                            && (c.status() == null || c.status().requiresPlannedPath())) {
+                        existingCandidates.add(c);
                     }
                 }
             }
@@ -159,18 +155,22 @@ final class AdaptivePlanningSession {
                             connection, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]))
                     .toList();
 
-            ArrayList<StructureConnection> incoming = new ArrayList<>(missingExistingPaths);
+            var incoming = new ArrayList<>(existingCandidates);
             incoming.addAll(filteredPrimary);
             incoming.addAll(bridges);
-            incoming = new ArrayList<>(StructureFileStorage.filterSuppressedConnections(level, incoming));
-            // 已完成路线沿用既有草稿，缺稿、越界退回及新增连接参与下一轮。
-            incoming = new ArrayList<>(state.connectionsNeedingPaths(incoming));
-            timing.connectionCount = incoming.size();
+            var allowed = StructureFileStorage.filterSuppressedConnections(level, incoming);
+            var region = selectTerrainTasks(new PlannedRegionResult(state.connectionsNeedingPaths(allowed)));
+            if (!existingCandidates.isEmpty()) {
+                var reader = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                        cfg0.pathfindingCost());
+                region = region.needingDrafts(existingCandidates, reader);
+            }
+            timing.connectionCount = region.incoming().size();
             if (startupProgress) {
                 SamplingTelemetry.completePlanningSnapshots(
                         "structure_topology_ready");
             }
-            return new PlannedRegionResult(incoming);
+            return region;
         } finally {
             // 多轮耗时累加到同一会话，单轮失败也保留本轮已用时间。
             timing.topologyNanos += System.nanoTime() - phaseStartedAt;
@@ -184,7 +184,7 @@ final class AdaptivePlanningSession {
         var pending = state.pendingTopology(level, existingSnapshot, region.incoming());
         var split = SpawnFirstRoutes.preselect(level, pending, existingSnapshot);
         var selected = region.firstBatch(split);
-        RoadPlanningService.LOGGER.info("【开局按出生点到首村的待建走廊准备地形】 [PLAN-SPAWN-FIRST] round={} pending={} missing={} terrain={} connected={}",
+        RoadPlanningService.LOGGER.info("【开局预选出生点到首村的待建走廊】 [PLAN-SPAWN-FIRST] round={} pending={} candidates={} selected={} connected={}",
                 state.rounds(), pending.size(), region.incoming().size(), selected.terrainTasks().size(), split.connected());
         return selected;
     }
@@ -337,6 +337,19 @@ final class AdaptivePlanningSession {
             for (var edge : split.first()) first.add(PlannedPathKey.of(edge));
             return new PlannedRegionResult(incoming, incoming.stream()
                     .filter(edge -> first.contains(PlannedPathKey.of(edge))).toList());
+        }
+
+        /** 旧边已经在连接表内，只查本批选中的稿。新边即使延期也要随拓扑发布，供后台续建。 */
+        PlannedRegionResult needingDrafts(Set<StructureConnection> existing,
+                                          Function<StructureConnection, List<BlockPos>> readDraft) {
+            var missing = new LinkedHashSet<StructureConnection>();
+            for (var edge : terrainTasks) {
+                if (!existing.contains(edge) || readDraft.apply(edge).size() < 2) missing.add(edge);
+            }
+            var tasks = List.copyOf(missing);
+            if (terrainTasks == incoming) return new PlannedRegionResult(tasks);
+            var publish = incoming.stream().filter(edge -> !existing.contains(edge) || missing.contains(edge)).toList();
+            return new PlannedRegionResult(publish, tasks);
         }
     }
 

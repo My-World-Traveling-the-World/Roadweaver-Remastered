@@ -15,7 +15,6 @@ import net.minecraft.resources.ResourceLocation;
  * 地图快照缓存 - 按存档隔离的线程安全缓存管理
  */
 public final class MapSnapshotCache {
-    private static final ConcurrentHashMap<String, ConcurrentHashMap<ResourceLocation, MapSnapshot>> BY_WORLD = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, ConcurrentHashMap<ResourceLocation, MapSnapshotStore>> STORES_BY_WORLD = new ConcurrentHashMap<>();
     private static volatile String currentWorldId = null;
     private static final AtomicInteger CLEAR_SEQ = new AtomicInteger();
@@ -34,18 +33,14 @@ public final class MapSnapshotCache {
         if (dimensionId == null) return null;
         String wid = currentWorldId;
         if (wid == null) return null;
-        ConcurrentHashMap<ResourceLocation, MapSnapshot> bucket = BY_WORLD.get(wid);
-        if (bucket == null) return null;
-        return bucket.get(dimensionId);
+        var stores = STORES_BY_WORLD.get(wid);
+        var store = stores == null ? null : stores.get(dimensionId);
+        return store == null ? null : store.snapshot();
     }
 
     public static void put(ResourceLocation dimensionId, MapSnapshot s) {
-        if (dimensionId == null) return;
-        String wid = currentWorldId;
-        if (wid == null) return;
-        ConcurrentHashMap<ResourceLocation, MapSnapshot> bucket = BY_WORLD.computeIfAbsent(wid, k -> new ConcurrentHashMap<>());
-        if (s == null) bucket.remove(dimensionId);
-        else bucket.put(dimensionId, s);
+        if (s == null) remove(dimensionId);
+        else putStoreSnapshot(dimensionId, MapSnapshotStore.fromSnapshot(s));
     }
 
     public static MapSnapshotStore store(ResourceLocation dimensionId) {
@@ -53,37 +48,29 @@ public final class MapSnapshotCache {
         String wid = currentWorldId;
         if (wid == null) return new MapSnapshotStore();
         ConcurrentHashMap<ResourceLocation, MapSnapshotStore> stores = STORES_BY_WORLD.computeIfAbsent(wid, k -> new ConcurrentHashMap<>());
-        return stores.computeIfAbsent(dimensionId, id -> {
-            MapSnapshot cached = peek(id);
-            return cached != null ? MapSnapshotStore.fromSnapshot(cached) : new MapSnapshotStore();
-        });
+        return stores.computeIfAbsent(dimensionId, id -> new MapSnapshotStore());
     }
 
     public static void putStoreSnapshot(ResourceLocation dimensionId, MapSnapshotStore store) {
-        if (dimensionId == null || store == null) return;
-        put(dimensionId, store.snapshot());
+        String wid = currentWorldId;
+        if (wid == null || dimensionId == null || store == null) return;
+        STORES_BY_WORLD.computeIfAbsent(wid, k -> new ConcurrentHashMap<>()).put(dimensionId, store);
     }
 
     public static void applyPatch(ResourceLocation dimensionId, MapSnapshotPatch patch) {
         if (dimensionId == null || patch == null) return;
-        MapSnapshotStore store = store(dimensionId);
-        store.apply(patch);
-        putStoreSnapshot(dimensionId, store);
+        store(dimensionId).apply(patch);
     }
 
     /** 地图关闭时也更新本存档缓存，避免重新打开时显示旧的通路。 */
     public static void clearRoadLayer(ResourceLocation dimensionId) {
-        var store = store(dimensionId);
-        store.clearRoadLayer();
-        putStoreSnapshot(dimensionId, store);
+        store(dimensionId).clearRoadLayer();
     }
 
     public static void remove(ResourceLocation dimensionId) {
         if (dimensionId == null) return;
         String wid = currentWorldId;
         if (wid == null) return;
-        ConcurrentHashMap<ResourceLocation, MapSnapshot> bucket = BY_WORLD.get(wid);
-        if (bucket != null) bucket.remove(dimensionId);
         ConcurrentHashMap<ResourceLocation, MapSnapshotStore> stores = STORES_BY_WORLD.get(wid);
         if (stores != null) stores.remove(dimensionId);
     }
@@ -110,27 +97,16 @@ public final class MapSnapshotCache {
 
     public static void clearAll() {
         CLEAR_SEQ.incrementAndGet();
-        BY_WORLD.clear();
         STORES_BY_WORLD.clear();
-
     }
 
     public static void clearWorld(String worldId) {
         if (worldId == null) return;
-        BY_WORLD.remove(worldId);
         STORES_BY_WORLD.remove(worldId);
-        if (worldId.equals(currentWorldId)) {
-
-        }
     }
 
     private static void clearCurrentWorld() {
-        String wid = currentWorldId;
-        if (wid != null) {
-            BY_WORLD.remove(wid);
-            STORES_BY_WORLD.remove(wid);
-        }
-
+        clearWorld(currentWorldId);
     }
 }
 

@@ -3,19 +3,26 @@ package net.shiroha233.roadweaver.persistence.files;
 
 import com.google.common.hash.Hashing;
 import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.util.FileStorageIO;
 
 /** 主文件按顺序记录页号、槽位和摘要。每页只覆盖本次提交前未被引用的槽位。 */
 final class ConnectionPage {
+    // 非负数表示只改了该位置。页长可能因中插或删除而小于 SIZE。
+    static final int UNCHANGED = -1;
+    static final int COMPARE_ALL = -2;
     private static final int SIZE = 512;
+    private static final Type PAGE_TYPE = new TypeToken<List<StructureConnection>>() {}.getType();
     private final int id;
     private final boolean alternate;
     private final String sha256;
@@ -47,16 +54,38 @@ final class ConnectionPage {
         return result;
     }
 
-    /** 从两端匹配完整旧页，插入或移除中间一条连接时，后续页沿用原来的边界和文件。 */
+    /** 只更新状态或元数据时仍核对引用文件，跳过逐条比较。 */
     static List<ConnectionPage> stage(Path main, List<ConnectionPage> previous,
-                                      List<StructureConnection> edges, Gson gson) throws IOException {
+                                      List<StructureConnection> edges, int change, Gson gson) throws IOException {
         if (edges.isEmpty() || (previous == null && edges.size() <= SIZE)) return null;
         var old = previous == null ? List.<ConnectionPage>of() : previous;
-        var reserved = new HashSet<Integer>();
         for (var page : old) {
             if (!Files.isRegularFile(page.file(main))) throw new IOException("缺少已提交的连接页 " + page.id);
-            reserved.add(page.id);
         }
+        if (previous != null && change == UNCHANGED) return previous;
+        if (previous != null && change >= 0) {
+            int start = 0;
+            for (int i = 0; i < old.size(); i++) {
+                var page = old.get(i);
+                int end = start + page.entries.size();
+                if (change < end) {
+                    var pages = new ArrayList<>(old);
+                    pages.set(i, write(main, page.id, !page.alternate, edges.subList(start, end), gson));
+                    return pages;
+                }
+                start = end;
+            }
+            throw new IOException("连接更新位置超出已提交的分页范围");
+        }
+        return repaginate(main, old, edges, gson);
+    }
+
+    /** 从两端匹配完整旧页，插入或移除中间一条连接时，后续页沿用原来的边界和文件。 */
+    private static List<ConnectionPage> repaginate(Path main, List<ConnectionPage> old,
+            List<StructureConnection> edges, Gson gson) throws IOException {
+        if (old.isEmpty()) Files.createDirectories(main.getParent());
+        var reserved = new HashSet<Integer>();
+        for (var page : old) reserved.add(page.id);
         var pages = new ArrayList<ConnectionPage>();
         int start = 0;
         for (var page : old) {
@@ -92,15 +121,22 @@ final class ConnectionPage {
             } else {
                 while (reserved.contains(spare)) spare++;
                 int id = prior == null ? spare++ : prior.id;
-                byte[] bytes = gson.toJson(slice).getBytes(StandardCharsets.UTF_8);
-                var page = new ConnectionPage(id, prior != null && !prior.alternate,
-                        Hashing.sha256().hashBytes(bytes).toString(), List.copyOf(slice));
-                FileStorageIO.writeBytesAtomic(page.file(main), bytes);
-                pages.add(page);
+                pages.add(write(main, id, prior != null && !prior.alternate, slice, gson));
             }
             start = end;
         }
         pages.addAll(old.subList(suffix, old.size()));
         return pages;
+    }
+
+    private static ConnectionPage write(Path main, int id, boolean alternate,
+            List<StructureConnection> slice, Gson gson) throws IOException {
+        byte[] bytes = gson.toJson(slice, PAGE_TYPE).getBytes(StandardCharsets.UTF_8);
+        var page = new ConnectionPage(id, alternate, Hashing.sha256().hashBytes(bytes).toString(), List.copyOf(slice));
+        // 只重建主文件未引用的槽位。中断留下的半页下次重写，最后由主文件原子切换。
+        var path = page.file(main);
+        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.delete(path);
+        Files.write(path, bytes, StandardOpenOption.CREATE_NEW);
+        return page;
     }
 }

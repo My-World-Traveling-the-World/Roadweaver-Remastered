@@ -676,6 +676,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.metric.FmmPagedWorkspaceTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.RoadPreviewProviderTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.RoadStepAdvancementsTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.map.MapPatchServiceTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.map.RoadOverlayGeometryTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.core.model.RoadPublicationTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.util.WeakIdentityCacheTest"))

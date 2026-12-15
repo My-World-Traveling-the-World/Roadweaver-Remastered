@@ -17,25 +17,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 
-/**
- * 采样器的纯静态辅助。
- *
- * <h2>为什么这些能单独搬</h2>
- * <p>它们<b>不碰实例状态</b>（不读 this.store / this.closed / 各级缓存），只吃参数、吐结果。
- * 这就是「哪些方法能搬」的判据 —— 前两次尝试把实例方法一起带进来，编译直接崩。</p>
- *
- * <h2>★ 判据不是「起点终点都 static」</h2>
- * <p>第一次我取了「uniquePositions 到 ensureOpen」这个区间，两端都是 static，
- * 中间却夹着实例方法 resolveCachedColumns ⇒ 一起搬走就引用不到 this。
- * **正确判据是「区间内每一个方法都必须是 static」**，所以本类只收连续全 static 段。</p>
- *
- * <h2>★ 列分桶与网格键必须与 ChunkPos 布局一致</h2>
- * <p>{@code tileKey} / {@code groupColumnsByTile} 用「低 32 位 = x、高 32 位 = z」打包。
- * 任何一处写反，分桶会把相邻两列分到不相邻的桶里，缓存命中率悄悄变差、
- * 结果仍「看起来对」—— 这类错误最难查。</p>
- *
- */
+/** 共享采样器的生命周期、在途等待和坐标分组。瓦片键沿用区块坐标的低位 X、高位 Z。 */
 public final class SamplerStatics {
     public static void clearForLevel(ServerLevel level) {
         if (level == null) {
@@ -61,29 +45,26 @@ public final class SamplerStatics {
         }
     }
 
-    public static void joinWaitingTiles(Map<Long, CompletableFuture<Void>> waiting,
-                                         ConcurrentHashMap<Long, CompletableFuture<Void>> coalescer) {
-        joinWaitingTiles(waiting, coalescer, inFlightTimeoutMs());
-    }
-
-    /** 超时作为参数传入，离线测试可控制接管时机，不修改全局配置。 */
-    static void joinWaitingTiles(Map<Long, CompletableFuture<Void>> waiting,
-                                 ConcurrentHashMap<Long, CompletableFuture<Void>> coalescer, long timeoutMs) {
-        for (Map.Entry<Long, CompletableFuture<Void>> entry : waiting.entrySet()) {
+    /** 整批认领已同时在途，共用一个等待期限。到期仍接收已完成项，只撤回尚未完成的原认领。 */
+    static <T> void joinWaiting(Map<Long, CompletableFuture<T>> waiting,
+                                ConcurrentHashMap<Long, CompletableFuture<T>> coalescer,
+                                long timeoutMs, BiConsumer<Long, T> completed) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        for (var entry : waiting.entrySet()) {
             try {
-                entry.getValue().get(timeoutMs, TimeUnit.MILLISECONDS);
+                long remaining = Math.max(0, deadline - System.nanoTime());
+                completed.accept(entry.getKey(), entry.getValue().get(remaining, TimeUnit.NANOSECONDS));
             } catch (TimeoutException timedOut) {
                 coalescer.remove(entry.getKey(), entry.getValue());
             } catch (InterruptedException interrupted) {
                 // 取消仅属于当前等待线程，共用瓦片的所有者和其他路线仍需拿到结果。
                 Thread.currentThread().interrupt();
-                throw new CancellationException("interrupted while waiting for accurate tile");
+                throw new CancellationException("等待精确采样时被中断");
             } catch (ExecutionException failure) {
                 Throwable cause = failure.getCause();
-                if (cause instanceof CancellationException cancelled) throw cancelled;
                 if (cause instanceof RuntimeException runtime) throw runtime;
                 if (cause instanceof Error error) throw error;
-                throw new IllegalStateException("accurate tile sampling failed", cause);
+                throw new IllegalStateException("精确采样失败", cause);
             }
         }
     }
@@ -97,24 +78,12 @@ public final class SamplerStatics {
         }
     }
 
-    public static LinkedHashMap<Long, BlockPos> uniquePositions(Collection<BlockPos> positions) {
-        LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
-        for (BlockPos position : positions) {
-            if (position != null) {
-                unique.putIfAbsent(AccurateHeightSample.key(position.getX(), position.getZ()), position);
-            }
-        }
-        return unique;
-    }
-
-    public static LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> groupColumnsByTile(
-            Map<Long, BlockPos> positions) {
-        LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> grouped = new LinkedHashMap<>();
-        for (Map.Entry<Long, BlockPos> entry : positions.entrySet()) {
-            BlockPos position = entry.getValue();
+    /** 调度前已按平面列去重，各瓦片只需保留首次遇到的列序。 */
+    static Map<Long, List<BlockPos>> groupColumnsByTile(Map<Long, BlockPos> positions) {
+        var grouped = new LinkedHashMap<Long, List<BlockPos>>();
+        for (BlockPos position : positions.values()) {
             long tileKey = tileKey(position.getX(), position.getZ());
-            grouped.computeIfAbsent(tileKey, ignored -> new LinkedHashMap<>())
-                    .put(entry.getKey(), position);
+            grouped.computeIfAbsent(tileKey, ignored -> new ArrayList<>()).add(position);
         }
         return grouped;
     }
@@ -142,15 +111,4 @@ public final class SamplerStatics {
         return Collections.unmodifiableMap(ordered);
     }
 
-    public static Map<Long, AccurateHeightSample> orderedSamples(Collection<Long> order,
-                                                                  Map<Long, AccurateHeightSample> samples) {
-        LinkedHashMap<Long, AccurateHeightSample> ordered = new LinkedHashMap<>(order.size());
-        for (long key : order) {
-            AccurateHeightSample sample = samples.get(key);
-            if (sample != null) {
-                ordered.put(key, sample);
-            }
-        }
-        return Collections.unmodifiableMap(ordered);
-    }
 }

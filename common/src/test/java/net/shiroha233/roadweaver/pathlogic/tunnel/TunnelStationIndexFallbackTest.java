@@ -1,6 +1,8 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -27,6 +29,33 @@ class TunnelStationIndexFallbackTest {
             points.add(new BlockPos(i * stepX, 64, 0));
         }
         return points;
+    }
+
+    @Test
+    void frozenConstructionCentersMatchOriginalSearchAcrossTiesAndDrift() {
+        var low = new BlockPos(0, 42, 0);
+        var high = low.above(8);
+        var centers = List.of(low, low.east(8), high.east(8), high, low, high.east(16));
+        var spans = List.of(new RoadSpan(high, low.east(8).above(4), SpanType.TUNNEL),
+                new RoadSpan(low.atY(0), high.east(12), SpanType.TUNNEL_JUNCTION),
+                new RoadSpan(high.east(21), low, SpanType.TUNNEL),
+                new RoadSpan(null, low, SpanType.TUNNEL));
+        for (var ordered : List.of(centers, centers.reversed())) {
+            var indexed = PlannedSectionBuilder.constructionCenters(ordered, spans);
+            assertEquals(ordered, indexed);
+            for (var span : spans) {
+                assertEquals(PlannedSectionBuilder.indexOf(ordered, span.start()),
+                        PlannedSectionBuilder.indexOf(indexed, span.start()));
+                assertEquals(PlannedSectionBuilder.indexOf(ordered, span.end()),
+                        PlannedSectionBuilder.indexOf(indexed, span.end()));
+            }
+            for (int i = 0; i < ordered.size(); i++) {
+                assertEquals(PlannedSectionBuilder.findSpan(spans, ordered, i),
+                        PlannedSectionBuilder.findSpan(spans, indexed, i));
+                assertEquals(PlannedSectionBuilder.isInSpan(spans, ordered, i, SpanType.TUNNEL_JUNCTION),
+                        PlannedSectionBuilder.isInSpan(spans, indexed, i, SpanType.TUNNEL_JUNCTION));
+            }
+        }
     }
 
     @Test

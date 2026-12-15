@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
@@ -19,6 +20,7 @@ import net.shiroha233.roadweaver.planning.terrain.DeferredRouteBatch;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.Bounds;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.InitialSolvePass;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.Request;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort.Result;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,9 +40,40 @@ class DeferredRoutePreparationTest {
             assertTrue(SpawnFirstRoutes.hasDrafts(level, List.of(first)));
             assertFalse(SpawnFirstRoutes.hasDrafts(level, List.of(first, next)));
             assertEquals(List.of(first.from(), first.to()), read.apply(first));
+            var key = PlannedPathKey.of(first);
+            var old = read.apply(first);
+            assertNotNull(PlannedPathCache.revision(level, key, old));
             var changed = List.of(first.from(), first.from().south(4), first.to());
             PlannedPathCache.register(level, mode, cost, Map.of(first, changed));
             assertEquals(changed, read.apply(first));
+            assertNull(PlannedPathCache.revision(level, key, old));
+        });
+    }
+
+    @Test void missingEvidenceWidensSearchAndRealContactRestoresNegotiation(@TempDir Path root) throws Exception {
+        RoadCommitReplayTest.inTemporaryWorld(root, level -> {
+            var settings = ConfigService.routeSettings().snapshot();
+            var mode = TerrainSamplingMode.COARSE_CORRIDOR;
+            settings.planning().setTerrainSamplingMode(mode);
+            settings.structurePrediction().setStructureAvoidanceEnabled(false);
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                var cost = settings.pathfindingCost();
+                var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(480));
+                var near = new StructureConnection(edge.from().south(512), edge.to().south(512));
+                var far = new StructureConnection(edge.from().south(4096), edge.to().south(4096));
+                var tasks = List.of(edge, near, far);
+                var bounds = new Bounds(-1000, -1000, 1500, 5096);
+                var capture = new Request(level, bounds, tasks, cost, null, 0, InitialSolvePass.CAPTURE);
+                var replay = new Request(level, bounds, tasks, cost, null, 0, InitialSolvePass.REPLAY);
+                PlannedPathCache.register(level, mode, cost, Map.of(near, List.of(near.from(), near.to()),
+                        far, List.of(far.from(), far.to())));
+                assertEquals(List.of(edge), DeferredRouteBatch.select(capture).connections());
+                assertEquals(List.of(edge, near), DeferredRouteBatch.select(replay).connections());
+                var selected = DeferredRouteBatch.select(capture);
+                var rerouted = new Result(mode, Map.of(edge, List.of(edge.from(), far.from(), edge.to())));
+                DeferredRouteBatch.published(selected, rerouted);
+                assertSame(replay, DeferredRouteBatch.select(replay));
+            }
         });
     }
 

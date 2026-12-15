@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 
 /**
  * 建造帧缓存：一条路的「中心线 + 规划期桥范围」只算一次，之后每个区块直接读。
@@ -81,7 +82,7 @@ public final class BuildFrame {
      * 一条路的建造帧。
      *
      * <h2>★ 访问器的使用纪律</h2>
-     * <p>{@link #middlePositions()} 返回的是 {@code List.copyOf} 的不可变列表，
+     * <p>{@link #middlePositions()} 返回的是冻结的中心线，含隧道时还保存已匹配的站区间，
      * 元素 {@code BlockPos} 也不可变 ⇒ <b>可以直接共享，随便读</b>。</p>
      *
      * <p>但 {@link #isBridge()} / {@link #skipSegments()} / {@link #mergedRanges()}
@@ -190,7 +191,7 @@ public final class BuildFrame {
             middlePositions.add(s.middlePos());
         }
         BridgeRangeCalculator.RangeResult r = BridgeRangeCalculator.compute(settings, middlePositions, spans);
-        List<BlockPos> centers = List.copyOf(middlePositions);
+        List<BlockPos> centers = PlannedSectionBuilder.constructionCenters(middlePositions, spans);
         return new Frames(centers, r.isBridge().clone(),
                 List.copyOf(r.mergedRanges()), r.skipSegments().clone(), new StationSpacing(centers));
     }

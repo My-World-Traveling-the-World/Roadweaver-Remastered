@@ -50,9 +50,14 @@ public final class PlannedPathCache {
 
     /** 同一世界同一端点对共用发布标记。就绪缓存只留标记，撤回后可释放原路线的全部备选。 */
     public static Object revision(ServerLevel level, PlannedPathKey key) {
+        return revision(level, key, null);
+    }
+
+    /** 发布后只认可本轮实际交付的不可变稿，不能把并发替换的版本记作自己的结果。 */
+    public static Object revision(ServerLevel level, PlannedPathKey key, List<BlockPos> expected) {
         var paths = BY_LEVEL.get(level);
         Entry entry = paths == null ? null : paths.get(key);
-        return entry == null ? null : entry.revision();
+        return entry == null || expected != null && entry.path() != expected ? null : entry.revision();
     }
 
     /** 备选只来自仍在内存的粗稿，读回的旧格式路径按原流程定稿。 */

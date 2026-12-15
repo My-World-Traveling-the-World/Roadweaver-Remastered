@@ -580,6 +580,25 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void repeatedProjectionOnlyWritesChangedBlocksAndStillChecksNeighbors() {
+        var site = new Site(null);
+        site.config.bridge().setLightIntervalBlocks(0);
+        assertEquals(PlacementResult.PLACED, build(site));
+        int cells = site.written.size();
+        assertTrue(cells > 0);
+        assertEquals(cells, site.writes);
+        assertEquals(PlacementResult.PLACED, build(site));
+        assertEquals(cells, site.writes, "同站重复投影无需覆盖相同木板");
+        site.neighborChange = FLOOR;
+        assertEquals(PlacementResult.PLACED, build(site));
+        assertEquals(cells + 1, site.writes);
+        assertTrue(site.written.get(FLOOR).is(Blocks.BIRCH_PLANKS));
+        site.headroomReady = false;
+        assertEquals(PlacementResult.BLOCKED, build(site));
+        assertEquals(cells + 1, site.writes, "净空检查仍在首次写入前生效");
+    }
+
+    @Test
     void blockedHeadroomRefusesTheTemplateBeforeWritingDeck() {
         var site = new Site(null);
         site.headroomReady = false;
@@ -638,6 +657,8 @@ class BridgeTemplatePlacementTest {
             }
         };
         private final Map<BlockPos, BlockState> written = new HashMap<>();
+        private int writes;
+        private BlockPos neighborChange;
         private final List<BlockPos> cleared = new ArrayList<>();
         private final BlockPos protectedBlock;
         private boolean water;
@@ -679,7 +700,12 @@ class BridgeTemplatePlacementTest {
                     ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState());
         }
         public boolean isFullBlock(BlockState state, BlockPos pos) { return fullBlocks; }
-        public BlockState updateFromNeighbourShapes(BlockState state, BlockPos pos) { return state; }
-        public void setBlock(BlockPos pos, BlockState state) { written.put(pos, state); }
+        public BlockState updateFromNeighbourShapes(BlockState state, BlockPos pos) {
+            return pos.equals(neighborChange) ? Blocks.BIRCH_PLANKS.defaultBlockState() : state;
+        }
+        public void setBlock(BlockPos pos, BlockState state) {
+            writes++;
+            written.put(pos, state);
+        }
     }
 }

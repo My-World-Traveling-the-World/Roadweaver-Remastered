@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.CountDownLatch;
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -25,6 +27,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 通过可控加载器验证粗地形瓦片的在途协调，同键只加载一次，停滞任务可被接管，代次清理后旧结果不再发布。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
+    @Test
+    void replayRequiresEveryTileFromTheCurrentGeneration() throws Exception {
+        var roads = List.of(new CoarseTerrainRegionSampler.Corridor(0, 0, 480, 0));
+        var bounds = CoarseRegionBounds.aligned(key(1).dimensionId(), -1024, -1024, 1024, 1024, 8);
+        int size = CoarseTerrainRegionSampler.resolveTileSizeChunks(bounds.step(), true);
+        var keys = CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, size, roads, 256);
+        var tiles = new HashMap<CoarseTerrainTileKey, CoarseTerrainTile>();
+        var state = CoarseTerrainTileCache.class.getDeclaredField("state");
+        state.setAccessible(true);
+        var put = CoarseTerrainTileCache.class.getDeclaredMethod("putMemory", state.getType(),
+                CoarseTerrainTileKey.class, CoarseTerrainTile.class);
+        put.setAccessible(true);
+        for (var key : keys) {
+            var tile = tile(key, (short) 65);
+            tiles.put(key, tile);
+            put.invoke(null, state.get(null), key, tile);
+        }
+        var terrain = new CoarseTerrainRegion(bounds, 63, tiles).solveTerrain();
+        assertTrue(CoarseTerrainTileCache.matchesRoadDisks(terrain, bounds, roads, 256));
+        tiles.remove(keys.getFirst());
+        var partial = new CoarseTerrainRegion(bounds, 63, tiles).solveTerrain();
+        assertFalse(CoarseTerrainTileCache.matchesRoadDisks(partial, bounds, roads, 256));
+        put.invoke(null, state.get(null), keys.getFirst(), tile(keys.getFirst(), (short) 65));
+        assertFalse(CoarseTerrainTileCache.matchesRoadDisks(terrain, bounds, roads, 256));
+        CoarseTerrainTileCache.clearAll();
+        assertFalse(CoarseTerrainTileCache.matchesRoadDisks(terrain, bounds, roads, 256));
+    }
+
     @Test
     void shutdownCompletesQueuedTileLoadsAndAllowsTheNextWorldToRestart() throws Exception {
         var executorMethod = CoarseTerrainRegionSampler.class.getDeclaredMethod("tileExecutor", int.class);

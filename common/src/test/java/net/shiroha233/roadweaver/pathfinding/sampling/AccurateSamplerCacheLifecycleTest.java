@@ -79,9 +79,10 @@ final class AccurateSamplerCacheLifecycleTest {
         store.values = Map.of(KEY, SAMPLE, second, new AccurateHeightSample(90, 61, 95));
         var sampler = sampler(store);
         try {
-            var result = sampler.cachedSamples(List.of(new BlockPos(256, 0, -1), POSITION, POSITION));
+            var result = sampler.cachedSamples(List.of(BlockPos.ZERO, new BlockPos(256, 0, -1), POSITION, POSITION));
             assertEquals(List.of(second, KEY), List.copyOf(result.keySet()));
             assertEquals(store.values, result);
+            assertThrows(UnsupportedOperationException.class, result::clear);
             assertEquals(SAMPLE, sampler.cachedSample(-1, 257));
             assertEquals(1, store.reads.get(), "重复查询应命中逐列缓存");
             assertEquals(2, sampler.cachedColumnCount());

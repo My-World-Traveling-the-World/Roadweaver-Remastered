@@ -109,6 +109,21 @@ class ConstructionTransactionCursorTest {
         assertEquals(1, Collections.frequency(actual.events, "ledger"));
     }
 
+    @Test void overBudgetDecorationYieldsBeforeTheNextItemOrCommitAndRechecksThePlan() {
+        for (int limit : List.of(1, 3)) {
+            var actual = new Sliced(2, 23);
+            var cursor = new ConstructionTransactionCursor<>(actual);
+            assertFalse(cursor.advanceUntil(() -> actual.decorNext == limit));
+            assertEquals("decorate:" + (limit - 1), actual.events.getLast());
+            actual.revision = "foreign";
+            assertTrue(cursor.advanceUntil(() -> false));
+            assertEquals(ConstructionTransactionCursor.Stage.CANCELLED, cursor.stage());
+            assertEquals(limit, actual.decorNext);
+            assertFalse(actual.events.contains("ledger"));
+            assertEquals(1, Collections.frequency(actual.events, "release"));
+        }
+    }
+
     @Test void ownerLossAtEveryPhaseCancelsAndReleasesWithoutFinishing() {
         int reached = 0;
         for (var target : List.of(ConstructionTransactionCursor.Stage.LOAD, ConstructionTransactionCursor.Stage.PREPARE,

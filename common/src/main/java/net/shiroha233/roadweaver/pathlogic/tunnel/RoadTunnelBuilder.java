@@ -12,7 +12,6 @@ import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -113,7 +112,8 @@ public final class RoadTunnelBuilder {
             construction.accept(TunnelPlan.none());
             return;
         }
-        LOGGER.info("【当前隧道跨度和路口位置】 " + "RoadWeaver tunnel span segment={} span={}..{} len={} center={},{} junction={}",
+        // 弧长需要遍历整段，常规施工沿用下方的本站角色和落块统计。
+        if (LOGGER.isDebugEnabled()) LOGGER.debug("【当前隧道跨度和路口位置】 RoadWeaver tunnel span segment={} span={}..{} len={} center={},{} junction={}",
                 segmentIndex, span.start(), span.end(), span.length(centers),
                 segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getX(),
                 segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getZ(),

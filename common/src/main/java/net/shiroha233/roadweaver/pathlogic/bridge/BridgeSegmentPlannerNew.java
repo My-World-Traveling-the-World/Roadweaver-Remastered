@@ -199,11 +199,16 @@ public final class BridgeSegmentPlannerNew {
         }
 
         for (TemplatePlacement placement : placements) {
-            if (isWallOwned(placement.pos())) continue;
-            access.setBlock(placement.pos(), placement.state());
-            BlockState updatedState = access.updateFromNeighbourShapes(
-                    access.getBlockState(placement.pos()), placement.pos());
-            access.setBlock(placement.pos(), updatedState);
+            BlockPos pos = placement.pos();
+            if (isWallOwned(pos)) continue;
+            // 相邻站会重复投影同一列。状态已相同仍要重算护栏连接，落块后按世界实值更新。
+            BlockState current = access.getBlockState(pos);
+            if (current != placement.state()) {
+                access.setBlock(pos, placement.state());
+                current = access.getBlockState(pos);
+            }
+            BlockState updated = access.updateFromNeighbourShapes(current, pos);
+            if (updated != current) access.setBlock(pos, updated);
         }
 
         placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements, config.bridge().lightIntervalBlocks());

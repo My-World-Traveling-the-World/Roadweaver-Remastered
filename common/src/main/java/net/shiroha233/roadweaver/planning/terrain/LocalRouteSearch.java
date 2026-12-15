@@ -1,5 +1,6 @@
 /* 文件职责：在有界地形窗口内搜索替代走线，协调陆路比选与候选验收。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.EdgeObstacle;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Node;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.StateKey;
@@ -17,7 +18,6 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -35,6 +35,27 @@ final class LocalRouteSearch {
 
     /** 搜索区域和网格。冲突中心存在时只展开圆域，端点保留其采样请求。 */
     record Window(int margin, int step, BoundingBox conflictBox, BlockPos conflictCenter) {}
+
+    /** 一次局修窗口只共享地形。洞层、保护、候选和采纳额度由各趟重新确定。 */
+    private final List<BlockPos> original;
+    private final AccurateHeightSampler sampler;
+    private final PathfindingCostConfig config;
+    private final Window window;
+    private Terrain terrain;
+
+    // 同一窗口内可切换走法和边障碍，路幅、坡限、结构净距或水价改变则重新准备。
+    private record TerrainInputs(Bounds bounds, int roadWidth, int profilePerTwo, int structureClearance,
+            boolean localStructureDetour, WaterCostModel.LocalCosts costs) {}
+
+    private record Terrain(TerrainInputs inputs,
+            Map<Long, AccurateHeightSample> samples, Long2ObjectOpenHashMap<Integer> heights, int[] riverDistances) {}
+
+    LocalRouteSearch(List<BlockPos> original, AccurateHeightSampler sampler, PathfindingCostConfig config, Window window) {
+        this.original = List.copyOf(original);
+        this.sampler = sampler;
+        this.config = config;
+        this.window = window;
+    }
 
     /** 路体约束。正路宽固定原端点；地表待求坡标记仅供具备正式纵断面验收的入口使用。 */
     record Constraints(EdgeObstacle obstacle, boolean allowTunnel, int structureClearance, int tunnelFloorY,
@@ -62,6 +83,10 @@ final class LocalRouteSearch {
     static List<BlockPos> findLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
             PathfindingCostConfig config, Window window, Constraints constraints,
             Predicate<List<BlockPos>> accept) {
+        return new LocalRouteSearch(original, sampler, config, window).findLocalRoute(constraints, accept);
+    }
+
+    List<BlockPos> findLocalRoute(Constraints constraints, Predicate<List<BlockPos>> accept) {
         TaskFailures.throwIfInterrupted();
         var budget = new SearchBudget();
         var deferred = new ArrayList<List<BlockPos>>();
@@ -80,7 +105,7 @@ final class LocalRouteSearch {
                 deferred.add(route);
                 return false;
             };
-            List<BlockPos> land = searchLocalRoute(original, sampler, config, window, constraints, true, landAccept, budget);
+            List<BlockPos> land = searchLocalRoute(constraints, true, landAccept, budget);
             // 绕行上限同时容纳直连倍数和原走廊长度，已绕远的局部窗口仍可修复。
             long gateNanos = System.nanoTime() - gateStartedAt;
             String verdict;
@@ -101,7 +126,7 @@ final class LocalRouteSearch {
             }
             WaterCostModel.recordWaterGateDiag(verdict, landLength, direct, gateFactor, gateNanos);
         }
-        var mixed = searchLocalRoute(original, sampler, config, window, constraints, false, accept, budget);
+        var mixed = searchLocalRoute(constraints, false, accept, budget);
         if (mixed != null) return mixed;
         for (var candidate : deferred) {
             TaskFailures.throwIfInterrupted();
@@ -138,11 +163,11 @@ final class LocalRouteSearch {
     static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
             PathfindingCostConfig config, Window window, Constraints constraints, boolean wetBlocked,
             Predicate<List<BlockPos>> accept) {
-        return searchLocalRoute(original, sampler, config, window, constraints, wetBlocked, accept, new SearchBudget());
+        return new LocalRouteSearch(original, sampler, config, window)
+                .searchLocalRoute(constraints, wetBlocked, accept, new SearchBudget());
     }
 
-    private static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
-            PathfindingCostConfig config, Window window, Constraints constraints, boolean wetBlocked,
+    private List<BlockPos> searchLocalRoute(Constraints constraints, boolean wetBlocked,
             Predicate<List<BlockPos>> accept, SearchBudget budget) {
         TaskFailures.throwIfInterrupted();
         AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
@@ -153,15 +178,12 @@ final class LocalRouteSearch {
                     budget.deadline - budget.duration, 0, Outcome.WALL_TIMEOUT);
             return null;
         }
-        var search = new Search(original, sampler, config, window, constraints, wetBlocked, accept, budget);
+        var search = new Search(constraints, wetBlocked, accept, budget);
         return search.prepareTerrain() ? search.run() : null;
     }
 
-    /** 单趟搜索持有采样、候选和累计诊断，陆路与含水两趟只共享窗口预算。 */
-    private static final class Search {
-        private final List<BlockPos> original;
-        private final AccurateHeightSampler sampler;
-        private final PathfindingCostConfig config;
+    /** 每趟单独维护队列和诊断，陆路与含水两趟共享当前走法的窗口预算。 */
+    private final class Search {
         private final boolean wetBlocked;
         private final Predicate<List<BlockPos>> accept;
         private final SearchBudget budget;
@@ -177,7 +199,7 @@ final class LocalRouteSearch {
         private double chord, originalLength, lengthBound, lengthSlack, searchHeuristicWeight;
         private WaterCostModel.LocalCosts waterCosts;
         private Map<Long, AccurateHeightSample> samples;
-        private Map<Long, Integer> heights;
+        private Long2ObjectOpenHashMap<Integer> heights;
         private int[] riverDistanceField;
         private int riverDistanceGridW;
         private LocalCandidateFrontiers frontiers;
@@ -185,12 +207,7 @@ final class LocalRouteSearch {
         private List<List<BlockPos>> rejectedPaths;
         private int expanded, footprintPruned, footprintDeferred, gradePruned, prunedByLength;
 
-        Search(List<BlockPos> original, AccurateHeightSampler sampler, PathfindingCostConfig config,
-                Window window, Constraints constraints, boolean wetBlocked, Predicate<List<BlockPos>> accept,
-                SearchBudget budget) {
-            this.original = original;
-            this.sampler = sampler;
-            this.config = config;
+        Search(Constraints constraints, boolean wetBlocked, Predicate<List<BlockPos>> accept, SearchBudget budget) {
             this.wetBlocked = wetBlocked;
             this.accept = accept;
             this.budget = budget;
@@ -217,13 +234,18 @@ final class LocalRouteSearch {
 
         /** 先分配本趟额度，再采齐地形与水域代价；采样耗时计入窗口墙钟。 */
         private boolean prepareTerrain() {
-            var requests = bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints);
-            if (requests.isEmpty()) return false;
+            waterCosts = WaterCostModel.captureLocalCosts();
             boolean localStructureDetour = constraints.localStructureDetour();
-            expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(requests.size(), allowTunnel, step, localStructureDetour);
+            var inputs = new TerrainInputs(bounds, roadWidth, profilePerTwo, structureClearance, localStructureDetour, waterCosts);
+            if (terrain != null && !terrain.inputs().equals(inputs)) terrain = null;
+            var requests = terrain == null
+                    ? bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints) : null;
+            int columns = requests == null ? terrain.heights().size() : requests.size();
+            if (columns == 0) return false;
+            expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(columns, allowTunnel, step, localStructureDetour);
             expandedStateLimit = budget.remainingStates(expandedStateLimit);
             searchStartedAt = System.nanoTime();
-            // 墙钟从整个窗口入口计时，包含水域检查和两趟采样。
+            // 墙钟从当前走法入口计时，包含水域检查和本次需要的采样。
             searchDeadlineNanos = budget.deadline;
             if (wetBlocked) {
                 // 陆路比选最多使用四分之一总额度，其余留给允许过水的候选。
@@ -232,8 +254,7 @@ final class LocalRouteSearch {
             }
             if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
                     SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
-                    step, allowTunnel, localStructureDetour, wetBlocked, requests.size());
-            waterCosts = WaterCostModel.captureLocalCosts();
+                    step, allowTunnel, localStructureDetour, wetBlocked, columns);
             chord = SearchBudgetPolicy.chordLength(original);
             originalLength = AccurateGradeRepairPlanner.routeLength(original);
             // 仅限制搜索展开范围。已找到的绕行线按坡度和实际冲突决定能否接回。
@@ -241,18 +262,24 @@ final class LocalRouteSearch {
             // 两端偏差各 <= step*sqrt(2)，取 4*step (> 2.83*step) 做安全余量。
             lengthSlack = 4.0D * step;
             lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();
-            samples = sampler.samplePositions(requests);
-            TaskFailures.throwIfInterrupted();
-            heights = new HashMap<>(samples.size() * 2);
-            for (BlockPos request : requests) {
-                AccurateHeightSample sample = samples.get(AccurateHeightSample.key(request.getX(), request.getZ()));
-                if (sample != null) {
-                    heights.put(key(request.getX(), request.getZ()), sampler.surfaceHeight(sample));
+            if (terrain == null) {
+                samples = sampler.samplePositions(requests);
+                TaskFailures.throwIfInterrupted();
+                heights = new Long2ObjectOpenHashMap<>(columns);
+                for (BlockPos request : requests) {
+                    long column = key(request.getX(), request.getZ());
+                    var sample = samples.get(column);
+                    if (sample != null) heights.put(column, Integer.valueOf(sampler.surfaceHeight(sample)));
                 }
+                riverDistanceField = waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0
+                        ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
+                // 缺列允许下一趟补采，避免把暂时缺失的接点永久判为无路。
+                if (heights.size() == columns) terrain = new Terrain(inputs, samples, heights, riverDistanceField);
+            } else {
+                samples = terrain.samples();
+                heights = terrain.heights();
+                riverDistanceField = terrain.riverDistances();
             }
-            // 湿列距离场仅建一次，邻居展开直接读取，避免重复查询世界。
-            riverDistanceField = waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0
-                    ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
             riverDistanceGridW = riverDistanceField == null ? 0
                     : (bounds.maxX() - bounds.minX()) / step + 1;
 

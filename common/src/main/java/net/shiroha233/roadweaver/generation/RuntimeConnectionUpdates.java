@@ -1,8 +1,6 @@
 /* 文件职责：在服务端线程发布运行期连接状态，保持地图、手绘登记和实际连接表一致。 */
 package net.shiroha233.roadweaver.generation;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -75,23 +73,15 @@ final class RuntimeConnectionUpdates {
     static boolean result(ServerLevel level, StructureConnection original, StructureConnection effective,
             ConnectionStatus status, ConnectionStatus... allowedFrom) {
         var provider = WorldDataProvider.getInstance();
-        var current = provider.connectionSnapshot(level).all();
-        for (int i = 0; i < current.size(); i++) {
-            var previous = current.get(i);
-            if (!PlanningUtils.sameEdge(previous, original)) continue;
-            if (allowedFrom.length > 0 && !List.of(allowedFrom).contains(previous.status())) return false;
-            var updated = new StructureConnection(effective.from(), effective.to(), status);
-            var next = new ArrayList<>(current);
-            next.set(i, updated);
-            provider.setStructureConnections(level, next);
-            if (PlanningUtils.sameEdge(original, updated)) MapPatchService.publishConnection(level, updated);
-            else MapPatchService.publishConnectionReplacement(level, original, updated);
-            if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP) {
-                MapPatchService.publishRoadForConnectionAsync(level, updated);
-                RouteBuildRegistry.clearCompleted(level, original);
-            }
-            return true;
+        var proposed = new StructureConnection(effective.from(), effective.to(), status);
+        var updated = provider.updateStructureConnection(level, original, proposed, allowedFrom);
+        if (updated == null) return false;
+        if (PlanningUtils.sameEdge(original, updated)) MapPatchService.publishConnection(level, updated);
+        else MapPatchService.publishConnectionReplacement(level, original, updated);
+        if (updated.status() == ConnectionStatus.COMPLETED || updated.status() == ConnectionStatus.PROTECTED_GAP) {
+            MapPatchService.publishRoadForConnectionAsync(level, updated);
+            RouteBuildRegistry.clearCompleted(level, original);
         }
-        return false;
+        return true;
     }
 }

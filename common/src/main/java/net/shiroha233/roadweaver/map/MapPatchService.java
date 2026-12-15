@@ -6,21 +6,25 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.network.ServerMapPatchBridge;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -32,16 +36,63 @@ public final class MapPatchService {
 
     private MapPatchService() {}
 
+    /** 同一批中的改线可能再次被替换。先按顺序结算二维连接，再按协议先删后加。 */
+    public static final class ConnectionBatch {
+        private final Map<PlannedPathKey, StructureConnection> updated = new LinkedHashMap<>();
+        private final Map<PlannedPathKey, StructureConnection> removed = new LinkedHashMap<>();
+
+        public void remove(StructureConnection connection) {
+            var old = normalize(connection);
+            var key = PlannedPathKey.of(old);
+            updated.remove(key);
+            removed.put(key, old);
+        }
+
+        public void add(StructureConnection connection) {
+            var next = normalize(connection);
+            updated.put(PlannedPathKey.of(next), next);
+        }
+
+        /** 改线可能与已有道路合并，也可能在同批互换端点。只回填本批涉及的平面边，状态沿用落盘结果。 */
+        public void reconcile(List<StructureConnection> saved) {
+            var affected = new LinkedHashSet<>(updated.keySet());
+            affected.addAll(removed.keySet());
+            updated.clear();
+            for (var edge : saved) {
+                var flat = normalize(edge);
+                var key = PlannedPathKey.of(flat);
+                if (affected.contains(key)) updated.put(key, flat);
+            }
+        }
+
+        MapSnapshotPatch patch(ServerLevel level) {
+            var endpoints = new LinkedHashSet<BlockPos>();
+            for (var edge : updated.values()) {
+                endpoints.add(edge.from());
+                endpoints.add(edge.to());
+            }
+            var infos = new ArrayList<StructureInfo>(endpoints.size());
+            for (var pos : endpoints) addEndpointInfo(level, pos, infos);
+            return new MapSnapshotPatch(infos, collectSources(level, infos), List.copyOf(updated.values()),
+                    List.of(), List.of(), List.copyOf(removed.values()));
+        }
+
+        public void publish(ServerLevel level, boolean includeRoads) {
+            if (!isOverworld(level) || RoadLifecycle.isStopping()) return;
+            var patch = patch(level);
+            broadcast(level, patch);
+            if (!includeRoads) return;
+            var completed = patch.connections().stream().filter(edge -> edge.status() == ConnectionStatus.COMPLETED
+                    || edge.status() == ConnectionStatus.PROTECTED_GAP).toList();
+            if (!completed.isEmpty()) publishRoadsForConnectionsAsync(level, completed);
+        }
+    }
+
     public static void publishConnection(ServerLevel level, StructureConnection connection) {
         if (!isOverworld(level) || connection == null) return;
-        List<StructureInfo> endpointInfos = collectEndpointInfos(level, connection);
-        MapSnapshotPatch patch = new MapSnapshotPatch(
-                endpointInfos,
-                collectSources(level, endpointInfos),
-                List.of(normalize(connection)),
-                List.of(),
-                List.of());
-        broadcast(level, patch);
+        var batch = new ConnectionBatch();
+        batch.add(connection);
+        batch.publish(level, false);
     }
 
     public static void publishStructures(ServerLevel level, List<StructureInfo> structures) {
@@ -64,14 +115,10 @@ public final class MapPatchService {
                                                     StructureConnection removed,
                                                     StructureConnection replacement) {
         if (!isOverworld(level) || removed == null || replacement == null) return;
-        List<StructureInfo> endpointInfos = collectEndpointInfos(level, replacement);
-        broadcast(level, new MapSnapshotPatch(
-                endpointInfos,
-                collectSources(level, endpointInfos),
-                List.of(normalize(replacement)),
-                List.of(),
-                List.of(),
-                List.of(normalize(removed))));
+        var batch = new ConnectionBatch();
+        batch.remove(removed);
+        batch.add(replacement);
+        batch.publish(level, false);
     }
 
     public static void publishConnectionRemoval(ServerLevel level, StructureConnection removed) {
@@ -83,8 +130,13 @@ public final class MapPatchService {
 
     public static void publishRoadForConnectionAsync(ServerLevel level, StructureConnection connection) {
         if (!isOverworld(level) || connection == null || RoadLifecycle.isStopping()) return;
+        publishRoadsForConnectionsAsync(level, List.of(connection));
+    }
+
+    private static void publishRoadsForConnectionsAsync(ServerLevel level, List<StructureConnection> connections) {
         long epoch = ThreadPoolManager.currentEpoch();
-        ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ, () -> buildRoadPatch(level, connection))
+        ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ, () ->
+                        buildRoadPatch(RoadShardStorage.constructionSnapshot(level), connections))
                 .thenAccept(patch -> {
                     if (ThreadPoolManager.isEpoch(epoch)) broadcast(level, patch);
                 })
@@ -104,15 +156,8 @@ public final class MapPatchService {
         for (RoadData road : normalized) {
             if (road == null || !road.hasOwnerPair()) continue;
             long edgeKey = CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
-            removedKeys.add(edgeKey);
-            for (int stalePart = 1; stalePart <= 16; stalePart++) removedKeys.add(mixKey(edgeKey, stalePart));
-            int part = 0;
-            for (List<BlockPos> polyline : RoadMapGeometry.visiblePolylines(road)) {
-                if (polyline.size() < 2) continue;
-                roadPatches.add(new MapSnapshotPatch.RoadPolylinePatch(
-                        part == 0 ? edgeKey : mixKey(edgeKey, part), polyline));
-                part++;
-            }
+            removeOldParts(removedKeys, edgeKey);
+            appendRoad(roadPatches, road, edgeKey);
         }
         if (!roadPatches.isEmpty() || !removedKeys.isEmpty()) {
             broadcast(level, new MapSnapshotPatch(List.of(), Map.of(), List.of(), roadPatches,
@@ -137,40 +182,49 @@ public final class MapPatchService {
         }
     }
 
-    private static MapSnapshotPatch buildRoadPatch(ServerLevel level, StructureConnection connection) {
-        int minX = Math.min(connection.from().getX(), connection.to().getX());
-        int maxX = Math.max(connection.from().getX(), connection.to().getX());
-        int minZ = Math.min(connection.from().getZ(), connection.to().getZ());
-        int maxZ = Math.max(connection.from().getZ(), connection.to().getZ());
-        int pad = 256;
-        List<RoadData> roads = RoadShardStorage.queryRect(level, minX - pad, minZ - pad, maxX + pad, maxZ + pad);
-        long edgeKey = CoordKeys.edgeKey(connection.from(), connection.to());
-        ArrayList<MapSnapshotPatch.RoadPolylinePatch> roadPatches = new ArrayList<>();
-        ArrayList<Long> removedKeys = staleRoadPartKeys(edgeKey);
-        for (RoadData road : RoadChunkPlanCompiler.normalizeForPhysicalOwnership(roads)) {
-            if (road == null || !road.hasOwnerPair()) continue;
-            long roadEdgeKey = CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
-            if (roadEdgeKey != edgeKey) continue;
-            int part = 0;
-            for (List<BlockPos> polyline : RoadMapGeometry.visiblePolylines(road)) {
-                if (polyline.size() >= 2) {
-                    roadPatches.add(new MapSnapshotPatch.RoadPolylinePatch(
-                            part == 0 ? edgeKey : mixKey(edgeKey, part), polyline));
-                    part++;
+    /** 同批共用一份完整存储快照。逐边保留原邻域，复用路段要连同旧主路一起判断。 */
+    static MapSnapshotPatch buildRoadPatch(RoadSnapshot snapshot, List<StructureConnection> connections) {
+        if (snapshot == null) return MapSnapshotPatch.empty();
+        var roadPatches = new ArrayList<MapSnapshotPatch.RoadPolylinePatch>();
+        var removedKeys = new ArrayList<Long>();
+        List<RoadData> previous = List.of(), normalized = List.of();
+        for (var connection : connections) {
+            TaskFailures.throwIfInterrupted();
+            var from = connection.from();
+            var to = connection.to();
+            long edgeKey = CoordKeys.edgeKey(from, to);
+            // 整条路线被共用时仍清除客户端的旧折线。
+            removeOldParts(removedKeys, edgeKey);
+            var roads = snapshot.queryRect(Math.min(from.getX(), to.getX()) - 256,
+                    Math.min(from.getZ(), to.getZ()) - 256, Math.max(from.getX(), to.getX()) + 256,
+                    Math.max(from.getZ(), to.getZ()) + 256);
+            // 邻近边常命中完全相同的一组道路。快照固定了对象和顺序，只保留上一次结果。
+            if (!roads.equals(previous)) {
+                normalized = RoadChunkPlanCompiler.normalizeForPhysicalOwnership(roads);
+                previous = roads;
+            }
+            for (var road : normalized) {
+                if (road.hasOwnerPair() && CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey()) == edgeKey) {
+                    appendRoad(roadPatches, road, edgeKey);
                 }
             }
         }
-        // 整条路线都被共用时仍发送删除补丁，清除客户端保存的合并前折线。
-
         return new MapSnapshotPatch(List.of(), Map.of(), List.of(), roadPatches,
                 List.of(), List.of(), removedKeys);
     }
 
-    private static ArrayList<Long> staleRoadPartKeys(long edgeKey) {
-        ArrayList<Long> keys = new ArrayList<>(17);
+    private static void appendRoad(List<MapSnapshotPatch.RoadPolylinePatch> roads, RoadData road, long edgeKey) {
+        int part = 0;
+        for (var polyline : RoadMapGeometry.visiblePolylines(road)) {
+            if (polyline.size() < 2) continue;
+            roads.add(new MapSnapshotPatch.RoadPolylinePatch(part == 0 ? edgeKey : mixKey(edgeKey, part), polyline));
+            part++;
+        }
+    }
+
+    private static void removeOldParts(List<Long> keys, long edgeKey) {
         keys.add(edgeKey);
         for (int stalePart = 1; stalePart <= 16; stalePart++) keys.add(mixKey(edgeKey, stalePart));
-        return keys;
     }
 
     private static long mixKey(long key, int part) {
@@ -179,13 +233,6 @@ public final class MapPatchService {
         mixed *= 0xBF58476D1CE4E5B9L;
         mixed ^= mixed >>> 27;
         return mixed ^ (mixed >>> 31);
-    }
-
-    private static List<StructureInfo> collectEndpointInfos(ServerLevel level, StructureConnection connection) {
-        ArrayList<StructureInfo> out = new ArrayList<>(2);
-        addEndpointInfo(level, connection.from(), out);
-        if (!samePos(connection.from(), connection.to())) addEndpointInfo(level, connection.to(), out);
-        return out;
     }
 
     private static void addEndpointInfo(ServerLevel level, BlockPos endpoint, List<StructureInfo> out) {
@@ -197,12 +244,6 @@ public final class MapPatchService {
             out.add(new StructureInfo(new BlockPos(x, 0, z), info.structureId()));
             return;
         }
-    }
-
-    private static boolean samePos(BlockPos first, BlockPos second) {
-        return first != null && second != null
-                && first.getX() == second.getX()
-                && first.getZ() == second.getZ();
     }
 
     private static StructureConnection normalize(StructureConnection connection) {

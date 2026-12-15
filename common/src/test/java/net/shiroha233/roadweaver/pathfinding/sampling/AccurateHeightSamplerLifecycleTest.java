@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathfinding.sampling;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -25,7 +26,7 @@ final class AccurateHeightSamplerLifecycleTest {
         Thread waiter = new Thread(() -> {
             Thread.currentThread().interrupt();
             try {
-                SamplerStatics.joinWaitingTiles(Map.of(7L, owner), claims);
+                SamplerStatics.joinWaiting(Map.of(7L, owner), claims, 3_000, (key, value) -> {});
             } catch (Throwable failure) {
                 fault.set(failure);
                 interruptPreserved.set(Thread.currentThread().isInterrupted());
@@ -39,7 +40,25 @@ final class AccurateHeightSamplerLifecycleTest {
         assertFalse(owner.isCancelled(), "瓦片 Future 由所有者和其他调用者共用，单个等待者无权取消");
         assertSame(owner, claims.get(7L));
         assertTrue(owner.complete(null));
-        assertDoesNotThrow(() -> SamplerStatics.joinWaitingTiles(Map.of(7L, owner), claims));
+        assertDoesNotThrow(() -> SamplerStatics.joinWaiting(Map.of(7L, owner), claims, 3_000, (key, value) -> {}));
+    }
+
+    @Test
+    void expiredWaitStillReceivesReadyResultsAndKeepsTheNewOwner() {
+        var waiting = new LinkedHashMap<Long, CompletableFuture<Integer>>();
+        waiting.put(1L, new CompletableFuture<>());
+        waiting.put(2L, new CompletableFuture<>());
+        waiting.put(3L, CompletableFuture.completedFuture(123));
+        var owners = new ConcurrentHashMap<>(waiting);
+        var replacement = new CompletableFuture<Integer>();
+        owners.put(2L, replacement);
+        var ready = new LinkedHashMap<Long, Integer>();
+        SamplerStatics.joinWaiting(waiting, owners, 0, ready::put);
+        assertEquals(Map.of(3L, 123), ready);
+        assertFalse(owners.containsKey(1L));
+        assertSame(replacement, owners.get(2L));
+        assertTrue(waiting.get(1L).complete(456));
+        assertTrue(waiting.get(2L).complete(789));
     }
 
     @Test

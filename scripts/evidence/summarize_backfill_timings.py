@@ -1,4 +1,4 @@
-"""按文件统计道路回填尾延迟。每个文件应只包含一次场景运行。"""
+"""按文件统计开局道路累计耗时、生成批次和回填尾延迟。每个文件对应一次场景运行。"""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -8,6 +8,8 @@ import re
 
 # 分开单位相同、语义不同的时长；失败样本不与成功施工混在一个分位数里。
 FIELDS = {
+    "INITIAL-WARMUP": ("milestone", ("elapsedUs",)),
+    "INITIAL-BATCH": ("background", ("prepareUs", "originalUs", "repairUs", "persistUs")),
     "CHUNK-REPLAY-TIMING": ("outcome", ("replayUs",)),
     "CHUNK-PHASE-TIMING": ("outcome", ("planReadUs", "prepareUs", "paintUs", "repairUs", "decorateUs",
                                       "ledgerUs", "finishUs", "releaseUs", "totalUs")),
@@ -16,11 +18,13 @@ FIELDS = {
     "CONSTRUCTION-LEDGER-TIMING": ("written", ("gatherUs", "sortUs", "serializeUs", "writeUs")),
 }
 OUTCOMES = {
+    "INITIAL-WARMUP": {"planned", "spawn_ready", "network_saved", "aborted"},
     "CHUNK-REPLAY-TIMING": {"PLACED", "EMPTY_PLAN", "NO_PLACEMENT", "DEFERRED", "exception"},
     "CHUNK-PHASE-TIMING": {"returned", "exception"},
 }
 # 选块时已结案的数量也计入同轮 drain 的 settled。两种来源各自合计，避免重复计算。
 COUNTS = {
+    "INITIAL-BATCH": ("routes",),
     "BACKFILL-PASS-TIMING": ("candidates", "loaded", "processed"),
     "DEFERRED-CHUNK-TIMING": ("buildable", "settled"),
     "DEFERRED-DRAIN": ("sample", "placed", "settled"),
@@ -31,9 +35,9 @@ MARKER = re.compile(r"(?:\[(" + "|".join(FIELDS) + r")\]|RoadWeaver deferred ini
 def parse_sample(marker, fields):
     group, metrics = FIELDS.get(marker, (None, ()))
     label = fields[group] if group else "all"
-    if group in {"flushRequested", "written"} and label not in {"true", "false"}:
+    if group in {"flushRequested", "written", "background"} and label not in {"true", "false"}:
         raise ValueError(label)
-    if group == "outcome" and label not in OUTCOMES[marker]:
+    if marker in OUTCOMES and label not in OUTCOMES[marker]:
         raise ValueError(label)
     durations = {key: int(fields[key]) for key in metrics}
     # 旧日志缺少暂停标记和等待时长时沿用原分组，缺失值不补成零。
@@ -47,7 +51,7 @@ def parse_sample(marker, fields):
         durations["waitUs"] = int(fields["waitUs"])
         durations["elapsedUs"] = durations["totalUs"] + durations["waitUs"]
     counts = {key: int(fields[key]) for key in COUNTS.get(marker, ())
-              if key in fields or marker == "DEFERRED-DRAIN"}
+              if key in fields or marker in {"DEFERRED-DRAIN", "INITIAL-BATCH"}}
     if any(value < 0 for value in (*durations.values(), *counts.values())):
         raise ValueError(fields)
     return label, durations, counts

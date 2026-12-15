@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -67,6 +68,28 @@ class AdaptivePlanningRetryTest {
         state.rewind(PlannedPathKey.of(FIRST));
         var retry = new AdaptivePlanningSession.PlannedRegionResult(state.connectionsNeedingPaths(CONNECTIONS));
         assertEquals(List.of(FIRST), retry.firstBatch(split).terrainTasks());
+    }
+
+    @Test
+    void spawnBatchReadsOnlySelectedOldDraftsAndPublishesEveryNewEdge() {
+        var remote = new StructureConnection(SECOND.to(), SECOND.to().north(64));
+        var fresh = new StructureConnection(remote.to(), remote.to().east(24));
+        var saved = List.of(FIRST, SECOND, remote);
+        var all = new AdaptivePlanningSession.PlannedRegionResult(List.of(FIRST, SECOND, remote, fresh));
+        var split = new SpawnFirstRoutes(CONNECTIONS, List.of(remote, fresh), false);
+        var reads = new java.util.ArrayList<StructureConnection>();
+        var selected = all.firstBatch(split).needingDrafts(Set.copyOf(saved), edge -> {
+            reads.add(edge);
+            return edge == FIRST ? path(edge) : List.of(edge.from());
+        });
+        assertEquals(CONNECTIONS, reads);
+        assertEquals(List.of(SECOND), selected.terrainTasks());
+        assertEquals(List.of(SECOND, fresh), selected.incoming());
+        var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
+        assertEquals(all.incoming(), state.pendingTopology(null, saved, selected.incoming()));
+        var full = all.needingDrafts(Set.copyOf(saved), edge -> edge == FIRST ? path(edge) : List.of());
+        assertEquals(List.of(SECOND, remote, fresh), full.incoming());
+        assertEquals(full.incoming(), full.terrainTasks());
     }
 
     @Test

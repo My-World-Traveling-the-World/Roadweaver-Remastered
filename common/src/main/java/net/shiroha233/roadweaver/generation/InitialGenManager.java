@@ -50,6 +50,7 @@ public final class InitialGenManager {
     static final long INITIAL_ROUTE_WATCHDOG_LOG_MS = 5_000L;
 
     static volatile boolean active;
+    private static volatile long warmupStartedNanos;
     static volatile boolean roadGenerationWorkersActive;
     static final AtomicInteger total = new AtomicInteger(0);
     static final AtomicInteger done = new AtomicInteger(0);
@@ -74,6 +75,7 @@ public final class InitialGenManager {
     /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
         InitialRoadContinuation.stop();
+        warmupStartedNanos = 0L;
         active = false;
         roadGenerationWorkersActive = false;
         total.set(0);
@@ -92,10 +94,19 @@ public final class InitialGenManager {
         return SamplingTelemetry.snapshot(active);
     }
 
+    /** 从本次开局预热起计时。首村放行后继续计入后台排队和重试，重进从恢复断点重新计时。 */
+    static void logWarmup(String milestone) {
+        long start = warmupStartedNanos;
+        if (start == 0L) return;
+        LOGGER.info("【开局道路累计耗时】 [INITIAL-WARMUP] milestone={} elapsedUs={}",
+                milestone, (System.nanoTime() - start) / 1_000L);
+    }
+
     public static void begin(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         if (active) return;
         if (!shouldRunInitialGeneration(level)) return;
+        warmupStartedNanos = System.nanoTime();
 
         // 先取断点（必须在 begin() 覆写 checkpoint 之前读），
         // 再决定是「从头开始」还是「从断点续接」。
@@ -279,14 +290,13 @@ public final class InitialGenManager {
     }
 
     /** 汇总读档时已有的连接状态，区分历史成果与本轮待生成任务。 */
-    static void logPersistedReuse(ServerLevel level, int plannedRoutes) {
+    static void logPersistedReuse(List<StructureConnection> all, int plannedRoutes) {
         try {
             int completed = 0;
             int protectedGap = 0;
             int failed = 0;
             int filtered = 0;
             int pending = 0;
-            List<StructureConnection> all = WorldDataProvider.getInstance().getStructureConnections(level);
             if (all != null) {
                 for (StructureConnection connection : all) {
                     if (connection == null || connection.status() == null) continue;
@@ -352,10 +362,9 @@ public final class InitialGenManager {
         }
     }
 
-    /** 河流预热和后续精确预取复用一次收集的粗路线坐标；不可用返回null，让调用方走自己的收集路径。 */
-    static List<BlockPos> prewarmInitialRiverPlates(ServerLevel level,
-                                                  List<StructureConnection> tasks) {
-        if (!StreamsReflowingCompat.isAvailable() || tasks == null || tasks.isEmpty()) return null;
+    /** 河流预热使用粗路线。后续复核可能改线，精确预取要按复核后的坐标取列。 */
+    static void prewarmInitialRiverPlates(ServerLevel level, List<StructureConnection> tasks) {
+        if (!StreamsReflowingCompat.isAvailable() || tasks.isEmpty()) return;
         ModConfig config = ConfigService.routeSettings();
         List<BlockPos> allPlannedPositions = new ArrayList<>();
         int plannedPaths = 0;
@@ -367,11 +376,10 @@ public final class InitialGenManager {
             allPlannedPositions.addAll(path);
             plannedPaths++;
         }
-        if (allPlannedPositions.isEmpty()) return null;
+        if (allPlannedPositions.isEmpty()) return;
         LOGGER.info("【初始道路全局河流预热规模】 " + "RoadWeaver initial global Streams prewarm: plannedPaths={} positions={}",
                 plannedPaths, allPlannedPositions.size());
         StreamsReflowingCompat.prewarmInitialRoutes(level, allPlannedPositions);
-        return allPlannedPositions;
     }
 
     record GenResult(

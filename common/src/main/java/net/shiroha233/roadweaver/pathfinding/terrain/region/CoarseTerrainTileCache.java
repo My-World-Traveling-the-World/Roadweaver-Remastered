@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
@@ -84,6 +85,23 @@ public final class CoarseTerrainTileCache {
             return cached;
         }
         return coordinateInFlight(request, key, () -> loadOrSample(request, level, key));
+    }
+
+    /** 只读核对首轮视图。必须按本轮走廊列出所需瓦片，首轮加载不全也要重试。 */
+    public static boolean matchesRoadDisks(CoarseTerrainRegion.SolveTerrain terrain, CoarseRegionBounds window,
+            List<CoarseTerrainRegionSampler.Corridor> corridors, int radius) {
+        var bounds = CoarseTerrainRegionSampler.roadDiskBounds(window, corridors, radius);
+        if (!terrain.bounds().equals(bounds)) return false;
+        int size = CoarseTerrainRegionSampler.resolveTileSizeChunks(bounds.step(), true);
+        var keys = CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, size, corridors, radius);
+        if (keys.size() != terrain.tileRevisions().size()) return false;
+        var request = state;
+        for (var key : keys) {
+            ensureCurrentGeneration(request);
+            var tile = getMemory(request, key);
+            if (tile == null || tile.solveId() != terrain.tileRevisions().getOrDefault(key, -1L)) return false;
+        }
+        return state == request;
     }
 
     /** 同键请求复用在途瓦片加载，加载停滞时按有界等待契约接管。 */

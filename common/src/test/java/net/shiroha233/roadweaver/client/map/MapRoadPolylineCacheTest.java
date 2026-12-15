@@ -7,15 +7,21 @@ import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
+import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotStore;
 import net.shiroha233.roadweaver.client.map.render.MapRenderers;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class MapRoadPolylineCacheTest {
@@ -77,6 +83,54 @@ final class MapRoadPolylineCacheTest {
         assertEquals(List.of(), store.loadedRects(MapLoadPhase.ROADS));
         assertEquals(List.of(at(0, 0).atY(0)), store.snapshot().structures());
         assertEquals(List.of(rect), store.loadedRects(MapLoadPhase.STRUCTURES));
+    }
+
+    @Test
+    void flatRoadsShareTheirFrozenCoordinatesAndMutableInputsAreCopied() {
+        var store = new MapSnapshotStore();
+        var ready = new MapSnapshotPatch.RoadPolylinePatch(1, List.of(BlockPos.ZERO, BlockPos.ZERO.east()));
+        var cursor = new BlockPos.MutableBlockPos(2, 0, 0);
+        var mutable = new MapSnapshotPatch.RoadPolylinePatch(2, List.of(cursor, BlockPos.ZERO.east(3)));
+        store.apply(new MapSnapshotPatch(List.of(), Map.of(), List.of(), List.of(ready, mutable), List.of()));
+        cursor.set(45, 64, 0);
+        var snapshot = store.snapshot();
+        assertSame(ready, snapshot.roadPatches().getFirst());
+        assertEquals(BlockPos.ZERO.east(2), snapshot.roadPolylines().getLast().getFirst());
+    }
+
+    @Test
+    void closedMapAppliesUpdatesInOrderAndReopensWithAnIsolatedCachedSnapshot() {
+        String previous = MapSnapshotCache.getCurrentWorldId();
+        var dim = ResourceLocation.parse("minecraft:overworld");
+        try {
+            MapSnapshotCache.setCurrentWorldId("map-cache-A");
+            var store = MapSnapshotCache.store(dim);
+            var line = snapshot(List.of(List.of(at(-3, 0), at(4, 0)))).asPatch();
+            MapSnapshotCache.applyPatch(dim, line);
+            var first = MapSnapshotCache.peek(dim);
+            assertSame(first, store.snapshot());
+            assertSame(first.roadPatches().getFirst().points(), first.roadPolylines().getFirst());
+
+            long key = line.roads().getFirst().key();
+            MapSnapshotCache.applyPatch(dim, new MapSnapshotPatch(List.of(), Map.of(), List.of(), List.of(),
+                    List.of(), List.of(), List.of(key)));
+            var changed = new MapSnapshotPatch.RoadPolylinePatch(key, List.of(at(10, 1), at(15, 1)));
+            MapSnapshotCache.applyPatch(dim, new MapSnapshotPatch(List.of(), Map.of(), List.of(), List.of(changed), List.of()));
+            var reopened = MapSnapshotCache.peek(dim);
+            assertEquals(10, reopened.minX());
+            assertEquals(-3, first.minX());
+            MapSnapshotCache.setCurrentWorldId("map-cache-B");
+            assertNull(MapSnapshotCache.peek(dim));
+            MapSnapshotCache.clearRoadLayer(dim);
+            MapSnapshotCache.setCurrentWorldId("map-cache-A");
+            assertSame(reopened, MapSnapshotCache.peek(dim));
+            store.clearRect(MapLoadPhase.ROADS, new MapRequestRect(12, 0, 13, 2));
+            assertTrue(MapSnapshotCache.peek(dim).roadPolylines().isEmpty());
+        } finally {
+            MapSnapshotCache.clearWorld("map-cache-A");
+            MapSnapshotCache.clearWorld("map-cache-B");
+            MapSnapshotCache.setCurrentWorldId(previous);
+        }
     }
 
     private static List<Line> rendered(MapRenderers.RoadPolylineCache cache, List<List<BlockPos>> roads,

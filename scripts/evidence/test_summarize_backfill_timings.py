@@ -4,6 +4,32 @@ from summarize_backfill_timings import summarize
 
 
 class BackfillTimingTest(unittest.TestCase):
+    def test_warmup_keeps_elapsed_milestones_separate_from_batch_times(self):
+        result = summarize([
+            "[INITIAL-WARMUP] milestone=planned elapsedUs=1000",
+            "[INITIAL-BATCH] background=false routes=2 prepareUs=1 originalUs=2 repairUs=3 persistUs=4",
+            "[INITIAL-WARMUP] milestone=spawn_ready elapsedUs=2000",
+            "[INITIAL-BATCH] background=true routes=1 prepareUs=5 originalUs=6 repairUs=7 persistUs=8",
+            "[INITIAL-WARMUP] milestone=network_saved elapsedUs=3200",
+        ])
+        self.assertEqual(0, result["malformed"])
+        self.assertEqual(3, result["totals"]["INITIAL-BATCH/routes"])
+        metrics = result["metricsInMicroseconds"]
+        self.assertEqual(2000, metrics["INITIAL-WARMUP/spawn_ready/elapsedUs"]["max"])
+        self.assertEqual(3200, metrics["INITIAL-WARMUP/network_saved/elapsedUs"]["max"])
+        self.assertEqual(2, metrics["INITIAL-BATCH/false/originalUs"]["max"])
+        self.assertEqual(6, metrics["INITIAL-BATCH/true/originalUs"]["max"])
+
+    def test_interruption_and_truncated_batches_never_report_completion(self):
+        result = summarize([
+            "[INITIAL-BATCH] background=true routes=1 prepareUs=5 originalUs=6 repairUs=7",
+            "[INITIAL-WARMUP] milestone=aborted elapsedUs=300",
+            "[INITIAL-WARMUP] milestone=unknown elapsedUs=400",
+        ])
+        self.assertEqual(2, result["malformed"])
+        self.assertEqual({}, result["totals"])
+        self.assertEqual(["INITIAL-WARMUP/aborted/elapsedUs"], list(result["metricsInMicroseconds"]))
+
     def test_tail_and_exceptions_use_separate_samples(self):
         # 100 条样本可把 p95、p99 和最大值分开，避免夹具过小让三个断言等价。
         lines = [f"[CHUNK-REPLAY-TIMING] chunk=[0, 1] outcome=PLACED replayUs={i}" for i in range(100, 0, -1)]

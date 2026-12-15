@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
@@ -26,6 +27,65 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class HeightDetourGeometryTest {
+    @Test
+    void surfaceAndTunnelReuseOneWetWindowButKeepIndependentValidation() throws ReflectiveOperationException {
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setLandDetourFactor(1.6D);
+        settings.planning().setRiverProximityPenalty(8.0D);
+        settings.planning().setRiverProximityRadius(5);
+        var path = List.of(new BlockPos(-8, 100, 0), new BlockPos(0, 100, 0), new BlockPos(8, 100, 0));
+        var sampler = sampledTunnelTerrain((x, z) -> 100, (x, z) -> x == 0);
+        var window = new LocalRouteSearch.Window(12, 2, null, path.get(1));
+        var search = new LocalRouteSearch(path, sampler, new PathfindingCostConfig(), window);
+        var surface = new LocalRouteSearch.Constraints((from, to) -> false, false, 0, Integer.MIN_VALUE, false, 3, 1, true);
+        var tunnel = new LocalRouteSearch.Constraints((from, to) -> to.getZ() != 0, true, 0, 100, false, 3, 1);
+        // 后端只收到缓存未命中的列。比较请求总数才能发现整窗在内存命中时仍被重复组装。
+        var field = AccurateSamplingStats.class.getDeclaredField("totalRequests");
+        field.setAccessible(true);
+        var requests = (java.util.concurrent.atomic.AtomicLong) field.get(null);
+        var rejected = new java.util.ArrayList<List<BlockPos>>();
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            long before = requests.get();
+            assertNull(search.findLocalRoute(surface, candidate -> {
+                rejected.add(List.copyOf(candidate));
+                return false;
+            }));
+            assertEquals(3, rejected.size());
+            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
+            assertEquals(113 + path.size(), requests.get() - before, "禁水和过水两趟只采一次半径十二的圆窗");
+            var route = search.findLocalRoute(tunnel, candidate -> true);
+            assertNotNull(route);
+            assertTrue(route.stream().allMatch(p -> p.getZ() == 0), "洞内走法仍须执行自己的障碍检查");
+            assertEquals(rejected.getFirst(), route, "地表已拒的路线在新走法中仍能独立验收");
+            assertEquals(113 + 2 * path.size(), requests.get() - before, "切换走法只重查原走廊水深");
+            settings.planning().setRiverProximityRadius(0);
+            assertNotNull(search.findLocalRoute(tunnel, null));
+            assertEquals(2 * 113 + 3 * path.size(), requests.get() - before, "水价改变须重新准备距离场和列");
+            var wider = new LocalRouteSearch.Constraints(tunnel.obstacle(), true, 0, 100, false, 5, 1);
+            assertNotNull(search.findLocalRoute(wider, null));
+            assertEquals(3 * 113 + 4 * path.size(), requests.get() - before, "改变路幅后不能沿用上一组施工约束的缓存");
+        } finally {
+            AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+            sampler.clear();
+        }
+    }
+
+    @Test
+    void routeRequestsKeepGridOrderAndTheActualEndpointForEachColumn() {
+        var bounds = new Bounds(-2, -2, 2, 2);
+        var start = new BlockPos(-2, 48, 0);
+        var goal = new BlockPos(1, 72, -2);
+        var circle = bounds.positionsForRoute(2, BlockPos.ZERO, 2, start, goal, false);
+        assertEquals(List.of(start, new BlockPos(0, 0, -2), BlockPos.ZERO, new BlockPos(0, 0, 2),
+                new BlockPos(2, 0, 0), goal), List.copyOf(circle));
+        var sameColumn = goal.atY(76);
+        var pinned = List.copyOf(bounds.positionsForRoute(2, null, 0, goal, sameColumn, true));
+        assertEquals(10, pinned.size());
+        assertEquals(sameColumn, pinned.getLast());
+        assertEquals(9, bounds.positionsForRoute(2, null, 0, start, goal, false).size());
+    }
+
     @Test
     void expiredWindowKeepsItsTimeoutReasonWhenNoStatesRemain() {
         var constraints = new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 48, true, 5, 1);

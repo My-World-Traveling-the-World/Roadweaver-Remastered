@@ -9,10 +9,13 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
@@ -42,7 +45,7 @@ import java.util.function.Supplier;
 final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final boolean DRAFT_TIMINGS = Boolean.getBoolean("roadweaver.draftTimings");
-    private static final int FIRST_RADIUS = 256;
+    static final int FIRST_RADIUS = 256;
     static final int RETRY_RADIUS = 640;
     private static final int FINE_RETRY_RADIUS = 128;
     private static final int MAX_FRONTIER_TILES = 6;
@@ -103,6 +106,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             progress.logReuse(request.initialSolvePass(), startup, batch, elapsedMillis(pathfindingStartedAt));
         }
         var selected = new SelectedDrafts(batch, progress.checkpoints);
+        var deferred = session.deferred();
+        if (request.initialSolvePass() == InitialSolvePass.CAPTURE && deferred != null) deferred.checkContact(selected.paths);
         selected.negotiate(request, connections, cache, terrain);
         checkActive(cancelled);
         // 超时草稿供后续精修使用，不能参与本轮共桥协商。
@@ -124,6 +129,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     session.requireReview(edge);
                 }
             });
+            session.capture(request, terrainIdentity, replayInputs);
         }
         selected.tendencies.forEach(RouteProfileTendency::set);
         return new Result(TerrainSamplingMode.COARSE_CORRIDOR, selected.paths);
@@ -135,11 +141,22 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 + ":" + cost.gradeGuide() + ":" + cost.obstacleGridRetry();
     }
 
-    private static CoarseTerrainRegion sampleCorridors(Request request, List<StructureConnection> connections) {
+    private static CoarseRegionBounds window(Request request) {
         Bounds bounds = request.bounds();
-        var window = CoarseTerrainRegionSampler.alignedBounds(request.level(),
+        return CoarseTerrainRegionSampler.alignedBounds(request.level(),
                 bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), request.pathfinding().effectivePathGridStep());
-        return CoarseTerrainRegionSampler.sampleRoadDisks(request.level(), window,
+    }
+
+    static boolean unchanged(Request request, CoarseTerrainRegion.SolveTerrain terrain, String inputs) {
+        var level = request.level();
+        return terrain.seaLevel() == level.getSeaLevel()
+                && inputs.equals(replayInputs(request.pathfinding()) + ":" + FastHeightSampler.verticalSampleStep(level))
+                && CoarseTerrainTileCache.matchesRoadDisks(terrain, window(request),
+                        request.connections().stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
+    }
+
+    private static CoarseTerrainRegion sampleCorridors(Request request, List<StructureConnection> connections) {
+        return CoarseTerrainRegionSampler.sampleRoadDisks(request.level(), window(request),
                 InitialGenerationCoarseSamplingProgress.INSTANCE,
                 connections.stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
     }
@@ -227,6 +244,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 CoarseTerrainRegion terrain) {
             var agreement = CrossingNegotiation.agree(connections, paths, terrain, request.pathfinding());
             if (agreement == null) return;
+            if (request.initialSolvePass() == InitialSolvePass.CAPTURE && !agreement.isEmpty()) {
+                // 吸引带可能改变沿途查过的水文列，独立首稿的证据不能替代这次重搜。
+                var session = TerrainSamplingSessions.forLevel(request.level());
+                agreement.byRoad().keySet().forEach(session::requireReview);
+            }
             rerouteAttracted(request, cache, terrain, agreement, paths, found, tendencies);
             logPathReuse(CrossingNegotiation.stats(agreement, paths));
         }

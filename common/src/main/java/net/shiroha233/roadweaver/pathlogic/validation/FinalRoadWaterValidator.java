@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,26 +83,8 @@ public final class FinalRoadWaterValidator {
             return ValidationResult.failure(RoadFluidClearance.REFUSAL, portalCollision(road, portalFluid));
         }
 
-        // 优先复用共享区块与列缓存，仅采样真正缺失的列，供绕行及缺口候选的重复校验复用。
-
-        Set<Long> known = accurate.cachedSamples(positions.values()).keySet();
-        List<BlockPos> missing = new ArrayList<>();
-        for (BlockPos position : positions.values()) {
-            if (!known.contains(AccurateHeightSample.key(position.getX(), position.getZ()))) {
-                missing.add(position);
-            }
-        }
-        // 逐次记录缺样与复用数量。
-        if (LOGGER.isDebugEnabled()) {
-            LOGGER.debug("【水域校验采样缓存和缺失列统计】 " + "RoadWeaver water validation sampling connection={}->{} totalColumns={} cachedColumns={} missingColumns={} backend={} refilled={}",
-                    road.ownerA2dKey(), road.ownerB2dKey(),
-                    positions.size(), known.size(), missing.size(),
-                    accurate.backendName(), !missing.isEmpty());
-        }
-        if (!missing.isEmpty()) {
-            accurate.samplePositions(missing);
-        }
-        Map<Long, AccurateHeightSample> samples = accurate.cachedSamples(positions.values());
+        // 批采按平面列复用缓存并补缺，直接持有结果，避免邻路淘汰共享缓存后丢失已采高度。
+        var samples = accurate.samplePositions(positions.values());
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
         int seaLevel = level.getSeaLevel();

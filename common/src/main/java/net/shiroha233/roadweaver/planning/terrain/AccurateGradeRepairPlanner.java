@@ -221,13 +221,14 @@ public final class AccurateGradeRepairPlanner {
             // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
             // 原线接不回两端时，继续尝试能补足坡长的绕行。
             List<BlockPos> candidate = joinWindow(original, solveGradeProfileWindow(original, sampler));
+            var search = new LocalRouteSearch(original, sampler, fine,
+                    new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null));
             if (!RepairAcceptance.isAccepted(candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection)) {
-                    searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
+                    searched = search.findLocalRoute(
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }
@@ -239,8 +240,7 @@ public final class AccurateGradeRepairPlanner {
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection)) {
-                    searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
+                    searched = search.findLocalRoute(
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                             null);
                 }
@@ -361,14 +361,15 @@ public final class AccurateGradeRepairPlanner {
             List<BlockPos> original = new ArrayList<>(path.subList(startIndex, endIndex + 1));
             BlockPos conflictCenter = path.get(conflictSegment);
             PathfindingCostConfig fine = config.withPathGridStep(2);
+            var search = new LocalRouteSearch(original, sampler, fine,
+                    new LocalRouteSearch.Window(margin, 2, null, conflictCenter));
             List<BlockPos> candidate;
 
             // 深填方先尝试具备隧道能力的三维绕行，避免先接受纵坡合格但仍需超深填方的地表候选。
 
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                        new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
+                candidate = search.findLocalRoute(
                         new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                         null);
             }
@@ -377,8 +378,7 @@ public final class AccurateGradeRepairPlanner {
             if (replaced == null) {
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                    candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
+                    candidate = search.findLocalRoute(
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }

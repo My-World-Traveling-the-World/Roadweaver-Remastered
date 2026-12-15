@@ -1,6 +1,7 @@
 /* 文件职责：统一编排精确高度采样的内存缓存、持久化命中与后端补采。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
+import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
@@ -11,7 +12,6 @@ import net.shiroha233.roadweaver.persistence.files.FileBackedAccurateSampleStore
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -140,7 +140,8 @@ public final class AccurateHeightSampler {
     }
 
     static int shardIndex(long key) {
-        return ((int) (key ^ (key >>> 32))) & SHARD_MASK;
+        // 同一斜线或固定步长网格的坐标低位高度相关，混合完整坐标再选分片。
+        return (int) HashCommon.murmurHash3(key) & SHARD_MASK;
     }
 
     Shard<AccurateHeightChunk> chunkShard(long key) {
@@ -239,7 +240,7 @@ public final class AccurateHeightSampler {
 
     public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions,
                                                            AccurateSamplingProgress progress) {
-        return samplePositionsInternal(positions, progress, true, false);
+        return columnBatch.samplePositions(positions, progress, false);
     }
 
     /** 同块至少缺两列才预取整块。网格和逐列入口已发布的高度可直接复用。 */
@@ -299,32 +300,8 @@ public final class AccurateHeightSampler {
 
     /** 只读查询仅复用内存或磁盘已有样本，不触发世界生成。 */
     public Map<Long, AccurateHeightSample> cachedSamples(Collection<BlockPos> positions) {
-        // 只读查询也会读盘并填充缓存，关闭后不能把它当成无副作用的诊断 API。
         ensureOpen();
-        if (positions == null || positions.isEmpty()) return Map.of();
-        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
-        LinkedHashMap<Long, AccurateHeightSample> result = new LinkedHashMap<>();
-        LinkedHashSet<Long> missing = new LinkedHashSet<>();
-        for (Map.Entry<Long, BlockPos> entry : unique.entrySet()) {
-            AccurateHeightSample sample = cachedSample(entry.getKey(),
-                    entry.getValue().getX(), entry.getValue().getZ());
-            if (sample != null) result.put(entry.getKey(), sample);
-            else missing.add(entry.getKey());
-        }
-        if (!missing.isEmpty()) {
-            Map<Long, AccurateHeightSample> stored = store.loadSamples(missing);
-            // 即使存储返回空集合也要拒绝迟到结果，不能靠后面的 put 偶然检查关闭。
-            ensureOpen();
-            LinkedHashSet<Long> loadedTiles = new LinkedHashSet<>();
-            for (Map.Entry<Long, AccurateHeightSample> entry : stored.entrySet()) {
-                putColumnCached(entry.getKey(), entry.getValue());
-                result.put(entry.getKey(), entry.getValue());
-                loadedTiles.add(SamplerStatics.tileKey((int) (entry.getKey() >> 32), (int) (long) entry.getKey()));
-            }
-            // 门面只读也填缓存；必须先放样本再通知旧未命中请求重查，不能重复整网格计算。
-            publications.publishedTiles(loadedTiles);
-        }
-        return SamplerStatics.orderedSamples(unique.keySet(), result);
+        return columnBatch.samplePositions(positions, AccurateSamplingProgress.NONE, true);
     }
 
     public AccurateHeightSample cachedSample(int x, int z) {
@@ -356,7 +333,7 @@ public final class AccurateHeightSampler {
 
     public AccurateHeightGrid sampleGrid(AccurateHeightGridRequest request,
                                          AccurateSamplingProgress progress) {
-        return sampleGridInternal(request, progress, false);
+        return columnBatch.sampleGridInternal(request, progress, false);
     }
 
     public boolean supportsAcceleratedSampling() {
@@ -365,21 +342,11 @@ public final class AccurateHeightSampler {
 
     public AccurateHeightGrid sampleAcceleratedGrid(AccurateHeightGridRequest request,
                                                      AccurateSamplingProgress progress) {
-        return sampleGridInternal(request, progress, true);
+        return columnBatch.sampleGridInternal(request, progress, true);
     }
 
     public Optional<AccurateHeightGrid> loadStoredGrid(AccurateHeightGridRequest request) {
         return columnBatch.loadStoredGrid(request);
-    }
-
-    /** 网格和逐列共用调度器，门面只转发采样模式，避免复制认领状态。 */
-    AccurateHeightGrid sampleGridInternal(AccurateHeightGridRequest request,
-                                         AccurateSamplingProgress progress, boolean acceleratedOnly) {
-        return columnBatch.sampleGridInternal(request, progress, acceleratedOnly);
-    }
-
-    public void prefetchPositions(Collection<BlockPos> positions) {
-        samplePositions(positions);
     }
 
     public String backendName() {
@@ -448,12 +415,6 @@ public final class AccurateHeightSampler {
             throw new IllegalStateException("Accurate height backend returned no chunk for " + (x >> 4) + "," + (z >> 4));
         }
         return sampled;
-    }
-
-    Map<Long, AccurateHeightSample> samplePositionsInternal(Collection<BlockPos> positions,
-                                                           AccurateSamplingProgress progress,
-                                                           boolean recordStats, boolean acceleratedOnly) {
-        return columnBatch.samplePositionsInternal(positions, progress, recordStats, acceleratedOnly);
     }
 
     AccurateHeightChunk getCached(long key) {

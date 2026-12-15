@@ -46,8 +46,7 @@ final class InitialRouteWaves {
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating");
         SamplingTelemetry.setCurrentSamplingStep(routes.configuredStep);
-        var batch = InitialRouteSubmitOps.submitAndCollectAtStep(
-                level, routes.remaining, routes.configuredStep, false, routes.prewarmedPositions);
+        var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, routes.remaining, routes.configuredStep);
         collectOriginalResults(batch);
     }
 

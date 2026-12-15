@@ -83,6 +83,9 @@ class ConstructionBudgetWiringTest {
         assertTrue(replay.contains(".loadedCursor()") && replay.contains(".advanceUntil(expired)"),
                 "已加载区块必须通过带时间预算的游标推进");
         assertTrue(chunk.get("decorate").getFirst().contains("DecorationExecutor.tryPlaceDecorations(decorations, currentChunk)"));
+        var decorateSlice = chunk.get("decorateSlice").getFirst();
+        assertTrue(decorateSlice.contains("DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk)")
+                && decorateSlice.contains("return !pendingDecorations.hasNext()"), "回填逐件推进，装饰全部结束才结案");
         assertTrue(chunk.get("commitCompleted").getFirst().contains("RoadConstructionLedger.markComplete("));
         assertTrue(chunk.get("run").getFirst().contains("ConstructionChunkTransaction"));
         assertTrue(chunk.get("release").getFirst().contains("HugeTreeReservation.releaseChunk("));

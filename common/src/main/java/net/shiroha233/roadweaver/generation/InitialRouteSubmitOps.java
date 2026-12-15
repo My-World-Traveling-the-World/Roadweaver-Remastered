@@ -36,17 +36,11 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 public final class InitialRouteSubmitOps {
     public static BatchGenerationResult submitAndCollectAtStep(
             ServerLevel level, List<StructureConnection> tasks, int step) {
-        return submitAndCollectAtStep(level, tasks, step, false, null);
+        return submitAndCollectAtStep(level, tasks, step, false);
     }
 
     public static BatchGenerationResult submitAndCollectAtStep(
             ServerLevel level, List<StructureConnection> tasks, int step, boolean localOnly) {
-        return submitAndCollectAtStep(level, tasks, step, localOnly, null);
-    }
-
-    public static BatchGenerationResult submitAndCollectAtStep(
-            ServerLevel level, List<StructureConnection> tasks, int step, boolean localOnly,
-            List<BlockPos> prefetchedRoutePositions) {
         boolean startup = InitialGenManager.active;
         InitialGenManager.roadGenerationWorkersActive = startup;
         if (startup) ThreadPoolManager.setSharedRuntimeThreads(Math.max(
@@ -54,7 +48,7 @@ public final class InitialRouteSubmitOps {
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         var settings = ConfigService.captureRouteSettings();
         try (var scope = ConfigService.useRouteSettings(settings)) {
-            prefetchInitialRoadHeights(level, tasks, step, prefetchedRoutePositions);
+            prefetchInitialRoadHeights(level, tasks, step);
             List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), !startup, index -> {
                 StructureConnection task = tasks.get(index);
                 return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
@@ -105,44 +99,32 @@ public final class InitialRouteSubmitOps {
         }
     }
 
-    public static void prefetchInitialRoadHeights(
-            ServerLevel level, List<StructureConnection> tasks, Integer step,
-            List<BlockPos> prefetchedRoutePositions) {
-        if (level == null) return;
-        boolean reusePrewarm = prefetchedRoutePositions != null && !prefetchedRoutePositions.isEmpty();
-        if (!reusePrewarm && (tasks == null || tasks.isEmpty())) return;
+    private static void prefetchInitialRoadHeights(ServerLevel level, List<StructureConnection> tasks, int step) {
+        if (level == null || tasks.isEmpty()) return;
         var seen = new LongOpenHashSet();
-        List<BlockPos> positions = new ArrayList<>();
+        var prefetchPositions = new ArrayList<BlockPos>();
         ModConfig config = ConfigService.captureRouteSettings();
-        int routes = 0;
-        if (reusePrewarm) {
-            routes = tasks == null ? 0 : tasks.size();
-            addColumns(prefetchedRoutePositions, seen, positions);
-        } else {
-            var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-            var pathConfig = step != null && step > 0
-                    ? config.pathfindingCost().withPathGridStep(step) : config.pathfindingCost();
-            var readDraft = PlannedPathCache.batchReader(level, mode, pathConfig);
-            for (StructureConnection task : tasks) {
-                var path = readDraft.apply(task);
-                if (path.isEmpty()) continue;
-                routes++;
-                addColumns(path, seen, positions);
-            }
+        var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+        var pathConfig = step > 0 ? config.pathfindingCost().withPathGridStep(step) : config.pathfindingCost();
+        var readDraft = PlannedPathCache.batchReader(level, mode, pathConfig);
+        int routeCount = 0;
+        for (StructureConnection task : tasks) {
+            var path = readDraft.apply(task);
+            if (path.isEmpty()) continue;
+            routeCount++;
+            addColumns(path, seen, prefetchPositions);
         }
-        if (positions.isEmpty()) return;
+        if (prefetchPositions.isEmpty()) return;
 
-        final int routeCount = routes;
-        final List<BlockPos> prefetchPositions = List.copyOf(positions);
-        final String prefetchStep = step == null ? "default" : step.toString();
+        String prefetchStep = Integer.toString(step);
         var cancelled = BackgroundCpuWork.captureCancellation();
         long startedAt = System.nanoTime();
         AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
         final int batchCount = Math.ceilDiv(prefetchPositions.size(), InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS);
         InitialGenManager.LOGGER.info("【初始精确高度预取开始】 " + "RoadWeaver initial precise height prefetch start: step={} routes={} uniqueColumns={} "
-                        + "batches={} batchColumns={} reusedPrewarm={} backend={} device={}",
+                        + "batches={} batchColumns={} backend={} device={}",
                 prefetchStep, routeCount, prefetchPositions.size(), batchCount,
-                Math.ceilDiv(prefetchPositions.size(), batchCount), reusePrewarm,
+                Math.ceilDiv(prefetchPositions.size(), batchCount),
                 sampler.backendName(), sampler.deviceName());
         List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, !InitialGenManager.active, batch -> {
             int batchNumber = batch + 1;

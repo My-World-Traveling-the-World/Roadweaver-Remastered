@@ -55,6 +55,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private int nextSlice;
     private SharedBridgeConstruction sharedBridges;
     private RoadSliceConstruction.SliceWork activeSlice;
+    private Iterator<Decoration> pendingDecorations;
 
     RoadChunkConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
             RandomSource random, ModConfig cfg, RoadChunkPlan checkedPlan) {
@@ -156,6 +157,13 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         refusals.values().removeIf(refusal -> refusal.stations().isEmpty());
     }
     @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations, currentChunk); }
+    @Override public boolean decorateSlice() {
+        if (!incremental) return ConstructionChunkTransaction.Access.super.decorateSlice();
+        // 修补也会新增装饰，等两轮铺设都结束才固定遍历顺序。
+        if (pendingDecorations == null) pendingDecorations = decorations.iterator();
+        if (pendingDecorations.hasNext()) DecorationExecutor.tryPlaceNext(pendingDecorations, currentChunk);
+        return !pendingDecorations.hasNext();
+    }
     @Override public void commitCompleted() {
         for (long roadFingerprint : completedRoads) {
             markCurrentConstruction(roadFingerprint,

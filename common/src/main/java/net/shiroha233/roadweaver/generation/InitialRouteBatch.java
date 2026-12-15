@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
@@ -20,20 +19,18 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 /** 状态只属于当前开局，工作线程结果由协调器收集后再合入，候选阶段不持久化。 */
 final class InitialRouteBatch {
     final List<StructureConnection> tasks;
-    final List<BlockPos> prewarmedPositions;
     final int configuredStep;
     final int localRepairStep;
     final int[] bounds;
-    private final boolean continuation;
+    final boolean continuation;
     final Map<PlannedPathKey, GenResult> resolved = new HashMap<>();
     final Map<PlannedPathKey, GenResult> protectedGapFallbacks = new HashMap<>();
     final Map<PlannedPathKey, ProfileConflict> profileFailures = new HashMap<>();
     final List<RoadData> generatedRoads = new ArrayList<>();
     List<StructureConnection> remaining;
 
-    InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks, List<BlockPos> prewarmedPositions) {
+    InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks) {
         this.tasks = List.copyOf(tasks);
-        this.prewarmedPositions = prewarmedPositions;
         // 批次归属在创建时确定，后台任务即使在停服时收尾也不能覆盖开局进度。
         continuation = InitialGenManager.isContinuing(level);
         var pathfinding = ConfigService.routeSettings().pathfindingCost();

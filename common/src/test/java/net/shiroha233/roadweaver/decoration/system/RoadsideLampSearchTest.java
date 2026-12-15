@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
+import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.decoration.base.Decoration;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -16,6 +18,28 @@ final class RoadsideLampSearchTest {
     static void bootstrapBlocks() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void pausedDecorationsConsumeOneCompleteItemAtATimeInOriginalOrder() {
+        var placed = new java.util.ArrayList<BlockPos>();
+        var pending = new java.util.LinkedHashSet<Decoration>();
+        var positions = List.of(new BlockPos(4, 64, 8), new BlockPos(6, 64, 8), new BlockPos(8, 64, 8));
+        for (var position : positions) {
+            pending.add(new Decoration(position, null) {
+                @Override public void place() { placed.add(getPos()); }
+            });
+        }
+        var chunk = new ChunkPos(0, 0);
+        var iterator = pending.iterator();
+        DecorationExecutor.tryPlaceNext(iterator, chunk);
+        assertEquals(positions.subList(0, 1), placed);
+        assertEquals(2, pending.size());
+        DecorationExecutor.tryPlaceNext(iterator, chunk);
+        assertEquals(positions.subList(0, 2), placed);
+        DecorationExecutor.tryPlaceDecorations(pending, chunk);
+        assertEquals(positions, placed);
+        assertTrue(pending.isEmpty());
     }
 
     @Test
