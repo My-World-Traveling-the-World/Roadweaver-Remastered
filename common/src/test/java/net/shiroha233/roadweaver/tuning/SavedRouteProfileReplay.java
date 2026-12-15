@@ -117,7 +117,7 @@ public final class SavedRouteProfileReplay {
                 try (var access = new SavedTerrainAccess(terrain, buildRange, false, output);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
                     memory("access");
-                    results.add(replay(input.file(), output, terrainHash, access, endpoints, width));
+                    results.add(replay(input.file(), output, terrainFile, terrainHash, access, endpoints, width));
                 } catch (Exception failure) {
                     results.add(Map.of("input", input.file().toString(), "result", "replay-error",
                             "error", failure.toString()));
@@ -134,12 +134,13 @@ public final class SavedRouteProfileReplay {
         return results;
     }
 
-    private static Map<String, Object> replay(Path input, Path output, String terrainHash,
+    private static Map<String, Object> replay(Path input, Path output, Path terrainFile, String terrainHash,
                                             SavedTerrainAccess access, Endpoints endpoints, int width) throws Exception {
         var report = new LinkedHashMap<String, Object>();
         report.put("input", input.toString());
         report.put("inputSha256", digest(input));
         report.put("terrainSha256", terrainHash);
+        report.put("terrainFile", terrainFile.toString());
         report.put("buildRange", new SavedTerrainExport.BuildRange(
                 access.level.getMinBuildHeight(), access.level.getMaxBuildHeight()));
         report.put("model", endpoints == null ? "saved-column-heights-empty-structures-unbound-endpoints"

@@ -42,6 +42,14 @@
 - **写入与预热**　过滤、候补及生成结果共用一次写盘，成功后发布地图变化。内容相同的重提会替换内存请求。`LEGACY_DIRECT` 跳过粗稿查询，建筑预测只提交缺失快照。批量采样缺稿时保留整批地形范围和共桥协商。200 条自动边、32 条手绘路线的筛选中位耗时为 0.0945 毫秒。1 万处结构的模拟存档更新一条连接仍需 19.211 毫秒。见 [J8 离线对照](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日补路与首村连通)。
 - **施工计时**　`DEFERRED/paused=true` 表示暂停后还要续跑。`CHUNK-PHASE-TIMING` 的 `totalUs` 仅计活动耗时，汇总脚本在有 `waitUs` 时给出 `elapsedUs`。选块阶段和最终排空的结算数分别累计，避免重复计数。
 
+### J8 完整后处理统一对照（2026年12月15日）
+
+冻结旧仓 `2c6547a6` 的 `LegacyProfileReplay` 已补出最终 NBT 和 `roadFile/roadSha256`；新版 `SavedRouteProfileReplay` 同步暴露同一地形文件字段。新增 `RouteParityReplay` 读取两版 `summary.json`，校验同输入、同地形、同端点、同路宽和坡档后，用同一 `RealTerrain` 对最终 NBT 计算站点、长度、累计起伏、七格峰值、统一地形代价、跨度、深切站和统一施工掩码下的未覆盖隧道计数。
+
+west/east 各五路已离线跑到统一汇总（`build/j8-parity-full-{west-band,east-band}.json`）：west 旧版五路 `legacy-column-valid`，新版四路 `offline-candidate-valid`、`ASTAR_BASIC` 为 `profile-rejected`；east 旧版五路 `legacy-column-rejected`，新版五路 `offline-candidate-valid`。旧版最终 NBT 的深切站未覆盖隧道计数明显高于新版；west 旧版五条路线均存在未入洞的深切站，east 旧版五条路线均被最终校验拒收且新版五条全部转为可发布候选。所有结论均来自空结构列高模型，未覆盖真实建筑、发布写块和实机通行。
+
+extreme 严格异常高度输入的新版局部恢复在当前离线夹具触发 `TerrainSamplingCache.getBiome` 的 `RandomState` 空指针；lake 没有可用的原始路线目录，二者保留为后续夹具/实机边界，不能用本轮 west/east 结果外推。完整表格与限制见 [J8](docs/J8-存档地形同输入对照-20261211.md#2026年12月15日完整后处理同输入对照)。
+
 **下一步**　R7 恢复后，用同种子、同线程配置分别测量大档首次迁移、冷启动进服、首路实际通行和整网落盘时间。检查密集共桥、后台续建中断重进与手绘接管，按完整刻复查单站、装饰和刻末写盘的耗时尖峰。整轮提速 20 倍仍待实测。
 
 **按需诊断**　`-Droadweaver.draftTimings=true` 输出各路首次求解、复用原因及补采数，`-Droadweaver.structureStartTimings=true` 输出分结构集解析量和耗时。`-Droadweaver.serverTickTimings=on` 记录每 200 刻和停服尾窗的 P50、P95、P99、最大耗时及严格超过 50 毫秒的刻数。`-Droadweaver.deferredChunkTimings=on`、`-Droadweaver.constructionPhaseTimings=on`、`-Droadweaver.constructionLedgerTimings=on` 分别跟踪回填、区块事务和台账写盘。`python scripts/evidence/summarize_backfill_timings.py <日志文件>` 汇总分阶段样本，`DEFERRED` 按暂停标记分组，`returned` 只表示本次施工调用正常返回。诊断开关默认关闭。

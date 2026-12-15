@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.tuning;
 
 import com.google.gson.GsonBuilder;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderOwner;
 import net.minecraft.core.registries.Registries;
@@ -115,6 +120,7 @@ public final class LegacyProfileReplay {
                 report.put("input", input.toString());
                 report.put("inputSha256", digest(input));
                 report.put("terrainSha256", hash);
+                report.put("terrainFile", csv.toString());
                 report.put("buildRange", range);
                 report.put("replayWidth", width);
                 report.put("requestedStart", endpoints.start().toShortString());
@@ -124,7 +130,18 @@ public final class LegacyProfileReplay {
                 report.put("postprocessSource", Road.class.getProtectionDomain().getCodeSource().getLocation().toString());
                 report.put("model", "legacy-column-heights-empty-structures-preplanned-profile-endpoints");
                 report.put("stages", replay.stages);
-                report.put("result", replay.run(bindEndpoints(readPath(input, 0), endpoints), report));
+                var outcome = replay.runOutput(bindEndpoints(readPath(input, 0), endpoints), report);
+                report.put("result", outcome.result());
+                if (outcome.road() != null) {
+                    var file = output.resolve(input.getFileName().toString().replace(".txt", "") + ".nbt");
+                    var root = new CompoundTag();
+                    root.put("road", RoadData.CODEC.encodeStart(NbtOps.INSTANCE, outcome.road()).getOrThrow());
+                    try (var stream = new DataOutputStream(Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW))) {
+                        NbtIo.write(root, stream);
+                    }
+                    report.put("roadFile", file.toString());
+                    report.put("roadSha256", digest(file));
+                }
                 results.add(report);
             }
             memory("route-end");
@@ -166,7 +183,13 @@ public final class LegacyProfileReplay {
         return cells;
     }
 
+    record Output(String result, RoadData road) {}
+
     private String run(List<BlockPos> raw, Map<String, Object> report) throws Exception {
+        return runOutput(raw, report).result();
+    }
+
+    private Output runOutput(List<BlockPos> raw, Map<String, Object> report) throws Exception {
         // 和新版一样先做无建筑的平面精修，再交给正式端点协议锁高。
         var finalizePath = RoadPathCalculator.class.getDeclaredMethod("finalizePath", List.class, int.class,
                 ServerLevel.class, TerrainSamplingCache.class, PathTerrainField.class, PathfindingCostConfig.class,
@@ -175,7 +198,7 @@ public final class LegacyProfileReplay {
         var finalized = (RoadPathCalculator.PathCalculationResult) finalizePath.invoke(null, raw, width, access.level,
                 access.cache, field, config.pathfinding().snapshot(), null);
         var segments = finalized.segments();
-        if (segments == null || segments.isEmpty()) return "path-finalization-rejected";
+        if (segments == null || segments.isEmpty()) return new Output("path-finalization-rejected", null);
         stage(stages, "finalized-profile", road(segments, List.of(),
                 segments.stream().map(s -> s.middlePos().getY()).toList()), endpoints);
         for (var anchor : List.of(endpoints.start(), endpoints.end())) {
@@ -184,7 +207,7 @@ public final class LegacyProfileReplay {
         RoadData initial = initialProfile(segments);
         stage(stages, "target-profile", initial, endpoints);
         RoadData repaired = RoadPathCalculator.repairFinalHeightConflict(initial, access.level, access.cache, connection);
-        if (repaired == null) return "construction-repair-rejected";
+        if (repaired == null) return new Output("construction-repair-rejected", null);
         if (repaired != initial) {
             // 单路空结构回放没有借道、路口和保护缺口，改线只重算物理跨度。
             segments = repaired.roadSegmentList();
@@ -192,7 +215,7 @@ public final class LegacyProfileReplay {
         }
         stage(stages, "construction-repaired", repaired, endpoints);
         var result = RoadPlanConsistencyService.reconcile(access.level, repaired, access.cache, field, streams, depth);
-        if (result == null) return "span-reconciliation-rejected";
+        if (result == null) return new Output("span-reconciliation-rejected", null);
         stage(stages, "reconciled", result, endpoints);
         result = RoadDataValidator.repairFinalHeightSteps(result);
         stage(stages, "offline-final-candidate", result, endpoints);
@@ -205,7 +228,7 @@ public final class LegacyProfileReplay {
         report.put("waterValid", water.safe());
         report.put("waterReason", water.reason());
         report.put("validation", validation.reason());
-        return validation.valid() && water.safe() && anchored ? "legacy-column-valid" : "legacy-column-rejected";
+        return new Output(validation.valid() && water.safe() && anchored ? "legacy-column-valid" : "legacy-column-rejected", result);
     }
 
     /** 按旧仓 Road.generateRoad 的次序处理深隧道消桥和至多三次桥头回座。 */

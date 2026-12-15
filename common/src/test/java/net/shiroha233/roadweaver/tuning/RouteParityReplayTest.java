@@ -1,0 +1,103 @@
+/* 文件职责：验证统一后验评分器只接受同输入配对，并输出可复核的新旧差异。 */
+package net.shiroha233.roadweaver.tuning;
+
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParser;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Blocks;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.DataOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class RouteParityReplayTest {
+    @TempDir Path directory;
+
+    @Test
+    void sameInputPairsProducesDeltaAndSortsByInputHash() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Path terrain = Files.writeString(directory.resolve("terrain.csv"),
+                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n"
+                        + "0,0,64,64,false,0,minecraft:plains\n"
+                        + "1,0,64,64,false,0,minecraft:plains\n"
+                        + "2,0,64,64,false,0,minecraft:plains\n");
+        Path legacyRoad = writeRoad(directory.resolve("legacy.nbt"), 64);
+        Path nextRoad = writeRoad(directory.resolve("next.nbt"), 65);
+        Path legacySummary = summary(directory.resolve("legacy.json"), inputHash("same"), terrain, legacyRoad, "legacy-column-valid", 5);
+        Path nextSummary = summary(directory.resolve("next.json"), inputHash("same"), terrain, nextRoad, "offline-candidate-valid", 5);
+        Path output = directory.resolve("parity.json");
+        RouteParityReplay.main(new String[]{"--legacy-summary", legacySummary.toString(),
+                "--next-summary", nextSummary.toString(), "--out", output.toString()});
+        var row = JsonParser.parseString(Files.readString(output)).getAsJsonObject()
+                .getAsJsonArray("pairs").get(0).getAsJsonObject();
+        assertEquals("same", row.get("inputSha256").getAsString());
+        assertEquals(2.0, row.getAsJsonObject("legacyMetrics").get("length").getAsDouble(), 0.0001);
+        assertEquals(1.0, row.getAsJsonObject("legacyMetrics").get("totalClimb").getAsDouble(), 0.0001);
+        assertEquals(1.0, row.getAsJsonObject("nextMetrics").get("totalClimb").getAsDouble(), 0.0001);
+        assertEquals(0.0, row.getAsJsonObject("delta").get("totalClimb").getAsDouble(), 0.0001);
+    }
+
+    @Test
+    void mismatchedTerrainOrWidthFailsInsteadOfPairing() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Path terrain = Files.writeString(directory.resolve("terrain.csv"),
+                "x,z,surfaceY,groundY,isWater,waterDepth,biome\n0,0,64,64,false,0,minecraft:plains\n");
+        Path road = writeRoad(directory.resolve("road.nbt"), 64);
+        Path legacy = summary(directory.resolve("legacy.json"), inputHash("same"), terrain, road, "legacy-column-valid", 5);
+        Path next = summary(directory.resolve("next.json"), inputHash("same"), terrain, road, "offline-candidate-valid", 7);
+        assertThrows(IllegalStateException.class, () -> RouteParityReplay.main(
+                new String[]{"--legacy-summary", legacy.toString(), "--next-summary", next.toString()}));
+    }
+
+    private static Path writeRoad(Path file, int y) throws Exception {
+        var stations = new java.util.ArrayList<RoadSegmentPlacement>();
+        for (int x = 0; x < 3; x++) stations.add(new RoadSegmentPlacement(new BlockPos(x, 64, 0),
+                List.of(new BlockPos(x, y, 0))));
+        var road = new RoadData(1, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(new BlockPos(0, 64, 0), new BlockPos(2, 64, 0), SpanType.TUNNEL)),
+                List.of(y - 1, y, y), 1L, 2L);
+        var root = new CompoundTag();
+        root.put("road", RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road).getOrThrow());
+        try (var stream = new DataOutputStream(Files.newOutputStream(file))) {
+            NbtIo.write(root, stream);
+        }
+        return file;
+    }
+
+    private static Path summary(Path file, String hash, Path terrain, Path road, String result, int width) throws Exception {
+        var row = new java.util.LinkedHashMap<String, Object>();
+        row.put("inputSha256", hash);
+        row.put("terrainSha256", "terrain-hash");
+        row.put("terrainFile", terrain.toString());
+        row.put("replayWidth", width);
+        row.put("requestedStart", "0,64,0");
+        row.put("requestedEnd", "2,64,0");
+        row.put("gradeCap", "loose");
+        row.put("result", result);
+        row.put("roadFile", road.toString());
+        row.put("roadSha256", "road-hash");
+        row.put("buildRange", java.util.Map.of("minY", -64, "maxYExclusive", 320));
+        Files.writeString(file, new GsonBuilder().create().toJson(List.of(row)));
+        return file;
+    }
+
+    private static String inputHash(String value) {
+        return value;
+    }
+}
