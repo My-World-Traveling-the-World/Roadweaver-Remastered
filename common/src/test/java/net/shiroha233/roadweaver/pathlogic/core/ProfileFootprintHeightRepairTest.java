@@ -328,15 +328,21 @@ final class ProfileFootprintHeightRepairTest {
         var road = sharedPavementRoad(0, 0);
         var before = RoadProfileRecovery.Profile.fromRoad(road);
         var profileCalls = new AtomicInteger();
-        var searches = new AtomicInteger();
+        var searches = new java.util.ArrayList<ProfileConflict>();
         assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
                 road.roadSegmentList(), road.width(), line -> {
                     if (line == road.roadSegmentList()) return before;
                     profileCalls.incrementAndGet();
                     return sharedPavementProfile(line, before);
-                }, (line, station, conflict, accept) -> searches.incrementAndGet()));
+                }, (line, station, conflict, accept) -> searches.add(conflict)));
         assertTrue(profileCalls.get() > 0, "平台仍须进入正式坡限求解，不能凭几何直接宣称无解");
-        assertEquals(1, searches.get(), "满整格坡没有调坡余量时仍交回既有几何搜索");
+        assertEquals(2, searches.size(), "先比较平台暴露的端点接坡，再保留原净空冲突的几何搜索");
+        assertTrue(searches.getFirst().hasGradeDeficit());
+        assertTrue(searches.getFirst().station() == 0
+                || searches.getFirst().station() == road.roadSegmentList().size() - 1);
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, road.width());
+        assertEquals(clash.later(), searches.getLast().station());
+        assertEquals(clash.earlier(), searches.getLast().limitingStation());
         assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.requireFinalFootprint(road));
     }
 

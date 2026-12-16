@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -94,9 +95,12 @@ public final class ProfileSurfaceRepair {
         try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
             var approach = RawPathSearch.respectPinnedVillageBoundary(config, connection, end, conflict.station() == 0);
             var trees = ObstacleJudge.planningTreeMask(level, box.minX(), box.minZ(), box.maxX(), box.maxZ(), clearance);
-            boolean allowed = MountainDetourCandidateFilter.allowsChange(approach, changed,
-                    pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
-                            || ObstacleJudge.blocksVillageCluster(pos, clearance),
+            // 用完整路径栅格化，接缝横断面的方向也应与最后实际交付一致。
+            var sections = PathPostProcessor.rasterizeStations(candidate.path(), width)
+                    .subList(candidate.first(), candidate.last() + 1);
+            boolean allowed = MountainDetourCandidateFilter.allowsFootprintChange(approach, sections,
+                    pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, 0)
+                            || ObstacleJudge.blocksVillageCluster(pos, 0),
                     (previous, pos) -> trees != null
                             && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ()));
             if (!allowed) return false;
@@ -251,7 +255,8 @@ public final class ProfileSurfaceRepair {
         boolean needsMountainDetour(ProfileConflict conflict) {
             return conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT && conflict.hasGradeDeficit()
                     && (conflict.limitingStation() < from || conflict.limitingStation() > to
-                    || PinnedMountainDetour.missingRun(conflict) > 2L * radius);
+                    // 缺少一个半径的坡长就比较盘山方案，不能先假定直达搜索能提供整个圆直径的额外路程。
+                    || PinnedMountainDetour.missingRun(conflict) > radius);
         }
     }
 

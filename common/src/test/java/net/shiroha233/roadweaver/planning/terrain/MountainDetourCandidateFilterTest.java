@@ -15,6 +15,26 @@ final class MountainDetourCandidateFilterTest {
             new BlockPos(3, 64, 0), new BlockPos(4, 64, 0));
 
     @Test
+    void fiveBlockRoadChecksActualColumnsInsteadOfAThreeBlockSquare() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 12)
+                .mapToObj(z -> new BlockPos(1953, 215, -883 + z)).toList();
+        var sections = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var config = config(CorridorBan.NONE);
+        assertTrue(MountainDetourCandidateFilter.allowsFootprintChange(config, sections,
+                column -> column.getX() <= 1950, (from, to) -> false),
+                "真实1056塔边距中心三格，实际五格铺面应仍能从旁通过");
+        assertFalse(MountainDetourCandidateFilter.allowsFootprintChange(config, sections,
+                column -> column.getX() == 1951 && column.getY() == 215, (from, to) -> false),
+                "实体进入真实路肩时仍须拒绝");
+        assertFalse(MountainDetourCandidateFilter.allowsFootprintChange(config, sections,
+                column -> false, (from, to) -> from.getZ() == -880 && to.getZ() == -879));
+        var village = config(CorridorBan.villageBoxes(
+                new BoundingBox(1953, 0, -877, 1953, 300, -877), null));
+        assertFalse(MountainDetourCandidateFilter.allowsFootprintChange(village, sections,
+                column -> false, (from, to) -> false));
+    }
+
+    @Test
     void routeAndVillageCorridorsUseTheirOwnPathSections() {
         var route = config(CorridorBan.villageBoxes(new BoundingBox(1, 0, 0, 1, 100, 0), null));
         var village = config(CorridorBan.villageBoxes(new BoundingBox(4, 0, 0, 4, 100, 0), null));

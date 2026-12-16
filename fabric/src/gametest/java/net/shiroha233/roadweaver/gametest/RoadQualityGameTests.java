@@ -744,7 +744,8 @@ public final class RoadQualityGameTests implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void movedRoadStationsScheduleReplayAcrossLoadedChunks(GameTestHelper helper) {
         var level = helper.getLevel();
-        var anchor = helper.absolutePos(new BlockPos(1, 84, 1));
+        // 本用例跨三块并在后续刻验收，独立于共享模板区，避免邻近用例清空同列路基。
+        var anchor = helper.absolutePos(new BlockPos(12289, 84, -4095));
         var firstChunk = new ChunkPos(anchor);
         var middleChunk = new ChunkPos(firstChunk.x + 1, firstChunk.z);
         var addedChunk = new ChunkPos(firstChunk.x + 2, firstChunk.z);
@@ -759,7 +760,10 @@ public final class RoadQualityGameTests implements FabricGameTest {
         long newId = RoadShardStorage.computeFingerprint(after);
         long otherId = RoadShardStorage.computeFingerprint(other);
         if (oldId == newId || otherId == newId || otherId == oldId) helper.fail("夹具必须实际换道路指纹");
-        for (var chunk : chunks) level.getChunk(chunk.x, chunk.z);
+        for (var chunk : chunks) {
+            level.getChunk(chunk.x, chunk.z);
+            level.setChunkForced(chunk.x, chunk.z, true);
+        }
         // 测试区之外还有开局路网等待轮询，夹具从已排空的队列开始验证替换事件。
         DeferredInitialRoadConstructionService.clear(level);
 
@@ -779,6 +783,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
             RoadShardStorage.deleteRoad(level, newId);
             RoadShardStorage.deleteRoad(level, otherId);
             DeferredInitialRoadConstructionService.recover(level);
+            for (var chunk : chunks) level.setChunkForced(chunk.x, chunk.z, false);
         };
         var otherPavement = otherStart.east(3).below();
         try {

@@ -106,6 +106,8 @@ final class ProfileRecoverySession {
         private List<BlockPos> line;
         private List<BlockPos> searchLine;
         private int station;
+        private ProfileConflict endpointConflict;
+        private ProfileConflict searchedEndpointConflict;
 
         private RecoveryAttempt(List<RoadSegmentPlacement> segments, int repairsRemaining, Profile before,
                 Function<List<RoadSegmentPlacement>, Profile> steepApproach, ProfileConflict.Rejected failure) {
@@ -142,8 +144,11 @@ final class ProfileRecoverySession {
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
             searchLine = before == null ? line : java.util.stream.IntStream.range(0, line.size())
                     .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
+            tryEndpointDetour();
+            if (accepted != null) return accepted;
             tryLateralCandidates();
             if (accepted == null) search.tryAround(searchLine, station, conflict, this::acceptCandidate);
+            if (accepted == null) tryEndpointDetour();
             if (accepted != null) return accepted;
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
@@ -171,7 +176,7 @@ final class ProfileRecoverySession {
                 if (before != null && ProfileCandidateScope.takeLegacy(
                         segments.stream().map(RoadSegmentPlacement::middlePos).toList()) && heightBudget.take()) {
                     try {
-                        var complete = RoadProfileRecovery.solveCorridorCandidate(before, new ArrayList<>(segments), profiles, null);
+                        var complete = RoadProfileRecovery.solveCorridorCandidate(before, new ArrayList<>(segments), this::solveTracked, null);
                         if (!complete.heights().equals(before.heights())) {
                             Road.LOGGER.info("【完整旧式走廊剖面已定高，继续整路施工验收】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=profile_ready stations={} budget=shared",
                                     complete.segments().size());
@@ -185,8 +190,47 @@ final class ProfileRecoverySession {
                     }
                 }
                 return before == null ? null : ProfileFootprintHeightRepair.tryCandidates(before, width,
-                    conflict, profiles, this::continueFootprintRepairs, heightBudget, true);
+                    conflict, this::solveTracked, this::continueFootprintRepairs, heightBudget, true);
             });
+        }
+
+        /** 小窗口的候选可能暴露远端坡长不足，按原站身份回传，不能把候选下标套回旧站序。 */
+        private Profile solveTracked(List<RoadSegmentPlacement> candidate) {
+            try {
+                return profiles.apply(candidate);
+            } catch (ProfileConflict.Rejected rejected) {
+                var blocked = rejected.conflict();
+                int end = blocked.station(), limiter = blocked.limitingStation();
+                if (before != null && blocked.hasGradeDeficit()
+                        && (end == 0 || end == candidate.size() - 1)
+                        && limiter >= 0 && limiter < candidate.size()) {
+                    int originalEnd = end == 0 ? 0 : segments.size() - 1;
+                    for (int i = 0; i < segments.size(); i++) {
+                        if (segments.get(i) != candidate.get(limiter)) continue;
+                        if (ProfileCandidateGeometry.sameColumn(segments.get(originalEnd).middlePos(),
+                                candidate.get(end).middlePos())
+                                && (endpointConflict == null || (long) blocked.requiredMinY() - blocked.reachableMaxY()
+                                > (long) endpointConflict.requiredMinY() - endpointConflict.reachableMaxY())) {
+                            endpointConflict = new ProfileConflict(blocked.reason(), originalEnd, i,
+                                    blocked.requiredMinY(), blocked.reachableMaxY(), segments.get(i).middlePos());
+                        }
+                        break;
+                    }
+                }
+                throw rejected;
+            }
+        }
+
+        /** 沿用原搜索额度与终验，把真实端点拒因交给已有盘山接坡入口。 */
+        private void tryEndpointDetour() {
+            if (endpointConflict == null || endpointConflict == searchedEndpointConflict) return;
+            var expanded = endpointConflict;
+            searchedEndpointConflict = expanded;
+            Road.LOGGER.info("【局部净空修复暴露远端坡长不足，扩大盘山接坡】 [ROAD-PROFILE-ENDPOINT] originalStations={}/{} endpoint={} limiter={} requiredY={} reachableY={}",
+                    conflict.station(), conflict.limitingStation(), expanded.station(), expanded.limitingStation(),
+                    expanded.requiredMinY(), expanded.reachableMaxY());
+            search.tryAround(searchLine, RoadProfileRecovery.repairStation(expanded, searchLine.size()),
+                    expanded, this::acceptCandidate);
         }
 
         private boolean acceptCandidate(List<BlockPos> candidate) {
@@ -210,11 +254,11 @@ final class ProfileRecoverySession {
                     var centers = rebuilt.stream().map(RoadSegmentPlacement::middlePos).toList();
                     result = ProfileCandidateScope.vertical(centers,
                             candidate.stream().mapToInt(BlockPos::getY).toArray(),
-                            () -> finishCandidate(profiles.apply(rebuilt)));
+                            () -> finishCandidate(solveTracked(rebuilt)));
                 } else {
-                    result = vertical ? RoadProfileRecovery.solveCorridorCandidate(before, rebuilt, profiles,
+                    result = vertical ? RoadProfileRecovery.solveCorridorCandidate(before, rebuilt, this::solveTracked,
                             candidate.stream().mapToInt(BlockPos::getY).toArray(), this::finishCandidate)
-                            : RoadProfileRecovery.solveRetainingExterior(segments, before, rebuilt, profiles, this::finishCandidate);
+                            : RoadProfileRecovery.solveRetainingExterior(segments, before, rebuilt, this::solveTracked, this::finishCandidate);
                 }
                 accepted = result;
                 return result != null;

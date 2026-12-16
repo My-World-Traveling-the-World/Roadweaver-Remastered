@@ -6,6 +6,7 @@ import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
 public final class MountainDetourCandidateFilter {
     private MountainDetourCandidateFilter() {}
@@ -23,6 +24,23 @@ public final class MountainDetourCandidateFilter {
         for (var point : changed) {
             if (blocked.test(point) || blockedEdge.test(previous, point)) return false;
             previous = point;
+        }
+        return true;
+    }
+
+    /** 已栅格化的候选按真实铺装列检查建筑，不能再给每列叠加一个整路半径。 */
+    public static boolean allowsFootprintChange(PathfindingCostConfig village, List<RoadSegmentPlacement> changed,
+            Predicate<BlockPos> blockedColumn, BiPredicate<BlockPos, BlockPos> blockedEdge) {
+        var centers = changed.stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (!RawPathSearch.allowedByCorridor(village, centers)) return false;
+        BlockPos previous = centers.getFirst();
+        for (var station : changed) {
+            var center = station.middlePos();
+            for (var column : station.positions()) {
+                if (blockedColumn.test(column.atY(center.getY()))) return false;
+            }
+            if (blockedEdge.test(previous, center)) return false;
+            previous = center;
         }
         return true;
     }

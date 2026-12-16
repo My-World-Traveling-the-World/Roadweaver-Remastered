@@ -167,11 +167,12 @@ final class HistoricalFootprintReplayTest {
                     assertTrue(PinnedMountainDetour.search(line, conflict, terrain, proposal -> {
                         if (!MountainDetourCandidateFilter.allowsRoute(routeConfig, proposal.path())) return false;
                         var changed = proposal.changed();
-                        int clearance = (width + 1) / 2;
-                        java.util.function.Supplier<Boolean> check = () -> MountainDetourCandidateFilter.allowsChange(
-                                villageConfig, changed, pos -> snapshot != null
-                                        && (StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
-                                                || ObstacleJudge.blocksVillageCluster(pos, clearance)),
+                        var sections = PathPostProcessor.rasterizeStations(proposal.path(), width)
+                                .subList(proposal.first(), proposal.last() + 1);
+                        java.util.function.Supplier<Boolean> check = () -> MountainDetourCandidateFilter.allowsFootprintChange(
+                                villageConfig, sections, pos -> snapshot != null
+                                        && (StructureAvoidanceService.shouldAvoidPlanning(pos, 0)
+                                                || ObstacleJudge.blocksVillageCluster(pos, 0)),
                                 (previous, pos) -> false);
                         boolean allowed = snapshot == null ? check.get() : FootprintStructureFixture.withSnapshot(snapshot, check);
                         if (!allowed && ban.intersectsPath(changed)) {

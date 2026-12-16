@@ -1,0 +1,92 @@
+/* 文件职责：核对局部路幅修复暴露的终点拒因能够回到原站序，并启动扩大绕行。 */
+package net.shiroha233.roadweaver.pathlogic.core;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProfileConstraintFeedbackTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void saved1056WitnessIncludesTheRemoteEndpointBeforeRepeatingTheNarrowBend() throws Exception {
+        RoadData road;
+        try (var input = getClass().getResourceAsStream("/construction/1056-postprocessed-clearance.json.gz");
+             var reader = new java.io.InputStreamReader(new java.util.zip.GZIPInputStream(input),
+                     java.nio.charset.StandardCharsets.UTF_8)) {
+            road = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    com.google.gson.JsonParser.parseReader(reader)).getOrThrow();
+        }
+        var clash = net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.findFootprintClash(
+                road, List.of(), i -> false);
+        assertNotNull(clash);
+        assertEquals(921, clash.earlier());
+        assertEquals(925, clash.later());
+        var witnesses = new java.util.ArrayList<ProfileConflict>();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.repairFinalFootprint(road,
+                candidate -> {
+                    int limiter = candidate.indexOf(road.roadSegmentList().get(749));
+                    throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                            candidate.size() - 1, limiter, road.targetY().getLast(), 178));
+                }, (path, station, conflict, accept) -> witnesses.add(conflict), (profile, conflict) -> {}));
+        assertFalse(witnesses.isEmpty());
+        var endpoint = witnesses.getFirst();
+        assertEquals(954, endpoint.station());
+        assertEquals(749, endpoint.limitingStation());
+        assertEquals(215, endpoint.requiredMinY());
+        assertEquals(178, endpoint.reachableMaxY());
+        assertTrue(witnesses.stream().anyMatch(conflict -> conflict.station() == 925),
+                "扩大绕行未找到方案时，原来的真实净空冲突仍须保留");
+    }
+
+    @Test
+    void footprintRepairCanExpandToTheEndpointWitnessWithoutChangingItsHeight() {
+        var source = returnRoute(2);
+        var wide = returnRoute(8);
+        var stations = PathMetricsOps.rasterizeLocalRepair(source, 5);
+        var heights = stations.stream().map(station -> station.middlePos().getY()).toList();
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(), heights, 12, 34);
+        var expanded = new AtomicBoolean();
+        var searches = new AtomicInteger();
+        var repaired = RoadProfileRecovery.repairFinalFootprint(road, candidate -> {
+            if (expanded.get()) {
+                return new RoadProfileRecovery.Profile(candidate, List.of(),
+                        candidate.stream().map(station -> station.middlePos().getY()).toList());
+            }
+            // 注入远端硬约束拒因，测试恢复编排；真实坡度与地形由整路回放另行核对。
+            throw new ProfileConflict.Rejected(new ProfileConflict(
+                    ProfileConflict.Reason.LOCKED_HEIGHT, candidate.size() - 1, 1, 72, 40));
+        }, (path, station, conflict, accept) -> {
+            searches.incrementAndGet();
+            assertEquals(stations.size() - 1, conflict.station(), "不能继续只围绕原来的共列冲突重搜");
+            assertEquals(1, conflict.limitingStation());
+            assertEquals(stations.get(1).middlePos(), conflict.repairCenter());
+            assertEquals(72, conflict.requiredMinY(), "扩大绕行必须保留原终点高程");
+            expanded.set(true);
+            assertTrue(accept.test(wide));
+        }, (profile, conflict) -> fail("已交付无全幅冲突的扩大绕行，不应记录终态失败"));
+        assertEquals(1, searches.get());
+        assertEquals(road.ownerA2dKey(), repaired.ownerA2dKey());
+        assertEquals(road.ownerB2dKey(), repaired.ownerB2dKey());
+        assertEquals(heights.getFirst(), repaired.targetY().getFirst());
+        assertEquals(heights.getLast(), repaired.targetY().getLast());
+        assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(repaired));
+    }
+
+    private static List<BlockPos> returnRoute(int separation) {
+        return List.of(new BlockPos(0, 64, 0), new BlockPos(12, 64, 0),
+                new BlockPos(12, 64, separation), new BlockPos(0, 68, separation),
+                new BlockPos(0, 68, 18), new BlockPos(44, 68, 18),
+                new BlockPos(44, 68, 28), new BlockPos(32, 72, 28), new BlockPos(32, 72, 36));
+    }
+}

@@ -22,6 +22,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PinnedApproachTest {
     @Test
+    void aSingleRadiusGradeDeficitAlreadyComparesMountainDetours() {
+        var window = new ProfileSurfaceRepair.PinnedApproach(0, 20, new BlockPos(10, 100, 0), 96);
+        int deficit = 96 / GradeCap.riseStations(GradeCap.current()) + 1;
+        var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 20, 0, 144, 144 - deficit);
+        assertTrue(PinnedMountainDetour.missingRun(conflict) > window.radius());
+        assertTrue(PinnedMountainDetour.missingRun(conflict) <= 2L * window.radius());
+        assertTrue(window.needsMountainDetour(conflict));
+        assertFalse(window.needsMountainDetour(new ProfileConflict(
+                ProfileConflict.Reason.LOCKED_HEIGHT, 20, 0, 144, 143)));
+    }
+
+    @Test
     void remoteValleyKeepsHighEndInTheRepairWindowInBothDirections() {
         var path = java.util.stream.IntStream.rangeClosed(0, 320).mapToObj(x -> new BlockPos(x, 100, 0)).toList();
         for (boolean reverse : new boolean[]{false, true}) {
