@@ -6,11 +6,59 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionRepairFinalizerTest {
+    @Test
+    void failingAtTheSecondTowerDoesNotReopenTheGapAtTheFirst() {
+        var original = road();
+        var detour = road();
+        var first = original.roadSegmentList().get(1).middlePos();
+        var second = original.roadSegmentList().get(3).middlePos();
+        var firstGap = new RoadSpan(first, first, SpanType.PROTECTED_GAP);
+        var secondGap = new RoadSpan(second, second, SpanType.PROTECTED_GAP);
+        var both = new RoadData(1, 0, List.of(), List.of(), original.roadSegmentList(),
+                List.of(firstGap, secondGap), original.targetY(), 1, 2);
+        var one = new RoadData(1, 0, List.of(), List.of(), detour.roadSegmentList(),
+                List.of(secondGap), detour.targetY(), 1, 2);
+
+        assertSame(one, RoadStructureFinalizer.recoverCorridor(original, detour,
+                route -> route == original ? both : one));
+        assertSame(one, RoadStructureFinalizer.recoverCorridor(original, detour,
+                route -> route == original ? one : both), "绕行引入更多缺口时恢复原路");
+        assertSame(both, RoadStructureFinalizer.recoverCorridor(original, detour,
+                route -> route == original ? both : null), "水域或施工复核失败的改线不可用");
+        assertNull(RoadStructureFinalizer.recoverCorridor(original, detour, route -> null));
+    }
+
+    @Test
+    void rejectedRiverDetourRestoresTheOriginalCorridorForShortCrossing() {
+        var stations = java.util.stream.IntStream.range(0, 40).mapToObj(x -> {
+            var pos = new BlockPos(x, 64, 0);
+            return new RoadSegmentPlacement(pos, List.of(pos));
+        }).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(),
+                java.util.Collections.nCopies(stations.size(), 64), 1, 2);
+        var restores = new java.util.concurrent.atomic.AtomicInteger();
+        var original = RoadWaterFinalizer.tryDetour(road, () -> { throw conflict(); }, restores::incrementAndGet);
+        assertSame(road, original);
+        assertEquals(1, restores.get());
+        var crossing = CulvertPlanner.crossObserved(original, 12, 1, 8, (x, z) ->
+                x >= 18 && x <= 20 ? CulvertPlanner.Water.wet(64, 63) : CulvertPlanner.Water.dry());
+        assertTrue(crossing.changed());
+        assertEquals(SpanType.ROAD_CROSSING, crossing.road().spans().getFirst().type());
+        assertEquals(66, crossing.road().targetY().get(19));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                RoadWaterFinalizer.tryDetour(road, () -> { throw new java.util.concurrent.CancellationException(); },
+                        restores::incrementAndGet));
+        assertEquals(2, restores.get());
+    }
+
     @Test void automaticRepairPrefersAnOrdinaryApproachOnlyIfTheEarthworkIsBuildable() {
         var stations = java.util.stream.IntStream.range(0, 43).mapToObj(x -> {
             var pos = new BlockPos(x, 64 + Math.clamp(x - 18, 0, 6) / 2, 0);

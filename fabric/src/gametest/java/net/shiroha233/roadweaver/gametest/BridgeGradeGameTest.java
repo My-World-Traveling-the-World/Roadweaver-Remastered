@@ -102,11 +102,7 @@ public final class BridgeGradeGameTest implements FabricGameTest {
                 helper.assertTrue(RoadConstructionLedger.isSettled(level, new ChunkPos(key), fingerprint),
                         "跨块施工须完成或以真实断口结案");
             }
-            RoadShardStorage.flushAll(level);
-            RoadConstructionLedger.flush(level);
-            RoadShardStorage.closeConnection(level);
-            RoadConstructionLedger.clearAll();
-            var reopened = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            var reopened = RoadDiskReplay.reload(level, fingerprint);
             helper.assertTrue(saved.equals(reopened), "程序桥缺口须经磁盘重读保持");
             PathFeature.replayLoadedChunk(level, blockedChunk, 41);
             helper.assertTrue(level.getBlockState(obstacle).is(Blocks.BEDROCK), "重进补建保留实际保护方块");

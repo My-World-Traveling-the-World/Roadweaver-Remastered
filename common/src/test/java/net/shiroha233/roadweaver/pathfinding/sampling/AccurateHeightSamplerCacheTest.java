@@ -21,6 +21,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class AccurateHeightSamplerCacheTest {
 
+    @Test
+    void constructionUsesTheSameCachedColumnsAndChunksWithoutCallingTheBackend() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        sampler.putColumnCached(AccurateHeightSample.key(23, -49), new AccurateHeightSample(81, 73, 81));
+        assertEquals(81, sampler.constructionSurface(23, -49));
+        var point = new BlockPos(-17, 0, 7);
+        sampler.sampleChunks(List.of(ChunkPos.asLong(point.getX() >> 4, point.getZ() >> 4)));
+        int before = backend.chunkCalls.get();
+        assertEquals(sampler.cachedWorldSurfaceWg(point.getX(), point.getZ()).intValue(),
+                sampler.constructionSurface(point.getX(), point.getZ()));
+        assertEquals(before, backend.chunkCalls.get());
+        sampler.clear();
+        assertThrows(IllegalStateException.class, () -> sampler.constructionSurface(23, -49));
+    }
+
     /** 只统计调用次数并返回确定性高度的后端。 */
     private static final class CountingBackend implements AccurateHeightBackend {
         private final AtomicInteger chunkCalls = new AtomicInteger();

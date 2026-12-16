@@ -1,24 +1,71 @@
 package net.shiroha233.roadweaver.worldgen.road;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
-
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
-import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
+import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import org.junit.jupiter.api.Test;
+import tannyjung.tanshugetrees_handcode.systems.Caches.TreeShape;
 
 import static net.shiroha233.roadweaver.worldgen.road.PathFeature.LoadedPlacement.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class LoadedChunkReplayTest {
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unfinishedRefusedAndSupersededSlicesKeepTheTreeUntilSettlement() throws Exception {
+        var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafe.setAccessible(true);
+        var level = (ServerLevel) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(ServerLevel.class);
+        var previous = TreeShape.data;
+        TreeShape.data = new short[]{1143, 0, 0, 0};
+        var tree = new BlockPos(1, 64, 1);
+        var plan = RoadChunkPlan.empty(CHUNK, 4, 1);
+        try {
+            assertTrue(HugeTreeReservation.reserveResult(level, "trees/oak", tree, null, -1).reserved());
+            for (String state : List.of("待补建", "写回失败", "换代", "已结案")) {
+                var access = new RoadChunkConstruction(level, level, CHUNK, RandomSource.create(1), new ModConfig(), plan);
+                if (state.equals("待补建") || state.equals("换代")) {
+                    var pending = RoadChunkConstruction.class.getDeclaredField("incompleteRoads");
+                    pending.setAccessible(true);
+                    ((Set<Long>) pending.get(access)).add(1L);
+                }
+                if (state.equals("写回失败")) {
+                    var failed = RoadChunkConstruction.class.getDeclaredField("refusalWriteFailed");
+                    failed.setAccessible(true);
+                    failed.setBoolean(access, true);
+                }
+                if (state.equals("换代")) {
+                    var refusals = RoadChunkConstruction.class.getDeclaredField("refusals");
+                    refusals.setAccessible(true);
+                    var refusal = new RoadSliceConstruction.RefusalAccumulator(null, 1L);
+                    refusal.stations().put(5, "lava");
+                    ((Map<Long, RoadSliceConstruction.RefusalAccumulator>) refusals.get(access)).put(1L, refusal);
+                    // 当前世界没有发布本次片段，写拒建台账必须延后。
+                    assertThrows(RoadChunkPlan.Deferred.class, () -> access.finish(plan, false));
+                } else {
+                    assertFalse(access.finish(plan, false));
+                }
+                access.release();
+                assertEquals(!state.equals("已结案"), HugeTreeReservation.isReserved(level, tree), state);
+            }
+        } finally {
+            TreeShape.data = previous;
+            HugeTreeReservation.clearForLevel(level);
+        }
+    }
 
     @Test
     void unavailableInitialPlanRetainsDeferredFailureDuringRelease() {

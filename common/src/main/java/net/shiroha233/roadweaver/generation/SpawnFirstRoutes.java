@@ -55,35 +55,36 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     }
 
     /** 续建以距出生点最近的待建端点为起点。同批必须协商的共桥与借道可超过批量上限。 */
-    static List<StructureConnection> nextBatch(ServerLevel level, List<StructureConnection> pending, int limit) {
-        if (pending.size() <= limit) return List.copyOf(pending);
+    static List<StructureConnection> nextBatch(ServerLevel level, List<StructureConnection> pending, SharedDrafts drafts) {
+        if (pending.size() <= 1) return List.copyOf(pending);
         var settings = ConfigService.routeSettings();
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        return nextBatch(level.getSharedSpawnPos(), pending, limit, automatic(level, pending),
+        var reader = PlannedPathCache.reader(level, mode, settings.pathfindingCost());
+        drafts.prepare(reader);
+        return nextBatch(level.getSharedSpawnPos(), pending, 1, automatic(level, pending),
                 settings.roadAppearance().roadWidth(), shareRadius(settings),
-                PlannedPathCache.batchReader(level, mode, settings.pathfindingCost()));
+                reader, drafts);
     }
 
     static List<StructureConnection> nextBatch(BlockPos spawn, List<StructureConnection> pending, int limit,
                                                Set<StructureConnection> eligible, int width, int shareRadius,
                                                Function<StructureConnection, List<BlockPos>> readDraft) {
+        return nextBatch(spawn, pending, limit, eligible, width, shareRadius, readDraft, new SharedDrafts());
+    }
+
+    static List<StructureConnection> nextBatch(BlockPos spawn, List<StructureConnection> pending, int limit,
+                                               Set<StructureConnection> eligible, int width, int shareRadius,
+                                               Function<StructureConnection, List<BlockPos>> readDraft, SharedDrafts drafts) {
         if (limit <= 0) return List.of();
-        var nearest = pending.stream().sorted(Comparator.comparingDouble(edge ->
-                Math.min(horizontal(spawn, edge.from()), horizontal(spawn, edge.to())))).limit(limit).toList();
+        var order = Comparator.comparingDouble((StructureConnection edge) ->
+                Math.min(horizontal(spawn, edge.from()), horizontal(spawn, edge.to())));
+        var nearest = limit == 1 ? pending.stream().min(order).stream().toList()
+                : pending.stream().sorted(order).limit(limit).toList();
         var selected = new HashSet<>(nearest);
         selected.retainAll(eligible);
         if (selected.isEmpty()) return nearest;
         if (shareRadius > 0) includeBridgeCandidates(eligible, selected, shareRadius);
-        // 新档中远端普遍没有粗稿，只有本批持有可复用站段时才读其他待建边。
-        var paths = new HashMap<StructureConnection, List<BlockPos>>();
-        for (var edge : selected) paths.put(edge, readDraft.apply(edge));
-        if (paths.values().stream().anyMatch(path -> path.size() >= 2)) {
-            for (var edge : eligible) {
-                TaskFailures.throwIfInterrupted();
-                paths.computeIfAbsent(edge, readDraft);
-            }
-            includeSharedSections(paths, selected, Math.max(1, width));
-        }
+        drafts.include(eligible, selected, Math.max(1, width), readDraft);
         // 依赖判断只采用自动路线，批次中原有的手绘任务仍交给各自的生成入口。
         selected.addAll(nearest);
         return pending.stream().filter(selected::contains).toList();
@@ -147,7 +148,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         // 已完成的二维边只用于估算里程，旧路的实际连通性已在选路前核对。
         // 旧路单独到村却缺少可通铺面时，再选一遍独立待建线，避免把远端也拉入首批。
         if (selected.isEmpty()) return choose(spawn, villages, tasks, List.of(), paths, width, preselectShareRadius);
-        if (hasDrafts) includeSharedSections(paths, selected, Math.max(1, width));
+        if (hasDrafts) includeRelated(sharedSections(paths, Math.max(1, width)), selected);
         else if (preselectShareRadius > 0) includeBridgeCandidates(paths.keySet(), selected, preselectShareRadius);
         var first = new ArrayList<StructureConnection>();
         var remaining = new ArrayList<StructureConnection>();
@@ -266,8 +267,8 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     private record Deck(StructureConnection edge, BlockPos station) {}
 
     /** 共享甲板可能只有一两站，按同高且路幅相交归组。单个村口或上下层交点不会扩成整张路网。 */
-    private static void includeSharedSections(Map<StructureConnection, List<BlockPos>> paths,
-                                              Set<StructureConnection> selected, int width) {
+    private static Map<StructureConnection, Set<StructureConnection>> sharedSections(
+            Map<StructureConnection, List<BlockPos>> paths, int width) {
         var related = new HashMap<StructureConnection, Set<StructureConnection>>();
         var sections = new HashMap<Section, StructureConnection>();
         var decks = new HashMap<Long, List<Deck>>();
@@ -296,11 +297,68 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
                 decks.computeIfAbsent(key, ignored -> new ArrayList<>()).add(new Deck(edge, station));
             }
         }
+        return related;
+    }
+
+    private static void includeRelated(Map<StructureConnection, Set<StructureConnection>> related,
+                                       Set<StructureConnection> selected) {
         var pending = new ArrayDeque<>(selected);
         while (!pending.isEmpty()) {
             for (var edge : related.getOrDefault(pending.removeFirst(), Set.of())) {
                 if (selected.add(edge)) pending.addLast(edge);
             }
+        }
+    }
+
+    /** 一次远端续建只保存稿件版本和邻接关系。整组退出后可直接复用剩下的组。 */
+    static final class SharedDrafts {
+        private Map<StructureConnection, PlannedPathCache.DraftReader.Stamp> stamps = Map.of();
+        private Map<StructureConnection, Set<StructureConnection>> related = Map.of();
+        private int roadWidth;
+        private PlannedPathCache.DraftReader reader;
+
+        void prepare(PlannedPathCache.DraftReader current) {
+            if (!current.equals(reader)) {
+                stamps = Map.of();
+                related = Map.of();
+                reader = current;
+            }
+        }
+
+        private boolean reusable(Set<StructureConnection> eligible, int width) {
+            if (reader == null || width != roadWidth || eligible.size() > stamps.size()) return false;
+            for (var edge : eligible) {
+                TaskFailures.throwIfInterrupted();
+                var stamp = stamps.get(edge);
+                if (stamp == null || !stamp.current(reader.level())) return false;
+                // 删除或暂缓组内部分道路后，原有中继边不能继续证明另外两条路共用。
+                var neighbors = related.get(edge);
+                if (neighbors != null && !eligible.containsAll(neighbors)) return false;
+            }
+            return true;
+        }
+
+        void include(Set<StructureConnection> eligible, Set<StructureConnection> selected, int width,
+                     Function<StructureConnection, List<BlockPos>> readDraft) {
+            if (!reusable(eligible, width)) {
+                // 新档远端通常还没有草稿，先读本批，避免为缺稿路线遍历整张路网。
+                var paths = new HashMap<StructureConnection, List<BlockPos>>();
+                for (var edge : selected) paths.put(edge, readDraft.apply(edge));
+                if (paths.values().stream().noneMatch(path -> path.size() >= 2)) return;
+                var versions = new HashMap<StructureConnection, PlannedPathCache.DraftReader.Stamp>();
+                for (var edge : eligible) {
+                    TaskFailures.throwIfInterrupted();
+                    var path = paths.computeIfAbsent(edge, readDraft);
+                    if (reader != null && !path.isEmpty()) {
+                        var stamp = reader.stamp(edge, path);
+                        if (stamp != null) versions.put(edge, stamp);
+                    }
+                }
+                related = sharedSections(paths, width);
+                stamps = versions;
+                roadWidth = width;
+            }
+            includeRelated(related, selected);
         }
     }
 

@@ -294,8 +294,9 @@ public final class Road {
             if (!accept.test(rd) || !RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->
-                        publishable(donorConnection, donor, cache, streams))
-                        : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads()
+                        publishable(donorConnection, donor, cache, streams), automatic)
+                        : (automatic ? RoadShardStorage.addConnectionRoads(level, List.of(rd), java.util.Map.of())
+                                : RoadShardStorage.addRoadsDetailed(level, List.of(rd))).acceptedRoads()
                                 .contains(RoadShardStorage.computeFingerprint(rd));
                 if (!published) return null;
                 publishedRoad = rd;
@@ -332,7 +333,7 @@ public final class Road {
                 && FinalRoadStructureValidator.validate(level, owner, road, cache, streams).safe();
     }
 
-    /** 完成结构定稿前的施工修高、路口接驳和涉水收尾，拒收时返回null。 */
+    /** 完成结构定稿前的施工修高、路口接驳和涉水收尾，拒收时返回空值。 */
     private RoadData prepareRoadForStructureFinalization(
             RoadData rd,
             boolean persistImmediately,
@@ -344,37 +345,24 @@ public final class Road {
             long planningRepairStartedAt) {
         BlockPos rawStart = connection.from();
         BlockPos rawEnd = connection.to();
-        RoadData constructionRepaired = RoadPathCalculator.repairFinalHeightConflict(rd, level, cache, connection);
-        if (constructionRepaired == null) {
-            LOGGER.warn("【持久化前施工连续性修复失败，拒绝路线】 " + "RoadWeaver rejected route before persistence because local construction continuity repair failed connection={}->{}",
-                    rawStart, rawEnd);
-            LOGGER.warn("【路线被过滤：施工连续性修复失败】 " + "RoadWeaver route filtered: reason=construction_continuity_repair_failed connection={}->{}",
-                    rawStart, rawEnd);
-            return null;
-        }
-        if (constructionRepaired != rd) {
-            // 校验与落盘必须看到同一组站序、跨度和高度，否则重算结果只停留在局部变量。
-            rd = ConstructionRepairFinalizer.resettle(this, automatic, constructionRepaired, cache, terrain, streams);
-            LOGGER.info("【已接受有界施工高度修复】 " + "RoadWeaver accepted bounded construction-feasibility height repair connection={}->{}",
-                    rawStart, rawEnd);
-        }
-        if (persistImmediately && junction != null) {
-            rd = junction.connect(level, rd, cache);
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            // 借道合并可能改写高程，提交前重新修复合并路的施工可行性，避免接缝产生过深挖填。
-            RoadData mergedConstructionRepaired = RoadPathCalculator.repairFinalHeightConflict(rd, level, cache, connection);
-            if (mergedConstructionRepaired == null) {
-                LOGGER.warn("【路口合并后施工连续性修复失败，拒绝路线】 " + "RoadWeaver rejected merged route because post-junction construction continuity repair failed connection={}->{}",
-                        rawStart, rawEnd);
-                LOGGER.warn("【路线被过滤：路口合并后施工连续性修复失败】 " + "RoadWeaver route filtered: reason=post_junction_construction_repair_failed connection={}->{}",
-                        rawStart, rawEnd);
+        // 合路前后共用一次修高流程。仅当首轮无需修高且合路原样返回时，复用已核对的整幅施工结果。
+        for (int pass = 0; pass < 2; pass++) {
+            var checked = rd;
+            var repaired = RoadPathCalculator.repairFinalHeightConflict(rd, level, cache, connection);
+            if (repaired == null) {
+                String reason = pass == 0 ? "construction_continuity_repair_failed" : "post_junction_construction_repair_failed";
+                LOGGER.warn("【路线被过滤：施工连续性修复失败】 RoadWeaver route filtered: reason={} connection={}->{}",
+                        reason, rawStart, rawEnd);
                 return null;
             }
-            if (mergedConstructionRepaired != rd) {
-                rd = ConstructionRepairFinalizer.resettle(this, automatic, mergedConstructionRepaired, cache, terrain, streams);
-                LOGGER.info("【已接受路口合并后的施工高度修复】 " + "RoadWeaver accepted post-junction construction-feasibility height repair connection={}->{}",
-                        rawStart, rawEnd);
+            if (repaired != rd) {
+                rd = ConstructionRepairFinalizer.resettle(this, automatic, repaired, cache, terrain, streams);
+                LOGGER.info("【已接受施工高度修复】 postJunction={} connection={}->{}", pass > 0, rawStart, rawEnd);
             }
+            if (pass > 0 || !persistImmediately || junction == null) break;
+            rd = junction.connect(level, rd, cache);
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            if (rd == checked) break;
         }
         RoadData consistencyInput = rd;
         rd = reconcileSpans(rd, cache, terrain, streams);
@@ -517,7 +505,8 @@ public final class Road {
         var pavementMode = SegmentPaver.pavementMode(road);
         var unitPreparation = RoadUnitStations.prepare(road);
         var normalized = unitPreparation.road();
-        if (normalized != road) {
+        if (normalized != road && (!RoadDataValidator.validateFinalRoad(normalized).valid()
+                || !RoadPathCalculator.hasBuildableConstructionHeight(normalized, level, cache))) {
             LOGGER.info("【后处理补齐单位施工站并复核新增路幅】 [ROAD-PROFILE-UNIT] stage=postprocessing originalStations={} unitStations={} inserted={}",
                     road.roadSegmentList().size(), normalized.roadSegmentList().size(),
                     normalized.roadSegmentList().size() - road.roadSegmentList().size());
@@ -532,6 +521,10 @@ public final class Road {
                                 solved.heights(), solved.pavementMode());
                     });
             normalized = RoadProfileRecovery.withProfile(normalized, profile);
+        } else if (normalized != road) {
+            // 插站高程可施工时保留已有剖面。整幅净空冲突交给紧接着的局部修复，不能先被整路重求坡挡住。
+            LOGGER.info("【单位插站沿用可施工剖面并继续局部净空修复】 [ROAD-PROFILE-UNIT] stage=postprocessing result=profile_retained originalStations={} unitStations={}",
+                    road.roadSegmentList().size(), normalized.roadSegmentList().size());
         }
         final RoadData prepared = normalized;
         var repaired = RoadProfileRecovery.repairFinalFootprint(prepared,
@@ -559,13 +552,11 @@ public final class Road {
                 span -> span != null && span.type() == SpanType.NETWORK_REUSE)) return road;
         List<RoadSegmentPlacement> rebuilt = PathFinalizeOps.repairRiverRouteSegments(
                 road.roadSegmentList(), road.width(), level, cache, genConfig, connection);
-        if (rebuilt == null || rebuilt == road.roadSegmentList()
-                || rebuilt.equals(road.roadSegmentList())) return road;
+        if (rebuilt == road.roadSegmentList()) return road;
 
-        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                rebuilt.stream().map(RoadSegmentPlacement::middlePos).toList());
-        boolean accepted = false;
-        try {
+        return RoadWaterFinalizer.tryDetour(road, () -> {
+            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                    rebuilt.stream().map(RoadSegmentPlacement::middlePos).toList());
             List<RoadSpan> newSpans = extractPhysicalSpans(rebuilt, level, cache, terrain, streams);
             List<Integer> newTargetY = computeTargetY(rebuilt, newSpans, cache, terrain, streams);
             newSpans = PathSpanExtractor.refineTunnelSpans(newSpans, rebuilt, newTargetY, level, cache);
@@ -574,13 +565,10 @@ public final class Road {
                     road.ownerA2dKey(), road.ownerB2dKey());
             candidate = RoadDataValidator.repairFinalHeightSteps(
                     candidate, level, cache);
-            accepted = RoadDataValidator.validateFinalRoad(candidate).valid()
-                    && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache);
-            return accepted ? candidate : road;
-        } finally {
-            if (!accepted) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
-        }
+            return RoadDataValidator.validateFinalRoad(candidate).valid()
+                    && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache) ? candidate : road;
+        }, () -> PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList()));
     }
 
     /** 同一轮定稿的站点、物理跨度和目标高程。 */

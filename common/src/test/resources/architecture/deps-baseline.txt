@@ -89,10 +89,10 @@ pathfinding -> pathlogic 13
 pathfinding -> persistence 2
 pathfinding -> runtime 14
 pathfinding -> util 3
-pathlogic -> compat 22
+pathlogic -> compat 23
 pathlogic -> config 89
 pathlogic -> core 344
-pathlogic -> decoration 24
+pathlogic -> decoration 26
 pathlogic -> generation 19
 pathlogic -> pathfinding 90
 pathlogic -> persistence 22
@@ -101,10 +101,10 @@ pathlogic -> runtime 21
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 33
+pathlogic -> util 35
 pathlogic -> worldgen 4
 persistence -> config 3
-persistence -> core 37
+persistence -> core 38
 persistence -> map 1
 persistence -> pathfinding 8
 persistence -> pathlogic 6
@@ -175,6 +175,6 @@ worldgen -> api 1
 worldgen -> config 8
 worldgen -> core 20
 worldgen -> decoration 3
-worldgen -> pathlogic 27
+worldgen -> pathlogic 28
 worldgen -> persistence 9
 worldgen -> util 2

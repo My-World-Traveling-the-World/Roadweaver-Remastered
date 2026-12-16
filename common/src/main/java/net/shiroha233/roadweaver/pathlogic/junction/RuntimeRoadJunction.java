@@ -28,9 +28,10 @@ public final class RuntimeRoadJunction {
 
     /** 存储中的主路已被并发改写时拒绝本次候选，由调用方恢复独立原路。 */
     public boolean publish(ServerLevel level, RoadData road,
-            java.util.function.BiPredicate<StructureConnection, RoadData> validateDonor) {
+            java.util.function.BiPredicate<StructureConnection, RoadData> validateDonor, boolean automatic) {
         if (!changed()) {
-            return RoadShardStorage.addRoadsDetailed(level, java.util.List.of(road)).acceptedRoads()
+            return (automatic ? RoadShardStorage.addConnectionRoads(level, java.util.List.of(road), java.util.Map.of())
+                    : RoadShardStorage.addRoadsDetailed(level, java.util.List.of(road))).acceptedRoads()
                     .contains(RoadShardStorage.computeFingerprint(road));
         }
         RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(merge.donor(), road);
@@ -46,6 +47,7 @@ public final class RuntimeRoadJunction {
             }
             if (!validateDonor.test(donorConnection, lowered)) return false;
         }
-        return RoadShardStorage.commitJunction(level, merge.donor(), lowered, road);
+        return automatic ? RoadShardStorage.commitConnectionJunction(level, merge.donor(), lowered, road)
+                : RoadShardStorage.commitJunction(level, merge.donor(), lowered, road);
     }
 }

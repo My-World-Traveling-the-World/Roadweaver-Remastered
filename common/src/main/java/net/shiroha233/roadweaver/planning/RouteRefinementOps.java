@@ -6,6 +6,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -133,7 +134,7 @@ public final class RouteRefinementOps {
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
         var repairConfig = config.pathfindingCost().withPathGridStep(step);
         var sourceConfig = sourceStep == step ? repairConfig : config.pathfindingCost().withPathGridStep(sourceStep);
-        List<CompletableFuture<Void>> refinements = new java.util.ArrayList<>();
+        List<CompletableFuture<?>> refinements = new ArrayList<>();
         Map<StructureConnection, List<BlockPos>> originalPaths = new LinkedHashMap<>();
         Map<StructureConnection, List<LocalSamplingWindow>> windowsByConnection = new LinkedHashMap<>();
         for (StructureConnection connection : connections) {
@@ -168,8 +169,18 @@ public final class RouteRefinementOps {
 
         // 先汇总并去重全部冲突点，统一加速精采，再让不同路线基于共享样本独立拼接局部路径。
 
-        CompletableFuture<Void> sharedConflictPrefetch = prefetchConflictWindowsAsync(
-                level, windowsByConnection, Math.max(1, step));
+        long epoch = ThreadPoolManager.currentEpoch();
+        var sharedConflictPrefetch = prefetchConflictWindowsAsync(level, windowsByConnection, step)
+                .handle((ignored, failure) -> {
+                    ThreadPoolManager.requireCurrentEpoch(epoch);
+                    if (failure == null) return true;
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    if (TaskFailures.unwrap(failure) instanceof java.util.concurrent.RejectedExecutionException rejected)
+                        throw rejected;
+                    RoadPlanningService.LOGGER.warn("【共享精采未完成，按冲突窗口补采缺列】 routes={} step={}",
+                            windowsByConnection.size(), step, failure);
+                    return false;
+                });
         RoadPlanningService.LOGGER.info("【局部冲突窗口预取任务已提交】 " + "RoadWeaver local conflict prefetch scheduled: routes={} windows={} step={} radius={} ",
                 windowsByConnection.size(),
                 windowsByConnection.values().stream().mapToInt(List::size).sum(),
@@ -182,14 +193,13 @@ public final class RouteRefinementOps {
             List<LocalSamplingWindow> localWindows = entry.getValue();
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath =
                     new java.util.concurrent.atomic.AtomicReference<>(originalPaths.get(connection));
-            CompletableFuture<Void> routeRefinement = sharedConflictPrefetch;
+            CompletableFuture<Boolean> routeRefinement = sharedConflictPrefetch;
             for (int windowIndex = 0; windowIndex < localWindows.size(); windowIndex++) {
                 LocalSamplingWindow localWindow = localWindows.get(windowIndex);
                 int[] localBounds = localWindow.bounds();
-                final int currentIndex = windowIndex;
                 RoadPlanningService.LOGGER.info("【当前局部精修窗口与采样精度】 " + "RoadWeaver local route refinement window: step={} padding={} index={}/{} "
                                 + "bounds=[{},{} -> {},{}] connection={}->{}",
-                        step, padding, currentIndex + 1, localWindows.size(),
+                        step, padding, windowIndex + 1, localWindows.size(),
                         localBounds[0], localBounds[1], localBounds[2], localBounds[3],
                         connection.from(), connection.to());
                 // 同一路线的多个窗口顺序处理，避免同键路径缓存并发改写，不同路线仍可并行。
@@ -197,17 +207,23 @@ public final class RouteRefinementOps {
                 boolean profileWindow = profileFailure != null && profileFailure.repairCenter() != null
                         && RoadPlanningService.horizontalDistanceSquared(profileFailure.repairCenter(), localWindow.center())
                         <= (long) localWindow.radius() * localWindow.radius();
-                routeRefinement = routeRefinement.thenCompose(ignored -> {
-                    try (var scope = ConfigService.useRouteSettings(config)) {
-                        return refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
-                                profileWindow ? profileFailure : null, config);
-                    }
-                });
+                // 共享预取失败时，每窗最多补采一次。采样器沿用已命中的列，缺列仅影响本路。
+                routeRefinement = routeRefinement.thenCompose(prefetched -> readyForWindow(
+                        prefetched, level, connection, localWindow, step, config, epoch)
+                        .thenCompose(ignored -> {
+                            ThreadPoolManager.requireCurrentEpoch(epoch);
+                            try (var scope = ConfigService.useRouteSettings(config)) {
+                                return refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
+                                        profileWindow ? profileFailure : null, config);
+                            }
+                        }).thenApply(ignored -> prefetched));
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
             refinements.add(routeRefinement.exceptionally(failure -> {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
+                if (TaskFailures.unwrap(failure) instanceof java.util.concurrent.RejectedExecutionException rejected)
+                    throw rejected;
                 if (drafts != null && TaskFailures.unwrap(failure) instanceof NoSplicePath miss
                         && drafts.retain(key, currentPath.get(), step, miss.conflict,
                                 localWindows.subList(localWindows.indexOf(miss.window), localWindows.size()))) {
@@ -223,6 +239,15 @@ public final class RouteRefinementOps {
             }));
         }
         return CompletableFuture.allOf(refinements.toArray(CompletableFuture[]::new));
+    }
+
+    private static CompletableFuture<Void> readyForWindow(boolean prefetched, ServerLevel level,
+            StructureConnection connection, LocalSamplingWindow window, int step, ModConfig config, long epoch) {
+        if (prefetched) return CompletableFuture.completedFuture(null);
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        try (var scope = ConfigService.useRouteSettings(config)) {
+            return prefetchConflictWindowsAsync(level, Map.of(connection, List.of(window)), step);
+        }
     }
 
     /** 优先沿用已拼接的路线；原档位只用于取底稿，不能充作精修后的产物。 */
@@ -375,7 +400,8 @@ public final class RouteRefinementOps {
         if (level == null || windowsByConnection == null || windowsByConnection.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
+        var unique = new LongOpenHashSet();
+        var positions = new ArrayList<BlockPos>();
         int localStep = Math.max(1, step);
         for (List<LocalSamplingWindow> windows : windowsByConnection.values()) {
             if (windows == null) continue;
@@ -387,21 +413,20 @@ public final class RouteRefinementOps {
                 int maxX = PlanningBoundsOps.saturatingAdd(window.center().getX(), radius);
                 int minZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), -radius);
                 int maxZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), radius);
-                for (int z = minZ; z <= maxZ; z += localStep) {
-                    for (int x = minX; x <= maxX; x += localStep) {
-                        long dx = (long) x - window.center().getX();
-                        long dz = (long) z - window.center().getZ();
-                        if (dx * dx + dz * dz <= radiusSquared) {
-                            unique.putIfAbsent(
-                                    net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(x, z),
-                                    new BlockPos(x, 0, z));
+                for (long z = minZ; z <= maxZ; z += localStep) {
+                    TaskFailures.throwIfInterrupted();
+                    for (long x = minX; x <= maxX; x += localStep) {
+                        long dx = x - window.center().getX();
+                        long dz = z - window.center().getZ();
+                        if (dx * dx + dz * dz <= radiusSquared && unique.add(
+                                net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key((int) x, (int) z))) {
+                            positions.add(new BlockPos((int) x, 0, (int) z));
                         }
                     }
                 }
             }
         }
         if (unique.isEmpty()) return CompletableFuture.completedFuture(null);
-        List<BlockPos> positions = List.copyOf(unique.values());
         long epoch = ThreadPoolManager.currentEpoch();
         var config = ConfigService.captureRouteSettings();
         return submitLocalWork(config, () -> {

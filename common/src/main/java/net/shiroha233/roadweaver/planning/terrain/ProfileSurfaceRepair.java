@@ -54,7 +54,7 @@ public final class ProfileSurfaceRepair {
         return SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
     }
 
-    /** 首稿只提前处理局部圆窗装不下的远端锁高，短接坡沿用原路段的逐格重试。 */
+    /** 端点相距很近也可能缺少数百格坡长。先比较折返，再做逐格重试。 */
     public static boolean needsMountainDetour(List<BlockPos> path, ProfileConflict conflict) {
         var approach = pinnedApproach(path, conflict, repairRadius());
         return approach != null && approach.needsMountainDetour(conflict);
@@ -249,8 +249,9 @@ public final class ProfileSurfaceRepair {
 
     record PinnedApproach(int from, int to, BlockPos center, int radius) {
         boolean needsMountainDetour(ProfileConflict conflict) {
-            return conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
-                    && (conflict.limitingStation() < from || conflict.limitingStation() > to);
+            return conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT && conflict.hasGradeDeficit()
+                    && (conflict.limitingStation() < from || conflict.limitingStation() > to
+                    || PinnedMountainDetour.missingRun(conflict) > 2L * radius);
         }
     }
 

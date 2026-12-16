@@ -61,6 +61,28 @@ class PublishedTopologyTest {
     }
 
     @Test
+    void missingApproachCannotCloseTheDetourButVillageTrimCan(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var shortRoad = road(SPAWN.east(24), MIDDLE, 68);
+            var missing = new RoadData(3, 0, List.of(), List.of(), shortRoad.roadSegmentList(), List.of(),
+                    shortRoad.targetY(), pos2dKey(SPAWN), pos2dKey(MIDDLE));
+            var trimmed = road(MIDDLE, VILLAGE.west(16), 68);
+            var village = new RoadData(3, 0, List.of(), List.of(), trimmed.roadSegmentList(), List.of(),
+                    trimmed.targetY(), pos2dKey(MIDDLE), pos2dKey(VILLAGE));
+            publish(level, List.of(missing, village));
+            assertTrue(RoadTaskExecutor.reachesOriginalEndpoints(level,
+                    new StructureConnection(MIDDLE, VILLAGE.above()), village, List.of()));
+            assertFalse(RoadTaskExecutor.reachesOriginalEndpoints(level,
+                    new StructureConnection(MIDDLE, VILLAGE.above(2)), village, List.of()));
+        });
+        inTemporaryWorld(root, level -> {
+            checkCoverage(level, false);
+            RoadShardStorage.addRoad(level, road(SPAWN, MIDDLE, 68));
+            checkCoverage(level, true);
+        });
+    }
+
+    @Test
     void matchingOwnerKeysCannotBridgeTwoFloorsOrMissingRoads(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             publish(level, List.of(road(SPAWN, MIDDLE, 68)));

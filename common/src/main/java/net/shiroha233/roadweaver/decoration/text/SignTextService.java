@@ -80,6 +80,31 @@ public final class SignTextService {
         SignTextShardStorage.clearLevel(level);
     }
 
+    /** 仅认完整的双面模板。刚立起的空牌还须有同一坐标的待写任务。 */
+    public static boolean isRoadSign(ServerLevel level, HangingSignBlockEntity sign) {
+        var front = sign.getText(true);
+        var back = sign.getText(false);
+        if (sign.isWaxed() || !blank(front, 2, 4)) return false;
+        if (front.getMessage(0, false).equals(Component.translatable("gui.roadweaver.sign.next_location"))) {
+            return front.getMessage(1, false).getString().matches("[0-9]+ m")
+                    && back.getMessage(0, false).equals(Component.literal("----------"))
+                    && back.getMessage(1, false).equals(Component.translatable("gui.roadweaver.sign.welcome"))
+                    && back.getMessage(2, false).equals(Component.translatable("gui.roadweaver.sign.traveller"))
+                    && back.getMessage(3, false).equals(Component.literal("----------"));
+        }
+        if (!blank(back, 0, 4)) return false;
+        if (blank(front, 0, 2)) return SignTextShardStorage.hasMemoryPending(level, sign.getBlockPos());
+        return front.getMessage(0, false).equals(Component.translatable("gui.roadweaver.sign.sea_question.line1"))
+                && front.getMessage(1, false).equals(Component.translatable("gui.roadweaver.sign.sea_question.line2"));
+    }
+
+    private static boolean blank(SignText text, int start, int end) {
+        for (int line = start; line < end; line++) {
+            if (!text.getMessage(line, false).getString().isEmpty()) return false;
+        }
+        return true;
+    }
+
     public static void writeDistanceSign(WorldGenLevel level, BlockPos pos, String text) {
         net.minecraft.world.level.Level l = level.getLevel();
         if (!(l instanceof net.minecraft.server.level.ServerLevel sLevel) || !Level.OVERWORLD.equals(sLevel.dimension())) return;

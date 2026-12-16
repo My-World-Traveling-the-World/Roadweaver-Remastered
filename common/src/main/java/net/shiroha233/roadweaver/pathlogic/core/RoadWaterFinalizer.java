@@ -1,6 +1,7 @@
 /* 文件职责：处理最终水域碰撞、短跨、涵洞及局部绕水，交回同一份终态道路。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import net.minecraft.core.BlockPos;
@@ -22,6 +23,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
@@ -32,6 +34,20 @@ final class RoadWaterFinalizer {
             StreamsReflowingCompat.SamplingSession streams, boolean automatic,
             UnaryOperator<RoadData> buildIntent) {
         return new WaterRepair(owner, rd, cache, terrain, streams, automatic, buildIntent).run();
+    }
+
+    /** 绕行不能接坡时，恢复原走廊，让短跨、涵洞和流体修复继续使用原碰撞位置。 */
+    static RoadData tryDetour(RoadData original, Supplier<RoadData> solve, Runnable restore) {
+        RoadData result = original;
+        try {
+            result = solve.get();
+        } catch (ProfileConflict.Rejected rejected) {
+            TaskFailures.throwIfInterrupted();
+            LOGGER.debug("【绕河未能接坡，继续尝试原线过水】 {}", rejected.conflict());
+        } finally {
+            if (result == original) restore.run();
+        }
+        return result;
     }
 
     /** 一条道路共用同一份配置快照、当前路线及水域校验结果。 */

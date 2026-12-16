@@ -5,6 +5,8 @@ import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.persistence.files.FileBackedAccurateSampleStore;
@@ -325,6 +327,31 @@ public final class AccurateHeightSampler {
     public Integer cachedWorldSurfaceWg(int x, int z) {
         var sample = cachedSample(x, z);
         return sample == null ? null : sample.worldSurfaceWg();
+    }
+
+    /** 洞口施工缺原始列时在当前线程补齐，相邻断面共享整块噪声插值，避免在生成线程等待后台采样许可。 */
+    public int constructionSurface(int x, int z) {
+        var cached = cachedSample(x, z);
+        if (cached != null) return cached.worldSurfaceWg();
+        var source = level.getChunkSource();
+        var generator = source.getGenerator();
+        var random = source.getGeneratorState().randomState();
+        if (!(generator instanceof NoiseBasedChunkGenerator noise)) {
+            return generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, random);
+        }
+        long key = ChunkPos.asLong(x >> 4, z >> 4);
+        var ready = getCached(key);
+        if (ready != null) return ready.worldSurfaceWg(x, z);
+        // 分片自身的读写锁只保护缓存操作。冷启动的并发施工在外层合并同块请求，热读无需等待插值。
+        synchronized (chunkShard(key)) {
+            var chunk = getCached(key);
+            if (chunk == null) {
+                chunk = NoiseChunkHeightSampler.create(level, noise, random).sampleChunk(x >> 4, z >> 4);
+                putCached(key, chunk);
+                publications.publishedTiles(java.util.Set.of(SamplerStatics.tileKey(x, z)));
+            }
+            return chunk.worldSurfaceWg(x, z);
+        }
     }
 
     public AccurateHeightGrid sampleGrid(AccurateHeightGridRequest request) {

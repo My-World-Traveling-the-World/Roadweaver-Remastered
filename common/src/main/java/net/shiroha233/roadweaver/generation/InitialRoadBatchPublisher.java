@@ -262,7 +262,7 @@ final class InitialRoadBatchPublisher {
     }
 
     private static PersistedBatch commit(ServerLevel level, List<RoadData> roads, Map<Long, RoadData> expectedDonors) {
-        RoadChunkChanges committed = RoadShardStorage.addRoadsDetailed(level, roads, expectedDonors);
+        RoadChunkChanges committed = RoadShardStorage.addConnectionRoads(level, roads, expectedDonors);
         if (!roads.isEmpty() && committed.delivered().isEmpty())
             throw new CancellationException("道路批次未交付施工，取消发布开局结果");
         roads.removeIf(road -> !committed.acceptedRoads().contains(RoadShardStorage.computeFingerprint(road)));

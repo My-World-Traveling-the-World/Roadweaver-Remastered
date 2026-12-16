@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.Placem
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
@@ -124,19 +125,23 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         }
         if (!buildPavement(i)) return;
 
-        ModConfig cfg = inputs.cfg();
-        if (centerOwned && cfg.roadAppearance().roadSignsEnabled()) {
-            access.bankSign(decorations, averaged, next, prev, inputs.roadWidth(), inputs.skipSegments(), i);
-        }
-        // 只给已铺好的普通站规划路灯，桥隧及交叉口采用各自的装饰规则。
-        if (centerOwned && !spanMasks.directCrossingAt(i) && !inputs.isBridge()[i]
-                && !spanMasks.tunnelAt(i) && !state.refused(i)) {
+        if (!centerOwned) return;
+
+        // 路面已经铺好，路牌或灯位找不到可用地块时仍允许本站提交。
+        try {
+            ModConfig cfg = inputs.cfg();
+            if (cfg.roadAppearance().roadSignsEnabled()) {
+                access.bankSign(decorations, averaged, next, prev, inputs.roadWidth(), inputs.skipSegments(), i);
+            }
+            if (spanMasks.directCrossingAt(i) || inputs.isBridge()[i] || spanMasks.tunnelAt(i) || state.refused(i)) return;
             int lampInterval = Math.max(1, cfg.lampInterval());
             access.decorate(new DecorationPlanner.PlacementRequest(decorations, middle.atY(baseY), segmentIndex,
-                    next, prev, middlePositions,
-                    inputs.roadWidth(), random,
+                    next, prev, middlePositions, inputs.roadWidth(), random,
                     inputs.buildFrame().stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
                     lampInterval, inputs.roadType() == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL));
+        } catch (RuntimeException exception) {
+            TaskFailures.rethrowIfCancelledOrFatal(exception);
+            LOGGER.warn("【跳过本站装饰】 road={} station={}", inputs.roadFingerprint(), i, exception);
         }
     }
 

@@ -367,9 +367,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                         && owned.intersectsSolid(x, z, villageMinY, maxY)) return owned;
                 continue;
             }
-            if (forcedVerticalOwners.contains(owned.owner())) {
-                // 强制竖向障碍阻挡与建筑盒相交的高度带；完全从基础下方通过的隧道仍按普通高度重叠判定。
-
+            // 竖向投影只供重搜避让。施工已给出实际写入高度，投影不能把楼上其他层算作碰撞。
+            if (!construction && forcedVerticalOwners.contains(owned.owner())) {
                 BoundingBox box = owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)) {
@@ -425,11 +424,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     /**
-     * 端点 XZ 是否落在快照里任意结构（含建筑片）盒的 XZ 范围内。
-     * 供规划前过滤使用：不涉及 Y 与施工高度带，只回答"这个坐标是不是
-     * 处在某个已解析结构的水平范围里"。
+     * XZ 是否落在任意结构（含建筑片）的水平范围内。
+     * 规划据此过滤端点；结构终验可排除完全不碰建筑的施工列，其余列继续按真实高程核对。
      */
-    boolean insideAnyStructureBox(int x, int z) {
+    public boolean insideAnyStructureBox(int x, int z) {
         if (boxesByChunk.isEmpty()) return false;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return false;
@@ -445,13 +443,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
      * 同一点落在多个村庄聚合盒内时返回 null（歧义，不参与过滤）。
      */
     StructureOwnerKey villageOwnerAt(int x, int z) {
-        Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
         // 村庄广场可能没有建筑片盒，归属判断使用同村全部片盒的聚合范围。
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null) continue;
-            if (!isVillageStructure(owned.owner().structureId())) continue;
-            aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
-        }
+        var aggregate = aggregateByOwner(boxes, owner -> isVillageStructure(owner.structureId()));
         StructureOwnerKey unique = null;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : aggregate.entrySet()) {
             if (!insideXZ(entry.getValue(), x, z)) continue;
@@ -644,14 +637,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     Map<StructureOwnerKey, BoundingBox> passThroughVillageBoxes() {
-        Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null
-                    || endpointOwners.contains(owned.owner())
-                    || !isVillageStructure(owned.owner().structureId())) continue;
-            aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
-        }
-        return aggregate;
+        return aggregateByOwner(boxes, owner -> !endpointOwners.contains(owner) && isVillageStructure(owner.structureId()));
     }
 
     static BoundingBox aggregateStructureBox(List<OwnedStructureBox> village) {
@@ -670,13 +656,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     List<OwnedStructureBox> endpointVillageBoxes(BlockPos endpoint) {
         if (endpoint == null) return List.of();
-        Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null
-                    || !endpointOwners.contains(owned.owner())
-                    || !isVillageStructure(owned.owner().structureId())) continue;
-            aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
-        }
+        var aggregate = aggregateByOwner(boxes, owner -> endpointOwners.contains(owner) && isVillageStructure(owner.structureId()));
         long maximumDistanceSquared = (long) ENDPOINT_REPLACEMENT_MATCH_BLOCKS
                 * ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
         long nearestDistance = Long.MAX_VALUE;
@@ -769,14 +749,20 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 forcedVerticalOwners, resolvedStarts, coveredCandidateChunks, expandedRadius);
     }
 
+    private static Map<StructureOwnerKey, BoundingBox> aggregateByOwner(Collection<OwnedStructureBox> boxes,
+            java.util.function.Predicate<StructureOwnerKey> include) {
+        Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
+        for (OwnedStructureBox owned : boxes) {
+            if (owned == null || owned.owner() == null || owned.box() == null || !include.test(owned.owner())) continue;
+            aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
+        }
+        return aggregate;
+    }
+
     static Set<StructureOwnerKey> findEndpointOwners(
             StructureConnection connection, Collection<OwnedStructureBox> boxes) {
         if (connection == null || boxes == null || boxes.isEmpty()) return Set.of();
-        Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null) continue;
-            aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
-        }
+        var aggregate = aggregateByOwner(boxes, owner -> true);
         Set<StructureOwnerKey> owners = new HashSet<>();
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : aggregate.entrySet()) {
             if (containsHorizontal(entry.getValue(), connection.from())

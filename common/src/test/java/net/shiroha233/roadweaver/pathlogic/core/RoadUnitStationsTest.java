@@ -95,6 +95,36 @@ class RoadUnitStationsTest {
     }
 
     @Test
+    void insertedOrdinaryMountainStationsRetainTheirApprovedSlopeWithoutNewPins() {
+        var original = new ArrayList<RoadSegmentPlacement>();
+        for (int x : new int[]{0, 2, 4, 6, 8}) {
+            var center = new BlockPos(x, 64, 0);
+            original.add(new RoadSegmentPlacement(center, List.of(center), x < 8));
+        }
+        var input = road(original, List.of(), List.of(64, 66, 68, 70, 70));
+        var prepared = RoadUnitStations.prepare(input);
+        var profile = RoadProfileRecovery.Profile.fromRoad(prepared.before());
+        var revised = RoadProfileRecovery.solveRetainingExterior(original, profile,
+                prepared.road().roadSegmentList(), candidate -> {
+                    var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
+                    var pairs = RoadProfileRecovery.retainedWholeStepPairs(centers);
+                    assertNotNull(pairs);
+                    assertArrayEquals(new boolean[]{true, true, true, true, true, false, false}, pairs,
+                            "插站只继承原山坡已许可路腿，后面的普通路不得获得许可");
+                    var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                            new ProfileDpSource.Constraints(new int[candidate.size()], null, 8, null,
+                                    new boolean[candidate.size()]));
+                    for (int i : new int[]{1, 3, 5, 7}) {
+                        assertFalse(constraints.pinned(i), "普通山坡新增列仍须按真实地形重新求坡");
+                    }
+                    return new RoadProfileRecovery.Profile(candidate, List.of(), prepared.road().targetY());
+                });
+        assertEquals(prepared.road().targetY(), revised.heights());
+        assertNull(RoadProfileRecovery.retainedWholeStepPairs(revised.segments().stream()
+                .map(RoadSegmentPlacement::middlePos).toList()));
+    }
+
+    @Test
     void sameColumnsAtDifferentLevelsKeepTheirOwnObjectsAndThreeDimensionalSpans() {
         var source = stations(List.of(new BlockPos(0, 64, 0), new BlockPos(4, 64, 0),
                 new BlockPos(4, 80, 4), new BlockPos(0, 80, 4), new BlockPos(0, 80, 0)));

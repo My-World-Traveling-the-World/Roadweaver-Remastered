@@ -177,9 +177,10 @@ public final class LoadedChunkRoadBackfill {
         // 延迟队列按轮到次数轮转；手绘持票任务仍把依赖等待与真正施工区分开。
         if (attempted != null && verified == null) attempted.addAll(pass.deferred());
         long replayDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
-        if (!pass.noConstruction().isEmpty()) {
-            DeferredInitialRoadConstructionService.markNoConstructionRequired(level, pass.noConstruction());
-            if (verified != null) verified.addAll(pass.noConstruction());
+        if (verified != null) {
+            for (long key : pass.noConstruction()) {
+                if (DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level, key)) verified.add(key);
+            }
         }
         long finishedAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
         if (pass.placed() > 0 || !pass.noConstruction().isEmpty()) {
@@ -210,8 +211,14 @@ public final class LoadedChunkRoadBackfill {
                 return outcome;
             }
             // 旧手绘接口没有可持有的票据身份，仍在本次调用内返回最终结果。
+            var queue = DeferredInitialRoadConstructionService.queue(level);
+            long expected = queue.version(key);
             outcome = budget.replay.advance(level, chunk, level.getSeed() ^ key ^ RANDOM_SALT,
                     incremental ? budget::expired : () -> false);
+            // 直接在本次编译的版本上标空，不能等整批施工结束后再移除同键的新路。
+            if (outcome == PathFeature.LoadedPlacement.EMPTY_PLAN && !queue.markEmpty(key, expected)) {
+                outcome = PathFeature.LoadedPlacement.DEFERRED;
+            }
             if (outcome == PathFeature.LoadedPlacement.DEFERRED) TaskFailures.throwIfInterrupted();
             return outcome;
         } catch (RuntimeException failure) {

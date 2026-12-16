@@ -8,7 +8,9 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -84,6 +86,31 @@ class GeometryProtectionProductTest {
         assertEquals(5, rebuilt.roadSegmentList().size());
         assertTrue(rebuilt.roadSegmentList().stream().allMatch(RoadSegmentPlacement::steepGrade));
         assertTrue(rebuilt.roadSegmentList().stream().allMatch(s -> s.openTunnelSide() == -1));
+        assertEquals(road.spans(), rebuilt.spans());
+    }
+
+    @Test
+    void insertedDetourBreaksOldSpanEvenWhenAllOriginalStationsRemain() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 20).mapToObj(START::east).toList();
+        var original = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p), true, -1)).toList();
+        var detour = new java.util.ArrayList<>(centers);
+        detour.addAll(11, List.of(START.offset(10, 0, 1), START.offset(10, 0, 2), START.offset(11, 0, 3),
+                START.offset(12, 0, 2), START.offset(11, 0, 1)));
+        for (var type : List.of(SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE)) {
+            var span = new RoadSpan(centers.get(12), centers.get(8), type);
+            var road = new RoadData(3, 0, List.of(), List.of(), original, List.of(span),
+                    java.util.Collections.nCopies(centers.size(), 64), 1, 2);
+            var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, detour, -1);
+            assertEquals(List.of(new RoadSpan(centers.get(12), centers.get(11), type),
+                    new RoadSpan(centers.get(10), centers.get(8), type)), rebuilt.spans());
+            var masks = ConstructionSpanMasks.of(rebuilt, 0);
+            for (int i = 11; i <= 15; i++) {
+                assertFalse(masks.protectedGapAt(i) || masks.networkReuseAt(i));
+                assertFalse(rebuilt.roadSegmentList().get(i).steepGrade());
+                assertEquals(0, rebuilt.roadSegmentList().get(i).openTunnelSide());
+            }
+            assertTrue(RoadDataValidator.validateForPublication(rebuilt).valid());
+        }
     }
 
     @Test

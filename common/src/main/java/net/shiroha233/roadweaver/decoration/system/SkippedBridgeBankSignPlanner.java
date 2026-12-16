@@ -16,8 +16,6 @@ import java.util.Set;
 public final class SkippedBridgeBankSignPlanner {
     private SkippedBridgeBankSignPlanner() {}
 
-    private static final int SIDE_OFFSET = 2;
-
     public static void addIfSkippedBridgeBank(WorldGenLevel world,
                                              Set<Decoration> out,
                                              BlockPos placePos,
@@ -41,8 +39,7 @@ public final class SkippedBridgeBankSignPlanner {
         Vec3i dir = new Vec3i(nx, 0, nz);
         Vec3i ortho = new Vec3i(-dir.getZ(), 0, dir.getX());
 
-        int halfWidth = Math.max(1, roadWidth / 2);
-        int sideOffset = Math.max(SIDE_OFFSET, halfWidth + 3);
+        int sideOffset = DecorationPlanner.roadsideOffset(roadWidth);
 
         boolean isStart = afterSkip;
         BlockPos shifted = isStart

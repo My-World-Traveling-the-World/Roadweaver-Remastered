@@ -58,6 +58,7 @@ public final class RoadConstructionVolumePlanner {
         TUNNEL,
         TUNNEL_PORTAL,
         TUNNEL_JUNCTION,
+        TUNNEL_FALLING_CAP,
         BRIDGE_DECK,
         BRIDGE_HEADROOM,
         BRIDGE_FALLING_CAP,
@@ -379,14 +380,25 @@ public final class RoadConstructionVolumePlanner {
     /** 可选独立墩在实心块或保护前停下，单独观察可能占地，避免推测的墩长成为拒路依据。 */
     public static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
             Consumer<ColumnVolume> templatePierAudit) {
+        return visitForStructures(road, context, null, visitor, templatePierAudit);
+    }
+
+    /** 只查建筑时，用最大可能施工范围排除远处断面。占地审计仍要遍历完整体积。 */
+    public static boolean visitForStructures(RoadData road, Context context, PlanningSnapshot snapshot,
+            VolumeVisitor visitor, Consumer<ColumnVolume> templatePierAudit) {
         var bridgeWater = context == null || context.level() == null ? null
                 : BridgeConstructionWater.originalTerrain(context.level());
-        return visit(road, context, visitor, templatePierAudit, bridgeWater);
+        return visit(road, context, visitor, templatePierAudit, bridgeWater, snapshot);
     }
 
     /** 离线列高回放可显式提供原始水层，避免依赖服务端区块与噪声生成器。 */
     public static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
             Consumer<ColumnVolume> templatePierAudit, BridgeConstructionWater bridgeWater) {
+        return visit(road, context, visitor, templatePierAudit, bridgeWater, null);
+    }
+
+    private static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
+            Consumer<ColumnVolume> templatePierAudit, BridgeConstructionWater bridgeWater, PlanningSnapshot snapshot) {
         if (road == null || context == null || visitor == null
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()
                 || road.targetY() == null || road.targetY().size() != road.roadSegmentList().size()) {
@@ -419,7 +431,7 @@ public final class RoadConstructionVolumePlanner {
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {
-                if (!visitTunnel(road, context, visitor, centers, profile, masks, segment, index)) return false;
+                if (!visitTunnel(road, context, visitor, centers, profile, masks, snapshot, index)) return false;
                 continue;
             }
             if (!visitOrdinaryRoad(context, visitor, centers, profile, pavementMasks, segment, index)) return false;
@@ -474,14 +486,18 @@ public final class RoadConstructionVolumePlanner {
                                        List<BlockPos> centers,
                                        int[] profile,
                                        SpanMasks masks,
-                                       RoadSegmentPlacement segment,
+                                       PlanningSnapshot snapshot,
                                        int index) {
+        RoadSegmentPlacement segment = road.roadSegmentList().get(index);
         int spanStart = masks.tunnelStart[index] >= 0 ? masks.tunnelStart[index] : Math.max(0, index - 1);
         PlannedSection section = PlannedSectionBuilder.plannedSection(
                 segment, index, centers, profile, spanStart);
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index] || isTunnelJunction(road, index);
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
+        // 即便附近没有建筑，挂壁洞遇水仍会失效。其余断面连封水、玻璃最外圈都碰不到建筑才跳过原始列读取。
+        if (!halfOpen && snapshot != null && TunnelConstructionFootprint.constructionColumns(section)
+                .stream().noneMatch(pos -> snapshot.insideAnyStructureBox(pos.getX(), pos.getZ()))) return true;
         var settings = TunnelBuildSettings.from(context.config());
         int roof = settings.roofOffset();
         boolean portal = !junction && (context.level() == null
@@ -509,7 +525,8 @@ public final class RoadConstructionVolumePlanner {
             int minY = paved.contains(column.asLong()) ? column.getY() - 1 : column.getY() + 1;
             if (!visitor.visit(new ColumnVolume(index, kind, column.getX(), column.getZ(),
                     minY, column.getY() + clearTo))) return false;
-            if ((junction || portal) && !visitFallingCap(visitor, index, kind, column.getX(), column.getZ(),
+            // 洞口和洞内路口只挖到 clearTo，其上方的扫描遇实心顶板即停。
+            if ((junction || portal) && !visitFallingCap(visitor, index, Kind.TUNNEL_FALLING_CAP, column.getX(), column.getZ(),
                     column.getY() + clearTo, 1)) return false;
         }
         if (junction) {

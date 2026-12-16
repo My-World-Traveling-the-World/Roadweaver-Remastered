@@ -97,11 +97,11 @@ public final class FinalRoadStructureValidator {
     static RoadData retainLocalizedSurfaceGaps(PlanningSnapshot snapshot, RoadData road,
             RoadConstructionVolumePlanner.Context context) {
         var gaps = new LocalizedSurfaceGaps(road);
-        boolean allLocal = RoadConstructionVolumePlanner.visit(road, context, volume -> {
+        boolean allLocal = RoadConstructionVolumePlanner.visitForStructures(road, context, snapshot, volume -> {
             if (!isRoadBodyVolume(volume.kind())) return true;
             Collision hit = findCollision(snapshot, volume);
             return hit == null || gaps.record(hit);
-        });
+        }, null);
         if (!allLocal) return null;
         var candidate = gaps.finish();
         // 扫全量碰撞后再核实施工端确实跳过它们；其他保留站必须仍是合法产物。
@@ -218,7 +218,8 @@ public final class FinalRoadStructureValidator {
                     "Final road validation requires a complete structure snapshot");
         }
         AtomicReference<Collision> collision = new AtomicReference<>();
-        boolean completed = RoadConstructionVolumePlanner.visit(road, context, volume -> {
+        boolean completed = RoadConstructionVolumePlanner.visitForStructures(road, context,
+                audit == null ? snapshot : null, volume -> {
             // 净空与实体共同决定道路能否施工。落块另按能否被清除的规则判定，保留挡得住下落的实心块。
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
@@ -238,7 +239,7 @@ public final class FinalRoadStructureValidator {
     /** 端点归属允许普通路与既有村道平接。重建路幅后仍要复核路面上方的真实建筑。 */
     private static Collision findCollision(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.ColumnVolume volume) {
         OwnedStructureBox owned = switch (volume.kind()) {
-            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP -> snapshot.findFallingCapCollision(
+            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP -> snapshot.findFallingCapCollision(
                     volume.x(), volume.z(), volume.minY(), volume.maxY());
             default -> snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(),
                     volume.maxY(), volume.villageMinY());
@@ -293,7 +294,7 @@ public final class FinalRoadStructureValidator {
         return switch (kind) {
             // 模板净空决定桥面是否可走，与实体甲板一样使用最终结构占地校验。
             case ROAD, TUNNEL, TUNNEL_PORTAL, TUNNEL_JUNCTION, BRIDGE_DECK, BRIDGE_HEADROOM -> true;
-            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP -> true;
+            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP -> true;
             case BRIDGE_TEMPLATE, BRIDGE_GLASS, BRIDGE_SUPPORT, BRIDGE_PIER -> true;
         };
     }
@@ -323,7 +324,7 @@ public final class FinalRoadStructureValidator {
         while (true) {
             // 施工体积先全扫一次，坡道真的改变并产生新碰撞时才需要新一轮。
             var additions = new java.util.BitSet(count);
-            boolean complete = RoadConstructionVolumePlanner.visit(current, context, volume -> {
+            boolean complete = RoadConstructionVolumePlanner.visitForStructures(current, context, snapshot, volume -> {
                 if (!isRoadBodyVolume(volume.kind())) return true;
                 Collision hit = findCollision(snapshot, volume);
                 if (hit == null || additions.get(hit.segmentIndex())) return true;
@@ -331,7 +332,7 @@ public final class FinalRoadStructureValidator {
                 if (index <= 0 || index >= count - 1 || marked.get(index) || !verified.test(hit)) return false;
                 additions.set(index);
                 return true;
-            });
+            }, null);
             if (!complete) return null;
             if (additions.isEmpty()) return current;
             marked.or(additions);

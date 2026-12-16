@@ -37,8 +37,8 @@ class ConstructionBudgetWiringTest {
             "后台调度必须把真实尝试集合交给队列结案");
         var settlement = methods("generation/DeferredChunkQueue.java").get("settle").getFirst();
         assertTrue(settlement.contains("!attempted.contains(key)") && settlement.contains("hint(key)")
-                && settlement.contains("settled.test(key) && remove(key)"),
-            "预算未触达的区块应继续待办，实际结案后才能移除");
+                && settlement.contains("settled.test(key) && remove(key, expected)"),
+            "预算未触达的区块应继续待办，实际结案后只移除本次复核的版本");
     }
     @Test void sharedBridgeProductionUsesSparseIndexWithoutSuppressingDebugPairs() throws Exception {
         var bodies = methods("pathlogic/bridge/BridgeShareService.java").get("inspect");
@@ -185,7 +185,8 @@ class ConstructionBudgetWiringTest {
         assertTrue(release.contains(compact(notify)), "后续片段延后时也须刷新已落块的道路");
         assertTrue(release.contains(compact("if (settled) HugeTreeReservation.releaseChunk(server, currentChunk);")),
                 "只有区块结案后才允许释放本块巨树预留");
-        assertTrue(finish.contains(compact("settled = true;")), "finish 必须标记区块已结案");
+        assertTrue(finish.contains(compact("settled = !refusalWriteFailed && abandoned.containsAll(incompleteRoads);")),
+                "缺口写回失败或仍有道路未结案时须继续保护树体");
     }
     @Test void realChunkEntryUsesPhaseObservedTransaction() throws Exception {
         // 计时组件行为测试不能替代真实入口；同时守住世界入口和事务包装两段接线。

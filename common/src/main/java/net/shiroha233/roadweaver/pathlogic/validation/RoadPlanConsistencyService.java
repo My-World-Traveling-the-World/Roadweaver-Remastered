@@ -47,7 +47,7 @@ public final class RoadPlanConsistencyService {
                     && FinalRoadWaterValidator.validate(level, softened, cache, streams).safe()
                     && structureSafe.test(softened)) {
                 selected = softened;
-                LOGGER.info("【最终普通路坡面已补足半砖平台】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey());
+                LOGGER.info("【最终路坡面已补足半砖平台】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey());
             }
             // 末次修坡与路口改写都已结束。用新路堑的施工体积复验，才允许改动发布的跨度。
             try {

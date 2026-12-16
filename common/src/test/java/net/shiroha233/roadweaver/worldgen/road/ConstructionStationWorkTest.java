@@ -72,6 +72,16 @@ class ConstructionStationWorkTest {
         assertEquals(old.random.nextLong(),now.random.nextLong());
     }
 
+    @Test void decorationPlanningFailureKeepsPavedStationsAndAllowsLaterConstruction() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.throwInDecoration = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertTrue(fixture.state.completed(), "装饰找位失败不能撤销已铺路面或中断后续站点");
+        assertTrue(fixture.refusals.isEmpty());
+        assertTrue(fixture.events.contains("sign:15"), "须实际继续走到当前区块的末站");
+    }
+
     @Test void rejectedTunnelKeepsItsGradeAndNeverPavesOnTheSurface() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;
@@ -246,6 +256,7 @@ class ConstructionStationWorkTest {
         final ConstructionStationWork.Inputs inputs;
         final ConstructionStationAccess access;
         boolean throwAfterPave;
+        boolean throwInDecoration;
         boolean allowSuccess;
         boolean rejectTunnel;
         boolean protectTunnel;
@@ -359,6 +370,7 @@ class ConstructionStationWorkTest {
                     }
                     case "bankSign":events.add("sign:"+args[6]);return null;
                     case "decorate": {
+                        if (throwInDecoration) throw new IllegalStateException("模拟路灯找位失败");
                         var request = (DecorationPlanner.PlacementRequest) args[0];
                         assertSame(decorations, request.out());
                         assertSame(random, request.random());

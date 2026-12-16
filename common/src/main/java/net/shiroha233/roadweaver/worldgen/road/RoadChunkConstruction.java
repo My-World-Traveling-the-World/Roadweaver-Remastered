@@ -52,6 +52,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private final Set<Long> incompleteRoads = new HashSet<>();
     private final Map<Long, Object> constructionVersions = new HashMap<>();
     private boolean refusalWriteFailed;
+    private boolean settled;
     private boolean incremental;
     private int nextSlice;
     private SharedBridgeConstruction sharedBridges;
@@ -185,7 +186,6 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             throw new RoadChunkPlan.Deferred();
     }
     @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
-        settled = true;
         // 有具体拒建原因且无法修复的道路片段持久记为未施工，防止重启后反复回填。
         // 同区块各路独立结案，缺少拒建原因的失败片段继续等待重试。
         Set<Long> abandoned = Set.of();
@@ -225,7 +225,8 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                         slice.segmentCount(), outcome, gapRepairApplied));
             }
         }
-        // 调度通过台账识别终态；返回值单独报告实际施工。
+        // 只有全部未完工片段都已提交拒建记录才可释放预留。换代中断或写回失败时仍须重试。
+        settled = !refusalWriteFailed && abandoned.containsAll(incompleteRoads);
         return !completedRoads.isEmpty();
     }
     @Override public void release() {
@@ -238,7 +239,6 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             if (settled) HugeTreeReservation.releaseChunk(server, currentChunk);
         }
     }
-    private boolean settled;
 
     /** 每轮复用已成功落块的共桥证据；重绘前重新收集，暂停期间保留原片段和随机源。 */
     @Override public boolean processSlice(RoadChunkPlan plan) {

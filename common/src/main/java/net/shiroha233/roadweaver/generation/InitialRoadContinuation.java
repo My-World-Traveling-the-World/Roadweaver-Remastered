@@ -39,6 +39,7 @@ final class InitialRoadContinuation {
     private final List<StructureConnection> junctions;
     private final int total;
     private final BatchRetries retries = new BatchRetries();
+    private final SpawnFirstRoutes.SharedDrafts sharedDrafts = new SpawnFirstRoutes.SharedDrafts();
     private volatile List<StructureConnection> pending;
     private List<StructureConnection> selected = List.of();
     private FutureTask<PublishedBatch> work;
@@ -170,7 +171,7 @@ final class InitialRoadContinuation {
             try (permit; var scope = ConfigService.useRouteSettings(settings)) {
                 ThreadPoolManager.requireCurrentEpoch(batchEpoch);
                 RuntimeLoadPolicy.beforeBackgroundUnit(false);
-                selected = SpawnFirstRoutes.nextBatch(level, ready, 1);
+                selected = SpawnFirstRoutes.nextBatch(level, ready, sharedDrafts);
                 // 借道和补边仍需看到同一版连接表中的既有道路。
                 return coordinator.generate(selected, snapshot.all(), batchEpoch);
             } finally {

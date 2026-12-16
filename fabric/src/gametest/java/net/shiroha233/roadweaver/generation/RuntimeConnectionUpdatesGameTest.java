@@ -56,18 +56,20 @@ public final class RuntimeConnectionUpdatesGameTest implements FabricGameTest {
         var connections = new ArrayList<>(provider.getStructureConnections(level));
         connections.add(original);
         provider.setStructureConnections(level, connections);
+        helper.assertTrue(provider.getStructureConnections(level).stream().anyMatch(connection ->
+                PlanningUtils.sameEdge(connection, original) && connection.status() == ConnectionStatus.PLANNED),
+                "发布前应有待建连接");
         var road = road(original);
         long fingerprint = RoadShardStorage.computeFingerprint(road);
         RoadShardStorage.addRoads(level, List.of(road));
         var accepted = new AtomicBoolean();
-        var released = new AtomicBoolean();
         var attempt = new RoadGenerationService.GenerationAttempt(original,
                 RoadGenerationService.GenerationOutcome.completed(road));
+        // 在发布完成的回调里核对状态，避免后一刻正常的后台续建抢先消费这条待建边。
         RuntimeConnectionUpdates.publish(level, ThreadPoolManager.currentEpoch() - 1, original, attempt,
-                route -> accepted.set(true), () -> released.set(true));
-        helper.runAfterDelay(4, () -> {
+                route -> accepted.set(true), () -> {
             try {
-                helper.assertTrue(released.get() && !accepted.get(), "旧纪元只能清理结果");
+                helper.assertTrue(!accepted.get(), "旧纪元只能清理结果");
                 helper.assertTrue(RoadShardStorage.loadByFingerprint(level, fingerprint) == null, "旧结果不得遗留道路");
                 helper.assertTrue(provider.getStructureConnections(level).stream().anyMatch(connection ->
                         PlanningUtils.sameEdge(connection, original) && connection.status() == ConnectionStatus.PLANNED),

@@ -34,9 +34,7 @@ final class VillageEndpointFilter {
                                        BiPredicate<BlockPos, StructureOwnerKey> matchesStart) {
         List<StructureConnection> kept = new ArrayList<>(connections.size());
         List<StructureConnection> filtered = new ArrayList<>();
-        // 两端点都在同一个村庄盒内的"村内连接"（真机 village_iberian
-        // (-864,752)↔(-813,716)，14 格）不算"这个村庄的路"，因此不参与安全阀二。
-        // 否则阀门会把它保下来，而它必然规划失败 → 每局固定 failed=1。
+        // 村内连接不能作为该村唯一的对外通路。
         Set<StructureConnection> villageInternal = new HashSet<>();
         // 无可用快照时不建索引；首次需要判端点时才扫一次结构表，之后只查 X/Z 键。
         VerifiedEndpoints verified = null;
@@ -50,44 +48,21 @@ final class VillageEndpointFilter {
             if (verified == null) verified = new VerifiedEndpoints(knownInfos, matchesStart);
             boolean fromUnknown = verified.isUnknown(connection.from());
             boolean toUnknown = verified.isUnknown(connection.to());
-            StructureConnection matched = null;
-            // 不再要求两端点距离 ≤ ENDPOINT_REPLACEMENT_MATCH_BLOCKS(24)。
-            // villageOwnerAt(unknown) 已经证明未知端点落在该村庄的建筑聚合盒内；距离不提供
-            // 额外信息，而大村庄的盒子动辄 60+ 格（真机 village_iberian：(-864,752)↔(-813,716)
-            // 相距 62.4 格），24 格闸门会让这条过滤对大村庄永远失效。
-            //
-            // 另一端必须**确实就是那个村庄**。旧代码用 ownsEndpoint(village)，
-            // 而 endpointOwners 是两个端点 owner 的并集——未知端点自己也会被
-            // 仅从附近唯一已确认建筑推断端点所有者。
-            // owner=village_iberian）而进入该集合。于是**别的村庄**通往这个未知点的正常路
-            // （真机 (-1104,304)->(-813,716)、(-480,480)->(-813,716)，两条都是 COMPLETED）
-            // 也会被判为"村庄 V ↔ V 盒内未知点"而被过滤。现在改为按已核验结构位点核对
-            // 另一端点的区块与结构 id，必须与村庄 owner 完全一致。
-            if (fromUnknown && !toUnknown) {
-                StructureOwnerKey village = snapshot.villageOwnerAt(
-                        connection.from().getX(), connection.from().getZ());
-                if (village != null && verified.matches(connection.to(), village)) {
-                    matched = connection;
-                    logFilteredVillageEndpoint(village, connection.from(), connection.to(), connection);
-                    if (village.equals(snapshot.villageOwnerAt(
-                            connection.to().getX(), connection.to().getZ()))) {
-                        villageInternal.add(connection);
-                    }
-                }
-            } else if (toUnknown && !fromUnknown) {
-                StructureOwnerKey village = snapshot.villageOwnerAt(
-                        connection.to().getX(), connection.to().getZ());
-                if (village != null && verified.matches(connection.from(), village)) {
-                    matched = connection;
-                    logFilteredVillageEndpoint(village, connection.to(), connection.from(), connection);
-                    if (village.equals(snapshot.villageOwnerAt(
-                            connection.from().getX(), connection.from().getZ()))) {
-                        villageInternal.add(connection);
-                    }
-                }
+            if (fromUnknown == toUnknown) {
+                kept.add(connection);
+                continue;
             }
-            if (matched == null) kept.add(connection);
-            else filtered.add(matched);
+            // 大村庄可能横跨多个区块。须单独核验另一端的归属，避免误删邻村来路。
+            var unknown = fromUnknown ? connection.from() : connection.to();
+            var known = fromUnknown ? connection.to() : connection.from();
+            var village = snapshot.villageOwnerAt(unknown.getX(), unknown.getZ());
+            if (village == null || !verified.matches(known, village)) {
+                kept.add(connection);
+                continue;
+            }
+            filtered.add(connection);
+            logFilteredVillageEndpoint(village, unknown, known, connection);
+            if (village.equals(snapshot.villageOwnerAt(known.getX(), known.getZ()))) villageInternal.add(connection);
         }
         if (filtered.isEmpty()) {
             return new EndpointFilterOutcome(kept, List.of(), false, "");

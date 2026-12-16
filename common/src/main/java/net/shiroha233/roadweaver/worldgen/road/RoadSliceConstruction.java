@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadsideClearance;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.HeightProfileService;
 import net.shiroha233.roadweaver.pathlogic.bridge.BuoyMarkerPlanner;
 import org.slf4j.Logger;
@@ -101,6 +102,7 @@ final class RoadSliceConstruction {
 
         var prepared = prepare(data, slice);
         var inputs = prepared.inputs();
+        RoadsideClearance.clear(world, inputs, prepared.profile());
         var state = new ConstructionSliceState(segments.size(), slice.segmentCount(), slice::segmentIndexAt);
         state.profile(prepared.profile());
         var work = new ConstructionStationWork(inputs, state,

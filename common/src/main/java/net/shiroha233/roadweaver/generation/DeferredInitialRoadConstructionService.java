@@ -25,11 +25,9 @@ public final class DeferredInitialRoadConstructionService {
     // 默认不计时，避免把诊断日志 I/O 混入常态主线程耗时。
     private static final boolean TIMINGS = "on".equalsIgnoreCase(
             System.getProperty("roadweaver.deferredChunkTimings", "off"));
-    /** 两轮选块至少相隔十刻。其他入口已耗尽额度时保留队首，下一刻再试。 */
+    /** 空转、超时和等待依赖时退避十刻。 */
     private static final int DRAIN_INTERVAL_TICKS = 10;
     private static final Map<ServerLevel, State> STATES = new ConcurrentHashMap<>();
-    /** 空计划只在当前会话和当前道路占地内有效。新路经过此块时重新排队。 */
-    private static final Map<ServerLevel, Set<Long>> NO_CONSTRUCTION_REQUIRED = new ConcurrentHashMap<>();
 
     private DeferredInitialRoadConstructionService() {
     }
@@ -55,7 +53,7 @@ public final class DeferredInitialRoadConstructionService {
         // 仅在恢复过部分视图时清除旧计划和空块标记；健康启动的热计划和队列可直接复用。
         if (state.needsRecovery || (!state.recovered && RoadShardStorage.reloadedAfterReadFailure(level))) {
             RoadShardStorage.refreshRecoveredPlans(level);
-            NO_CONSTRUCTION_REQUIRED.remove(level);
+            state.pending.clearEmptyPlans();
         }
         int recovered = 0;
         CompletedChunk completed = (chunk, fingerprint) -> RoadConstructionLedger.isSettled(level, chunk, fingerprint);
@@ -98,6 +96,10 @@ public final class DeferredInitialRoadConstructionService {
         return STATES.computeIfAbsent(level, ignored -> new State()).budget;
     }
 
+    static DeferredChunkQueue queue(ServerLevel level) {
+        return STATES.computeIfAbsent(level, ignored -> new State()).pending;
+    }
+
     /** 同一刻的手绘、玩家和延迟回填合并提交。没有新任务时仍处理失败重试。 */
     public static void finishTick(ServerLevel level) {
         State state = STATES.get(level);
@@ -122,9 +124,10 @@ public final class DeferredInitialRoadConstructionService {
         if (state.budget.pendingBackfill()) {
             var budget = LoadedChunkRoadBackfill.budget(level);
             long key = budget.replay.key();
+            long expected = state.pending.version(key);
             try {
                 resumed = LoadedChunkRoadBackfill.resume(level, budget);
-                if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key)) {
+                if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key, expected)) {
                     state.completed++;
                     logDrainedIfIdle(level, state, resumed, 1);
                 }
@@ -152,12 +155,7 @@ public final class DeferredInitialRoadConstructionService {
             if (loaded == null) {
                 return DeferredChunkQueue.Probe.WAITING;
             }
-            if (isMarkedNoConstructionRequired(level, key) || isComplete(level, key)) {
-                if (state.pending.remove(key)) {
-                    return DeferredChunkQueue.Probe.SETTLED;
-                }
-                return DeferredChunkQueue.Probe.WAITING;
-            }
+            if (isComplete(level, key)) return DeferredChunkQueue.Probe.SETTLED;
             loadedForThisDrain.put(key, loaded);
             return DeferredChunkQueue.Probe.BUILDABLE;
         }, budget::expired);
@@ -176,14 +174,18 @@ public final class DeferredInitialRoadConstructionService {
         }
         var attempted = new java.util.HashSet<Long>();
         int placed = LoadedChunkRoadBackfill.placeSelectedLoadedChunks(level, loadedForThisDrain, attempted);
-        int settledNow = state.pending.settle(sample, attempted,
-                key -> isMarkedNoConstructionRequired(level, key) || isComplete(level, key));
+        int settledNow = state.pending.settle(sample, attempted, key -> isComplete(level, key), selection.revision());
         state.completed += settledNow;
-        state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
+        state.cooldownTicks = cooldown(sample.size(), settledNow, budget.expired());
         LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
                 state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
         return resumed + placed;
+    }
+
+    /** 满批且已结案、有时间余额时下一刻继续；冷却不影响正在推进的跨刻游标。 */
+    static int cooldown(int selected, int settled, boolean expired) {
+        return selected == DeferredChunkQueue.BUILD_LIMIT && settled > 0 && !expired ? 0 : DRAIN_INTERVAL_TICKS - 1;
     }
 
     private static void logDrainedIfIdle(ServerLevel level, State state, int placed, int settled) {
@@ -196,7 +198,6 @@ public final class DeferredInitialRoadConstructionService {
     public static void clear(ServerLevel level) {
         if (level != null) {
             State state = STATES.remove(level);
-            NO_CONSTRUCTION_REQUIRED.remove(level);
             if (state != null) state.budget.cancel();
         }
     }
@@ -204,64 +205,28 @@ public final class DeferredInitialRoadConstructionService {
     public static void clearAll() {
         STATES.values().forEach(state -> state.budget.cancel());
         STATES.clear();
-        NO_CONSTRUCTION_REQUIRED.clear();
     }
 
     /** 服务端线程确认计划为空后移出待办，后续回填可直接跳过。 */
     public static void markNoConstructionRequired(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return;
-        Set<Long> marked = NO_CONSTRUCTION_REQUIRED.computeIfAbsent(level, ignored -> ConcurrentHashMap.newKeySet());
-        State state = STATES.get(level);
-        int newlyMarked = 0;
+        var queue = queue(level);
         for (Long key : chunkKeys) {
-            if (key == null) continue;
-            if (marked.add(key)) newlyMarked++;
-            if (state != null) {
-                state.pending.remove(key);
-            }
-        }
-        if (newlyMarked > 0) {
-            LOGGER.info("【编译计划为空，区块标记为无需施工】 " + "RoadWeaver marked {} chunk(s) no-construction-required (empty compiled plan; terminal).",
-                    newlyMarked);
+            if (key != null) queue.markEmpty(key, queue.version(key));
         }
     }
 
     /** 只在已证明不需施工时认定区块无道路工作，不能用未加载代替无工作。 */
     public static boolean isMarkedNoConstructionRequired(ServerLevel level, long chunkKey) {
         if (level == null) return false;
-        Set<Long> marked = NO_CONSTRUCTION_REQUIRED.get(level);
-        return marked != null && marked.contains(chunkKey);
-    }
-
-    /** 道路落盘时解除旧空计划并唤醒已加载区块，返回本次实际解除标记的数量。 */
-    private static int unmarkNoConstructionRequired(ServerLevel level, Collection<Long> chunkKeys) {
-        if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return 0;
-        Set<Long> marked = NO_CONSTRUCTION_REQUIRED.get(level);
-        if (marked == null || marked.isEmpty()) return 0;
-        int removed = 0;
-        State state = null;
-        for (Long key : chunkKeys) {
-            if (key != null && marked.remove(key)) {
-                // 标空时已从待办移除；仅解除标记不会唤醒已经加载的区块。
-                if (state == null) state = STATES.computeIfAbsent(level, ignored -> new State());
-                state.pending.add(key);
-                removed++;
-            }
-        }
-        if (state != null) {
-            state.total = Math.max(state.total, state.completed + state.pending.size());
-            LOGGER.info("【新道路使旧空计划失效，撤销无需施工标记】 " + "RoadWeaver cleared {} chunk(s) from no-construction-required "
-                    + "(new road data landed; the earlier empty-plan conclusion is stale).",
-                    removed);
-        }
-        return removed;
+        State state = STATES.get(level);
+        return state != null && state.pending.isMarkedEmpty(chunkKey);
     }
 
     /** 唤醒旧空块、撤销结案和换指纹的新占地，沿用已有预算及区块加载筛选。 */
     public static void onRoadStorageChanged(ServerLevel level, Collection<Long> changed, Collection<Long> reopened) {
         Set<Long> affected = new java.util.LinkedHashSet<>(changed);
         affected.addAll(reopened);
-        unmarkNoConstructionRequired(level, affected);
         enqueue(level, affected);
     }
 

@@ -60,6 +60,13 @@ final class ProfileRecoverySession {
                         Road.LOGGER.debug("【短回环折叠后仍无法接坡，按原站序恢复】 {}", rejected.conflict());
                     }
                 }
+                // 跨度端点在同层重复，折叠失败时以两站中点为窗口中心。仅有站号的约束失败仍交给外层。
+                if (witness.repairCenter() != null && witness.station() != witness.limitingStation()
+                        && RoadProfileRecovery.repairStation(witness, segments.size()) >= 0
+                        && ProfileCandidateGeometry.sameColumn(segments.get(witness.station()).middlePos(),
+                                segments.get(witness.limitingStation()).middlePos())) {
+                    return new RecoveryAttempt(segments, repairsRemaining, initial, steepApproach, failure).run();
+                }
             }
             // 保留原始冲突坐标供外层局部拼接。短接坡在这里扩大采样会越过已精采的走廊。
             if (deferInitialFootprint && !ProfileSurfaceRepair.needsMountainDetour(

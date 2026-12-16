@@ -216,12 +216,7 @@ class RoadCommitReplayTest {
                     Collections.nCopies(stations.size(), 64), 31, 32);
             var committed = RoadShardStorage.addRoadsDetailed(level, List.of(road));
             assertTrue(committed.delivered().size() >= 20);
-            var states = DeferredInitialRoadConstructionService.class.getDeclaredField("STATES");
-            states.setAccessible(true);
-            Object state = ((Map<?, ?>) states.get(null)).get(level);
-            var pending = state.getClass().getDeclaredField("pending");
-            pending.setAccessible(true);
-            var queue = (DeferredChunkQueue) pending.get(state);
+            var queue = DeferredInitialRoadConstructionService.queue(level);
             var visited = new HashSet<Long>();
             while (!queue.isEmpty()) {
                 var selected = queue.select(key -> DeferredChunkQueue.Probe.BUILDABLE).build();
@@ -295,13 +290,30 @@ class RoadCommitReplayTest {
             assertEquals(1,RoadShardStorage.queryChunk(level,1,-1).size());
             assertFalse(DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level,right));
             assertTrue(DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level,far));
-            var field = DeferredInitialRoadConstructionService.class.getDeclaredField("STATES");
-            field.setAccessible(true);
-            Object state = ((Map<?,?>)field.get(null)).get(level);
-            assertNotNull(state);
-            var pending = state.getClass().getDeclaredField("pending");
-            pending.setAccessible(true);
-            assertTrue(((DeferredChunkQueue)pending.get(state)).select(key -> DeferredChunkQueue.Probe.BUILDABLE).build().contains(right));
+            var queue = DeferredInitialRoadConstructionService.queue(level);
+            assertTrue(queue.select(key -> DeferredChunkQueue.Probe.BUILDABLE).build().contains(right));
+        });
+    }
+
+    @Test void replacingSameFingerprintBetweenLedgerReadAndSettlementKeepsPendingChunk(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var old = road(false);
+            var next = road(true);
+            var chunk = new ChunkPos(0, -1);
+            long key = chunk.toLong();
+            long fingerprint = RoadShardStorage.computeFingerprint(old);
+            assertEquals(fingerprint, RoadShardStorage.computeFingerprint(next));
+            RoadShardStorage.addRoad(level, old);
+            RoadConstructionLedger.markComplete(level, chunk, fingerprint);
+            var queue = DeferredInitialRoadConstructionService.queue(level);
+            assertEquals(0, queue.settle(List.of(key), Set.of(key), ignored -> {
+                boolean done = DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk);
+                assertTrue(done);
+                RoadShardStorage.replaceRoads(level, List.of(new RoadReplacement(fingerprint, next)));
+                return done;
+            }));
+            assertFalse(DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk));
+            assertTrue(queue.select(k -> DeferredChunkQueue.Probe.BUILDABLE).build().contains(key));
         });
     }
 

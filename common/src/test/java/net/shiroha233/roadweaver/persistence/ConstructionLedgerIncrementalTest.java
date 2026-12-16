@@ -12,6 +12,113 @@ class ConstructionLedgerIncrementalTest {
     @TempDir Path root;
     record Pair(long chunk,long fingerprint){}
 
+    @Test
+    void 刻末从旧档追加负键和同块指纹并在保存时恢复有序快照() throws Exception {
+        Path file = root.resolve("constructed-chunks-v3.txt");
+        String old = "schema=3\nentry=3,4,11\n";
+        Files.writeString(file, old);
+        ChunkPos a = new ChunkPos(3, 4), b = new ChunkPos(-2, -7);
+        var world = RoadConstructionLedger.openWorld(root);
+        world.completed().markComplete(a, -4);
+        world.completed().markComplete(b, 88);
+        assertTrue(world.flushBackfill());
+        String batch = Files.readString(file);
+        assertTrue(batch.startsWith(old + "\n"));
+        world.completed().markComplete(a, -4);
+        assertTrue(world.flushBackfill());
+        assertEquals(batch, Files.readString(file));
+
+        var resumed = RoadConstructionLedger.openWorld(root);
+        assertTrue(resumed.isSettled(a, 11));
+        assertTrue(resumed.isSettled(a, -4));
+        assertTrue(resumed.isSettled(b, 88));
+        resumed.completed().markComplete(b, Long.MIN_VALUE);
+        assertTrue(resumed.flushBackfill());
+        assertTrue(Files.readString(file).startsWith(batch));
+        assertTrue(RoadConstructionLedger.openWorld(root).isSettled(b, Long.MIN_VALUE));
+        assertTrue(resumed.flush());
+        assertEquals("# RoadWeaver constructed road chunks\nschema=3\nentry=-2,-7," + Long.MIN_VALUE
+                + "\nentry=-2,-7,88\nentry=3,4,-4\nentry=3,4,11\n", Files.readString(file));
+    }
+
+    @Test
+    void 追加中断只丢弃尾批并可继续写入() throws Exception {
+        Path file = root.resolve("constructed-chunks-v3.txt");
+        ChunkPos a = new ChunkPos(3, 4);
+        var world = RoadConstructionLedger.openWorld(root);
+        world.completed().markComplete(a, 10);
+        assertTrue(world.flushBackfill());
+        world.completed().markComplete(a, 20);
+        assertTrue(world.flushBackfill());
+        String prefix = Files.readString(file);
+        world.completed().markComplete(a, 30);
+        world.completed().markComplete(a, 40);
+        assertTrue(world.flushBackfill());
+        String all = Files.readString(file);
+        for (int end = prefix.length(); end < all.length(); end++) {
+            Files.writeString(file, all.substring(0, end));
+            var recovered = RoadConstructionLedger.openWorld(root);
+            assertTrue(recovered.isSettled(a, 10));
+            assertTrue(recovered.isSettled(a, 20));
+            assertFalse(recovered.isSettled(a, 30));
+            assertFalse(recovered.isSettled(a, 40));
+            recovered.completed().markComplete(a, 99);
+            assertTrue(recovered.flushBackfill());
+            var reopened = RoadConstructionLedger.openWorld(root);
+            assertTrue(reopened.isSettled(a, 20), "截断位置 " + end);
+            assertTrue(reopened.isSettled(a, 99));
+            assertFalse(reopened.isSettled(a, 30));
+        }
+    }
+
+    @Test
+    void 追加后换路撤销同时保留其他未刷盘项() {
+        ChunkPos a = new ChunkPos(3, 4);
+        var world = RoadConstructionLedger.openWorld(root);
+        world.completed().markComplete(a, 10);
+        world.abandoned().markComplete(a, 20);
+        assertTrue(world.flushBackfill());
+        world.completed().markComplete(a, 30);
+        world.abandoned().markComplete(a, 40);
+        assertTrue(world.flushBackfill());
+        world.completed().markComplete(a, 50);
+        world.abandoned().markComplete(a, 60);
+        var reopened = new HashSet<Long>();
+        assertTrue(world.revokeForReplacement(Map.of(a.toLong(), Set.of(10L, 40L)), reopened));
+        assertEquals(Set.of(a.toLong()), reopened);
+        var after = RoadConstructionLedger.openWorld(root);
+        assertFalse(after.isSettled(a, 10));
+        assertTrue(after.abandoned().isComplete(a, 20));
+        assertTrue(after.completed().isComplete(a, 30));
+        assertFalse(after.isSettled(a, 40));
+        assertTrue(after.completed().isComplete(a, 50));
+        assertTrue(after.abandoned().isComplete(a, 60));
+    }
+
+    @Test
+    void 增量写入失败后重试覆盖残尾并隔离校验错误() throws Exception {
+        Path file = root.resolve("constructed-chunks-v3.txt");
+        ChunkPos a = new ChunkPos(3, 4);
+        var world = RoadConstructionLedger.openWorld(root);
+        world.completed().markComplete(a, 10);
+        assertTrue(world.flushBackfill());
+        Files.writeString(file, "#残留", StandardOpenOption.APPEND);
+        world.completed().markComplete(a, 20);
+        assertFalse(world.flushBackfill());
+        world.completed().markComplete(a, 30);
+        assertTrue(world.flushBackfill());
+        var reopened = RoadConstructionLedger.openWorld(root);
+        assertTrue(reopened.isSettled(a, 10));
+        assertTrue(reopened.isSettled(a, 20));
+        assertTrue(reopened.isSettled(a, 30));
+        reopened.completed().markComplete(a, 40);
+        assertTrue(reopened.flushBackfill());
+        Files.writeString(file, Files.readString(file).replace("entry=3,4,40", "entry=3,4,41"));
+        var corrupt = RoadConstructionLedger.openWorld(root);
+        assertFalse(corrupt.isSettled(a, 41));
+        assertFalse(Files.exists(file));
+    }
+
     @Test void partialWorldFlushRetriesOnlyTheMissingLedgerAndReopensBoth() throws Exception {
         var world = RoadConstructionLedger.openWorld(root);
         var complete = new ChunkPos(-2, 7);

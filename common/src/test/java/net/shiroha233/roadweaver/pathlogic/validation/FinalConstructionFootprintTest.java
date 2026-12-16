@@ -285,6 +285,29 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void portalProtectsTheActualExcavationAndOnlyRemovableBlocksAboveIt() {
+        var centers = java.util.stream.IntStream.range(0, 9).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var tunnel = new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL);
+        var road = new RoadData(3, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 3),
+                List.of(tunnel), java.util.Collections.nCopies(9, 64), 1, 2);
+        var columns = new ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, FLAT, volume -> columns.add(volume)));
+        var portal = columns.stream().filter(volume -> volume.kind() == RoadConstructionVolumePlanner.Kind.TUNNEL_PORTAL
+                && volume.x() == 0 && volume.z() == 0).findFirst().orElseThrow();
+        var ceiling = new BlockPos(0, portal.maxY(), 0);
+        var blocked = FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(ceiling), road, FLAT);
+        assertFalse(blocked.safe(), "洞口开挖到达建筑时仍须绕行");
+        assertEquals(RoadConstructionVolumePlanner.Kind.TUNNEL_PORTAL, blocked.collision().kind());
+        // 1056 的塔基比落块探测起点高七格，探测范围经过塔基不代表会凿掉塔基。
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(ceiling.above(8)), road, FLAT).safe());
+        var falling = FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(ceiling.above(), Blocks.SAND.defaultBlockState()), road, FLAT);
+        assertFalse(falling.safe());
+        assertEquals(RoadConstructionVolumePlanner.Kind.TUNNEL_FALLING_CAP, falling.collision().kind());
+    }
+
+    @Test
     void proceduralBridgeValidatesItsOwnHeadroomAndFallingCap() {
         var road = bridge(0, 24);
         var cfg = new ModConfig();

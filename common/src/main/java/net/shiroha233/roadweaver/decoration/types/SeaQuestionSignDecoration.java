@@ -43,12 +43,12 @@ public class SeaQuestionSignDecoration extends OrientedDecoration implements Bio
         int signRotation = (rotation + 8) % 16;
         if (!canPlaceVolume(basePos, basePos.above(), basePos.above(2), basePos.above(3),
                 signPos, signPos.above()) || !prepareFoundation(wood.planks().defaultBlockState())) return;
+        placeFenceStructure(basePos, props);
         world.setBlock(signPos,
                 wood.hangingSign().defaultBlockState()
                         .setValue(BlockStateProperties.ROTATION_16, signRotation)
                         .setValue(BlockStateProperties.ATTACHED, true),
                 3);
-        placeFenceStructure(basePos, props);
         try {
             updateSigns(world, signPos);
         } catch (RuntimeException t) {

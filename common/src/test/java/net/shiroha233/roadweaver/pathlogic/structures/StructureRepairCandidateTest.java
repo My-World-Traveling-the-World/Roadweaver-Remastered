@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.function.IntBinaryOperator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -18,6 +19,12 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -33,6 +40,89 @@ class StructureRepairCandidateTest {
     static void bootstrapMinecraft() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void verticalSearchObstacleDoesNotExtendTheActualConstructionHeight() {
+        var owner = new StructureOwnerKey(0L, "test:overhead-tower");
+        var column = new BlockPos(0, 64, 0);
+        var box = new OwnedStructureBox(owner, new BoundingBox(0, 64, 0, 0, 80, 0),
+                Map.of(column.above(13), Blocks.OAK_PLANKS.defaultBlockState()));
+        var connection = new StructureConnection(column.west(24), column.east(24));
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(box)).forceVerticalOwner(owner);
+        assertTrue(snapshot.blocks(column, 0), "绕行仍要避开曾经碰撞的整列");
+        assertNull(snapshot.findConstructionCollision(0, 0, 63, 68, 63), "低层施工不应碰撞高处楼板");
+        assertNotNull(snapshot.findConstructionCollision(0, 0, 63, 77, 63), "确实要挖到楼板时仍须避让");
+    }
+
+    @Test
+    void saved1056TowerRejectsTwoRealColumnsAndAcceptsTheActualHeightDetour() throws Exception {
+        com.google.gson.JsonObject fixture;
+        try (var input = new java.io.InputStreamReader(new java.util.zip.GZIPInputStream(
+                java.util.Objects.requireNonNull(getClass().getResourceAsStream(
+                        "/construction/1056-tower-clearance.json.gz"))), java.nio.charset.StandardCharsets.UTF_8)) {
+            fixture = com.google.gson.JsonParser.parseReader(input).getAsJsonObject();
+        }
+        var centers = new ArrayList<BlockPos>();
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var targets = new ArrayList<Integer>();
+        for (int i = 0; i < fixture.getAsJsonArray("centers").size(); i++) {
+            var center = position(fixture.getAsJsonArray("centers").get(i).getAsJsonArray());
+            int target = fixture.getAsJsonArray("targetY").get(i).getAsInt();
+            centers.add(center.atY(target));
+            targets.add(target);
+            var columns = new ArrayList<BlockPos>();
+            fixture.getAsJsonArray("positions").get(i).getAsJsonArray().forEach(v -> columns.add(position(v.getAsJsonArray())));
+            stations.add(new RoadSegmentPlacement(center, columns, true));
+        }
+        var blocks = new HashMap<BlockPos, BlockState>();
+        fixture.getAsJsonArray("blocks").forEach(v -> {
+            var row = v.getAsJsonArray();
+            var block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(
+                    net.minecraft.resources.ResourceLocation.parse(row.get(3).getAsString()));
+            blocks.put(position(row), block.defaultBlockState());
+        });
+        var heights = new HashMap<Long, Integer>();
+        fixture.getAsJsonArray("columns").forEach(v -> {
+            var row = v.getAsJsonArray();
+            heights.put(AccurateHeightSample.key(row.get(0).getAsInt(), row.get(1).getAsInt()), row.get(4).getAsInt());
+        });
+        IntBinaryOperator height = (x, z) -> java.util.Objects.requireNonNull(
+                heights.get(AccurateHeightSample.key(x, z)), "真实塔绕行不允许代填缺样");
+        var bounds = new BoundingBox(1921, 212, -892, 1950, 255, -869);
+        var span = new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL);
+        try (var scene = new RepairScene(blocks, height, centers, bounds)) {
+            var context = new RoadConstructionVolumePlanner.Context(null, height::applyAsInt, (x, z) -> false, null);
+            var snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(scene.key);
+            var original = new RoadData(5, 0, List.of(), List.of(), stations, List.of(span), targets, 1, 2);
+            var collisions = new java.util.TreeSet<Integer>();
+            assertTrue(RoadConstructionVolumePlanner.visit(original, context, volume -> {
+                var collision = volume.kind() == RoadConstructionVolumePlanner.Kind.TUNNEL_FALLING_CAP
+                        ? snapshot.findFallingCapCollision(volume.x(), volume.z(), volume.minY(), volume.maxY())
+                        : snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(), volume.maxY(), volume.villageMinY());
+                if (collision != null) collisions.add(volume.segmentIndex() + 945);
+                return true;
+            }));
+            assertEquals(Set.of(988, 990), collisions, "原先23站只有两站施工确实触及塔基");
+            var repaired = scene.repair();
+            assertNull(repaired.lastRejectedCenter());
+            assertEquals(centers.getFirst(), repaired.path().getFirst());
+            assertEquals(centers.getLast(), repaired.path().getLast());
+            scene.assertClear(repaired.path());
+            var path = PathPostProcessor.densifyStationGaps(repaired.path(), 2);
+            var rebuilt = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(path, 5),
+                    List.of(new RoadSpan(path.getFirst(), path.getLast(), SpanType.TUNNEL)),
+                    path.stream().map(BlockPos::getY).toList(), 1, 2);
+            assertTrue(RoadConstructionVolumePlanner.visit(rebuilt, context, volume ->
+                    (volume.kind() == RoadConstructionVolumePlanner.Kind.TUNNEL_FALLING_CAP
+                            ? snapshot.findFallingCapCollision(volume.x(), volume.z(), volume.minY(), volume.maxY())
+                            : snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(), volume.maxY(), volume.villageMinY())) == null),
+                    "精确修复、补站和重建整幅之后仍须保护实际建筑");
+        }
+    }
+
+    private static BlockPos position(com.google.gson.JsonArray row) {
+        return new BlockPos(row.get(0).getAsInt(), row.get(1).getAsInt(), row.get(2).getAsInt());
     }
 
     @Test
@@ -130,22 +220,28 @@ class StructureRepairCandidateTest {
         final int previousWidth = ConfigService.get().roadAppearance().roadWidth();
 
         RepairScene(Map<BlockPos, BlockState> blocks, int terrainY) throws ReflectiveOperationException {
-            for (int x = -24; x <= 24; x++) path.add(new BlockPos(x, 64, 0));
+            this(blocks, (x, z) -> terrainY, java.util.stream.IntStream.rangeClosed(-24, 24)
+                    .mapToObj(x -> new BlockPos(x, 64, 0)).toList(), new BoundingBox(0, -64, -40, 0, 80, 40));
+            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, 3)) {
+                assertTrue(StructureAvoidanceService.shouldAvoidPlanning(new BlockPos(0, 64, 0), 3),
+                        "输入必须确实命中正式结构体积");
+            }
+        }
+
+        RepairScene(Map<BlockPos, BlockState> blocks, IntBinaryOperator terrain, List<BlockPos> centers,
+                BoundingBox bounds) throws ReflectiveOperationException {
+            path.addAll(centers);
             level = allocate(RepairLevel.class);
-            sampler = sampler(terrainY);
+            sampler = sampler(terrain);
             connection = new StructureConnection(path.getFirst(), path.getLast());
             key = StructureAvoidanceService.routeKey(level, connection);
             ConfigService.get().roadAppearance().setRoadWidth(5);
             // 已有快照直接绑定到正式路线键，离线回归不请求世界预测或区块生成。
             ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(false);
             var box = new OwnedStructureBox(new StructureOwnerKey(0L, "test:repair-wall"),
-                    new BoundingBox(0, -64, -40, 0, 80, 40), blocks);
+                    bounds, blocks);
             var snapshot = PlanningSnapshot.forRoute(connection, List.of(box), Set.of(), Set.of(), Set.of());
             previous = StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(key, snapshot);
-            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, 3)) {
-                assertTrue(StructureAvoidanceService.shouldAvoidPlanning(new BlockPos(0, 64, 0), 3),
-                        "输入必须确实命中正式结构体积");
-            }
         }
 
         StructureRepair.ExactStructureRepairOutcome repair() {
@@ -181,7 +277,7 @@ class StructureRepairCandidateTest {
         }
     }
 
-    private static AccurateHeightSampler sampler(int terrainY) throws ReflectiveOperationException {
+    private static AccurateHeightSampler sampler(IntBinaryOperator terrain) throws ReflectiveOperationException {
         var backend = new AccurateHeightBackend() {
             @Override public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) {
                 throw new AssertionError("局部修复应按列采样");
@@ -189,6 +285,7 @@ class StructureRepairCandidateTest {
             @Override public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions) {
                 var samples = new HashMap<Long, AccurateHeightSample>();
                 for (var position : positions) {
+                    int terrainY = terrain.applyAsInt(position.getX(), position.getZ());
                     samples.put(AccurateHeightSample.key(position.getX(), position.getZ()),
                             new AccurateHeightSample(terrainY, terrainY, terrainY));
                 }

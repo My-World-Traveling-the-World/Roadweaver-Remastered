@@ -16,7 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
-/** 只为远距离锁高缺口提供候选。正式求坡仍按原始地形、结构锁和实际跨度决定能否使用。 */
+/** 为坡长严重不足的锁高端点提供候选。正式求坡仍按原始地形、结构锁和实际跨度决定能否使用。 */
 public final class PinnedMountainDetour {
     public record Candidate(List<BlockPos> path, int first, int last) {
         public List<BlockPos> changed() { return path.subList(first, last + 1); }
@@ -40,10 +40,14 @@ public final class PinnedMountainDetour {
         width = terrain.width();
         run = GradeCap.riseStations(GradeCap.current());
         goal = conflict.requiredMinY();
-        missing = ((long) goal - conflict.reachableMaxY()) * run;
+        missing = missingRun(conflict);
         reverse = conflict.station() == 0;
         uphill = reverse ? path.reversed() : path;
         axis = Axis.towards(uphill.getLast(), path.get(conflict.limitingStation()));
+    }
+
+    static long missingRun(ProfileConflict conflict) {
+        return ((long) conflict.requiredMinY() - conflict.reachableMaxY()) * GradeCap.riseStations(GradeCap.current());
     }
 
     /** 先走紧凑折返。山体支撑不足、村界或实体阻挡时仍可在另一侧接回原路。 */
@@ -60,6 +64,11 @@ public final class PinnedMountainDetour {
         int usable = radius - 2 * run;
         int pairs = (int) Math.clamp(Math.ceil((double) missing / (2 * usable)), 1, 3);
         var original = new MountainCrossing.Approach(uphill, uphill.size());
+        if (axis.forward(uphill.get(limiter)) < radius) {
+            for (int side : axis.sides()) {
+                if (attempt(original, switchback(limiter, pairs, side), accept)) return true;
+            }
+        }
         if (missing <= 6L * usable) {
             if (attempt(original, compact(pairs), accept)) return true;
             for (int side : axis.sides()) {
@@ -92,11 +101,31 @@ public final class PinnedMountainDetour {
     /** 控制点从山脚一侧的接缝排列到高端。桥头变动只会改变接缝之前的站数。 */
     private record Fold(int join, List<BlockPos> controls) {}
 
+    /** 两端正对陡壁时用两侧山腰分摊坡长。各路腿沿等高线横穿，回头弯之间留出两侧洞壁。 */
+    private Fold switchback(int start, int turns, int side) {
+        var low = uphill.get(start);
+        int distance = axis.forward(low);
+        int pitch = Math.max(width + 5, run);
+        int reach = radius - Math.max(width, run);
+        if (distance < turns * pitch || Math.abs(axis.lateral(low)) >= reach) return null;
+        var controls = new ArrayList<BlockPos>();
+        controls.add(axis.end());
+        int lateral = side * reach;
+        for (int turn = 0; turn < turns; turn++) {
+            controls.add(axis.point(turn * pitch, lateral));
+            controls.add(axis.point((turn + 1) * pitch, lateral));
+            lateral = -lateral;
+        }
+        if (distance > turns * pitch) controls.add(axis.point(turns * pitch, axis.lateral(low)));
+        controls.add(low);
+        return fits(controls) ? new Fold(start, controls.reversed()) : null;
+    }
+
     private boolean attempt(MountainCrossing.Approach approach, Fold fold, Predicate<Candidate> accept) {
         if (fold == null) return false;
         TaskFailures.throwIfInterrupted();
         int start = fold.join() + approach.line().size() - uphill.size();
-        if (start < 1 || !approach.line().get(start).equals(uphill.get(fold.join()))) return false;
+        if (start < 0 || !approach.line().get(start).equals(uphill.get(fold.join()))) return false;
         var line = new ArrayList<>(approach.line().subList(0, start));
         line.addAll(PathPostProcessor.densifyStationGaps(fold.controls(), 1));
         var proposal = MountainApproachProfile.solve(line, start, run, goal, terrain);

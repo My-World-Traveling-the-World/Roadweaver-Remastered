@@ -1,6 +1,7 @@
 /* 文件职责：用主世界真实分片和连接表重放出生点借道、原路回退与玩家编辑。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import org.junit.jupiter.api.Test;
@@ -113,6 +115,27 @@ class SpawnRoadReplayTest {
             assertEquals(List.of(raised), RoadShardStorage.loadAll(level));
             RoadShardStorage.addRoad(level, donor);
             assertFalse(RoadShardStorage.addRoadsDetailed(level, batch, expected).delivered().isEmpty());
+        });
+    }
+
+    @Test void receiptSkipsBrokenItemsAndRetriesReadFailures(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var road = route(List.of(SPAWN, JOIN, VILLAGE), SPAWN, VILLAGE);
+            StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
+            new InitialRoadReceipt(List.of(ORIGINAL), List.of(), Map.of()).stage(level, List.of(road));
+            RoadShardStorage.addRoad(level, road);
+            var receipt = FileStoragePathResolver.categoryRoot(level, "initial-generation").resolve("pending-roads.json");
+            var contents = Files.readString(receipt);
+            Files.delete(receipt);
+            Files.createDirectory(receipt);
+            assertThrows(java.io.UncheckedIOException.class, () -> InitialRoadReceipt.recover(level));
+            assertTrue(Files.isDirectory(receipt));
+            Files.delete(receipt);
+            Files.writeString(receipt, "[null, {\"from\":\"bad\"}," + contents.substring(1));
+            InitialRoadReceipt.recover(level);
+            InitialRoadReceipt.recover(level);
+            assertFalse(Files.exists(receipt));
+            assertEquals(ConnectionStatus.COMPLETED, StructureFileStorage.getStructureConnections(level).getFirst().status());
         });
     }
 

@@ -499,7 +499,11 @@ public final class PathFinalizeOps {
         refreshPlanningSnapshot(level, connection, repaired);
         List<RoadSegmentPlacement> rebuilt = PathMetricsOps.buildSegments(
                 repaired, width, level, cache, null, cache.getAccurateSampler(level), connection);
-        if (rebuilt == null || rebuilt.size() < 3) return existing;
+        if (rebuilt == null || rebuilt.size() < 3 || rebuilt.equals(existing)) {
+            // 已切换到绕行走廊，栅格化未留下新路时仍须恢复原线的结构证据。
+            refreshPlanningSnapshot(level, connection, path);
+            return existing;
+        }
         RoadPathCalculator.LOGGER.info("【河流局部修复后已重建道路】 " + "RoadWeaver rebuilt road after river local repair connection={}->{} nodes={} -> {}",
                 connection.from(), connection.to(), existing.size(), rebuilt.size());
         return rebuilt;

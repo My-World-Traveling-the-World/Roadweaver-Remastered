@@ -25,6 +25,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -32,6 +33,47 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LocalSurfaceProfilePrefilterTest {
     @TempDir Path directory;
+
+    @Test
+    void legacyProfileReroutesAnAmbiguousTunnelMouthAfterDensification() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = -80; z < 80; z++) {
+            for (int x = -80; x < 80; x++) {
+                int h = x >= 1 && x <= 19 && z >= -4 && z <= 2 ? 97 : 70;
+                csv.append(x).append(',').append(z).append(',').append(h).append(',').append(h)
+                        .append(",false,0,minecraft:plains\n");
+            }
+        }
+        var file = Files.writeString(directory.resolve("mouth.csv"), csv);
+        var terrain = RealTerrain.load(file.toString());
+        // 粗稿没有重复站。补齐两条相交路腿后，第 48 和 84 站共用洞口，回环超过直接折叠范围。
+        var center = new BlockPos(0, 70, 0);
+        var path = List.of(center.west(48), center.east(10), center.offset(10, 0, 8), center.south(8),
+                center.north(8), center.offset(24, 0, -8), center.east(24), center.east(48));
+        var template = road(path, 3);
+        assertEquals(center, template.roadSegmentList().get(48).middlePos());
+        assertEquals(center, template.roadSegmentList().get(84).middlePos());
+        String previous = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "LEGACY");
+        try (var settings = SavedRouteProfileReplay.bindSettings(3);
+             var access = new SavedTerrainAccess(terrain);
+             var scope = BenchmarkPlanningScope.openWithoutStructures();
+             var binding = BenchmarkPlanningScope.bindWithoutStructures(access.level, template)) {
+            var connection = new StructureConnection(path.getFirst(), path.getLast());
+            var registry = UnknownEndpointHeightRegistry.forLevel(access.level);
+            registry.preplan(template.ownerA2dKey(), 70);
+            registry.preplan(template.ownerB2dKey(), 70);
+            var owner = new Road(access.level, connection, null, RoadGenerationConfig.from(ConfigService.routeSettings()));
+            var repaired = SavedRoadProfileStages.initial(owner, template, access.cache,
+                    new RealTerrainField(terrain, 1), StreamsReflowingCompat.openSession(null));
+            assertTrue(repaired.roadSegmentList().size() < template.roadSegmentList().size());
+            assertUsable(repaired, access, path.getFirst(), path.getLast());
+        } finally {
+            restoreProperty("roadweaver.profileSolver", previous);
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {2, 4})
@@ -61,7 +103,7 @@ class LocalSurfaceProfilePrefilterTest {
             var path = new ArrayList<BlockPos>();
             for (int x = 16; x <= 112; x += 2) path.add(new BlockPos(x, x < 64 ? 74 : 74 - drop, 64));
             var connection = new StructureConnection(path.getFirst(), path.getLast());
-            var template = road(path);
+            var template = road(path, 5);
             var config = RoadGenerationConfig.from(ConfigService.get()).snapshot();
             var acceptedSurfaceCandidates = new AtomicInteger();
             try (var access = new SavedTerrainAccess(terrain);
@@ -86,7 +128,7 @@ class LocalSurfaceProfilePrefilterTest {
                             // 本例只接纳地表提示，隧道层候选不能替代地表预筛的回归证据。
                             if (candidate.stream().anyMatch(point -> point.getY()
                                     != terrain.surfaceY(point.getX(), point.getZ()))) return false;
-                            var rerouted = road(candidate);
+                            var rerouted = road(candidate, 5);
                             assertNotEquals(template.roadSegmentList(), rerouted.roadSegmentList());
                             var repaired = SavedRoadProfileStages.initial(owner, rerouted, access.cache, field, streams);
                             assertUsable(repaired, access, path.getFirst(), path.getLast());
@@ -135,9 +177,9 @@ class LocalSurfaceProfilePrefilterTest {
         }
     }
 
-    private static RoadData road(List<BlockPos> path) {
-        var raw = SharedRouteObjectiveReplay.rawRoad(path, 5);
-        return new RoadData(5, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
+    private static RoadData road(List<BlockPos> path, int width) {
+        var raw = SharedRouteObjectiveReplay.rawRoad(path, width);
+        return new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
                 raw.roadSegmentList(), List.of(), raw.targetY(), PlanningUtils.pos2dKey(path.getFirst()),
                 PlanningUtils.pos2dKey(path.getLast()));
     }

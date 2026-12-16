@@ -28,6 +28,43 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeferredRoutePreparationTest {
+    @Test void continuationReusesUnchangedSectionsAndFollowsNewDonor(@TempDir Path root) throws Exception {
+        RoadCommitReplayTest.inTemporaryWorld(root, level -> {
+            var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+            var cost = ConfigService.routeSettings().pathfindingCost();
+            var drafts = new SpawnFirstRoutes.SharedDrafts();
+            var tasks = java.util.stream.IntStream.range(0, 256).mapToObj(i -> {
+                var start = BlockPos.ZERO.east(i * 512);
+                return new StructureConnection(start, start.south(127));
+            }).toList();
+            var paths = new java.util.HashMap<StructureConnection, List<BlockPos>>();
+            for (var edge : tasks) paths.put(edge, java.util.stream.IntStream.range(0, 128)
+                    .mapToObj(edge.from()::south).toList());
+            PlannedPathCache.register(level, mode, cost, paths);
+            var reads = new AtomicInteger();
+            for (int i = 0; i < tasks.size() - 1; i++) {
+                var pending = tasks.subList(i, tasks.size());
+                var reader = PlannedPathCache.reader(level, mode, cost);
+                drafts.prepare(reader);
+                var batch = SpawnFirstRoutes.nextBatch(BlockPos.ZERO, pending, 1, java.util.Set.copyOf(pending),
+                        3, 0, edge -> {
+                            reads.incrementAndGet();
+                            return reader.apply(edge);
+                        }, drafts);
+                assertEquals(List.of(pending.getFirst()), batch);
+            }
+            assertEquals(256, reads.get());
+            var shared = paths.get(tasks.getFirst()).subList(20, 24).reversed();
+            PlannedPathCache.register(level, mode, cost, Map.of(tasks.getLast(), shared));
+            var reader = PlannedPathCache.reader(level, mode, cost);
+            assertEquals(List.of(tasks.getFirst(), tasks.getLast()), SpawnFirstRoutes.nextBatch(
+                    BlockPos.ZERO, tasks, 1, paths.keySet(), 3, 0, reader, drafts));
+            PlannedPathCache.discard(level, tasks.getLast());
+            assertEquals(List.of(tasks.getFirst()), SpawnFirstRoutes.nextBatch(
+                    BlockPos.ZERO, tasks, 1, paths.keySet(), 3, 0, reader, drafts));
+        });
+    }
+
     @Test void batchReaderSeesReplacementsAndStopsAtMissingDraft(@TempDir Path root) throws Exception {
         RoadCommitReplayTest.inTemporaryWorld(root, level -> {
             var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();

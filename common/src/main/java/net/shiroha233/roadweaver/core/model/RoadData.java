@@ -88,9 +88,8 @@ public record RoadData(
         for (int i = 0; i < roadSegmentList.size(); i++) {
             byColumn.computeIfAbsent(CoordKeys.blockXz(originalCenters.get(i)), ignored -> new ArrayList<>()).add(i);
         }
-        var remapped = new BlockPos[originalCenters.size()];
-        int[] origins = new int[rebuilt.size()];
-        Arrays.fill(origins, -1);
+        int[] remapped = new int[originalCenters.size()];
+        Arrays.fill(remapped, -1);
         for (int i = 0; i < rebuilt.size(); i++) {
             var center = rebuilt.get(i).middlePos();
             var matches = byColumn.get(CoordKeys.blockXz(center));
@@ -101,28 +100,25 @@ public record RoadData(
                 if (Math.abs((long) originalHeights[candidate] - heights.get(i))
                         < Math.abs((long) originalHeights[nearest] - heights.get(i))) nearest = candidate;
             }
-            origins[i] = nearest;
-            remapped[nearest] = center;
+            remapped[nearest] = i;
             var base = roadSegmentList.get(nearest);
             var segment = rebuilt.get(i);
             rebuilt.set(i, new RoadSegmentPlacement(center, segment.positions(), base.steepGrade(), base.openTunnelSide()));
         }
-        // 加密产生的新站只继承相邻同一条原路腿的共同标记，改线的新占地须重新定稿断面。
-        for (int first = 0; first < origins.length; first++) {
-            if (origins[first] >= 0) continue;
-            int end = first;
-            while (end + 1 < origins.length && origins[end + 1] < 0) end++;
-            if (first > 0 && end + 1 < origins.length && origins[end + 1] == origins[first - 1] + 1) {
-                var before = roadSegmentList.get(origins[first - 1]);
-                var after = roadSegmentList.get(origins[end + 1]);
-                for (int i = first; i <= end; i++) {
-                    var segment = rebuilt.get(i);
-                    rebuilt.set(i, new RoadSegmentPlacement(segment.middlePos(), segment.positions(),
-                            before.steepGrade() && after.steepGrade(),
-                            before.openTunnelSide() == after.openTunnelSide() ? before.openTunnelSide() : 0));
-                }
+        // 原站都在也可能在中间插入绕行。只有沿原线补站才能延续该路腿的断面和施工跨度。
+        boolean[] retainedLeg = new boolean[remapped.length];
+        for (int old = 0; old + 1 < remapped.length; old++) {
+            int from = remapped[old], to = remapped[old + 1];
+            if (from < 0 || to <= from || !followsOriginalLeg(rebuilt, from, to)) continue;
+            retainedLeg[old] = true;
+            var before = roadSegmentList.get(old);
+            var after = roadSegmentList.get(old + 1);
+            for (int i = from + 1; i < to; i++) {
+                var segment = rebuilt.get(i);
+                rebuilt.set(i, new RoadSegmentPlacement(segment.middlePos(), segment.positions(),
+                        before.steepGrade() && after.steepGrade(),
+                        before.openTunnelSide() == after.openTunnelSide() ? before.openTunnelSide() : 0));
             }
-            first = end;
         }
         var remappedSpans = new ArrayList<RoadSpan>();
         for (var span : spans) {
@@ -134,9 +130,9 @@ public record RoadData(
             int step = start <= end ? 1 : -1;
             BlockPos first = null;
             for (int i = start; ; i += step) {
-                if (remapped[i] != null && first == null) first = remapped[i];
-                if (first != null && (i == end || remapped[i + step] == null)) {
-                    remappedSpans.add(span.retainedBetween(first, remapped[i]));
+                if (remapped[i] >= 0 && first == null) first = rebuilt.get(remapped[i]).middlePos();
+                if (first != null && (i == end || !retainedLeg[Math.min(i, i + step)])) {
+                    remappedSpans.add(span.retainedBetween(first, rebuilt.get(remapped[i]).middlePos()));
                     first = null;
                 }
                 if (i == end) break;
@@ -144,6 +140,22 @@ public record RoadData(
         }
         return new RoadData(width, roadType, materials, slabMaterials, rebuilt, remappedSpans, heights,
                 ownerA2dKey, ownerB2dKey);
+    }
+
+    /** 与站距加密使用相同的平面取整方式，允许重建时单独调坡。 */
+    private static boolean followsOriginalLeg(List<RoadSegmentPlacement> stations, int from, int to) {
+        int parts = to - from;
+        if (parts == 1) return true;
+        var start = stations.get(from).middlePos();
+        var end = stations.get(to).middlePos();
+        int dx = end.getX() - start.getX(), dz = end.getZ() - start.getZ();
+        if (parts > Math.max(Math.abs(dx), Math.abs(dz))) return false;
+        for (int part = 1; part < parts; part++) {
+            var point = stations.get(from + part).middlePos();
+            if (point.getX() != start.getX() + Math.round((float) dx * part / parts)
+                    || point.getZ() != start.getZ() + Math.round((float) dz * part / parts)) return false;
+        }
+        return true;
     }
 
 }

@@ -66,9 +66,7 @@ public final class DecorationPlanner {
         int nz = len != 0 ? (int) Math.round(dz / len) : 0;
         Vec3i dir = new Vec3i(nx, 0, nz);
         Vec3i ortho = new Vec3i(-dir.getZ(), 0, dir.getX());
-        int halfWidth = Math.max(1, roadWidth / 2);
-        // 灯罩和路牌横臂还会向内伸一格，底座之外再留两格，避免补建把自身装饰当作切方阻挡。
-        int sideOffset = halfWidth + 3;
+        int sideOffset = roadsideOffset(roadWidth);
 
         boolean isStartSign = (segmentIndex == 8);
         boolean isEndSign = (segmentIndex == middlePositions.size() - 10);
@@ -107,6 +105,11 @@ public final class DecorationPlanner {
                 out.add(new LanternPostDecoration(shifted, ortho, world));
             }
         }
+    }
+
+    /** 区块占地按上取整的半宽再留一格。底座外移两格，横臂向内伸一格后仍在占地之外。 */
+    static int roadsideOffset(int roadWidth) {
+        return Math.max(1, (roadWidth + 1) / 2) + 3;
     }
 
     /** 在当前区块内寻找接近计划高度且有支撑的路灯座，避免灯落入峡谷或占据路面。 */
@@ -149,6 +152,10 @@ public final class DecorationPlanner {
             if (x * x + z * z < limit) return false;
         }
         return true;
+    }
+
+    public static boolean existingLamp(WorldGenLevel world, BlockPos base) {
+        return existingLamp(world, base, null);
     }
 
     private static boolean existingLamp(WorldGenLevel world, BlockPos base, LampBaseTiming timing) {

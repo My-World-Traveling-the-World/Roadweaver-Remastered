@@ -155,7 +155,7 @@ final class RetainedProfileConstraints {
             int first = indices[old], last = indices[old + 1], parts = last - first;
             boolean steep = original.get(old).steepGrade() && original.get(old + 1).steepGrade();
             if (parts == 1 && steep) permittedSteps[first] = true;
-            if (!protectedEdges[old]) continue;
+            if (!protectedEdges[old] && !steep) continue;
             BlockPos from = centers.get(old), to = centers.get(old + 1);
             int distance = Math.max(Math.abs(to.getX() - from.getX()), Math.abs(to.getZ() - from.getZ()));
             if (parts != Math.max(1, distance)) throw rejected(first, last);
@@ -164,11 +164,14 @@ final class RetainedProfileConstraints {
                 var center = candidate.get(station).middlePos();
                 if (center.getX() != interpolate(from.getX(), to.getX(), part, parts)
                         || center.getZ() != interpolate(from.getZ(), to.getZ(), part, parts)) throw rejected(first, last);
-                // 新列沿原实物剖面插值，不能追随桥下或填方下的地形偏好产生虚拟上下坡。
-                heights[station] = interpolate(before.heights().get(old), before.heights().get(old + 1), part, parts);
-                fixed[station] = true;
-                insertedPins++;
+                if (protectedEdges[old]) {
+                    // 主路和保护区内的新列沿原实物剖面插值，普通山坡仍由正式求解重新定高。
+                    heights[station] = interpolate(before.heights().get(old), before.heights().get(old + 1), part, parts);
+                    fixed[station] = true;
+                    insertedPins++;
+                }
             }
+            // 插站没有改变旧路腿。明确许可的山坡也须延续坡限，不能因没有保护元数据而丢失。
             if (steep) Arrays.fill(permittedSteps, first, last, true);
         }
         int addedPairs = 0;

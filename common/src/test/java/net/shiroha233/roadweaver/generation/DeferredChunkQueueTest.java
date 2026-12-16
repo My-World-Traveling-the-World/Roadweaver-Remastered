@@ -24,6 +24,63 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
     @Test
+    void replacementDuringInspectionKeepsTheNewQueueEntryAndHint() {
+        var queue = pending(3);
+        var selection = queue.select(key -> {
+            if (key != 0) return WAITING;
+            queue.add(key);
+            queue.hint(key);
+            return SETTLED;
+        }, () -> true);
+        assertEquals(0, selection.settled());
+        assertEquals(3, queue.size());
+        var next = queue.select(key -> BUILDABLE, () -> true);
+        assertEquals(List.of(0L), next.build());
+        assertEquals(1, next.hintSteps());
+    }
+
+    @Test
+    void replacementBetweenSelectionAndVerificationSurvivesOldBatch() {
+        var queue = pending(2);
+        var selected = queue.select(key -> BUILDABLE);
+        queue.add(1L);
+        assertEquals(1, queue.settle(selected.build(), Set.of(0L, 1L), key -> true, selected.revision()));
+        assertEquals(List.of(1L), queue.select(key -> BUILDABLE).build());
+    }
+
+    @Test
+    void newStorageNotificationInvalidatesBothEmptyPlanAndPausedResult() {
+        var queue = pending(1);
+        long paused = queue.version(0);
+        queue.add(0);
+        assertFalse(queue.remove(0, paused));
+        assertFalse(queue.markEmpty(0, paused));
+        assertTrue(queue.markEmpty(0, queue.version(0)));
+        assertTrue(queue.isMarkedEmpty(0));
+        assertTrue(queue.isEmpty());
+        long immediate = queue.version(0);
+        queue.add(0);
+        assertFalse(queue.markEmpty(0, immediate));
+        assertFalse(queue.isMarkedEmpty(0));
+        assertEquals(List.of(0L), queue.select(key -> BUILDABLE).build());
+    }
+
+    @Test
+    void readyBacklogAdvancesEveryTickOnlyWithProgressAndSpareTime() {
+        var queue = pending(80);
+        int tick = 0;
+        while (!queue.isEmpty()) {
+            var batch = queue.select(key -> BUILDABLE).build();
+            int settled = queue.settle(batch, Set.copyOf(batch), key -> true);
+            tick += 1 + DeferredInitialRoadConstructionService.cooldown(batch.size(), settled, false);
+        }
+        assertEquals(10, tick);
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 0, false));
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 1, true));
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(1, 1, false));
+    }
+
+    @Test
     void tickBudgetCombinesSourcesDeduplicatesAndFlushesOnlyOnce() {
         var budget = new BackfillBudget(3, null);
         var replayed = new ArrayList<Long>();
@@ -274,10 +331,7 @@ class DeferredChunkQueueTest {
         var selection = queue.select(key -> {
             probes.add(key);
             if (key == 0) return WAITING;
-            if (key == 1) {
-                assertTrue(queue.remove(key));
-                return SETTLED;
-            }
+            if (key == 1) return SETTLED;
             return BUILDABLE;
         });
         assertEquals(List.of(0L, 1L, 2L), probes);

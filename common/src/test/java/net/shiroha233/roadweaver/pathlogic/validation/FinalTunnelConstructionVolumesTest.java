@@ -58,6 +58,15 @@ final class FinalTunnelConstructionVolumesTest {
     }
 
     @Test
+    void distantStructureNeedsNoOriginalColumnsButWetOpenSideStillFails() {
+        var distant = FootprintStructureFixture.snapshot(WATER.offset(200, 0, 0));
+        var dry = context(position -> { throw new AssertionError("远处建筑无需读取原始列"); }, true);
+        assertTrue(FinalRoadStructureValidator.validate(distant, road(SpanType.TUNNEL, 0, null), dry).safe());
+        var wet = context(Map.of(WATER, Blocks.WATER.defaultBlockState()), true);
+        assertFalse(FinalRoadStructureValidator.validate(distant, road(SpanType.TUNNEL, 1, null), wet).safe());
+    }
+
+    @Test
     void dryTunnelKeepsPotentialGlassOutOfItsActualValidationVolume() {
         var road = road(SpanType.TUNNEL, 0, null);
         var potential = new ArrayList<BlockPos>();

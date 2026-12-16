@@ -59,6 +59,41 @@ final class HistoricalFootprintReplayTest {
 
     private record Witness(int stations, int earlier, int later, int highY, int reachableY, int limiter) {}
 
+    @Test void shortSteepWallClimbsByWideSwitchbacksInBothDirections() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        int width = 5;
+        var config = new ModConfig();
+        config.roadAppearance().setRoadWidth(width);
+        try (var scope = ConfigService.useRouteSettings(config)) {
+            var samples = new HashMap<Long, AccurateHeightSample>();
+            for (int x = -12; x <= 52; x++) {
+                int y = 100 + Math.clamp(3 * x / 2, 0, 60);
+                for (int z = -110; z <= 110; z++) {
+                    samples.put(CoordKeys.blockXz(x, z), new AccurateHeightSample(y, y, y));
+                }
+            }
+            var terrain = new PinnedMountainDetour.Terrain(96, width, ignored -> samples,
+                    AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+            var straight = java.util.stream.IntStream.rangeClosed(0, 40)
+                    .mapToObj(x -> new BlockPos(x, 100 + x * 3 / 2, 0)).toList();
+            for (boolean reverse : new boolean[]{false, true}) {
+                var initial = PathPostProcessor.rasterizeStations(reverse ? straight.reversed() : straight, width);
+                var solved = RoadProfileRecovery.solve(initial, width, true, segments -> solve(segments, null, samples),
+                        (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {
+                            assertTrue(PinnedMountainDetour.search(line, conflict, terrain,
+                                    c -> ProfileCandidateScope.testMountainDetour(c.path(), accept)));
+                        }, null, (profile, conflict) -> {});
+                var centers = solved.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+                assertTrue(centers.stream().anyMatch(p -> p.getZ() < -width));
+                assertTrue(centers.stream().anyMatch(p -> p.getZ() > width));
+                var road = new RoadData(width, 0, List.of(), List.of(), initial, List.of(),
+                        initial.stream().map(p -> p.middlePos().getY()).toList(), 1, 2);
+                verifyDetour("双向陡壁", road, solved, samples, width, false);
+            }
+        }
+    }
+
     @Test void highMountainDetourRebuildsBothDirectionsFromMeasuredTerrain() throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -262,7 +297,7 @@ final class HistoricalFootprintReplayTest {
         int limit = switch (name) {
             case "E17" -> 262;
             case "E18" -> width == 7 ? 256 : 258;
-            case "1056" -> Math.abs(y[0] - y[n - 1]);
+            case "1056", "双向陡壁" -> Math.abs(y[0] - y[n - 1]);
             default -> throw new AssertionError(name);
         };
         assertTrue(variation <= limit, name + " 累计起伏 " + variation);

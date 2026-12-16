@@ -83,6 +83,11 @@ public final class SignTextShardStorage {
         return q != null && q.has(ChunkPos.asLong(chunkX, chunkZ));
     }
 
+    public static boolean hasMemoryPending(ServerLevel level, BlockPos pos) {
+        var q = BY_WORLD.get(level);
+        return q != null && q.has(pos);
+    }
+
     public static void flushPending(ServerLevel level) {
         if (!isOverworld(level)) return;
         var q = BY_WORLD.get(level);
@@ -115,6 +120,11 @@ public final class SignTextShardStorage {
         }
 
         synchronized boolean has(long key) { return buckets.containsKey(key); }
+
+        synchronized boolean has(BlockPos pos) {
+            var bucket = buckets.get(ChunkPos.asLong(pos));
+            return bucket != null && bucket.containsKey(pos.asLong());
+        }
 
         synchronized List<PendingSignWrite> take(long key, int limit) {
             var bucket = buckets.get(key);

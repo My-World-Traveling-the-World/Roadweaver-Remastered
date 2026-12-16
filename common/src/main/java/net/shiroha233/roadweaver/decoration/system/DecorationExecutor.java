@@ -31,10 +31,10 @@ public final class DecorationExecutor {
         Decoration dec = pending.next();
         pending.remove();
         if (dec == null) return;
-        var pos = dec.getPos();
-        if (pos != null && GreatWallRoadGuard.blocksWithinFor(GreatWallRoadGuard.Ch.DECO,
-                pos.getX(), pos.getY(), pos.getZ(), 3)) return;
         try {
+            var pos = dec.getPos();
+            if (pos != null && GreatWallRoadGuard.blocksWithinFor(GreatWallRoadGuard.Ch.DECO,
+                    pos.getX(), pos.getY(), pos.getZ(), 3)) return;
             dec.restrictToChunk(chunk, occupied);
             if (dec instanceof BiomeWoodAware aware) {
                 aware.setWoodType(WoodSelector.forBiome(dec.getWorld(), pos));

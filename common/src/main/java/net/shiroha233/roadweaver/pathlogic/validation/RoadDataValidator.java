@@ -360,48 +360,63 @@ public final class RoadDataValidator {
         return ValidationResult.success();
     }
 
-    /** 给逐格定稿的普通路坡面预留半砖平台。物理跨度、路口和数据中固定的两端继续保高。 */
+    /** 给逐格定稿坡面预留半砖平台，洞内先尝试普通坡限，洞口和显式锚点继续保高。 */
     static RoadData softenOrdinaryGrade(RoadData road, int risePerTwo) {
         if (risePerTwo != 1) return road;
         var original = road.targetY();
+        var segments = road.roadSegmentList();
+        var masks = ConstructionSpanMasks.of(road, 0);
         boolean needsRepair = false;
-        for (int i = 2; i < original.size(); i++) {
-            if (Math.abs((long) original.get(i) - original.get(i - 2)) > risePerTwo) {
+        for (int i = 0; i < original.size(); i++) {
+            if (masks.tunnelAt(i) && segments.get(i).steepGrade()
+                    || i >= 2 && Math.abs((long) original.get(i) - original.get(i - 2)) > risePerTwo) {
                 needsRepair = true;
                 break;
             }
         }
         if (!needsRepair) return road;
 
-        var segments = road.roadSegmentList();
         boolean[] fixed = new boolean[segments.size()];
         var indices = new RoadSpanStationIndex();
         for (int i = 0; i < segments.size(); i++) {
             indices.add(segments.get(i).middlePos(), i);
-            // 整格接坡是终验输入，后处理只为普通坡补半格平台。
-            fixed[i] = segments.get(i).steepGrade();
+            // 隧道内已有整格许可也先比较半格坡，外部高山接坡仍按原许可验收。
+            fixed[i] = segments.get(i).steepGrade() && !masks.tunnelAt(i);
         }
         for (var span : road.spans()) {
             Integer first = indices.find(span.start());
             Integer last = indices.find(span.end());
             if (first == null || last == null) return road;
-            // 洞口和桥端附近的逐列铺装会读两站以外的剖面，给现有接缝保留两站缓冲。
-            java.util.Arrays.fill(fixed, Math.max(0, Math.min(first, last) - 2),
-                    Math.min(fixed.length, Math.max(first, last) + 3), true);
+            int from = Math.min(first, last), to = Math.max(first, last);
+            // 洞口和桥端的逐列铺装读取邻站。洞身可在独立复验下调坡，显式接驳仍锁定全段。
+            java.util.Arrays.fill(fixed, Math.max(0, from - 2),
+                    Math.min(fixed.length, (span.type() == SpanType.TUNNEL ? from : to) + 3), true);
+            if (span.type() == SpanType.TUNNEL) {
+                java.util.Arrays.fill(fixed, Math.max(0, to - 2), Math.min(fixed.length, to + 3), true);
+            }
         }
 
         var adjusted = new ArrayList<>(original);
+        var softenedSegments = new ArrayList<>(segments);
         for (int from = 0; from < segments.size(); ) {
             if (fixed[from]) { from++; continue; }
             int to = from;
             while (to + 1 < segments.size() && !fixed[to + 1]
                     && isUnitStationLink(segments.get(to), segments.get(to + 1))) to++;
-            if (to - from >= 2) softenGradeRun(original, adjusted, from, to, risePerTwo);
+            if (to - from >= 2 && softenGradeRun(original, adjusted, from, to, risePerTwo, masks)) {
+                for (int i = from; i <= to; i++) {
+                    var segment = segments.get(i);
+                    if (masks.tunnelAt(i) && segment.steepGrade()) {
+                        softenedSegments.set(i, new RoadSegmentPlacement(segment.middlePos(), segment.positions(),
+                                false, segment.openTunnelSide()));
+                    }
+                }
+            }
             from = to + 1;
         }
-        if (adjusted.equals(original)) return road;
+        if (adjusted.equals(original) && softenedSegments.equals(segments)) return road;
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                segments, road.spans(), adjusted, road.ownerA2dKey(), road.ownerB2dKey());
+                softenedSegments, road.spans(), adjusted, road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     private static boolean isUnitStationLink(RoadSegmentPlacement a, RoadSegmentPlacement b) {
@@ -410,25 +425,26 @@ public final class RoadDataValidator {
         return Math.max(Math.abs(first.getX() - next.getX()), Math.abs(first.getZ() - next.getZ())) == 1;
     }
 
-    private static void softenGradeRun(List<Integer> original, List<Integer> adjusted, int from, int to, int risePerTwo) {
-        for (int i = from + 2; i <= to; i++) {
-            if (Math.abs((long) original.get(i) - original.get(i - 2)) <= risePerTwo) continue;
-            // 保留接入较稀疏站序或物理跨度的两端，把中间的升高最多挪动一格。
-            int[] preferred = new int[to - from + 1];
-            int[] lower = new int[preferred.length], upper = new int[preferred.length];
-            for (int j = 0; j < preferred.length; j++) {
-                int y = original.get(from + j);
-                int freedom = j == 0 || j + 1 == preferred.length ? 0 : 1;
-                preferred[j] = y;
-                lower[j] = y - freedom;
-                upper[j] = y + freedom;
-            }
-            ProfileFeasibility.project(preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, risePerTwo)
-                    .ifPresent(result -> {
-                        for (int j = 0; j < result.length; j++) adjusted.set(from + j, result[j]);
-                    });
-            return;
+    private static boolean softenGradeRun(List<Integer> original, List<Integer> adjusted, int from, int to, int risePerTwo,
+                                         ConstructionSpanMasks.Masks masks) {
+        // 四站连续整格坡需要把中点挪动两格才有半砖平台，洞内新增体积仍须通过正式终验。
+        // 隔站坡限也连接窗口外两站，沿用已调整的邻段高度，避免在接缝清掉仍需要的整格许可。
+        int first = Math.max(0, from - 2), last = Math.min(original.size() - 1, to + 2);
+        int[] preferred = new int[last - first + 1];
+        int[] lower = new int[preferred.length], upper = new int[preferred.length];
+        for (int j = 0; j < preferred.length; j++) {
+            int station = first + j;
+            int y = adjusted.get(station);
+            int freedom = station <= from || station >= to ? 0 : masks.tunnelAt(station) ? 2 : 1;
+            preferred[j] = y;
+            lower[j] = y - freedom;
+            upper[j] = y + freedom;
         }
+        var result = ProfileFeasibility.project(preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, risePerTwo);
+        result.ifPresent(profile -> {
+            for (int j = 0; j < profile.length; j++) adjusted.set(first + j, profile[j]);
+        });
+        return result.isPresent();
     }
 
     private static ValidationResult heightStepFailure(String reason, List<RoadSegmentPlacement> segments,

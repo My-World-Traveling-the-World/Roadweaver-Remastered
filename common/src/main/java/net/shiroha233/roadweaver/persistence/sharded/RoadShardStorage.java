@@ -51,6 +51,15 @@ public final class RoadShardStorage {
         return committed.acceptedRoads().contains(computeFingerprint(secondary));
     }
 
+    /** 自动合路同时替换该连接旧稿，并刷新撤账后的施工区块。 */
+    public static boolean commitConnectionJunction(ServerLevel level, RoadData expectedDonor,
+            RoadData donor, RoadData secondary) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return false;
+        var committed = RoadFileStorage.commitConnectionJunction(level, expectedDonor, donor, secondary);
+        refreshConstruction(level, committed.changed(), committed.reopened());
+        return committed.acceptedRoads().contains(computeFingerprint(secondary));
+    }
+
     /** 支路已获接纳，释放暂存的主路剖面。 */
     public static void acceptJunction(ServerLevel level, RoadData branch) {
         if (branch != null && isOverworld(level)) RoadFileStorage.acceptJunction(level, branch);
@@ -76,6 +85,15 @@ public final class RoadShardStorage {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level))
             return RoadChunkChanges.EMPTY;
         var committed = RoadFileStorage.addRoads(level, roads, expectedDonors);
+        refreshConstruction(level, committed.changed(), committed.reopened());
+        return committed;
+    }
+
+    /** 自动道路按连接替换旧稿，并把受影响区块交还施工队列。 */
+    public static RoadChunkChanges addConnectionRoads(ServerLevel level, Collection<RoadData> roads,
+                                                      java.util.Map<Long, RoadData> expectedDonors) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return RoadChunkChanges.EMPTY;
+        var committed = RoadFileStorage.addConnectionRoads(level, roads, expectedDonors);
         refreshConstruction(level, committed.changed(), committed.reopened());
         return committed;
     }

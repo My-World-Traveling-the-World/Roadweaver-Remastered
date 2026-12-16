@@ -99,8 +99,9 @@ public final class PublishedPavement {
                 var first = RoadTaskExecutor.nearestEnd(edge.from(), road);
                 var last = RoadTaskExecutor.nearestEnd(edge.to(), road);
                 if (!matchesLayer(heights, edge.from(), first) || !matchesLayer(heights, edge.to(), last)) continue;
-                // 借道段本身不铺路。主路丢失或旧档缺少端点高度时，核对两端实际可走的铺面。
-                if ((first == null || last == null || road.spans().stream().anyMatch(s -> s.type() == SpanType.NETWORK_REUSE))
+                // 端点偏移可能是正常村界收口，也可能是旧路缺段。只有真实铺面能区分两者。
+                if ((!atEndpoint(edge.from(), first) || !atEndpoint(edge.to(), last)
+                        || road.spans().stream().anyMatch(s -> s.type() == SpanType.NETWORK_REUSE))
                         && !connects(edge.from(), edge.to())) continue;
                 if (first != null) heights.putIfAbsent(pos2dKey(first), first.getY());
                 if (last != null) heights.putIfAbsent(pos2dKey(last), last.getY());
@@ -118,10 +119,19 @@ public final class PublishedPavement {
         return result;
     }
 
-    private static boolean matchesLayer(Map<Long, Integer> heights, BlockPos endpoint, BlockPos station) {
-        if (station == null || pos2dKey(endpoint) != pos2dKey(station)) return true;
+    private static boolean atEndpoint(BlockPos endpoint, BlockPos station) {
+        return station != null && pos2dKey(endpoint) == pos2dKey(station);
+    }
+
+    private boolean matchesLayer(Map<Long, Integer> heights, BlockPos endpoint, BlockPos station) {
+        if (!atEndpoint(endpoint, station)) return true;
         var height = heights.get(pos2dKey(endpoint));
-        return height == null || Math.abs((long) height - station.getY()) <= RoadConstants.MAX_HEIGHT_STEP;
+        if (height != null && Math.abs((long) height - station.getY()) > RoadConstants.MAX_HEIGHT_STEP) return false;
+        return pos2dKey(endpoint) == pos2dKey(spawn) || acceptsHeight(endpoint, station);
+    }
+
+    private static boolean acceptsHeight(BlockPos endpoint, BlockPos station) {
+        return endpoint.getY() == 0 || Math.abs((long) station.getY() - endpoint.getY()) <= RoadConstants.MAX_HEIGHT_STEP;
     }
 
     boolean reachesVillage() {
@@ -184,23 +194,14 @@ public final class PublishedPavement {
 
     private void addEntrances(Set<BlockPos> entries, BlockPos endpoint, RoadData road) {
         long key = pos2dKey(endpoint);
-        if (key == pos2dKey(spawn)) {
-            entries.add(spawn);
-            // 仅当出生点实际落在最近站附近（同高/一层台阶内）时，才把近端站作为容差入口；
-            // 缺起点、悬空和另一层道路不能借此绕过连续铺面要求。
-            var nearSpawn = RoadTaskExecutor.nearestEnd(spawn, road);
-            if (nearSpawn != null && pos2dKey(nearSpawn) == key
-                    && Math.abs((long) nearSpawn.getY() - spawn.getY()) <= RoadConstants.MAX_HEIGHT_STEP) {
-                entries.add(nearSpawn);
-            }
-        } else {
-            entries.add(endpoint);
-        }
-        if (!villages.contains(key)) return;
+        // 铺面连通检查已经允许一级台阶，出生点只传真实脚下坐标。
+        entries.add(key == pos2dKey(spawn) ? spawn : endpoint);
+        if (villages.contains(key)) addVillageEntrance(entries, endpoint, road);
+    }
+
+    /** 村界可以水平裁切，指定了标高的请求仍须接到可迈步的楼层。 */
+    static void addVillageEntrance(java.util.Collection<BlockPos> entries, BlockPos endpoint, RoadData road) {
         var entrance = RoadTaskExecutor.nearestEnd(endpoint, road);
-        if (entrance != null && (endpoint.getY() == 0
-                || Math.abs((long) entrance.getY() - endpoint.getY()) <= RoadConstants.MAX_HEIGHT_STEP)) {
-            entries.add(entrance);
-        }
+        if (entrance != null && acceptsHeight(endpoint, entrance)) entries.add(entrance);
     }
 }

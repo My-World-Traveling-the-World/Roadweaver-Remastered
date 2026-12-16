@@ -9,6 +9,8 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,6 +72,105 @@ class RoadDataValidatorFailureModesTest {
             assertTrue(Math.abs(revised.targetY().get(i) - heights.get(i)) <= 1);
         }
         assertEquals(heights, RoadDataValidator.softenOrdinaryGrade(draft, 2).targetY());
+    }
+
+    @Test
+    void savedTunnelWholeStepsBecomeHalfStepsInBothDirections() {
+        // 1056 原稿 894..939 站的定稿高程，930..934 站原有整格许可。
+        var heights = List.of(165, 165, 166, 166, 167, 167, 168, 168, 169, 169, 170, 170,
+                171, 171, 172, 172, 173, 173, 174, 174, 175, 175, 176, 176, 177, 177,
+                178, 178, 179, 179, 180, 180, 181, 181, 181, 181, 181, 182, 183, 184,
+                185, 185, 186, 186, 187, 187);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < heights.size(); i++) {
+            var center = new BlockPos(1856 + i, 125 + i / 8, -892);
+            stations.add(new RoadSegmentPlacement(center,
+                    List.of(center.north(2), center.north(), center, center.south(), center.south(2)),
+                    i >= 36 && i <= 40, 1));
+        }
+        for (boolean reverse : new boolean[]{false, true}) {
+            var ordered = reverse ? stations.reversed() : stations;
+            var profile = reverse ? heights.reversed() : heights;
+            var span = new RoadSpan(ordered.getFirst().middlePos(), ordered.getLast().middlePos(), SpanType.TUNNEL);
+            var draft = new RoadData(5, 0, List.of(), List.of(), ordered, List.of(span), profile, 1L, 2L);
+            var revised = RoadDataValidator.softenOrdinaryGrade(draft, 1);
+            assertTrue(RoadDataValidator.validateFinalRoad(revised).valid());
+            assertEquals(draft.spans(), revised.spans());
+            assertEquals(profile.subList(0, 4), revised.targetY().subList(0, 4));
+            assertEquals(profile.subList(42, 46), revised.targetY().subList(42, 46));
+            var centers = ordered.stream().map(RoadSegmentPlacement::middlePos).toList();
+            var targets = revised.targetY().stream().mapToInt(Integer::intValue).toArray();
+            var masks = ConstructionSpanMasks.of(revised, 0);
+            double previousTop = targets[0];
+            for (int i = 0; i < targets.length; i++) {
+                assertFalse(revised.roadSegmentList().get(i).steepGrade());
+                assertEquals(1, revised.roadSegmentList().get(i).openTunnelSide());
+                assertEquals(ordered.get(i).positions(), revised.roadSegmentList().get(i).positions());
+                assertTrue(Math.abs(targets[i] - profile.get(i)) <= 2);
+                var center = centers.get(i);
+                var cells = SegmentPaver.plannedPavementGeometry(
+                        revised, i, centers, targets, masks, true,
+                        new SegmentPaver.PavementMode(false, true, false));
+                double top = cells.stream().filter(cell -> cell.position().getX() == center.getX()
+                                && cell.position().getZ() == center.getZ())
+                        .mapToDouble(cell -> cell.position().getY()
+                                + (cell.material() == SegmentPaver.PavementMaterial.BASE
+                                ? 1.0 : 0.5)).max().orElseThrow();
+                assertTrue(Math.abs(top - previousTop) <= 0.5, "站号=" + i);
+                previousTop = top;
+            }
+        }
+    }
+
+    @Test
+    void saved1056HalfStepsMustKeepTheActualPavementConnectedToTheProtectedTail() throws Exception {
+        RoadData draft;
+        try (var reader = new java.io.InputStreamReader(new java.util.zip.GZIPInputStream(
+                java.util.Objects.requireNonNull(getClass().getResourceAsStream(
+                        "/construction/1056-original-road.json.gz"))), java.nio.charset.StandardCharsets.UTF_8)) {
+            draft = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    com.google.gson.JsonParser.parseReader(reader)).getOrThrow();
+        }
+        var revised = RoadDataValidator.softenOrdinaryGrade(draft, 1);
+        var centers = revised.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var targets = revised.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(revised, 0);
+        double previous = Double.NaN;
+        for (int i = 950; i <= 961; i++) {
+            var center = centers.get(i);
+            double top = SegmentPaver.plannedPavementGeometry(revised, i, centers, targets, masks, true,
+                            SegmentPaver.pavementMode(revised)).stream()
+                    .filter(cell -> cell.position().getX() == center.getX() && cell.position().getZ() == center.getZ())
+                    .mapToDouble(cell -> cell.position().getY()
+                            + (cell.material() == SegmentPaver.PavementMaterial.BASE ? 1.0 : 0.5))
+                    .max().orElseThrow();
+            if (i > 950 && Math.abs(top - previous) > 0.5) {
+                assertTrue(SegmentPaver.wholeStepEdge(revised.roadSegmentList(), masks, i - 1, i),
+                        "真实1056坡面在" + (i - 1) + "→" + i + "仍需保留原整格许可");
+            }
+            previous = top;
+        }
+    }
+
+    @Test
+    void tunnelHalfStepTrialKeepsWholeStepPermissionWhenTheAdjacentAnchorCannotConnect() {
+        var heights = List.of(64, 64, 64, 64, 64, 64, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < heights.size(); i++) {
+            var center = new BlockPos(i, 64, 0);
+            stations.add(new RoadSegmentPlacement(center, List.of(center), true));
+        }
+        var spans = List.of(new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.TUNNEL),
+                new RoadSpan(stations.get(12).middlePos(), stations.getLast().middlePos(), SpanType.PROTECTED_GAP));
+        for (boolean reverse : new boolean[]{false, true}) {
+            var ordered = reverse ? stations.reversed() : stations;
+            var profile = reverse ? heights.reversed() : heights;
+            var draft = new RoadData(1, 0, List.of(), List.of(), ordered, spans, profile, 1L, 2L);
+            var revised = RoadDataValidator.softenOrdinaryGrade(draft, 1);
+            assertEquals(profile, revised.targetY(), "只解窗口内部不能接上固定邻段时须沿用原坡");
+            assertTrue(revised.roadSegmentList().stream().allMatch(RoadSegmentPlacement::steepGrade),
+                    "半格候选未连上锚点，原整格接坡权限仍须保留");
+        }
     }
 
     /** 造一条 n 站的直路：X 每站 +2，Y 恒 64，Z 固定。 */

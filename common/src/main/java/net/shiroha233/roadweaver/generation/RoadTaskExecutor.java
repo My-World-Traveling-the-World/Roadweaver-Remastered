@@ -282,8 +282,7 @@ public final class RoadTaskExecutor {
         entries.add(endpoint);
         for (var road : candidate.containsOwner(PlanningUtils.pos2dKey(endpoint)) ? List.of(candidate) : nearby) {
             if (!road.containsOwner(PlanningUtils.pos2dKey(endpoint)) || road.hasProtectedGap()) continue;
-            var entrance = nearestEnd(endpoint, road);
-            if (entrance != null) entries.add(entrance);
+            PublishedPavement.addVillageEntrance(entries, endpoint, road);
         }
         return entries;
     }
@@ -404,8 +403,7 @@ public final class RoadTaskExecutor {
 
     /** 并排重算与正式施工都要带上登记的手绘路径和锁高。 */
     static Road createRoad(ServerLevel level, StructureConnection conn, PathFeatureConfig cfg, RoadGenerationConfig genCfg) {
-        return new Road(level, conn, cfg, genCfg,
-                net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
-                net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn));
+        var drawing = net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.snapshot(level, conn);
+        return new Road(level, conn, cfg, genCfg, drawing.intent(), drawing.path());
     }
 }

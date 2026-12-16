@@ -1,6 +1,9 @@
 /* 文件职责：把手绘高度与桥隧意图交给同一套终态校验、存储和实际施工。 */
 package net.shiroha233.roadweaver.route;
 
+import java.util.List;
+import java.util.function.UnaryOperator;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -13,24 +16,28 @@ public final class PlayerRouteBuildIntent {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private PlayerRouteBuildIntent() {}
 
-    public static java.util.function.UnaryOperator<RoadData> forConnection(ServerLevel level, StructureConnection conn) {
+    public record Snapshot(UnaryOperator<RoadData> intent, List<BlockPos> path) {}
+    private static final Snapshot AUTOMATIC = new Snapshot(null, null);
+
+    /** 中心线和控制点来自同一登记版本，重提手绘时不能拼接两次提交。 */
+    public static Snapshot snapshot(ServerLevel level, StructureConnection conn) {
         var entry = RouteBuildRegistry.lookup(level, conn);
-        // 无玩家意图时，生成入口还可以比较自动桥隧方案。
-        if (entry == null) return null;
-        // 控制点下标来自接纳这条边的批次，必须从同一批读取桥隧与高度。
+        if (entry == null) return AUTOMATIC;
         var route = forSegment(entry.submitted(), entry.controlPointIndex());
-        return route == null ? null : generated -> apply(route, conn, generated);
+        var path = entry.path();
+        if (!path.isEmpty() && path.getLast().equals(conn.from()) && !path.getFirst().equals(conn.from())) {
+            path = List.copyOf(path.reversed());
+        }
+        return new Snapshot(route == null ? null : generated -> apply(route, conn, generated), path);
+    }
+
+    public static UnaryOperator<RoadData> forConnection(ServerLevel level, StructureConnection conn) {
+        return snapshot(level, conn).intent();
     }
 
     /** 直接交付接纳该分段时冻结的中心线，精度重试或配置变更不能把手绘改成自动寻路。 */
-    public static java.util.List<net.minecraft.core.BlockPos> pathForConnection(ServerLevel level, StructureConnection conn) {
-        var entry = RouteBuildRegistry.lookup(level, conn);
-        if (entry == null) return null;
-        var path = new java.util.ArrayList<>(entry.path());
-        if (!path.isEmpty() && path.getLast().equals(conn.from()) && !path.getFirst().equals(conn.from())) {
-            java.util.Collections.reverse(path);
-        }
-        return java.util.List.copyOf(path);
+    public static List<BlockPos> pathForConnection(ServerLevel level, StructureConnection conn) {
+        return snapshot(level, conn).path();
     }
 
     private static RoadData apply(PlayerRoute route, StructureConnection conn, RoadData generated) {

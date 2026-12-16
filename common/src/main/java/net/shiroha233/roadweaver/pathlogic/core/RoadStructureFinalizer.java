@@ -1,8 +1,10 @@
-/* 文件职责：收尾结构碰撞处理，按实际绕行几何复验，失败时恢复原走廊的真实保护缺口。 */
+/* 文件职责：按绕行后的实际施工体积复验，多处建筑未全部绕开时保留缺口更少的走廊。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 import net.minecraft.core.BlockPos;
@@ -21,7 +23,9 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureOwnerKey;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -35,6 +39,17 @@ final class RoadStructureFinalizer {
     static RoadData finish(Road owner, RoadData rd, TerrainSamplingCache cache, PathTerrainField terrain,
             StreamsReflowingCompat.SamplingSession streams, UnaryOperator<RoadData> buildIntent) {
         return new StructureRepair(owner, rd, cache, terrain, streams, buildIntent).run();
+    }
+
+    /** 后一处绕行失败时，前一处已绕开的建筑不应重新变成缺口。两稿按各自站序复核。 */
+    static RoadData recoverCorridor(RoadData original, RoadData detour, UnaryOperator<RoadData> recover) {
+        RoadData repaired = recover.apply(detour);
+        if (original == detour || repaired != null && !repaired.hasProtectedGap()) return repaired;
+        RoadData fallback = recover.apply(original);
+        if (repaired == null) return fallback;
+        if (fallback == null) return repaired;
+        return ProtectedGapMetrics.of(fallback).leavesFewerGapsThan(ProtectedGapMetrics.of(repaired))
+                ? fallback : repaired;
     }
 
     /** 一条道路的结构重试共享原稿、采样输入及当前规划快照。 */
@@ -51,6 +66,7 @@ final class RoadStructureFinalizer {
         private final BlockPos rawStart;
         private final BlockPos rawEnd;
         private final long finalValidationStartedAt;
+        private final Set<StructureOwnerKey> attemptedOwners = new HashSet<>();
         private RoadData rd;
         private FinalRoadStructureValidator.ValidationResult structureValidation;
 
@@ -81,14 +97,20 @@ final class RoadStructureFinalizer {
                 logCollision(attempt, collision);
                 if (!canRetry(attempt, collision)) break;
                 prepareRetry(attempt, collision);
+                // 先按真实楼层绕行。高楼檐口的投影可能封住低处的村口，只在实物绕行失败后扩大避让。
+                boolean repeated = !attemptedOwners.add(collision.owner());
+                if (repeated) StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
                 var rebuilt = repairCandidate(attempt);
+                if (rebuilt == null && !repeated && !ConnectionDeletionService.shouldAbort(level, connection)) {
+                    StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
+                    rebuilt = repairCandidate(attempt);
+                }
                 if (rebuilt == null) break;
                 rd = rebuilt;
                 LOGGER.info("【最终体积碰撞后的局部结构绕行已接受】 " + "RoadWeaver accepted local structure detour after final volume collision "
                                 + "attempt={} connection={}->{}",
                         attempt + 1, rawStart, rawEnd);
             }
-            restoreOriginalAfterFailedDetour();
             retainLocalizedGaps();
             refreshPlanningSnapshotIfNeeded();
             recordValidation();
@@ -119,7 +141,6 @@ final class RoadStructureFinalizer {
         }
 
         private void prepareRetry(int attempt, FinalRoadStructureValidator.Collision collision) {
-            StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
             // 后续精修需要当前站序，否则会丢失已定位的改线窗口。
             RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, owner.localRetryStep());
             if (collision.position() != null) {
@@ -216,39 +237,41 @@ final class RoadStructureFinalizer {
             return gappedWater;
         }
 
-        private void restoreOriginalAfterFailedDetour() {
-            if (structureValidation.safe() || rd == beforeStructureDetour) return;
-            // 后续绕行失败时回到初始走廊，缺口定位与水域复验均重新使用这份站序。
-            rd = beforeStructureDetour;
-            refreshPlanningSnapshot();
-            structureValidation = FinalRoadStructureValidator.validate(level, connection, rd, cache, streams);
+        private void retainLocalizedGaps() {
+            if (structureValidation.safe()) return;
+            if (structureValidation.collision() == null) {
+                if (rd == beforeStructureDetour) return;
+                rd = beforeStructureDetour;
+            }
+            RoadData recovered = recoverCorridor(beforeStructureDetour, rd, this::recoverGaps);
+            if (recovered == null) return;
+            rd = recovered;
+            structureValidation = FinalRoadStructureValidator.ValidationResult.success();
+            LOGGER.warn("【结构绕行未通过，按实际碰撞保留缺口较少的路线】 connection={}->{}", rawStart, rawEnd);
         }
 
-        private void retainLocalizedGaps() {
-            if (structureValidation.safe() || structureValidation.collision() == null) return;
-            refreshPlanningSnapshot();
+        private RoadData recoverGaps(RoadData candidate) {
+            refreshPlanningSnapshot(candidate);
             RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
-                    level, connection, rd, cache, streams);
+                    level, connection, candidate, cache, streams);
             if (gapped == null) {
-                // 保留原本已支持的实物建筑缺口；新分支只处理中间普通路面。
+                // 桥隧等非普通路面只允许对实物建筑留缺口。
                 gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                        level, connection, rd, cache, streams);
+                        level, connection, candidate, cache, streams);
             }
-            if (gapped == null || !FinalRoadWaterValidator.validate(level, gapped, cache, streams).safe()) return;
-            rd = gapped;
-            structureValidation = FinalRoadStructureValidator.ValidationResult.success();
-            LOGGER.warn("【结构绕行未通过，仅保留实际碰撞的施工缺口】 connection={}->{}", rawStart, rawEnd);
+            return gapped != null && FinalRoadWaterValidator.validate(level, gapped, cache, streams).safe()
+                    ? gapped : null;
         }
 
         private void refreshPlanningSnapshotIfNeeded() {
             if (rd == beforeStructureDetour && structureValidation.collision() == null) return;
             // 失败绕行和原稿缺口尝试都可能替换快照，交回的道路必须对应当前走廊。
-            refreshPlanningSnapshot();
+            refreshPlanningSnapshot(rd);
         }
 
-        private void refreshPlanningSnapshot() {
+        private void refreshPlanningSnapshot(RoadData candidate) {
             PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    rd.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                    candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
         }
 
         private void recordValidation() {

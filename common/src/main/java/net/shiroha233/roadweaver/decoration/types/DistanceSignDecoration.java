@@ -43,12 +43,12 @@ public class DistanceSignDecoration extends OrientedDecoration implements BiomeW
         BlockPos signPos = basePos.above(2).relative(props.offsetDirection.getOpposite());
         if (!canPlaceVolume(basePos, basePos.above(), basePos.above(2), basePos.above(3),
                 signPos, signPos.above()) || !prepareFoundation(wood.planks().defaultBlockState())) return;
+        placeFenceStructure(basePos, props);
         world.setBlock(signPos,
                 wood.hangingSign().defaultBlockState()
                         .setValue(BlockStateProperties.ROTATION_16, rotation)
                         .setValue(BlockStateProperties.ATTACHED, true),
                 3);
-        placeFenceStructure(basePos, props);
         try {
             updateSigns(world, signPos, signText);
         } catch (RuntimeException t) {

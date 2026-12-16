@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.ChunkPos;
@@ -11,10 +12,13 @@ import net.minecraft.tags.BlockTags;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.decoration.types.DistanceSignDecoration;
+import net.shiroha233.roadweaver.decoration.types.LamppostDecoration;
 import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.gametest.RoadWalkability;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.gametest.RoadDiskReplay;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
@@ -112,11 +116,7 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
                 helper.assertTrue(RoadConstructionLedger.isSettled(level, new ChunkPos(key), fingerprint),
                         "保护缺口与岩浆拒建均需真实台账，避免无记录反复施工");
             }
-            RoadShardStorage.flushAll(level);
-            RoadConstructionLedger.flush(level);
-            RoadShardStorage.closeConnection(level);
-            RoadConstructionLedger.clearAll();
-            var reopened = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            var reopened = RoadDiskReplay.reload(level, fingerprint);
             helper.assertTrue(reopened != null && reopened.equals(saved), "缺口必须经真实磁盘读回保持");
             for (long key : chunks) {
                 var part = new ChunkPos(key);
@@ -194,6 +194,49 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
         } finally {
             appearance.setRoadSignsEnabled(previousSigns);
             appearance.setLampInterval(previousInterval);
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void crossingClearsOldRoadFurnitureButKeepsUnrelatedDetectors(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-60160, 0, 60160));
+        var start = new BlockPos(chunk.getMinBlockX() + 3, level.getSeaLevel() + 90, chunk.getMinBlockZ() + 8);
+        level.getChunk(chunk.x, chunk.z);
+        for (var pos : BlockPos.betweenClosed(start.offset(-2, -2, -6), start.offset(11, 12, 6))) {
+            level.setBlock(pos, (pos.getY() < start.getY() ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+        }
+        // 复现 1056 第 827 站。旧路灯比新路高三格，探测器在新路面上方九格。
+        var lamp = start.east(2).north().above(3);
+        for (int i = 1; i <= 3; i++) level.setBlock(lamp.below(i), Blocks.STONE.defaultBlockState(), 2);
+        var pillar = start.east(6).south();
+        var sign = pillar.north().above(2);
+        var direction = Direction.SOUTH.getNormal();
+        new LamppostDecoration(lamp, direction, level).place();
+        new DistanceSignDecoration(pillar, direction, level, true, "450").place();
+        var playerDetector = start.east(4).north(4);
+        level.setBlock(playerDetector, Blocks.DAYLIGHT_DETECTOR.defaultBlockState(), 2);
+        helper.assertTrue(level.getBlockState(lamp.above(6)).is(Blocks.DAYLIGHT_DETECTOR)
+                && level.getBlockState(sign).is(BlockTags.ALL_HANGING_SIGNS), "实际放置旧路灯和路牌");
+        var centers = IntStream.range(0, 9).mapToObj(start::east).toList();
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), PathPostProcessor.rasterizeStations(centers, 3),
+                List.of(), Collections.nCopies(centers.size(), start.getY()), 28503, 28504);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            var stored = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(RoadConstructionLedger.isComplete(level, chunk, fingerprint)
+                    && stored != null && !stored.hasProtectedGap(), "新路不得因旧路灯和路牌留下保护缺口");
+            helper.assertTrue(level.getBlockState(lamp.above(6)).isAir() && level.getBlockState(sign).isAir()
+                    && level.getBlockState(lamp.below(4)).is(Blocks.STONE_BRICKS)
+                    && level.getBlockState(sign.below(3)).is(Blocks.STONE_BRICKS), "旧装饰须完整让路并铺出路面");
+            helper.assertTrue(level.getBlockState(playerDetector).is(Blocks.DAYLIGHT_DETECTOR)
+                    && RoadConstructionSafety.isProtectedPreparedBlock(level, playerDetector, road), "独立探测器仍受保护");
+        } finally {
             RoadShardStorage.deleteRoad(level, fingerprint);
         }
         helper.succeed();

@@ -50,6 +50,12 @@ public final class RoadFileStorage {
         return current == null ? RoadChunkChanges.EMPTY : current.addRoads(roads, expectedDonors);
     }
 
+    public static RoadChunkChanges addConnectionRoads(ServerLevel level, Collection<RoadData> roads,
+                                                      java.util.Map<Long, RoadData> expectedDonors) {
+        var current = store(level);
+        return current == null ? RoadChunkChanges.EMPTY : current.addConnectionRoads(roads, expectedDonors);
+    }
+
     public static void preload(ServerLevel level) {
         var current = store(level);
         if (current != null) current.preload();
@@ -169,6 +175,12 @@ public final class RoadFileStorage {
     public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
                                                    RoadData donor, RoadData secondary) {
         return commitJunction(level, expectedDonor, null, donor, secondary);
+    }
+
+    public static RoadChunkChanges commitConnectionJunction(ServerLevel level, RoadData expectedDonor,
+            RoadData donor, RoadData secondary) {
+        var current = store(level);
+        return current == null ? RoadChunkChanges.EMPTY : current.commitConnectionJunction(expectedDonor, donor, secondary);
     }
 
     /** 主线程回执只针对本次打开的存档。 */

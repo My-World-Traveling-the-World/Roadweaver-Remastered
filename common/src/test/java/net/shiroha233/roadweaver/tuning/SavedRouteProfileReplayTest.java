@@ -9,6 +9,10 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.planning.RouteRefinementOps;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -176,6 +180,48 @@ class SavedRouteProfileReplayTest {
                 modes.set(3, mode);
                 var crossing = new PlannedRoute(path, modes);
                 assertSame(crossing, SavedRoadProfileStages.shorten(crossing, 5, access.level, null));
+            }
+        }
+    }
+
+    @Test
+    void missingRemoteColumnsLeaveTheHealthySpliceAvailable() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int x = 0; x < 256; x++) {
+            for (int z = 0; z < 256; z++) csv.append(x).append(',').append(z).append(",64,64,false,0,minecraft:plains\n");
+        }
+        var terrain = RealTerrain.load(Files.writeString(directory.resolve("local.csv"), csv).toString());
+        try (var access = new SavedTerrainAccess(terrain, SavedTerrainExport.BuildRange.DEFAULT, false, directory)) {
+            var level = access.level;
+            var state = level.getChunkSource().getGeneratorState();
+            var sets = state.getClass().getDeclaredField("possibleStructureSets");
+            sets.setAccessible(true);
+            sets.set(state, List.of());
+            var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+            var cost = ConfigService.routeSettings().pathfindingCost().withPathGridStep(2);
+            var paths = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+            var conflicts = new LinkedHashMap<PlannedPathKey, ProfileConflict>();
+            for (int x : new int[]{128, 512}) {
+                var center = new BlockPos(x, 64, 128);
+                var edge = new StructureConnection(center.west(122), center.east(122));
+                paths.put(edge, java.util.stream.IntStream.rangeClosed(-122, 122).mapToObj(center::east).toList());
+                conflicts.put(PlannedPathKey.of(edge), new ProfileConflict(
+                        ProfileConflict.Reason.SLOPE_WINDOW, 122, 123, 66, 64, center));
+            }
+            var tasks = List.copyOf(paths.keySet());
+            try {
+                PlannedPathCache.register(level, mode, cost, paths);
+                RouteRefinementOps.refineInitialRoutesAsync(level, tasks, 2, 2, conflicts)
+                        .get(30, java.util.concurrent.TimeUnit.SECONDS);
+                var healthy = PlannedPathCache.find(level, tasks.getFirst(), mode, cost).orElseThrow();
+                assertNotEquals(paths.get(tasks.getFirst()), healthy);
+                assertEquals(tasks.getFirst().from(), healthy.getFirst());
+                assertEquals(tasks.getFirst().to(), healthy.getLast());
+                assertTrue(PlannedPathCache.find(level, tasks.getLast(), mode, cost).isEmpty());
+            } finally {
+                PlannedPathCache.clear(level);
             }
         }
     }

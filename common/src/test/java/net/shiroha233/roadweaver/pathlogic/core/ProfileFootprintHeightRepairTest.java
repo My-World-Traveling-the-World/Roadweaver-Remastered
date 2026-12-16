@@ -561,7 +561,8 @@ final class ProfileFootprintHeightRepairTest {
     void retainedWholeGradeMarkingCannotSpreadFromMetadataOntoNewExteriorStations() {
         var original = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 4)
                 .mapToObj(i -> new BlockPos(i * 2, 150, 0)).toList(), 5).stream()
-                .map(s -> new RoadSegmentPlacement(s.middlePos(), s.positions(), true)).toList();
+                .map(s -> new RoadSegmentPlacement(s.middlePos(), s.positions(),
+                        s.middlePos().getX() >= 2 && s.middlePos().getX() <= 6)).toList();
         var span = new RoadSpan(original.get(1).middlePos(), original.get(3).middlePos(), SpanType.NETWORK_REUSE);
         var before = new RoadProfileRecovery.Profile(original, List.of(span), List.of(80, 82, 84, 86, 88));
         var candidate = unitInsertions(original);

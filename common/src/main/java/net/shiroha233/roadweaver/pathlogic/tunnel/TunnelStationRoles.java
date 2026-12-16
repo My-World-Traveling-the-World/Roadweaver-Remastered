@@ -2,7 +2,6 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -63,12 +62,8 @@ public final class TunnelStationRoles {
     }
 
     private static Ground originalGround(ServerLevel level, Map<Long, Integer> surfaces) {
-        var source = level.getChunkSource();
-        var generator = source.getGenerator();
-        var random = source.getGeneratorState().randomState();
         var accurate = AccurateHeightSampler.create(level);
-        return originalGround(accurate::cachedWorldSurfaceWg, (x, z) -> generator.getBaseHeight(x, z,
-                Heightmap.Types.WORLD_SURFACE_WG, level, random), surfaces);
+        return originalGround(accurate::cachedWorldSurfaceWg, accurate::constructionSurface, surfaces);
     }
 
     static Ground originalGround(CachedSurface cached, CachedSurface source, Map<Long, Integer> surfaces) {

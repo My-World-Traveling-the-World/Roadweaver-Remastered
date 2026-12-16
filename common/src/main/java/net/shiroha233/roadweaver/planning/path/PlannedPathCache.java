@@ -178,12 +178,34 @@ public final class PlannedPathCache {
     /** 同一轮选路或预热共用配置指纹，逐路读取当前稿，遇到首条缺稿可以立即结束。 */
     public static Function<StructureConnection, List<BlockPos>> batchReader(ServerLevel level,
             TerrainSamplingMode mode, PathfindingCostConfig cost) {
-        var fingerprint = fingerprintOrNull(level, mode, cost);
-        return edge -> {
+        return reader(level, mode, cost);
+    }
+
+    public static DraftReader reader(ServerLevel level, TerrainSamplingMode mode, PathfindingCostConfig cost) {
+        return new DraftReader(level, fingerprintOrNull(level, mode, cost));
+    }
+
+    /** 续建用实际读取指纹判断配置是否仍匹配，避免每批配置副本使共用段索引失效。 */
+    public record DraftReader(ServerLevel level, String fingerprint)
+            implements Function<StructureConnection, List<BlockPos>> {
+        /** 只保存端点和发布标记，已撤回的长路线可以随即回收。 */
+        public record Stamp(PlannedPathKey key, Object revision) {
+            public boolean current(ServerLevel level) {
+                return PlannedPathCache.revision(level, key) == revision;
+            }
+        }
+
+        public Stamp stamp(StructureConnection edge, List<BlockPos> path) {
+            var key = PlannedPathKey.of(edge);
+            var version = revision(level, key, path);
+            return version == null ? null : new Stamp(key, version);
+        }
+
+        @Override public List<BlockPos> apply(StructureConnection edge) {
             if (edge == null) return List.of();
             var entry = findEntry(level, PlannedPathKey.of(edge), fingerprint);
             return entry == null ? List.of() : entry.path();
-        };
+        }
     }
 
     /** 补稿时对整批只编码一次配置。路径与发布标记必须来自同一次缓存读取。 */

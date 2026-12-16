@@ -17,7 +17,7 @@ final class IndependentPlatformContinuationTest {
         var segments = before().segments();
         var center = segments.get(10).middlePos();
         for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.SLOPE_WINDOW)) {
-            var rejected = new ProfileConflict.Rejected(new ProfileConflict(reason, 0, 10, 198, 179, center));
+            var rejected = new ProfileConflict.Rejected(new ProfileConflict(reason, 0, 10, 180, 179, center));
             var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
                     segments, 5, true, line -> { throw rejected; },
                     (line, conflict, accept) -> fail("短接坡不应提前换口"),
@@ -25,6 +25,29 @@ final class IndependentPlatformContinuationTest {
                     line -> fail("短接坡应先保留原坡度重试"), (profile, conflict) -> fail("尚未定高")));
             assertSame(rejected, failure);
         }
+    }
+
+    @Test
+    void aLargeGradeDeficitOnAShortLegacyApproachEntersMountainRecovery() throws Exception {
+        var segments = before().segments();
+        var center = segments.get(10).middlePos();
+        var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 10, 198, 179, center);
+        var landings = new AtomicInteger();
+        var searches = new AtomicInteger();
+        var steepTrials = new AtomicInteger();
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
+                segments, 5, true, line -> { throw new ProfileConflict.Rejected(conflict); },
+                (line, witness, accept) -> landings.incrementAndGet(),
+                (line, station, witness, accept) -> {
+                    assertEquals(10, station);
+                    assertEquals(conflict, witness);
+                    searches.incrementAndGet();
+                }, line -> { steepTrials.incrementAndGet(); return null; },
+                (profile, witness) -> fail("尚未定高")));
+        assertEquals(1, landings.get());
+        assertEquals(1, searches.get());
+        assertEquals(1, steepTrials.get());
+        assertEquals(conflict, failure.conflict());
     }
 
     @Test

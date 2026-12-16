@@ -90,9 +90,18 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
         var automatic = InitialNetworkAttachment.automaticEdges(level);
         boolean changed = false;
         try {
-            Entry[] entries = GSON.fromJson(Files.readString(file), Entry[].class);
-            if (entries == null) entries = new Entry[0];
-            for (var entry : entries) {
+            var entries = GSON.fromJson(Files.readString(file), com.google.gson.JsonArray.class);
+            if (entries == null) entries = new com.google.gson.JsonArray();
+            for (var item : entries) {
+                // 一条坏记录不能阻止同批其它道路补交。无有效指纹的项留给正常生成流程。
+                if (!item.isJsonObject()) continue;
+                Entry entry;
+                try {
+                    entry = GSON.fromJson(item, Entry.class);
+                } catch (com.google.gson.JsonParseException malformed) {
+                    RoadGenerationService.LOGGER.warn("【跳过损坏的开局道路回执项】 file={}", file, malformed);
+                    continue;
+                }
                 var original = new StructureConnection(BlockPos.of(entry.from()), BlockPos.of(entry.to()));
                 var actual = new StructureConnection(BlockPos.of(entry.actualFrom()), BlockPos.of(entry.actualTo()));
                 var key = PlannedPathKey.of(original);
@@ -119,7 +128,7 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
             }
             if (changed) StructureFileStorage.setStructureConnections(level, connections);
             clear(level);
-        } catch (IOException | com.google.gson.JsonParseException failure) {
+        } catch (java.nio.charset.CharacterCodingException | com.google.gson.JsonParseException failure) {
             // 坏 JSON 不能永久阻塞启动与续建；隔离坏回执，保留当前连接表后继续。
             try {
                 Files.move(file, file.resolveSibling(file.getFileName() + ".corrupt-" + System.nanoTime()),
@@ -129,6 +138,8 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
             } catch (IOException quarantineFailure) {
                 throw new UncheckedIOException("无法隔离损坏的开局道路提交回执", quarantineFailure);
             }
+        } catch (IOException failure) {
+            throw new UncheckedIOException("暂时无法读取开局道路提交回执，保留文件待重试", failure);
         }
     }
 

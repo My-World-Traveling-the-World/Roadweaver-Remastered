@@ -1,6 +1,7 @@
 /* 文件职责：只调度仍待施工的区块键，不读取世界或申请区块票据。 */
 package net.shiroha233.roadweaver.generation;
 
+import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.world.level.ChunkPos;
@@ -20,24 +21,55 @@ final class DeferredChunkQueue {
 
     enum Probe { WAITING, SETTLED, BUILDABLE }
 
-    record Selection(List<Long> build, int settled, int hintSteps, int sweepSteps) {}
+    record Selection(List<Long> build, int settled, int hintSteps, int sweepSteps, long revision) {}
 
-    // 单独记加载提示，避免把无关区块留下；轮询队列仍保留所有未结案键。
-    private final LongLinkedOpenHashSet pending = new LongLinkedOpenHashSet();
+    // 只给在队键保存版本。相同指纹换路也会重新通知，保留原顺序但换掉旧事务的结案资格。
+    private final Long2LongLinkedOpenHashMap pending = new Long2LongLinkedOpenHashMap();
     private final LongLinkedOpenHashSet hinted = new LongLinkedOpenHashSet();
+    private final LongOpenHashSet emptyPlans = new LongOpenHashSet();
+    private long sequence;
     private boolean sweepFirst;
 
     synchronized boolean add(long key) {
-        return pending.add(key);
+        emptyPlans.remove(key);
+        return pending.put(key, ++sequence) == 0;
+    }
+
+    synchronized long version(long key) {
+        return pending.get(key);
+    }
+
+    private synchronized long revision() {
+        return sequence;
+    }
+
+    synchronized boolean remove(long key, long expected) {
+        return expected != 0 && version(key) == expected && remove(key);
     }
 
     synchronized boolean remove(long key) {
         hinted.remove(key);
-        return pending.remove(key);
+        return pending.remove(key) != 0;
+    }
+
+    /** 即时回填可能没有待办。编译期间只要收到了新通知，旧空计划就不再有效。 */
+    synchronized boolean markEmpty(long key, long expected) {
+        if (version(key) != expected) return false;
+        remove(key);
+        emptyPlans.add(key);
+        return true;
+    }
+
+    synchronized boolean isMarkedEmpty(long key) {
+        return emptyPlans.contains(key);
+    }
+
+    synchronized void clearEmptyPlans() {
+        emptyPlans.clear();
     }
 
     synchronized void hint(long key) {
-        if (pending.contains(key)) hinted.add(key);
+        if (pending.containsKey(key)) hinted.add(key);
     }
 
     /** 玩家检查撞上别的入口时，把附近的已有待办移到提示前列，中心块最先处理。 */
@@ -46,10 +78,10 @@ final class DeferredChunkQueue {
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 long key = ChunkPos.asLong(center.x + dx, center.z + dz);
-                if (pending.contains(key)) hinted.addAndMoveToFirst(key);
+                if (pending.containsKey(key)) hinted.addAndMoveToFirst(key);
             }
         }
-        if (pending.contains(center.toLong())) hinted.addAndMoveToFirst(center.toLong());
+        if (pending.containsKey(center.toLong())) hinted.addAndMoveToFirst(center.toLong());
     }
 
     synchronized int size() {
@@ -61,16 +93,21 @@ final class DeferredChunkQueue {
     }
 
     /** 施工次数不能代替结案结果；未完成的键继续轮转，预算未触达的键优先补回。 */
-    int settle(Collection<Long> selected, Set<Long> attempted, LongPredicate settled) {
+    int settle(Collection<Long> selected, Set<Long> attempted, LongPredicate settled, long revision) {
         int completed = 0;
         for (long key : selected) {
             if (!attempted.contains(key)) {
                 hint(key);
-            } else if (settled.test(key) && remove(key)) {
-                completed++;
+            } else {
+                long expected = version(key);
+                if (expected != 0 && expected <= revision && settled.test(key) && remove(key, expected)) completed++;
             }
         }
         return completed;
+    }
+
+    int settle(Collection<Long> selected, Set<Long> attempted, LongPredicate settled) {
+        return settle(selected, attempted, settled, revision());
     }
 
     /**
@@ -82,6 +119,8 @@ final class DeferredChunkQueue {
     }
 
     Selection select(LongFunction<Probe> probe, BooleanSupplier expired) {
+        // 整批只保存一个入队序号上界，选中后收到的换路通知留到下一批。
+        long revision = revision();
         List<Long> build = new ArrayList<>(BUILD_LIMIT);
         LongOpenHashSet visited = new LongOpenHashSet();
         int settled = 0;
@@ -109,9 +148,12 @@ final class DeferredChunkQueue {
                 sweepSteps++;
             }
             if (!visited.add(key.longValue())) continue;
+            long expected = version(key);
             switch (probe.apply(key)) {
                 case WAITING -> { /* 未加载继续留在待办。 */ }
-                case SETTLED -> settled++;
+                case SETTLED -> {
+                    if (remove(key, expected)) settled++;
+                }
                 case BUILDABLE -> {
                     build.add(key);
                     if (!useHint) sweepFound = true;
@@ -119,7 +161,7 @@ final class DeferredChunkQueue {
             }
         }
         sweepFirst = !sweepFirst && hintSteps > 0;
-        return new Selection(build, settled, hintSteps, sweepSteps);
+        return new Selection(build, settled, hintSteps, sweepSteps, revision);
     }
 
     private synchronized Long takeHint() {
@@ -128,8 +170,8 @@ final class DeferredChunkQueue {
 
     private synchronized Long rotate() {
         if (pending.isEmpty()) return null;
-        long key = pending.firstLong();
-        pending.addAndMoveToLast(key);
+        long key = pending.firstLongKey();
+        pending.getAndMoveToLast(key);
         // 轮询也会查当前加载状态，同一个提示无需再查一次。
         hinted.remove(key);
         return key;

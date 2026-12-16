@@ -33,7 +33,8 @@ class ConstructionStationSequenceTest {
                 new TreeScanner<Void, Void>() {
                     @Override
                     public Void visitTry(TryTree tree, Void unused) {
-                        guardedTunnels.add(tree);
+                        if (tree.getCatches().stream().anyMatch(caught -> caught.getParameter()
+                                .getType().toString().equals("RoadChunkPlan.Deferred"))) guardedTunnels.add(tree);
                         return super.visitTry(tree, unused);
                     }
 

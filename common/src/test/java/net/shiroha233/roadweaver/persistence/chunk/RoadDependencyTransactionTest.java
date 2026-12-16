@@ -17,6 +17,102 @@ import static org.junit.jupiter.api.Assertions.*;
 final class RoadDependencyTransactionTest {
     @TempDir Path root;
 
+    @Test void connectionReplanningReplacesEveryOldDraftAndSurvivesReopening() {
+        var store = new RoadChunkStore(root);
+        var old = road(64, 1, 2, false);
+        var newer = road(65, 1, 2, false);
+        var independentLayer = road(84, 7, 8, false);
+        store.addRoads(List.of(old, newer, independentLayer));
+        var replacement = road(62, 2, 1, false);
+        var changed = store.addConnectionRoads(List.of(replacement), java.util.Map.of());
+        assertEquals(java.util.Set.of(RoadFingerprint.compute(replacement)), changed.acceptedRoads());
+        assertFalse(changed.reopened().isEmpty());
+        assertEquals(java.util.Set.of(replacement, independentLayer), java.util.Set.copyOf(store.loadAll()));
+        assertNull(store.loadByFingerprint(RoadFingerprint.compute(old)));
+        assertNull(store.loadByFingerprint(RoadFingerprint.compute(newer)));
+        store.close();
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(java.util.Set.of(replacement, independentLayer), java.util.Set.copyOf(reopened.loadAll()));
+        }
+    }
+
+    @Test void connectionReplanningKeepsThePreviousRoadWhenABranchWouldLoseSupport() {
+        var store = new RoadChunkStore(root);
+        var old = road(64, 1, 2, false);
+        var branch = road(64, 3, 4, true);
+        store.addRoads(List.of(old, branch));
+        assertTrue(store.addConnectionRoads(List.of(road(60, 1, 2, false)), java.util.Map.of()).acceptedRoads().isEmpty());
+        assertEquals(java.util.Set.of(old, branch), java.util.Set.copyOf(store.loadAll()));
+        assertTrue(store.addConnectionRoads(List.of(withGrade(old, 63)), java.util.Map.of())
+                .acceptedRoads().contains(RoadFingerprint.compute(withGrade(old, 63))));
+        assertEquals(branch, store.loadByFingerprint(RoadFingerprint.compute(branch)));
+    }
+
+    @Test void connectionJunctionReplacesEveryOldDraftAndRevokesThemInOneCommit() {
+        var revocations = new java.util.ArrayList<java.util.Map<Long, java.util.Set<Long>>>();
+        var store = new RoadChunkStore(root, (roadsByChunk, reopened) -> {
+            revocations.add(java.util.Map.copyOf(roadsByChunk));
+            return true;
+        });
+        var donor = road(64, 1, 2, false);
+        var old = road(64, 3, 4, false);
+        var newer = road(65, 3, 4, false);
+        var independentLayer = road(84, 7, 8, false);
+        store.addRoads(List.of(donor, old, newer, independentLayer));
+        var lowered = withGrade(donor, 60);
+        var replacement = road(60, 4, 3, true);
+
+        var changed = store.commitConnectionJunction(donor, lowered, replacement);
+
+        assertEquals(java.util.Set.of(RoadFingerprint.compute(replacement)), changed.acceptedRoads());
+        assertFalse(changed.reopened().isEmpty());
+        assertEquals(1, revocations.size());
+        assertEquals(java.util.Set.of(RoadFingerprint.compute(donor), RoadFingerprint.compute(old),
+                        RoadFingerprint.compute(newer), RoadFingerprint.compute(replacement)),
+                revocations.getFirst().values().stream().flatMap(java.util.Set::stream)
+                        .collect(java.util.stream.Collectors.toSet()));
+        assertEquals(java.util.Set.of(lowered, replacement, independentLayer), java.util.Set.copyOf(store.loadAll()));
+        store.close();
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(java.util.Set.of(lowered, replacement, independentLayer), java.util.Set.copyOf(reopened.loadAll()));
+        }
+    }
+
+    @Test void connectionJunctionChecksOldDraftDependenciesAgainstThePublishedRoads() {
+        var store = new RoadChunkStore(root);
+        var donor = road(64, 1, 2, false);
+        var old = road(64, 3, 4, false);
+        var newer = road(65, 3, 4, false);
+        var dependent = road(64, 5, 6, true);
+        store.addRoads(List.of(donor, old, newer, dependent));
+        var replacement = road(60, 4, 3, true);
+
+        assertTrue(store.commitConnectionJunction(donor, withGrade(donor, 60), replacement).acceptedRoads().isEmpty());
+        assertEquals(java.util.Set.of(donor, old, newer, dependent), java.util.Set.copyOf(store.loadAll()));
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(java.util.Set.of(donor, old, newer, dependent), java.util.Set.copyOf(reopened.loadAll()));
+        }
+
+        // 新主路仍能实际支撑既有支路时，允许全部旧次路一起退场。
+        var supported = withGrade(replacement, 63);
+        var lowered = withGrade(donor, 63);
+        assertTrue(store.commitConnectionJunction(donor, lowered, supported).acceptedRoads()
+                .contains(RoadFingerprint.compute(supported)));
+        assertEquals(java.util.Set.of(lowered, supported, dependent), java.util.Set.copyOf(store.loadAll()));
+    }
+
+    @Test void ordinaryJunctionKeepsOtherDraftsOnTheSameConnection() {
+        var store = new RoadChunkStore(root);
+        var donor = road(64, 1, 2, false);
+        var old = road(64, 3, 4, false);
+        store.addRoads(List.of(donor, old));
+        var replacement = road(60, 3, 4, true);
+        var lowered = withGrade(donor, 60);
+        assertTrue(store.commitJunction(donor, lowered, replacement).acceptedRoads()
+                .contains(RoadFingerprint.compute(replacement)));
+        assertEquals(java.util.Set.of(lowered, old, replacement), java.util.Set.copyOf(store.loadAll()));
+    }
+
     @Test void collidingBranchCannotReplaceItsOwnDonorBeforeRejection() {
         var store = new RoadChunkStore(root);
         var donor = road(64, 1, 2, false);
