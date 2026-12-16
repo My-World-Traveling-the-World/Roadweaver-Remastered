@@ -122,6 +122,35 @@ class SavedRouteProfileReplayTest {
     }
 
     @Test
+    void shortExactReturnKeepsOneJunctionAndRespectsHeightAndConstructionModes() throws Exception {
+        var joint = new BlockPos(16, 74, 16);
+        var path = List.of(joint.west(12), joint, joint.south(2), joint, joint.east(2), joint.east(24));
+        try (var access = loopTerrain(false); var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var shortened = SavedRoadProfileStages.shorten(path, 5, access.level, null);
+            assertEquals(List.of(path.getFirst(), joint, joint.east(2), path.getLast()), shortened);
+            var overpass = new ArrayList<>(path);
+            overpass.set(3, joint.above(6));
+            assertSame(overpass, SavedRoadProfileStages.shorten(overpass, 5, access.level, null));
+            for (var mode : PlannedRoute.Mode.values()) {
+                var modes = new ArrayList<>(java.util.Collections.nCopies(path.size(), PlannedRoute.Mode.ROAD));
+                modes.set(0, PlannedRoute.Mode.BRIDGE);
+                modes.set(2, mode);
+                modes.set(5, PlannedRoute.Mode.TUNNEL);
+                var draft = new PlannedRoute(path, modes);
+                var choice = assertInstanceOf(PlannedRoute.class,
+                        SavedRoadProfileStages.shorten(draft, 5, access.level, null));
+                if (mode == PlannedRoute.Mode.ROAD) {
+                    assertEquals(shortened, choice);
+                    assertEquals(PlannedRoute.Mode.BRIDGE, choice.modeAt(0));
+                    assertEquals(PlannedRoute.Mode.TUNNEL, choice.modeAt(3));
+                } else {
+                    assertSame(draft, choice);
+                }
+            }
+        }
+    }
+
+    @Test
     void automaticLoopUsesTheDrySeamAndKeepsTheOriginalDraftForFallback() throws Exception {
         var path = loopDraft();
         try (var access = loopTerrain(false); var ignored = BenchmarkPlanningScope.openWithoutStructures()) {

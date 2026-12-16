@@ -41,7 +41,7 @@ class RouteParityReplayTest {
         Path input = Files.writeString(directory.resolve("same.txt"), "0 0 0 64\n0 1 0 64\n0 2 0 64\n");
         String hash = digest(input);
         Path legacyRoad = writeRoad(directory.resolve("legacy.nbt"), 64);
-        Path nextRoad = writeRoad(directory.resolve("next.nbt"), 65);
+        Path nextRoad = writeRoad(directory.resolve("next.nbt"), 63);
         Path legacySummary = summary(directory.resolve("legacy.json"), hash, input, terrain, legacyRoad, "legacy-column-valid", 5);
         Path nextSummary = summary(directory.resolve("next.json"), hash, input, terrain, nextRoad, "offline-candidate-valid", 5);
         Path second = Files.writeString(directory.resolve("second.txt"), "0 0 0 64\n0 2 0 64\n");
@@ -50,7 +50,10 @@ class RouteParityReplayTest {
             var extra = rows.get(0).getAsJsonObject().deepCopy();
             extra.addProperty("input", second.toString());
             extra.addProperty("inputSha256", digest(second));
-            if (file.equals(legacySummary)) extra.addProperty("result", "legacy-column-rejected");
+            // 两侧摘要均宣称通过，但实际 NBT 末站低一格。
+            extra.addProperty("requestedEnd", "2, 65, 0");
+            extra.addProperty("endpointValid", true);
+            extra.addProperty("gradeCap", "tight");
             rows.add(extra);
             Files.writeString(file, rows.toString());
         }
@@ -71,7 +74,13 @@ class RouteParityReplayTest {
         assertEquals(1.0, row.getAsJsonObject("legacyMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertEquals(1.0, row.getAsJsonObject("nextMetrics").get("totalClimb").getAsDouble(), 0.0001);
         assertNotEquals(0, row.getAsJsonObject("delta").get("solidInVolume").getAsInt());
-        assertTrue(pairs.get(1 - valid).getAsJsonObject().getAsJsonObject("delta").keySet().isEmpty());
+        var mismatch = pairs.get(1 - valid).getAsJsonObject();
+        assertFalse(mismatch.get("deltaComparable").getAsBoolean());
+        assertTrue(mismatch.getAsJsonObject("delta").keySet().isEmpty());
+        var metrics = mismatch.getAsJsonObject("legacyMetrics");
+        assertFalse(metrics.get("endpointValid").getAsBoolean());
+        assertEquals("0, -1, 0", metrics.getAsJsonObject("endpointDeltas").get("end").getAsString());
+        assertEquals(10, metrics.get("gradeWindowBlocks").getAsInt());
     }
 
     @Test
@@ -109,6 +118,13 @@ class RouteParityReplayTest {
         Path next = summary(directory.resolve("next.json"), hash, input, terrain, road, "offline-candidate-valid", 7);
         assertThrows(IllegalStateException.class, () -> RouteParityReplay.main(
                 new String[]{"--legacy-summary", legacy.toString(), "--next-summary", next.toString()}));
+        summary(next, hash, input, terrain, road, "offline-candidate-valid", 5);
+        Files.writeString(Path.of(terrain + ".source.json"), """
+                {"csvSha256":"%s","buildRange":{"minY":-64,"maxYExclusive":2048}}
+                """.formatted(digest(terrain)));
+        var error = assertThrows(IllegalStateException.class, () -> RouteParityReplay.main(
+                new String[]{"--legacy-summary", legacy.toString(), "--next-summary", next.toString()}));
+        assertTrue(error.getMessage().contains("地形建造范围不符"));
     }
 
     private static Path writeRoad(Path file, int y) throws Exception {
@@ -117,7 +133,7 @@ class RouteParityReplayTest {
                 List.of(new BlockPos(x, y, 0))));
         var road = new RoadData(1, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(), stations,
                 List.of(new RoadSpan(new BlockPos(0, 64, 0), new BlockPos(2, 64, 0), SpanType.TUNNEL)),
-                List.of(y - 1, y, y), 1L, 2L);
+                List.of(63, y, 64), 1L, 2L);
         var root = new CompoundTag();
         root.put("road", RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road).getOrThrow());
         try (var stream = new DataOutputStream(Files.newOutputStream(file))) {
@@ -133,7 +149,7 @@ class RouteParityReplayTest {
         row.put("terrainSha256", digest(terrain));
         row.put("terrainFile", terrain.toString());
         row.put("replayWidth", width);
-        row.put("requestedStart", "0,64,0");
+        row.put("requestedStart", "0,63,0");
         row.put("requestedEnd", "2,64,0");
         row.put("gradeCap", "loose");
         row.put("config", new net.shiroha233.roadweaver.config.ModConfig());

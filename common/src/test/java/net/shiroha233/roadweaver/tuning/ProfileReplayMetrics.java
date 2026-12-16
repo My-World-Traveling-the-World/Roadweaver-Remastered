@@ -76,7 +76,12 @@ final class ProfileReplayMetrics {
 
     /** 分段线性剖面的极值可以把任一窗口边界放在站上，双向扫描覆盖两类窗口。 */
     static double maxWindowGrade(List<BlockPos> profile) {
-        double window = GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current());
+        return maxWindowGrade(profile, GradeCap.current());
+    }
+
+    /** 汇总独立进程产物时使用原回放的坡档。 */
+    static double maxWindowGrade(List<BlockPos> profile, GradeCap.Mode mode) {
+        double window = GradeCap.riseStations(mode) * GradeCap.stationSpacing(mode);
         return Math.max(maxForwardWindowGrade(profile, window), maxForwardWindowGrade(profile.reversed(), window));
     }
 
@@ -120,7 +125,7 @@ final class ProfileReplayMetrics {
     }
 
     static BlockPos position(String value) {
-        var coordinates = value.split(",");
+        var coordinates = value.split(",\\s*");
         if (coordinates.length != 3) throw new IllegalArgumentException("端点坐标须为 x,y,z");
         return new BlockPos(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]), Integer.parseInt(coordinates[2]));
     }

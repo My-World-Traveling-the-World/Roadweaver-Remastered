@@ -36,14 +36,23 @@ public final class SavedTerrainExport {
 
         static BuildRange read(Path csv, String digest) throws IOException {
             Path source = Path.of(csv + ".source.json");
-            // 手写地形和早期导出没有建造范围，沿用原回放的主世界高度。
+            // 手写地形可以没有来源文件。旧导出仅在列高与默认主世界兼容时沿用默认值。
             if (Files.notExists(source)) return DEFAULT;
             var metadata = com.google.gson.JsonParser.parseString(Files.readString(source)).getAsJsonObject();
-            if (!metadata.has("buildRange")) return DEFAULT;
-            if (!metadata.has("csvSha256") || !digest.equals(metadata.get("csvSha256").getAsString())) {
+            String expected = metadata.has("csvSha256") ? metadata.get("csvSha256").getAsString() : null;
+            if ((expected != null || metadata.has("buildRange")) && !digest.equalsIgnoreCase(expected)) {
                 throw new IOException("地形 CSV 与建造高度来源不匹配 " + csv);
             }
-            return new com.google.gson.Gson().fromJson(metadata.getAsJsonObject("buildRange"), BuildRange.class);
+            var range = metadata.has("buildRange")
+                    ? new com.google.gson.Gson().fromJson(metadata.getAsJsonObject("buildRange"), BuildRange.class)
+                    : DEFAULT;
+            if (metadata.has("heightRange")) {
+                var heights = metadata.getAsJsonArray("heightRange");
+                if (heights.get(0).getAsInt() < range.minY || heights.get(1).getAsInt() >= range.maxYExclusive) {
+                    throw new IOException("列高 " + heights + " 超出 " + range + "，请从原存档重新导出含 buildRange 的地形 " + csv);
+                }
+            }
+            return range;
         }
     }
 

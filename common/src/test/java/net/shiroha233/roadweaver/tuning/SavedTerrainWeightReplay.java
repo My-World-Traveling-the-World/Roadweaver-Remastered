@@ -42,8 +42,8 @@ public final class SavedTerrainWeightReplay {
             new RegionSample(new Sample("river", "r.-4.2.mca", -2016, 1304, -2000, 1376), -2032, 1296));
 
     private static final List<Sample> SAMPLES = List.of(
-            new Sample("west", "saved-west-recovery-region", -14688, 8864, -14496, 9056),
-            new Sample("east", "saved-east-recovery-region", -12128, 8864, -11936, 9056),
+            new Sample("west", "range-west", -14688, 8864, -14496, 9056),
+            new Sample("east", "range-east", -12128, 8864, -11936, 9056),
             new Sample("snow", "snow", 876, 324, 908, 268),
             new Sample("lake", "lake-29", -14624, 8256, -14624, 8512),
             new Sample("oblique", "lake-29", -14752, 8272, -14496, 8368));
@@ -79,6 +79,9 @@ public final class SavedTerrainWeightReplay {
             Path output = Path.of(args[1], sample.name());
             Files.createDirectories(output);
             Path csv = extra ? output.resolve("terrain.csv") : Path.of(args[0], "j8-" + sample.terrain() + ".csv");
+            if (sample.terrain().startsWith("range-") && Files.notExists(csv)) {
+                csv = Path.of(args[0], "j8-saved-" + sample.name() + "-recovery-region.csv");
+            }
             var terrain = RealTerrain.load(csv.toString());
             BlockPos start = point(terrain, sample.x(), sample.z());
             BlockPos end = point(terrain, sample.endX(), sample.endZ());
@@ -226,8 +229,8 @@ public final class SavedTerrainWeightReplay {
     /** 只对这批冻结的五格宽默认路线复核起伏和整路窗口，绕行长度仅用于观察。 */
     private static boolean matchesBaseline(Sample sample, Map<String, Object> report) throws IOException {
         String hash = switch (sample.terrain()) {
-            case "saved-west-recovery-region" -> "b7dac14a4e2c1535872fc63e556349f6a3e6f0b8b3ae8c0db6ea385cb8fa137e";
-            case "saved-east-recovery-region" -> "850a6fa597fc0d707078113d2ebe457a91bbef15cfeee2aef76c39fcc0d6f209";
+            case "range-west" -> "b7dac14a4e2c1535872fc63e556349f6a3e6f0b8b3ae8c0db6ea385cb8fa137e";
+            case "range-east" -> "850a6fa597fc0d707078113d2ebe457a91bbef15cfeee2aef76c39fcc0d6f209";
             case "snow" -> "f42cc121498019d866bb90adf22f630032331ab04ac60393704d5776135fb55c";
             case "lake-29" -> "a65004f2028502951d2ef1b1c452a3cdc95be074394d839b12a9e3dcd7a18732";
             default -> throw new IllegalArgumentException(sample.terrain());

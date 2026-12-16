@@ -77,7 +77,7 @@ def replay(java, version, terrain, reference, output, args):
         *(["-Xmn96m"] if args.fixed_young else []),
         f"-Xlog:gc+heap=debug,gc+heap+exit=info:file={gc_log.as_posix()}:uptimemillis:filecount=0",
         "-cp", cp, "net.shiroha233.roadweaver.tuning." + ENTRY[version],
-        f"build/j8-{TERRAINS[terrain]}.csv", output / "routes", "--strict-endpoints",
+        first.get("terrainFile", f"build/j8-{TERRAINS[terrain]}.csv"), output / "routes", "--strict-endpoints",
         first["requestedStart"].replace(" ", ""), first["requestedEnd"].replace(" ", ""),
         "--width", str(first["replayWidth"]), *paths,
     ]

@@ -1,4 +1,4 @@
-/* 文件职责：为自动粗路线生成保留首尾和施工模式的长回环短接候选。 */
+/* 文件职责：为自动路折叠同层回环，保留原稿供接坡失败时回退。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
@@ -59,11 +59,13 @@ final class AutomaticRouteLoops {
         for (int i = 1; i < path.size(); i++) {
             distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(path.get(i - 1), path.get(i));
         }
-        // 一旦删掉一段，剩余路径仍至少有首尾直线长。普通直通路线无需建立站点索引。
-        if (distance[path.size() - 1] <= minimumLoop + chord - reach) return path;
+        // 同站出发再折回至少多走两格。只有跨格短接才需要按首尾直线长筛选大回环。
+        double excess = distance[path.size() - 1] - chord;
+        if (excess < 2.0 - 1e-9) return path;
+        boolean checkNeighbors = excess > minimumLoop - reach;
 
         PlannedRoute draft = path instanceof PlannedRoute planned ? planned : null;
-        int[] next = new int[path.size()];
+        int[] next = null;
         Map<BlockPos, Integer> lastStation = new HashMap<>();
         for (int i = path.size() - 1; i >= 0; i--) {
             TaskFailures.throwIfInterrupted();
@@ -73,13 +75,16 @@ final class AutomaticRouteLoops {
                 continue;
             }
             BlockPos start = path.get(i);
-            int end = furthestNeighbor(start, reach, lastStation);
-            // 同层三维自交环没有最小首尾间距，允许折回同一站；普通跨格接缝仍按最小环长。
-            boolean sameStationLoop = start.equals(path.get(end));
-            if (end > i + 1 && (sameStationLoop || distance[end] - distance[i] > minimumLoop)) next[i] = end;
-            lastStation.putIfAbsent(start, i);
+            Integer repeated = lastStation.putIfAbsent(start, i);
+            int end = checkNeighbors ? furthestNeighbor(start, reach, lastStation) : 0;
+            if (end <= i + 1 || distance[end] - distance[i] <= minimumLoop) {
+                if (repeated == null || repeated <= i + 1) continue;
+                end = repeated;
+            }
+            if (next == null) next = new int[path.size()];
+            next[i] = end;
         }
-        return join(path, width, level, ban, draft, next);
+        return next == null ? path : join(path, width, level, ban, draft, next);
     }
 
     private static List<BlockPos> join(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban,
@@ -89,12 +94,17 @@ final class AutomaticRouteLoops {
         for (int i = 0; i < path.size();) {
             TaskFailures.throwIfInterrupted();
             BlockPos start = path.get(i);
+            int end = next[i];
+            // 同一三维站没有新接缝，保留后一次经过的站及其出边，避免制造零长段。
+            if (end > 0 && start.equals(path.get(end))) {
+                i = end;
+                continue;
+            }
             result.add(start);
             if (draft != null) modes.add(draft.modeAt(i));
-            int end = next[i];
             i = end > 0 && canJoin(start, path.get(end), width, level, ban) ? end : i + 1;
         }
-        if (result.size() == path.size()) return path;
+        if (result.size() == path.size() || result.size() < 2) return path;
         return draft == null ? List.copyOf(result) : new PlannedRoute(result, modes);
     }
 

@@ -24,6 +24,24 @@ class SavedTerrainExportTest {
     @TempDir Path directory;
 
     @Test
+    void oldExportNeedsAnExplicitBuildRangeOnlyWhenItsHeightsExceedTheDefault() throws Exception {
+        Path csv = directory.resolve("old.csv");
+        Path source = directory.resolve("old.csv.source.json");
+        Files.writeString(source, """
+                {"csvSha256":"abc","heightRange":[63,319]}
+                """);
+        assertEquals(SavedTerrainExport.BuildRange.DEFAULT, SavedTerrainExport.BuildRange.read(csv, "abc"));
+        assertThrows(IOException.class, () -> SavedTerrainExport.BuildRange.read(csv, "changed"));
+        for (String bounds : List.of("[63,1626]", "[-65,74]", "[63,320]")) {
+            Files.writeString(source, """
+                    {"csvSha256":"abc","heightRange":%s}
+                    """.formatted(bounds));
+            var error = assertThrows(IOException.class, () -> SavedTerrainExport.BuildRange.read(csv, "abc"));
+            assertTrue(error.getMessage().contains("buildRange"));
+        }
+    }
+
+    @Test
     void initializeLightRequiresOptInAndRecordsItsSource() throws Exception {
         Path region = writeRegion(chunk());
         Path csv = directory.resolve("river.csv");
