@@ -34,6 +34,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SharedPavementClearanceTest {
     private String previousProfileMode;
 
+    @Test
+    void a1056SharedTunnelColumnsPlanTheSamePhysicalHalfSlab() throws Exception {
+        RoadData road;
+        try (var stream = getClass().getResourceAsStream("/construction/1056-a103-r3-road.json.gz");
+             var gzip = new java.util.zip.GZIPInputStream(Objects.requireNonNull(stream));
+             var reader = new InputStreamReader(gzip, StandardCharsets.UTF_8)) {
+            road = RoadData.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader)).getOrThrow();
+        }
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, 0);
+        var column = new BlockPos(1592, 104, -910);
+        assertTrue(SegmentPaver.plannedTunnelPavement(road, 564, centers, profile, masks).stream()
+                .anyMatch(cell -> cell.position().equals(column)
+                        && cell.material() == SegmentPaver.PavementMaterial.SLAB_CHOICE));
+        var higher = SegmentPaver.plannedTunnelPavement(road, 567, centers, profile, masks).stream()
+                .filter(cell -> cell.position().equals(column)).toList();
+        assertEquals(List.of(new SegmentPaver.PavementCell(column, 105,
+                SegmentPaver.PavementMaterial.BOTTOM_SLAB)), higher,
+                "高站路基和低站上层半砖占同一实际格时，必须统一为底半砖");
+        assertTrue(RoadDataValidator.validateForPublication(road).valid(),
+                "真实共列已统一铺面形状后保留可用路线");
+    }
+
     @org.junit.jupiter.api.BeforeEach
     void selectDpForDpRegression() {
         previousProfileMode = System.getProperty("roadweaver.profileSolver");

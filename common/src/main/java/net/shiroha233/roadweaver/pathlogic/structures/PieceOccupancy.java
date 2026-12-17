@@ -144,6 +144,11 @@ final class PieceOccupancy {
     }
 
     static PieceOccupancy forTest(Map<BlockPos, BlockState> blocks) {
+        return fromBlocks(blocks);
+    }
+
+    /** 将已确认的实际方块固化成不可变占地，供现存功能建筑与测试夹具共用。 */
+    static PieceOccupancy fromBlocks(Map<BlockPos, BlockState> blocks) {
         Map<Long, Byte> classified = new HashMap<>();
         List<AABB> shapes = new ArrayList<>();
         if (blocks != null) {

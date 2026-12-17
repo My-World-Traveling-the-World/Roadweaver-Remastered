@@ -40,6 +40,120 @@ class WallPavementProtectionTest {
                     .waterFogColor(0).skyColor(0).build())
             .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
 
+    @Test void a1056SharedTailColumnsKeepTheirHalfSlabsInEitherConstructionOrder() throws Exception {
+        var road = a1056Road();
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, 4);
+        for (var column : List.of(new BlockPos(1941, 218, -860), new BlockPos(1953, 216, -874))) {
+            var shared = SharedPavementStations.at(road, column).stream()
+                    .filter(i -> profile[i] == column.getY()).toList();
+            assertTrue(shared.size() > 2, "真实尾部列须覆盖多个重铺站");
+            var owners = shared.stream().map(i -> SegmentPaver.isHalfStepColumn(
+                    road, masks, centers, profile, i, column, column.getY())).distinct().toList();
+            assertEquals(List.of(true), owners, "同列所有写入者须选取同一半砖归属");
+            for (boolean reverse : List.of(false, true)) {
+                var site = new Site(false);
+                var order = reverse ? shared.reversed() : shared;
+                for (int i : order) {
+                    var segment = road.roadSegmentList().get(i);
+                    var heights = new int[segment.positions().size()];
+                    java.util.Arrays.fill(heights, column.getY());
+                    for (var position : segment.positions()) site.initial.put(position.atY(column.getY() - 1),
+                            Blocks.STONE.defaultBlockState());
+                    var grade = new SegmentPaver.SegmentGrade(heights, heights.clone(), false, true, false);
+                    assertTrue(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road,
+                            segment, i, centers, profile, grade, 0, road.materials(), road.slabMaterials(),
+                            RandomSource.create(8), new ModConfig(), new HashMap<>(), false, false, null),
+                            ignored -> false));
+                }
+                var actual = site.state(column);
+                assertTrue(actual.getBlock() instanceof SlabBlock, "共享列重铺后须留下实际半砖");
+                assertEquals(SlabType.BOTTOM, actual.getValue(SlabBlock.TYPE));
+            }
+        }
+    }
+
+    @Test void a1056UpperShoulderCrossesOverTheLowerTunnelWithoutFillingIt() throws Exception {
+        var road = a1056Road();
+        var before = ConstructionSpanMasks.of(road, 0);
+        assertTrue(before.tunnelAt(1498));
+        assertFalse(before.directCrossingAt(1638), "实测拒建站漏了上层短跨");
+        var completed = SelfCrossingSpans.complete(road);
+        var after = ConstructionSpanMasks.of(completed, 0);
+        assertTrue(after.directCrossingAt(1638), "路肩也须跨过下层洞身，不能填掉其净空");
+        assertTrue(after.tunnelAt(1498));
+        assertEquals(road.targetY(), completed.targetY());
+        assertEquals(road.roadSegmentList(), completed.roadSegmentList());
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator
+                .validateFinalRoad(completed).valid());
+        assertSame(completed, SelfCrossingSpans.complete(completed), "重复定稿不增加重复跨度");
+    }
+
+    @Test void a1056MixedHeightTunnelColumnsAgreeAfterForwardAndReverseConstruction() throws Exception {
+        RoadData road;
+        try (var stream = getClass().getResourceAsStream("/construction/1056-a103-r3-road.json.gz");
+             var gzip = new java.util.zip.GZIPInputStream(java.util.Objects.requireNonNull(stream));
+             var reader = new java.io.InputStreamReader(gzip, java.nio.charset.StandardCharsets.UTF_8)) {
+            road = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    com.google.gson.JsonParser.parseReader(reader)).getOrThrow();
+        }
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, 0);
+        var columns = road.roadSegmentList().stream().flatMap(segment -> segment.positions().stream())
+                .map(pos -> pos.atY(0)).distinct().toList();
+        int checked = 0;
+        for (var column : columns) {
+            var shared = SharedPavementStations.at(road, column);
+            if (!shared.stream().allMatch(masks::tunnelAt)) continue;
+            var surfaces = shared.stream().map(i -> net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator
+                    .getInterpolatedYNear(column.getX(), column.getZ(), centers, profile, i, 2))
+                    .distinct().sorted().toList();
+            if (surfaces.size() != 2 || surfaces.getLast() - surfaces.getFirst() != 1) continue;
+            checked++;
+            var expected = shared.stream().flatMap(i -> SegmentPaver.plannedTunnelPavement(
+                    road, i, centers, profile, masks).stream()).filter(cell -> sameColumn(cell.position(), column)).toList();
+            for (boolean reverse : List.of(false, true)) {
+                var site = new Site(false);
+                for (int i : shared) {
+                    var segment = road.roadSegmentList().get(i);
+                    var heights = net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator
+                            .batchInterpolate(segment.positions(), i, centers, profile);
+                    for (int n = 0; n < heights.length; n++) site.initial.put(
+                            segment.positions().get(n).atY(heights[n] - 1), Blocks.STONE.defaultBlockState());
+                }
+                var world = site.world();
+                for (int i : reverse ? shared.reversed() : shared) {
+                    var segment = road.roadSegmentList().get(i);
+                    var grade = SegmentPaver.planGrade(world, segment, i, centers, profile, true);
+                    assertTrue(SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road,
+                            segment, i, centers, profile, grade, 0, road.materials(), road.slabMaterials(),
+                            RandomSource.create(8), new ModConfig(), new HashMap<>(), false, true, null),
+                            ignored -> false));
+                }
+                for (var cell : expected) assertTrue(SegmentPaver.matchesPavementCell(
+                        world, road, cell, site.state(cell.position())),
+                        () -> "实际共列铺面须符合所有写入站，column=" + column + " reverse=" + reverse + " cell=" + cell);
+                assertTrue(site.state(column.atY(surfaces.getLast() - 1)).getBlock() instanceof SlabBlock,
+                        "一格高差共列不能被高站整砖重新堵住");
+                for (int dy = 1; dy < new ModConfig().tunnelClearHeight(); dy++) {
+                    assertTrue(site.state(column.atY(surfaces.getLast() + dy)).isAir());
+                }
+            }
+        }
+        assertEquals(25, checked, "完整1554站路稿的25处一格共列都须覆盖");
+    }
+
+    private RoadData a1056Road() throws Exception {
+        try (var stream = getClass().getResourceAsStream("/construction/1056-a102-road.json.gz");
+             var gzip = new java.util.zip.GZIPInputStream(java.util.Objects.requireNonNull(stream));
+             var reader = new java.io.InputStreamReader(gzip, java.nio.charset.StandardCharsets.UTF_8)) {
+            return RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    com.google.gson.JsonParser.parseReader(reader)).getOrThrow();
+        }
+    }
+
     @Test void materialFreeProfileStillExposesItsPurePavementGeometry() {
         for (boolean tunnel : List.of(false, true)) {
             var road = geometryRoad(0, List.of(), List.of(), tunnel);
@@ -602,6 +716,7 @@ class WallPavementProtectionTest {
                         case "getSeaLevel" -> 63;
                         case "getHeight" -> 64;
                         case "getBlockState" -> state((BlockPos) args[0]);
+                        case "isEmptyBlock" -> state((BlockPos) args[0]).isAir();
                         // 夹具内的方块都已加载，流体状态与同一份方块状态一致。
                         case "hasChunk" -> true;
                         case "getFluidState" -> state((BlockPos) args[0]).getFluidState();

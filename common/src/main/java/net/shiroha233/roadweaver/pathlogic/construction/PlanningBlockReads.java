@@ -52,11 +52,14 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
     }
 
     static PlanningBlockReads forWorld(ServerLevel level, Set<Long> authorized,
-            StreamsReflowingCompat.SamplingSession streams, PlanningSnapshot prepared) {
+            StreamsReflowingCompat.SamplingSession streams, PlanningSnapshot prepared,
+            Map<Long, SavedRoadChunks.Snapshot> saved) {
         var snapshots = new IdentityHashMap<RoadData, PlanningSnapshot>();
         return new PlanningBlockReads(authorized, position -> {
             var chunk = level.getChunkSource().getChunkNow(position.getX() >> 4, position.getZ() >> 4);
-            return chunk == null ? null : chunk.getBlockState(position);
+            if (chunk != null) return chunk.getBlockState(position);
+            var stored = saved.get(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
+            return stored == null ? null : stored.state(position.getX(), position.getY(), position.getZ());
         }, BridgeConstructionWater.originalColumns(level), (x, z) -> confirmedWater(streams, x, z), (road, position) -> {
             var snapshot = prepared != null && prepared != PlanningSnapshot.EMPTY ? prepared
                     : snapshots.computeIfAbsent(road, key -> StructureAvoidanceService.requirePlanningSnapshot(level, key));

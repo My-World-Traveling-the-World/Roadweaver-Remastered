@@ -182,6 +182,10 @@ public final class SegmentPaver {
             int halfY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
             boolean transition = halfSteps && isHalfStepColumn(road, spans, centers, profile, station, columns.get(i), y);
             var pavement = pavementShape(halfY, y, transition);
+            if (tunnel && halfSteps && !pavement.baseSlab()
+                    && sharesTunnelSurface(road, spans, centers, profile, station, columns.get(i), y - 1)) {
+                pavement = new PavementShape(true, pavement.upperSlab());
+            }
             var surface = columns.get(i).atY(y);
             // 自然路的群系材料在现场选择，无半砖的群系仍会在原格铺整砖。
             if (!halfSteps || !pavement.baseSlab() || mode.baseFallback()) {
@@ -244,10 +248,15 @@ public final class SegmentPaver {
 
     static boolean isHalfStepColumn(RoadData road, ConstructionSpanMasks.Masks spans,
             List<BlockPos> centers, int[] profile, int station, BlockPos column, int surfaceY) {
+        int count = profile == null ? 0 : Math.min(profile.length, centers.size());
+        // 共列写入固定到最早同高站，再沿用原有邻域投影，保留桥口和自然路的接坡语义。
+        for (int index : SharedPavementStations.at(road, column)) {
+            if (index >= count || profile[index] != surfaceY) continue;
+            station = index;
+            break;
+        }
         int owner = station;
         long nearest = Long.MAX_VALUE;
-        int count = profile == null ? 0 : Math.min(profile.length, centers.size());
-        // 一列可被相邻站反复铺设，半砖归属取同层最近站，避免后一站清掉前一站的接坡。
         for (int index = Math.max(0, station - 2); index <= Math.min(count - 1, station + 2); index++) {
             if (profile[index] != surfaceY) continue;
             var center = centers.get(index);
@@ -262,7 +271,21 @@ public final class SegmentPaver {
         int after = neighborPavementY(road.roadSegmentList(), spans, centers, profile, owner + 1, surfaceY);
         if (wholeStepEdge(road.roadSegmentList(), spans, owner, owner - 1)) before = surfaceY;
         if (wholeStepEdge(road.roadSegmentList(), spans, owner, owner + 1)) after = surfaceY;
-        return isHalfStepStation(before, surfaceY, after);
+        return isHalfStepStation(before, surfaceY, after)
+                || sharesTunnelSurface(road, spans, centers, profile, station, column, surfaceY + 1);
+    }
+
+    /** 共列洞内接缝按实际投影取高，一格高差两侧共用底半砖，保持独立上下层洞分离。 */
+    static boolean sharesTunnelSurface(RoadData road, ConstructionSpanMasks.Masks spans,
+            List<BlockPos> centers, int[] profile, int station, BlockPos column, int expectedY) {
+        if (!spans.tunnelAt(station)) return false;
+        for (int index : SharedPavementStations.at(road, column)) {
+            if (index == station || !spans.tunnelAt(index)
+                    || wholeStepEdge(road.roadSegmentList(), spans, station, index)) continue;
+            if (RoadHeightInterpolator.getInterpolatedYNear(column.getX(), column.getZ(),
+                    centers, profile, index, 2) == expectedY) return true;
+        }
+        return false;
     }
 
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {

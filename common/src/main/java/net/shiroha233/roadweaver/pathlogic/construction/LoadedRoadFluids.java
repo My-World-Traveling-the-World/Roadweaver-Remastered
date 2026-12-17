@@ -54,6 +54,17 @@ public final class LoadedRoadFluids {
     /** 局部水体围绕定稿路面查找，洞口流体快照的高程范围独立保留。 */
     public static LoadedRoadFluids capture(ServerLevel level, Iterable<BlockPos> roadColumns,
             List<Integer> profile, int clearance, boolean portalGround, boolean surfaceWater, int waterClearance) {
+        return capture(level, roadColumns, profile, clearance, portalGround, surfaceWater, waterClearance, false);
+    }
+
+    /** 同一分批读取入口取得实际地表，供隧道选段、明挖比较和施工角色共同使用。 */
+    public static LoadedRoadFluids captureGround(ServerLevel level, Iterable<BlockPos> columns, List<Integer> profile) {
+        return capture(level, columns, profile, 1, true, false, 1, true);
+    }
+
+    private static LoadedRoadFluids capture(ServerLevel level, Iterable<BlockPos> roadColumns,
+            List<Integer> profile, int clearance, boolean portalGround, boolean surfaceWater,
+            int waterClearance, boolean allGround) {
         if (profile.isEmpty()) return new LoadedRoadFluids(Map.of(), waterClearance);
         // 隧道横断面的插值可能取附近站高，整个剖面的高程范围覆盖这些实际读列。
         int minY = Math.max(level.getMinBuildHeight(), java.util.Collections.min(profile) - 1);
@@ -81,10 +92,11 @@ public final class LoadedRoadFluids {
         }
         var requests = List.copyOf(requested.entrySet());
         var found = new HashMap<Long, HazardChunk>();
+        var readSettings = new ReadSettings(minY, maxY, portalGround, surfaceWater, waterClearance, allGround);
         long startedAt = System.nanoTime(), deadline = startedAt + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
         var server = level.getServer();
         if (server.isSameThread()) {
-            found.putAll(readChunks(level, requests, minY, maxY, portalGround, surfaceWater, waterProbes, waterClearance));
+            found.putAll(readChunks(level, requests, waterProbes, readSettings));
         } else {
             for (int first = 0; first < requests.size(); first += CHUNKS_PER_TASK) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException("已加载流体快照等待中断");
@@ -94,7 +106,7 @@ public final class LoadedRoadFluids {
                 server.execute(() -> {
                     if (future.isCancelled()) return;
                     try {
-                        future.complete(readChunks(level, batch, minY, maxY, portalGround, surfaceWater, waterProbes, waterClearance));
+                        future.complete(readChunks(level, batch, waterProbes, readSettings));
                     } catch (RuntimeException failure) {
                         future.completeExceptionally(failure);
                     }
@@ -111,6 +123,23 @@ public final class LoadedRoadFluids {
                 } catch (ExecutionException failure) {
                     throw new IllegalStateException("读取已加载道路流体失败", failure.getCause());
                 }
+            }
+        }
+        if (allGround) {
+            var missing = requests.stream().map(Map.Entry::getKey).filter(key -> !found.containsKey(key)).toList();
+            var saved = SavedRoadChunks.read(level, missing);
+            for (var request : requests) {
+                var chunk = saved.get(request.getKey());
+                if (chunk == null) continue;
+                int[] ground = new int[256];
+                Arrays.fill(ground, Integer.MIN_VALUE);
+                var pos = new ChunkPos(request.getKey());
+                for (int index = request.getValue().nextSetBit(0); index >= 0;
+                        index = request.getValue().nextSetBit(index + 1)) {
+                    ground[index] = chunk.ground(pos.getMinBlockX() + (index & 15),
+                            pos.getMinBlockZ() + (index >> 4));
+                }
+                found.put(request.getKey(), new HazardChunk(Map.of(), ground, Map.of(), Map.of()));
             }
         }
         long elapsed = (System.nanoTime() - startedAt) / 1_000_000L;
@@ -131,9 +160,11 @@ public final class LoadedRoadFluids {
                 .set(localIndex(x, z));
     }
 
+    private record ReadSettings(int minY, int maxY, boolean portalGround, boolean surfaceWater,
+                                int waterClearance, boolean allGround) {}
+
     private static Map<Long, HazardChunk> readChunks(ServerLevel level, List<Map.Entry<Long, BitSet>> requests,
-            int minY, int maxY, boolean portalGround, boolean surfaceWater,
-            Map<Long, Set<BlockPos>> waterProbes, int waterClearance) {
+            Map<Long, Set<BlockPos>> waterProbes, ReadSettings settings) {
         var result = new HashMap<Long, HazardChunk>();
         for (var request : requests) {
             long key = request.getKey();
@@ -143,17 +174,19 @@ public final class LoadedRoadFluids {
             var sectionArray = chunk.getSections();
             for (int index = 0; index < sectionArray.length; index++) {
                 int sectionY = chunk.getSectionYFromSectionIndex(index);
-                if ((sectionY << 4) > maxY || (sectionY << 4) + 15 < minY) continue;
+                if ((sectionY << 4) > settings.maxY() || (sectionY << 4) + 15 < settings.minY()) continue;
                 var section = sectionArray[index];
                 if (section.maybeHas(state -> RoadFluidClearance.isHazard(state.getFluidState()))) {
                     sections.put(sectionY, section.getStates().copy());
                 }
             }
-            var water = surfaceWater ? surfaceWater(chunk, request.getValue()) : Map.<Integer, SurfaceWater>of();
-            var roadWater = surfaceWater ? roadWater(chunk, waterProbes.getOrDefault(key, Set.of()), waterClearance)
+            var water = settings.surfaceWater() ? surfaceWater(chunk, request.getValue()) : Map.<Integer, SurfaceWater>of();
+            var roadWater = settings.surfaceWater() ? roadWater(chunk,
+                    waterProbes.getOrDefault(key, Set.of()), settings.waterClearance())
                     : Map.<Long, SurfaceWater>of();
-            if (sections.isEmpty() && water.isEmpty() && roadWater.isEmpty()) continue;
-            int[] ground = portalGround && !sections.isEmpty() ? portalGround(chunk, request.getValue()) : null;
+            if (!settings.allGround() && sections.isEmpty() && water.isEmpty() && roadWater.isEmpty()) continue;
+            int[] ground = settings.allGround() || settings.portalGround() && !sections.isEmpty()
+                    ? portalGround(chunk, request.getValue()) : null;
             result.put(key, new HazardChunk(Map.copyOf(sections), ground, water, roadWater));
         }
         return result;

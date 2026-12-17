@@ -33,7 +33,7 @@ network -> map 1
 network -> persistence 1
 pathfinding -> config 3
 pathfinding -> core 1
-pathfinding -> pathlogic 2
+pathfinding -> pathlogic 3
 pathfinding -> runtime 4
 pathfinding -> util 7
 pathlogic -> compat 18

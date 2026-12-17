@@ -168,9 +168,11 @@ public final class RoadTunnelBuilder {
             LOGGER.info("【复建保留已排干观景隧道的封水壳】 [ROAD-TUNNEL-SEAL] segment={} center={} source=existing-glass",
                     segmentIndex, segment.middlePos());
         }
-        // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
+        // 复用发布时的角色。重开后尚未准备的断面从已就绪生成区域恢复，塔基不能退回噪声地表。
         boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, section,
-                segmentIndex, span.start(), span.end(), null, settings.roofOffset());
+                segmentIndex, span.start(), span.end(),
+                (x, z, roof) -> net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety
+                        .terrainHeight(world, x, z) <= roof, settings.roofOffset());
         var proposed = new TunnelPlan(section.interior(), section.walls(), section.lantern(),
                 segmentIndex % LANTERN_INTERVAL == 0, road, portal, junction,
                 scenicWater, false, false, halfOpen, null, settings);

@@ -43,6 +43,12 @@ public final class TunnelShellGeometry {
         BlockPos after = centers.get(Math.min(centers.size() - 1, station + 1));
         int nx = -Integer.signum(after.getZ() - before.getZ());
         int nz = Integer.signum(after.getX() - before.getX());
+        // 回头弯两邻站可以同列，仍按本站出弯方向展开断面。
+        if (nx == 0 && nz == 0) {
+            BlockPos middle = centers.get(station);
+            nx = -Integer.signum(after.getZ() - middle.getZ());
+            nz = Integer.signum(after.getX() - middle.getX());
+        }
         if (nx == 0 && nz == 0) return false;
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         for (BlockPos pos : road) {

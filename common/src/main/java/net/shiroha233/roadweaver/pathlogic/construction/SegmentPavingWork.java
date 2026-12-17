@@ -236,6 +236,11 @@ final class SegmentPavingWork {
             boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
                     : SegmentPaver.isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
             var pavement = SegmentPaver.pavementShape(diagonalY, y, slabTransition);
+            if (tunnelPavement && halfStepPaving && !pavement.baseSlab()
+                    && SegmentPaver.sharesTunnelSurface(road, spans, centers, targetY,
+                            segmentIndex, widthBlock, y - 1)) {
+                pavement = new SegmentPaver.PavementShape(true, pavement.upperSlab());
+            }
             if (!baseMats.isEmpty()) {
                 if (!paveBase(pos, columnAction, material, pavement)) return false;
                 supportLip(pos, columnAction, baseMats);

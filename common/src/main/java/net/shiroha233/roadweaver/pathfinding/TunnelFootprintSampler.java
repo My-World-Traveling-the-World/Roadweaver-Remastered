@@ -65,7 +65,23 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
             var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
             if (section != null) positions.addAll(section.shell());
         }
-        return positions.isEmpty() ? Map.of() : cache.getAccurateSampler(level).samplePositions(positions);
+        if (positions.isEmpty()) return Map.of();
+        var samples = cache.getAccurateSampler(level).samplePositions(positions);
+        var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids
+                .captureGround(level, positions, targetY);
+        var result = new java.util.HashMap<>(samples);
+        for (var position : positions) {
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            var sample = result.get(key);
+            int actual = loaded.ground(position.getX(), position.getZ());
+            // 已加载的建筑基础和地表改造会改变切深，不能仍按生成前的噪声高度取消洞身。
+            // 湿列继续保留原有水面、海床语义，不能把建筑顶面伪装成干地。
+            if (sample != null && sample.worldSurfaceWg() <= sample.oceanFloorWg()
+                    && actual > sample.motionBlockingNoLeaves()) {
+                result.put(key, new AccurateHeightSample(actual, actual, actual));
+            }
+        }
+        return result;
     }
 
     /** 有采样时读取中心地表，缺列时沿用中心高程估计山体包络。 */

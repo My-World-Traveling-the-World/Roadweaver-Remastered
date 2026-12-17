@@ -17,6 +17,80 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ConstructionStationWorkTest {
+    @Test void generationRegionClearsTheWhole1056LampBeforeRoadbedPreflight() {
+        var fixture = new Fixture(0);
+        var base = new BlockPos(12, 64, 0);
+        var blocks = new HashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        var types = List.of(net.minecraft.world.level.block.Blocks.STONE_BRICKS,
+                net.minecraft.world.level.block.Blocks.STONE_BRICK_WALL,
+                net.minecraft.world.level.block.Blocks.SPRUCE_FENCE,
+                net.minecraft.world.level.block.Blocks.SPRUCE_FENCE,
+                net.minecraft.world.level.block.Blocks.STONE_BRICK_WALL,
+                net.minecraft.world.level.block.Blocks.REDSTONE_LAMP,
+                net.minecraft.world.level.block.Blocks.DAYLIGHT_DETECTOR);
+        for (int dy = 0; dy < types.size(); dy++) blocks.put(base.above(dy), types.get(dy).defaultBlockState());
+        blocks.put(base.above(6), types.getLast().defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.INVERTED, true));
+        var shade = base.above(5).south();
+        blocks.put(shade, net.minecraft.world.level.block.Blocks.SPRUCE_TRAPDOOR.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                        net.minecraft.core.Direction.SOUTH)
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HALF,
+                        net.minecraft.world.level.block.state.properties.Half.TOP));
+        var unrelated = new BlockPos(11, 70, 1);
+        blocks.put(unrelated, types.getLast().defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.INVERTED, true));
+        var biome = net.minecraft.core.Holder.direct(new net.minecraft.world.level.biome.Biome.BiomeBuilder()
+                .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
+                .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
+                        .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
+                .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY)
+                .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY).build());
+        var world = (net.minecraft.world.level.WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getLevel" -> null;
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 320;
+                    case "getSeaLevel" -> 63;
+                    case "getBiome" -> biome;
+                    case "getHeight" -> 64;
+                    case "hasChunk" -> true;
+                    case "getFluidState" -> blocks.getOrDefault(args[0],
+                            net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()).getFluidState();
+                    case "getBlockState" -> blocks.getOrDefault(args[0],
+                            net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+                    case "setBlock" -> {
+                        blocks.put(((BlockPos) args[0]).immutable(), (net.minecraft.world.level.block.state.BlockState) args[1]);
+                        yield true;
+                    }
+                    default -> throw new AssertionError("生成区清退不得申请区块：" + method.getName());
+                });
+        var registry = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+        var original = registry.getTags().collect(java.util.stream.Collectors.toMap(
+                pair -> pair.getFirst(), pair -> pair.getSecond().stream().toList()));
+        original.putIfAbsent(net.minecraft.tags.BlockTags.FENCES, List.of());
+        original.putIfAbsent(net.minecraft.tags.BlockTags.WOODEN_TRAPDOORS, List.of());
+        var tags = new HashMap<>(original);
+        tags.put(net.minecraft.tags.BlockTags.FENCES, List.of(registry.wrapAsHolder(types.get(2))));
+        tags.put(net.minecraft.tags.BlockTags.WOODEN_TRAPDOORS,
+                List.of(registry.wrapAsHolder(net.minecraft.world.level.block.Blocks.SPRUCE_TRAPDOOR)));
+        try {
+            registry.bindTags(tags);
+            var preparation = net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety.prepareRoadGrade(
+                    world, fixture.inputs.data(), base, List.of(base), new int[]{64}, new int[]{71},
+                    new ChunkPos(0, -1), (x, z) -> 64);
+            assertTrue(preparation.ready(), "邻块旧灯不能使整幅预检提前拒建");
+            assertTrue(blocks.get(base.above(6)).is(types.getLast()), "预检不提前删除邻块装饰");
+            RoadsideClearance.clear(world, fixture.inputs, fixture.state.profile());
+            for (int dy = 0; dy < types.size(); dy++) assertTrue(blocks.get(base.above(dy)).isAir());
+            assertTrue(blocks.get(shade).isAir(), "灯罩和整柱一并让路");
+            assertTrue(blocks.get(unrelated).is(types.getLast()), "独立红石装置不能被当作旧灯删除");
+        } finally {
+            registry.resetTags();
+            registry.bindTags(original);
+        }
+    }
+
     @Test void actualProductionBranchesMatchFrozenLoopAcrossEveryBatchSize() {
         int events=0;
         for(int mode=0;mode<4;mode++)for(int batch=1;batch<=24;batch++) {

@@ -15,6 +15,20 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 class RoadDeckAndTunnelGeometryTest {
 
     @Test
+    void a1056TailHairpinKeepsItsSectionWhenItsNeighborsShareAColumn() {
+        var centers = List.of(new BlockPos(1951, 215, -849),
+                new BlockPos(1951, 215, -850), new BlockPos(1951, 216, -849));
+        var segment = new RoadSegmentPlacement(centers.get(1),
+                List.of(new BlockPos(1951, 0, -850)));
+        var section = PlannedSectionBuilder.plannedSection(segment, 1, centers, new int[]{220, 220, 220}, 0);
+        assertNotNull(section, "1056第1624站的回头弯不能因两邻站同列拒建");
+        assertEquals(Set.of(new BlockPos(1950, 220, -850), new BlockPos(1952, 220, -850)),
+                Set.copyOf(section.interior().stream().filter(p -> p.getX() != 1951).toList()));
+        assertEquals(Set.of(new BlockPos(1949, 220, -850), new BlockPos(1953, 220, -850)),
+                Set.copyOf(section.walls()));
+    }
+
+    @Test
     void aDiagonalTunnelBoreKeepsItsLateralOffsetsAtOneProjectionUnitPerStep() {
         // 45度中心线的法向投影为负X加Z。
         List<BlockPos> centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 1), new BlockPos(2, 64, 2));

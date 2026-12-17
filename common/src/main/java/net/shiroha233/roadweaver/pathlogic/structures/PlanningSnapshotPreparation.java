@@ -30,6 +30,7 @@ final class PlanningSnapshotPreparation {
     private final StructureFileStorage.StructureSnapshot storageSnapshot;
     private final long epoch;
     private final ThreadPoolManager.TaskRole predictionRole;
+    private final Map<StructureConnection, Set<OwnedStructureBox>> loadedWaystones = new LinkedHashMap<>();
 
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
             ServerLevel level, Collection<StructureConnection> connections,
@@ -41,6 +42,12 @@ final class PlanningSnapshotPreparation {
         }
         if (timing != null) timing.markRan();
         var batch = new PlanningSnapshotPreparation(level, timing, reportPlanningProgress);
+        for (var connection : connections) {
+            if (connection != null && !StructureAvoidanceCache.PLANNING_SNAPSHOTS
+                    .containsKey(StructureAvoidanceService.routeKey(level, connection))) {
+                batch.loadedWaystones.put(connection, LoadedWaystoneObstacles.capture(level, connection));
+            }
+        }
         var prediction = ThreadPoolManager.supplyAsync(batch.predictionRole, () -> batch.predict(connections));
         return TaskFutures.compose(prediction, batch::resolve);
     }
@@ -77,6 +84,9 @@ final class PlanningSnapshotPreparation {
             if (connection == null) continue;
             RouteKey key = StructureAvoidanceService.routeKey(level, connection);
             if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(key)) continue;
+            var functional = new HashSet<>(loadedWaystones.getOrDefault(connection, Set.of()));
+            functional.addAll(LoadedWaystoneObstacles.captureSaved(level, connection));
+            loadedWaystones.put(connection, Set.copyOf(functional));
             Set<PreparedStartKey> starts = PathCorridorBuilder.collectPlanningStartKeys(
                     level, connection, storageSnapshot, obstacleCandidates.getOrDefault(key, List.of()));
             routePlans.put(key, new RouteStartPlan(connection, starts, Set.of()));
@@ -121,6 +131,7 @@ final class PlanningSnapshotPreparation {
         for (var entry : preparation.routePlans().entrySet()) {
             RouteStartPlan plan = entry.getValue();
             Set<OwnedStructureBox> boxes = new HashSet<>();
+            boxes.addAll(loadedWaystones.getOrDefault(plan.connection(), Set.of()));
             for (PreparedStartKey start : plan.starts()) {
                 List<OwnedStructureBox> prepared = resolvedStarts.get(start);
                 if (prepared != null) boxes.addAll(prepared);

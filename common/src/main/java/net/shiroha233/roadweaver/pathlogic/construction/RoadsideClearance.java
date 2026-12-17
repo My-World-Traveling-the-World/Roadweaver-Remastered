@@ -11,11 +11,11 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.HangingSignBlockEntity;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.decoration.text.SignTextService;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.core.model.RoadData;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,43 +23,77 @@ import java.util.List;
 public final class RoadsideClearance {
     private RoadsideClearance() {}
 
-    /** 仅补建时遍历已加载区块的方块实体。先确认整件装饰，再拆除，避免高灯柱被当作地面。 */
+    /** 跨幅预检可以识别邻块完整旧灯，实际清退仍由灯所在区块执行。 */
+    public static boolean removableLampDetector(WorldGenLevel world, BlockPos position, RoadData road) {
+        var state = world.getBlockState(position);
+        if (!state.is(Blocks.DAYLIGHT_DETECTOR) || !state.getValue(BlockStateProperties.INVERTED)) return false;
+        var parts = lamp(world, new net.minecraft.world.level.ChunkPos(position), position);
+        return !parts.isEmpty() && parts.stream().noneMatch(part -> protectedPart(world, road, part));
+    }
+
+    /** 补建遍历现有实体，生成区只扫描本次路幅，均在路基取高和铺路预检前清退整件装饰。 */
     public static void clear(WorldGenLevel world, ConstructionStationWork.Inputs inputs, int[] profile) {
-        if (!(world instanceof ServerLevel level)) return;
         var bounds = inputs.currentChunk();
-        var chunk = level.getChunkSource().getChunkNow(bounds.x, bounds.z);
-        if (chunk == null) return;
-        for (BlockPos pos : chunk.getBlockEntitiesPos()) {
-            var state = chunk.getBlockState(pos);
+        for (BlockPos pos : candidates(world, inputs, profile)) {
+            var state = world.getBlockState(pos);
             List<BlockPos> parts;
             if (state.is(Blocks.DAYLIGHT_DETECTOR) && state.getValue(BlockStateProperties.INVERTED)) {
-                parts = lamp(level, chunk, pos);
+                parts = lamp(world, bounds, pos);
             } else if (state.is(BlockTags.ALL_HANGING_SIGNS)
-                    && chunk.getBlockEntity(pos) instanceof HangingSignBlockEntity sign
-                    && SignTextService.isRoadSign(level, sign)) {
-                parts = signPost(chunk, pos);
+                    && world.getBlockEntity(pos) instanceof HangingSignBlockEntity sign
+                    && SignTextService.isRoadSign(world.getLevel(), sign)) {
+                parts = signPost(world, bounds, pos);
             } else {
                 continue;
             }
             if (parts.isEmpty() || !intersects(inputs, profile, parts)) continue;
-            if (parts.stream().anyMatch(part -> protectedPart(level, inputs, part))) continue;
+            if (parts.stream().anyMatch(part -> protectedPart(world, inputs.data(), part))) continue;
             for (BlockPos part : parts) {
-                level.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+                world.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
             }
         }
     }
 
-    private static List<BlockPos> lamp(ServerLevel level, LevelChunk chunk, BlockPos detector) {
+    /** 世界生成区域的读写已经由施工切片约束，不通过ServerChunkCache申请区块。 */
+    private static java.util.Collection<BlockPos> candidates(WorldGenLevel world,
+            ConstructionStationWork.Inputs inputs, int[] profile) {
+        var bounds = inputs.currentChunk();
+        if (world instanceof ServerLevel level) {
+            var chunk = level.getChunkSource().getChunkNow(bounds.x, bounds.z);
+            return chunk == null ? List.of() : List.copyOf(chunk.getBlockEntitiesPos());
+        }
+        var found = new java.util.LinkedHashSet<BlockPos>();
+        var visited = new java.util.HashSet<BlockPos>();
+        for (int n = 0; n < inputs.slice().segmentCount(); n++) {
+            int i = inputs.slice().segmentIndexAt(n);
+            if (inputs.spanMasks().networkReuseAt(i) || inputs.spanMasks().protectedGapAt(i)
+                    || inputs.skipSegments() != null && inputs.skipSegments()[i]) continue;
+            for (var column : inputs.segments().get(i).positions()) {
+                if (!ConstructionChunkBounds.contains(bounds, column)) continue;
+                for (int y = Math.max(world.getMinBuildHeight(), profile[i] - 1);
+                        y < Math.min(world.getMaxBuildHeight(), profile[i]
+                                + RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH); y++) {
+                    var pos = column.atY(y);
+                    if (!visited.add(pos)) continue;
+                    var state = world.getBlockState(pos);
+                    if (state.is(Blocks.DAYLIGHT_DETECTOR) || state.is(BlockTags.ALL_HANGING_SIGNS)) found.add(pos);
+                }
+            }
+        }
+        return found;
+    }
+
+    private static List<BlockPos> lamp(WorldGenLevel world, net.minecraft.world.level.ChunkPos chunk, BlockPos detector) {
         var base = detector.below(6);
-        if (!DecorationPlanner.existingLamp(level, base)
-                || !chunk.getBlockState(base.above(2)).is(chunk.getBlockState(base.above(3)).getBlock())) {
+        if (!DecorationPlanner.existingLamp(world, base)
+                || !world.getBlockState(base.above(2)).is(world.getBlockState(base.above(3)).getBlock())) {
             return List.of();
         }
         var parts = new ArrayList<BlockPos>(11);
         for (var side : Direction.Plane.HORIZONTAL) {
             var shade = detector.below().relative(side);
-            if (!ConstructionChunkBounds.contains(chunk.getPos(), shade)) continue;
-            var state = chunk.getBlockState(shade);
+            if (!ConstructionChunkBounds.contains(chunk, shade)) continue;
+            var state = world.getBlockState(shade);
             if (state.is(BlockTags.WOODEN_TRAPDOORS)
                     && state.getValue(BlockStateProperties.HORIZONTAL_FACING) == side
                     && state.getValue(BlockStateProperties.HALF) == Half.TOP) parts.add(shade);
@@ -70,17 +104,17 @@ public final class RoadsideClearance {
         return parts;
     }
 
-    private static List<BlockPos> signPost(LevelChunk chunk, BlockPos sign) {
+    private static List<BlockPos> signPost(WorldGenLevel world, net.minecraft.world.level.ChunkPos chunk, BlockPos sign) {
         var beam = sign.above();
-        var fence = chunk.getBlockState(beam);
+        var fence = world.getBlockState(beam);
         if (!fence.is(BlockTags.FENCES)) return List.of();
         for (var side : Direction.Plane.HORIZONTAL) {
             var head = beam.relative(side);
-            if (!ConstructionChunkBounds.contains(chunk.getPos(), head)) continue;
-            if (chunk.getBlockState(head).is(fence.getBlock())
-                    && chunk.getBlockState(head.below()).is(fence.getBlock())
-                    && chunk.getBlockState(head.below(2)).is(fence.getBlock())
-                    && chunk.getBlockState(head.below(3)).is(fence.getBlock())) {
+            if (!ConstructionChunkBounds.contains(chunk, head)) continue;
+            if (world.getBlockState(head).is(fence.getBlock())
+                    && world.getBlockState(head.below()).is(fence.getBlock())
+                    && world.getBlockState(head.below(2)).is(fence.getBlock())
+                    && world.getBlockState(head.below(3)).is(fence.getBlock())) {
                 return List.of(sign, beam, head, head.below(), head.below(2), head.below(3));
             }
         }
@@ -107,10 +141,10 @@ public final class RoadsideClearance {
         return false;
     }
 
-    private static boolean protectedPart(ServerLevel level, ConstructionStationWork.Inputs inputs, BlockPos pos) {
-        var state = level.getBlockState(pos);
+    private static boolean protectedPart(WorldGenLevel world, RoadData road, BlockPos pos) {
+        var state = world.getBlockState(pos);
         return !state.getFluidState().isEmpty() || state.is(BlockTags.FEATURES_CANNOT_REPLACE)
                 || GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.CUT, pos.getX(), pos.getY(), pos.getZ())
-                || RoadConstructionSafety.isProtectedPreparedLocation(level, pos, inputs.data());
+                || RoadConstructionSafety.isProtectedPreparedLocation(world, pos, road);
     }
 }

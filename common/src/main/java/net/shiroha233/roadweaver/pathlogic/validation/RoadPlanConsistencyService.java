@@ -85,12 +85,27 @@ public final class RoadPlanConsistencyService {
                         road.ownerA2dKey(), road.ownerB2dKey(), failure);
             }
         }
+        var crossings = cache == null ? selected
+                : net.shiroha233.roadweaver.pathlogic.construction.SelfCrossingSpans.complete(selected);
+        if (crossings != selected && RoadDataValidator.validateFinalRoad(crossings).valid()
+                && FinalRoadWaterValidator.validate(level, crossings, cache, streams).safe()
+                && (structureSafe == null || structureSafe.test(crossings))) {
+            selected = crossings;
+        }
         if (cache == null) {
             TunnelStationRoles.prepare(level, selected);
         } else if (selected.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL)) {
             var sampler = cache.getAccurateSampler(level);
+            var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids.captureGround(level,
+                    selected.roadSegmentList().stream().flatMap(segment -> segment.positions().stream()).toList(),
+                    selected.targetY());
             TunnelStationRoles.prepare(level, selected, TunnelStationRoles.withCachedSurface(
-                    sampler::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
+                    (x, z) -> {
+                        Integer original = sampler.cachedWorldSurfaceWg(x, z);
+                        int actual = loaded.ground(x, z);
+                        return actual == Integer.MIN_VALUE ? original
+                                : original == null ? actual : Math.max(original, actual);
+                    }, TunnelStationRoles.originalGround(level)));
         }
         return selected;
     }

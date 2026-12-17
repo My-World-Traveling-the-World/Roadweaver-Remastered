@@ -112,10 +112,13 @@ public final class DryRoadCutFinalizer {
         var sampler = cache.getAccurateSampler(level);
         // 开壁会省去一侧墙。复验仍补齐原闭合壳的列，才能证实敞开侧确有干地与承托。
         var samples = sampler.samplePositions(columns);
+        var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids
+                .captureGround(level, columns, road.targetY());
         return column -> {
             var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
             return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
-                    ? UNKNOWN_OR_WET : sampler.surfaceHeight(sample);
+                    ? UNKNOWN_OR_WET : Math.max(sampler.surfaceHeight(sample),
+                            loaded.ground(column.getX(), column.getZ()));
         };
     }
 

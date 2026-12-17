@@ -316,8 +316,16 @@ public final class RoadConstructionSafety {
             }
             for (int y = target; y < original; y++) {
                 BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
+                // 已为空气的保护列没有切方写入，不能让预留范围阻断整站施工。
+                if (world.getBlockState(volume).isAir()) continue;
                 if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) continue;
                 if (isProtectedPreparedBlock(world, volume, road)) {
+                    if (net.shiroha233.roadweaver.pathlogic.construction.RoadsideClearance
+                            .removableLampDetector(world, volume, road)) continue;
+                    LOGGER.warn("【切方命中实际保护，保留当次拒因】 [ROAD-CUT-PROTECTION] pos={} state={} tree={} sanctuary={} prepared={}",
+                            volume, world.getBlockState(volume), HugeTreeReservation.isReserved(world.getLevel(), volume),
+                            isSanctuary(world, new ChunkPos(volume)),
+                            WorldgenAvoidance.shouldAvoidPreparedExact(world, volume, road));
                     return GradePreparation.failure("protected-cut-volume", volume, depth);
                 }
             }

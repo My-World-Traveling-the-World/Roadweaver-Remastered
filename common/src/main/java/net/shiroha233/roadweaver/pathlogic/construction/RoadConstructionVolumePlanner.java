@@ -180,6 +180,13 @@ public final class RoadConstructionVolumePlanner {
                                        StreamsReflowingCompat.SamplingSession streams,
                                        Map<Long, AccurateHeightSample> prefetched, PlanningSnapshot snapshot) {
             var samples = new ExactColumnReads(prefetched, sampler::cachedSample);
+            var saved = SavedRoadChunks.readMissingColumns(level, prefetched.keySet());
+            TerrainHeight actualGround = (x, z) -> {
+                var loaded = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+                if (loaded != null) return ConstructionGround.loadedHeight(loaded, x, z);
+                var chunk = saved.get(net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4));
+                return chunk == null ? Integer.MIN_VALUE : chunk.ground(x, z);
+            };
             StreamsReflowingCompat.SamplingSession session = streams == null
                     ? StreamsReflowingCompat.openSession(level) : streams;
             WatercourseLookup plannedWater = (x, z) -> session.confirmedSurfaceWater(x, z) != null;
@@ -196,7 +203,7 @@ public final class RoadConstructionVolumePlanner {
             // 世界入口冻结本轮配置，后续枚举持续读取同一份快照。
             return new Context(
                     ConfigService.captureRouteSettings(),
-                    (x, z) -> cachedSurfaceHeight(level, sampler, samples, x, z),
+                    (x, z) -> Math.max(cachedSurfaceHeight(level, sampler, samples, x, z), actualGround.sample(x, z)),
                     (x, z) -> cachedOceanFloor(level, samples, x, z),
                     (x, z) -> {
                         if (session.isAvailable()) {
@@ -222,12 +229,14 @@ public final class RoadConstructionVolumePlanner {
                                 station.deckY(), station.landing(), templateWater);
                         return new TemplateBridgePlan(planned.blocks(), planned.centerChunkHandles());
                      }, level, TunnelStationRoles.withCachedSurface((x, z) -> {
-                         // 洞口角色必须用生成前的地表，防止已挖过的洞重进后变为明挖路堑。
+                         // 原始山体和已有塔基共同决定覆土，已施工的开口仍由原始地表兜底。
                          var sample = samples.get(x, z);
-                         return sample == null ? null : sample.worldSurfaceWg();
+                         int actual = actualGround.sample(x, z);
+                         return sample == null ? (actual == Integer.MIN_VALUE ? null : actual)
+                                 : Math.max(sample.worldSurfaceWg(), actual);
                      }, (x, z, roofY) -> {
                          throw new PlanningSnapshotUnavailableException("最终洞口角色缺少候选精采列 x=" + x + " z=" + z);
-                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot));
+                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot, saved));
         }
 
         private static int cachedSurfaceHeight(ServerLevel level, AccurateHeightSampler sampler,
