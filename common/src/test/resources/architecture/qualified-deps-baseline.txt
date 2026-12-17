@@ -36,7 +36,7 @@ pathfinding -> core 1
 pathfinding -> pathlogic 3
 pathfinding -> runtime 4
 pathfinding -> util 7
-pathlogic -> compat 18
+pathlogic -> compat 14
 pathlogic -> config 6
 pathlogic -> core 29
 pathlogic -> decoration 2
@@ -47,7 +47,7 @@ pathlogic -> planning 1
 pathlogic -> runtime 3
 pathlogic -> search 1
 pathlogic -> util 11
-pathlogic -> worldgen 6
+pathlogic -> worldgen 7
 persistence -> core 1
 persistence -> runtime 1
 persistence -> util 4

@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -21,20 +23,30 @@ record ConstructionWaterObservation(int surfaceY, int depth, int topY) {
 
     static ConstructionWaterObservation observe(WorldGenLevel world, BlockPos pos) {
         try {
-            int top = Math.max(
+            // 补建只读已持有的完整区块，避免高度图和逐格探测反复进入同步取块队列。
+            var chunk = world instanceof ServerLevel level
+                    ? level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) : null;
+            if (world instanceof ServerLevel && chunk == null) {
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+            }
+            BlockGetter blocks = chunk == null ? world : chunk;
+            // LevelChunk返回最高实块Y，WorldGenLevel返回其上一格，两种入口须保持同一零点。
+            int top = chunk == null ? Math.max(
                     world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, pos.getX(), pos.getZ()),
-                    world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ())) - 1;
+                    world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ())) - 1
+                    : Math.max(chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, pos.getX(), pos.getZ()),
+                    chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ()));
             int lower = Math.max(world.getMinBuildHeight(), top - MAX_WATER_SCAN_DEPTH);
             int roofThickness = 0;
             boolean openBelowRoof = false;
             for (int y = Math.min(top, world.getMaxBuildHeight() - 1); y >= lower; y--) {
-                BlockState state = world.getBlockState(new BlockPos(pos.getX(), y, pos.getZ()));
+                BlockState state = blocks.getBlockState(new BlockPos(pos.getX(), y, pos.getZ()));
                 if (isWaterState(state)) {
                     int depth = 0;
                     // 观察上界独立于涵洞配置，避免把超深水道截短后误判成浅水。
                     for (int waterY = y; waterY >= world.getMinBuildHeight()
                             && depth <= MAX_WATER_DEPTH_SCAN; waterY--) {
-                        if (!isWaterState(world.getBlockState(new BlockPos(pos.getX(), waterY, pos.getZ())))) break;
+                        if (!isWaterState(blocks.getBlockState(new BlockPos(pos.getX(), waterY, pos.getZ())))) break;
                         depth++;
                     }
                     return new ConstructionWaterObservation(y, depth, top);

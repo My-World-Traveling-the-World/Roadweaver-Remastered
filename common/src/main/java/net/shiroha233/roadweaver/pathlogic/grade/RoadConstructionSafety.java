@@ -184,6 +184,16 @@ public final class RoadConstructionSafety {
         private final int[] terrain;
         private final ChunkPos currentChunk;
         private final java.util.function.IntBinaryOperator originalHeight;
+        /** 只在本次同步预检与挖填中复用空间归属，方块状态仍在每次判断时现场读取。 */
+        private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap sanctuaries =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap verifiedStructures =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap protectedLocations =
+                new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+        /** 水面只在落块前观察；邻列被多次引用时复用，下一站重新读取。 */
+        private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap waterSurfaces =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
         private int centerIndex;
         private boolean[] skipEarthwork;
         private int centerCutDepth;
@@ -284,17 +294,15 @@ public final class RoadConstructionSafety {
             int target = profile[index];
             int original = terrain[index];
             // 邻列水面低于开挖底部时，保留的路基仍能挡水，旱岸上方的岩层要正常清除。
-            skipEarthwork[index] = hasWaterSurface(world, column) || original > target
+            skipEarthwork[index] = waterSurface(column.getX(), column.getZ()) >= world.getMinBuildHeight() || original > target
                     && hasSurfaceWaterNearby(column.getX(), column.getZ(), (x, z) ->
                     (x != column.getX() || z != column.getZ())
-                            && waterSurfaceY(world, new BlockPos(x, target, z)) >= target);
+                            && waterSurface(x, z) >= target);
             if (skipEarthwork[index]) return null;
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();
             // 已确认的建筑或受保护地基保留为施工缺口，邻列继续验收。
-            if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, roadBlock, road)
-                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, construction, road)
-                    || isProtectedPreparedBlock(world, roadBlock, road)) return null;
+            if (verifiedStructure(roadBlock) || verifiedStructure(construction) || protectedBlock(roadBlock)) return null;
 
             BlockState predictedRoadbed = world.getBlockState(roadBlock);
             if (original < target && predictedRoadbed.isAir()) {
@@ -318,8 +326,8 @@ public final class RoadConstructionSafety {
                 BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
                 // 已为空气的保护列没有切方写入，不能让预留范围阻断整站施工。
                 if (world.getBlockState(volume).isAir()) continue;
-                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) continue;
-                if (isProtectedPreparedBlock(world, volume, road)) {
+                if (verifiedStructure(volume)) continue;
+                if (protectedBlock(volume)) {
                     if (net.shiroha233.roadweaver.pathlogic.construction.RoadsideClearance
                             .removableLampDetector(world, volume, road)) continue;
                     LOGGER.warn("【切方命中实际保护，保留当次拒因】 [ROAD-CUT-PROTECTION] pos={} state={} tree={} sanctuary={} prepared={}",
@@ -339,12 +347,12 @@ public final class RoadConstructionSafety {
             }
             for (int y = original; y < target; y++) {
                 BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
-                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) continue;
+                if (verifiedStructure(volume)) continue;
                 BlockState state = world.getBlockState(volume);
                 if (ConstructionWaterObservation.isWaterState(state)) {
                     return GradePreparation.failure("water-in-fill-volume", volume, depth);
                 }
-                if (isProtectedPreparedBlock(world, volume, road)) {
+                if (protectedBlock(volume)) {
                     return GradePreparation.failure("protected-fill-volume", volume, depth);
                 }
             }
@@ -359,16 +367,64 @@ public final class RoadConstructionSafety {
                         && (column.getX() >> 4 != currentChunk.x || column.getZ() >> 4 != currentChunk.z)) continue;
                 int target = profile[i];
                 int original = terrain[i];
-                if (isProtectedPreparedBlock(world, new BlockPos(column.getX(), target, column.getZ()).below(), road)) {
+                if (protectedBlock(new BlockPos(column.getX(), target, column.getZ()).below())) {
                     continue;
                 }
                 if (original > target) {
-                    clearColumn(world, road, column, target, original - 1, MAX_OPEN_CROSS_SECTION_CUT_DEPTH);
+                    clearColumn(column, target, original - 1);
                 } else if (original < target) {
                     int maxFillDepth = extendedCenterGrade
                             ? MAX_LOCAL_CENTER_GRADE_DEPTH : MAX_CROSS_SECTION_FILL_DEPTH;
-                    fillColumn(world, road, column, original, target, maxFillDepth, Blocks.DIRT.defaultBlockState());
+                    fillColumn(column, original, target, maxFillDepth);
                 }
+            }
+        }
+
+        private int waterSurface(int x, int z) {
+            return waterSurfaces.computeIfAbsent(BlockPos.asLong(x, 0, z),
+                    key -> waterSurfaceY(world, new BlockPos(x, 0, z)));
+        }
+
+        private boolean verifiedStructure(BlockPos position) {
+            return verifiedStructures.computeIfAbsent(position.asLong(),
+                    key -> WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, position, road));
+        }
+
+        private boolean protectedBlock(BlockPos position) {
+            return isProtectedState(world.getBlockState(position))
+                    || protectedLocations.computeIfAbsent(position.asLong(), key ->
+                    HugeTreeReservation.isReserved(world.getLevel(), position)
+                            || sanctuaries.computeIfAbsent(new ChunkPos(position).toLong(),
+                            chunk -> isSanctuary(world, new ChunkPos(chunk)))
+                            || WorldgenAvoidance.shouldAvoidPreparedExact(world, position, road));
+        }
+
+        private void clearColumn(BlockPos column, int fromY, int toY) {
+            if (toY < fromY || toY - fromY + 1 > MAX_OPEN_CROSS_SECTION_CUT_DEPTH) return;
+            if (GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.CUT,
+                    column.getX(), fromY, column.getZ())) return;
+            for (int y = fromY; y <= toY; y++) {
+                var pos = new BlockPos(column.getX(), y, column.getZ());
+                if (isProtectedState(world.getBlockState(pos)) || verifiedStructure(pos)) return;
+            }
+            for (int y = fromY; y <= toY; y++) {
+                world.setBlock(new BlockPos(column.getX(), y, column.getZ()), Blocks.AIR.defaultBlockState(), 3);
+            }
+            AboveColumnClearer.clearUnsupportedSurfaceClutter(
+                    world, new BlockPos(column.getX(), toY + 1, column.getZ()), road);
+        }
+
+        private void fillColumn(BlockPos column, int fromY, int targetY, int limit) {
+            if (targetY <= fromY || targetY - fromY > limit) return;
+            if (GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.CUT,
+                    column.getX(), fromY, column.getZ())) return;
+            for (int y = fromY; y < targetY; y++) {
+                var pos = new BlockPos(column.getX(), y, column.getZ());
+                if (ConstructionWaterObservation.isWaterState(world.getBlockState(pos)) || verifiedStructure(pos)) return;
+            }
+            for (int y = fromY; y < targetY; y++) {
+                var pos = new BlockPos(column.getX(), y, column.getZ());
+                if (world.getBlockState(pos).isAir()) world.setBlock(pos, Blocks.DIRT.defaultBlockState(), 3);
             }
         }
     }
@@ -515,44 +571,6 @@ public final class RoadConstructionSafety {
     private static boolean matching(List<BlockPos> positions, int[] profile, int[] terrain) {
         return positions != null && profile != null && terrain != null
                 && positions.size() == profile.length && positions.size() == terrain.length;
-    }
-
-    private static void clearColumn(WorldGenLevel world, RoadData road, BlockPos column,
-                                    int fromY, int toY, int limit) {
-        if (toY < fromY || toY - fromY + 1 > limit) return;
-        // 清坡前检查整列的长城归属和保护方块，命中时只跳过本列。
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
-                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CUT,
-                column.getX(), fromY, column.getZ())) return;
-        for (int y = fromY; y <= toY; y++) {
-            BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
-            if (isProtectedState(world.getBlockState(pos))
-                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, pos, road)) return;
-        }
-        for (int y = fromY; y <= toY; y++) world.setBlock(new BlockPos(column.getX(), y, column.getZ()), Blocks.AIR.defaultBlockState(), 3);
-        AboveColumnClearer.clearUnsupportedSurfaceClutter(
-                world, new BlockPos(column.getX(), toY + 1, column.getZ()), road);
-    }
-
-    private static void fillColumn(WorldGenLevel world, RoadData road, BlockPos column,
-                                   int fromY, int targetY, int limit, BlockState fill) {
-        if (targetY <= fromY || targetY - fromY > limit) return;
-        // 长城列同样不填：既不削墙，也不往墙基里塞土/石。
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
-                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CUT,
-                column.getX(), fromY, column.getZ())) return;
-        for (int y = fromY; y < targetY; y++) {
-            BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
-            if (ConstructionWaterObservation.isWaterState(world.getBlockState(pos))
-                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, pos, road)) return;
-        }
-        for (int y = fromY; y < targetY; y++) {
-            BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
-            BlockState present = world.getBlockState(pos);
-            // 路面已抬过流体时，只补空隙，保留路基下方的流体源。
-            if (!present.isAir()) continue;
-            world.setBlock(pos, fill, 3);
-        }
     }
 
     private static boolean hasWatercourseNearby(WorldGenLevel world, BlockPos pos) {

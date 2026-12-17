@@ -56,6 +56,22 @@ class ConstructionChunkSafetyTest {
                 "下一次施工重新依赖同存档原始来源，不能借全局临时缓存伪装重进恢复");
     }
 
+    @Test void crossSectionReusesReadOnlyEvidenceAndStillDetectsLaterProtectedBlocks() {
+        var site = new Site(70);
+        assertTrue(prepare(site, (x, z) -> 70).ready());
+        assertEquals(2, site.biomeReads, "同次横断面的两个区块各读取一次圣地归属");
+        assertEquals(8, site.heightReads.size(), "两个相邻路幅列共用八个真实观水列");
+        assertTrue(site.heightReads.values().stream().allMatch(count -> count == 2),
+                "每列两份高度图只读取一轮，不能为相邻路幅反复扫描");
+        site.blocks.put(CENTER.above(2), Blocks.CHEST.defaultBlockState());
+        int writes = site.writes.size();
+        var next = prepare(site, (x, z) -> 70);
+        assertFalse(next.ready(), "下一次施工必须看到新出现的功能实体");
+        assertEquals("protected-cut-volume", next.reason());
+        assertEquals(writes, site.writes.size(), "预检失败时不能先写其它列");
+        assertTrue(site.state(CENTER.above(2)).is(Blocks.CHEST));
+    }
+
     @Test void sixAndEightBlockSideFillsKeepTheirAllowanceInBothOrdersAndAfterSourceRecreation() {
         for (int depth : List.of(6, 8)) {
             for (boolean reverse : List.of(false, true)) {
@@ -308,6 +324,8 @@ class ConstructionChunkSafetyTest {
         final Map<Long, Integer> initialGround = new HashMap<>();
         final Map<BlockPos, BlockState> blocks = new HashMap<>();
         final List<BlockPos> writes = new ArrayList<>();
+        final Map<Long, Integer> heightReads = new HashMap<>();
+        int biomeReads;
         ChunkPos current;
         ChunkPos missing;
         boolean waterReadDeferred;
@@ -337,12 +355,16 @@ class ConstructionChunkSafetyTest {
                         case "getMinBuildHeight" -> -64;
                         case "getMaxBuildHeight" -> 320;
                         case "getSeaLevel" -> 63;
-                        case "getBiome" -> BIOME;
+                        case "getBiome" -> {
+                            biomeReads++;
+                            yield BIOME;
+                        }
                         case "hasChunk" -> missing == null || missing.x != (int) args[0] || missing.z != (int) args[1];
                         case "getHeight" -> {
                             if (waterReadDeferred) throw new RoadChunkPlan.Deferred();
                             var column = new BlockPos((int) args[1], 0, (int) args[2]);
                             requireReadable(column);
+                            heightReads.merge(columnKey(column), 1, Integer::sum);
                             yield height(column);
                         }
                         case "getBlockState" -> {

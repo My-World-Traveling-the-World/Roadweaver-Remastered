@@ -18,6 +18,86 @@ class RoadbedHeightRecoveryTest {
         Bootstrap.bootStrap();
     }
 
+    @Test void loadedWaterObservationUsesExistingChunkAndPreservesHeightmapZeroPoint() throws Exception {
+        var level = waterLevel();
+        var chunk = level.chunks.chunk;
+        var position = new BlockPos(-17, 64, 31);
+        for (int y = 68; y <= 71; y++) chunk.blocks.put(position.atY(y), Blocks.STONE.defaultBlockState());
+        for (int y = 64; y <= 66; y++) chunk.blocks.put(position.atY(y), Blocks.WATER.defaultBlockState());
+        var registry = net.minecraft.core.registries.BuiltInRegistries.FLUID;
+        var original = registry.getTags().collect(java.util.stream.Collectors.toMap(
+                pair -> pair.getFirst(), pair -> pair.getSecond().stream().toList()));
+        original.putIfAbsent(net.minecraft.tags.FluidTags.WATER, List.of());
+        var tags = new java.util.HashMap<>(original);
+        tags.put(net.minecraft.tags.FluidTags.WATER, List.of(registry.wrapAsHolder(
+                net.minecraft.world.level.material.Fluids.WATER)));
+        try {
+            registry.bindTags(tags);
+            var observed = ConstructionWaterObservation.observe(level, position);
+            assertEquals(new ConstructionWaterObservation(66, 3, 71), observed,
+                    "直接读区块时不能把实块顶高再减一格，覆顶水层仍须识别");
+            assertEquals(1, level.chunks.existingReads);
+        } finally {
+            registry.resetTags();
+            registry.bindTags(original);
+        }
+    }
+
+    @Test void missingWaterObservationDefersWithoutSynchronousChunkRequest() throws Exception {
+        var level = waterLevel();
+        level.chunks.chunk = null;
+        assertThrows(net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred.class,
+                () -> ConstructionWaterObservation.observe(level, new BlockPos(-17, 64, 31)));
+        assertEquals(1, level.chunks.existingReads);
+    }
+
+    private static WaterLevel waterLevel() throws Exception {
+        var level = allocate(WaterLevel.class);
+        level.chunks = allocate(WaterChunks.class);
+        level.chunks.chunk = allocate(WaterChunk.class);
+        level.chunks.chunk.blocks = new java.util.HashMap<>();
+        return level;
+    }
+
+    private static <T> T allocate(Class<T> type) throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
+    }
+
+    private static final class WaterLevel extends net.minecraft.server.level.ServerLevel {
+        WaterChunks chunks;
+        private WaterLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public WaterChunks getChunkSource() { return chunks; }
+        @Override public int getMinBuildHeight() { return -64; }
+        @Override public int getHeight() { return 384; }
+        @Override public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos position) {
+            throw new AssertionError("观水应直接读取已持有的区块");
+        }
+    }
+
+    private static final class WaterChunks extends net.minecraft.server.level.ServerChunkCache {
+        WaterChunk chunk;
+        int existingReads;
+        private WaterChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
+        @Override public WaterChunk getChunkNow(int x, int z) { existingReads++; return chunk; }
+        @Override public net.minecraft.world.level.chunk.ChunkAccess getChunk(int x, int z,
+                net.minecraft.world.level.chunk.status.ChunkStatus status, boolean create) {
+            throw new AssertionError("观水不得同步取块或生成区块");
+        }
+    }
+
+    private static final class WaterChunk extends net.minecraft.world.level.chunk.LevelChunk {
+        java.util.Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        private WaterChunk() { super(null, new net.minecraft.world.level.ChunkPos(-2, 1)); }
+        @Override public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
+            return 71;
+        }
+        @Override public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos position) {
+            return blocks.getOrDefault(position, Blocks.AIR.defaultBlockState());
+        }
+    }
+
     @Test void savedHighWorldChunkKeepsTheActualTowerRoofAndFoundationWithoutLoadingIt() {
         int x = 1928, z = -885;
         var sectionStates = new java.util.HashMap<Integer,
