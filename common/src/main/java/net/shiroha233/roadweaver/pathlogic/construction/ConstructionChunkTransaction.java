@@ -18,7 +18,8 @@ public final class ConstructionChunkTransaction<P> {
         void commitCompleted();
         boolean finish(P evidencePlan, boolean gapRepairApplied);
         void release();
-        /** 默认保持原同步能力；未来回填端口才能在完整站/装饰之间返回未结束。 */
+        /** 默认保持原同步能力；回填端口可在完整邻块、站点或装饰之间返回未结束。 */
+        default boolean prepareSlice(P plan) { prepare(plan); return true; }
         default boolean processSlice(P plan) { process(plan); return true; }
         default boolean decorateSlice() { decorate(); return true; }
         /** 调度端分别验证世界/区块租约与不可变计划版本，禁止半写旧版继续结案。 */

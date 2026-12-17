@@ -6,6 +6,52 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionTransactionCursorTest {
+    @Test void neighborPreparationYieldsBetweenChunksAndFinishesBeforeFirstPaint() {
+        var prepared = new ArrayList<Integer>();
+        var actual = new Fake(0, 1) {
+            @Override public void prepare(String plan) { fail("分片端口不得退回整圈同步准备"); }
+            @Override public boolean prepareSlice(String plan) {
+                prepared.add(prepared.size());
+                return prepared.size() == 9;
+            }
+        };
+        var samples = new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var measured = ConstructionPhaseTiming.wrap(actual, "邻块分片准备", true, System::nanoTime, samples::add);
+        var cursor = new ConstructionTransactionCursor<>(measured);
+        cursor.advance(1);
+        for (int index = 0; index < 9; index++) {
+            assertFalse(cursor.advanceUntil(() -> true));
+            assertEquals(index + 1, prepared.size());
+            assertFalse(actual.events.contains("process:old"), "九块保护准备齐全后才能铺路");
+        }
+        assertEquals(ConstructionTransactionCursor.Stage.PAINT, cursor.stage());
+        assertTrue(cursor.runAll());
+        assertEquals(java.util.stream.IntStream.range(0, 9).boxed().toList(), prepared,
+                "跨刻续跑保持邻块次序且不能重做");
+        assertEquals(9, samples.getFirst().calls().get(ConstructionPhaseTiming.Phase.PREPARE));
+        assertEquals(1, Collections.frequency(actual.events, "ledger"));
+    }
+
+    @Test void revisionChangeAndUnloadDuringPreparationCancelBeforeAnyPaint() {
+        for (boolean unload : List.of(false, true)) {
+            var prepared = new java.util.concurrent.atomic.AtomicInteger();
+            var actual = new Fake(0, 1) {
+                @Override public boolean prepareSlice(String plan) { return prepared.incrementAndGet() == 9; }
+            };
+            var cursor = new ConstructionTransactionCursor<>(actual);
+            assertFalse(cursor.advanceUntil(() -> prepared.get() == 2));
+            assertEquals(ConstructionTransactionCursor.Stage.PREPARE, cursor.stage());
+            if (unload) actual.alive = false;
+            else actual.revision = "foreign";
+            assertTrue(cursor.advanceUntil(() -> false));
+            assertEquals(2, prepared.get());
+            assertEquals(ConstructionTransactionCursor.Stage.CANCELLED, cursor.stage());
+            assertFalse(actual.events.contains("process:old"));
+            assertFalse(actual.events.contains("ledger"));
+            assertEquals(1, Collections.frequency(actual.events, "release"));
+        }
+    }
+
     @Test void tickBudgetPaintsFourFourTwoAndExcludesWaitFromConstructionTime() {
         var baseline = new Fake(2, 9);
         boolean expected = new FrozenConstructionTransaction<>(baseline).run();

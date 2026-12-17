@@ -71,6 +71,7 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
     public boolean isEmpty(P plan) { return measure(Phase.PLAN_READ,()->delegate.isEmpty(plan)); }
     public void emptyPlan() { measure(Phase.PLAN_READ,delegate::emptyPlan); }
     public void prepare(P plan) { measure(Phase.PREPARE,()->delegate.prepare(plan)); }
+    public boolean prepareSlice(P plan) { return measure(Phase.PREPARE,()->delegate.prepareSlice(plan)); }
     public void process(P plan) { measure(Phase.PAINT,()->delegate.process(plan)); }
     public boolean processSlice(P plan) { return measure(Phase.PAINT,()->delegate.processSlice(plan)); }
     public boolean decorateSlice() { return measure(Phase.DECORATE,delegate::decorateSlice); }

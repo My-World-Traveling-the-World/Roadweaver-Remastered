@@ -54,6 +54,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private boolean refusalWriteFailed;
     private boolean settled;
     private boolean incremental;
+    private int nextPreparation;
     private int nextSlice;
     private SharedBridgeConstruction sharedBridges;
     private RoadSliceConstruction.SliceWork activeSlice;
@@ -125,17 +126,21 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
 
     }
     @Override public void prepare(RoadChunkPlan plan) {
-        if (LOGGER.isDebugEnabled()) {
+        while (!prepareSlice(plan)) {
+            // 同步生成入口保持九个邻块全部准备后才开始铺设。
+        }
+    }
+    @Override public boolean prepareSlice(RoadChunkPlan plan) {
+        if (nextPreparation == 0 && LOGGER.isDebugEnabled()) {
             LOGGER.debug("【当前区块施工计划版本与片段数】 " + "RoadWeaver chunk plan chunk={},{} slices={} revision={}",
                     currentChunk.x, currentChunk.z, plan.slices().size(),
                     plan.revision());
         }
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                WorldgenAvoidance.prepareConstructionChunk(
-                        world, new ChunkPos(currentChunk.x + dx, currentChunk.z + dz));
-            }
-        }
+        int dx = nextPreparation / 3 - 1;
+        int dz = nextPreparation % 3 - 1;
+        WorldgenAvoidance.prepareConstructionChunk(
+                world, new ChunkPos(currentChunk.x + dx, currentChunk.z + dz));
+        return ++nextPreparation == 9;
     }
     @Override public void process(RoadChunkPlan plan) {
         while (!processSlice(plan)) {

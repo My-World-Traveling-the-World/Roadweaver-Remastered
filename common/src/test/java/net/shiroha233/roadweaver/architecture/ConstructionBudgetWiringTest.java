@@ -139,15 +139,13 @@ class ConstructionBudgetWiringTest {
         same.accept("isEmpty","{plan.requireAvailable();return "+((ParenthesizedTree)empty.getCondition()).getExpression()+";}");
         var emptyBody=((BlockTree)empty.getThenStatement()).getStatements();
         same.accept("emptyPlan","{"+join(emptyBody.subList(0,emptyBody.size()-1))+"}");
-        StringBuilder prepare=new StringBuilder("{");
-        for(int i=2;i<=9;i++) {
-            var statement=statements.get(i);
-            // 事务和切片集合在创建时初始化，准备阶段只执行邻块预留。
-            if (!(statement instanceof VariableTree)) prepare.append(statement);
-        }
-        // 原有阶段对拍仍覆盖，新增的施工版本要和落块证据一起传到结案阶段。
-        same.accept("prepare",prepare.append('}').toString()
-                .replace("prepareConstructionChunk(", "WorldgenAvoidance.prepareConstructionChunk("));
+        // 邻块准备有意改为逐块可让出，循环次序仍与冻结入口的dx外层、dz内层一致。
+        same.accept("prepare","{while(!prepareSlice(plan)){}}");
+        var prepareSlice = compact(live.get("prepareSlice").getFirst());
+        assertTrue(prepareSlice.contains("intdx=nextPreparation/3-1;intdz=nextPreparation%3-1;"));
+        assertTrue(prepareSlice.contains(compact("WorldgenAvoidance.prepareConstructionChunk("
+                +"world,new ChunkPos(currentChunk.x+dx,currentChunk.z+dz));")));
+        assertTrue(prepareSlice.endsWith(compact("return ++nextPreparation==9;}")));
         same.accept("process", "{while(!processSlice(plan)) {}}");
         var paint = compact(live.get("processSlice").getFirst());
         assertTrue(paint.contains("sliceConstruction.processRoadSlice(slice,sharedBridges)"));

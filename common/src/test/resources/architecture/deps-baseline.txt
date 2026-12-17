@@ -175,7 +175,7 @@ worldgen -> api 1
 worldgen -> config 8
 worldgen -> core 20
 worldgen -> decoration 3
-worldgen -> pathlogic 35
+worldgen -> pathlogic 37
 worldgen -> persistence 9
 worldgen -> runtime 1
 worldgen -> util 3

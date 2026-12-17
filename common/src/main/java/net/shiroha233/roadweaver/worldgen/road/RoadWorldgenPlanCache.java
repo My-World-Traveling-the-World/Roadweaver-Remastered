@@ -60,7 +60,7 @@ public final class RoadWorldgenPlanCache {
                 System::nanoTime, () -> SESSIONS.get(level) == session, plan -> prepareInputs(plan, config));
     }
 
-    /** 开局与旧档恢复可提前解析施工类，仍不访问或生成世界区块。 */
+    /** 开局与旧档恢复可提前初始化安全施工类，仍不访问或生成世界区块。 */
     public static void prewarmClasses(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         var session = session(level);

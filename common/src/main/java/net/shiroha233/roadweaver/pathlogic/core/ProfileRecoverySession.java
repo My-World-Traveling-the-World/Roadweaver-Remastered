@@ -106,8 +106,9 @@ final class ProfileRecoverySession {
         private List<BlockPos> line;
         private List<BlockPos> searchLine;
         private int station;
-        private ProfileConflict endpointConflict;
-        private ProfileConflict searchedEndpointConflict;
+        private record EndpointProposal(List<BlockPos> path, ProfileConflict conflict) { }
+        private EndpointProposal endpointProposal;
+        private EndpointProposal searchedEndpointProposal;
 
         private RecoveryAttempt(List<RoadSegmentPlacement> segments, int repairsRemaining, Profile before,
                 Function<List<RoadSegmentPlacement>, Profile> steepApproach, ProfileConflict.Rejected failure) {
@@ -194,7 +195,7 @@ final class ProfileRecoverySession {
             });
         }
 
-        /** 小窗口的候选可能暴露远端坡长不足，按原站身份回传，不能把候选下标套回旧站序。 */
+        /** 小窗口可能暴露远端坡长不足，保留该候选与它自己的见证站序，继续联立改线。 */
         private Profile solveTracked(List<RoadSegmentPlacement> candidate) {
             try {
                 return profiles.apply(candidate);
@@ -205,16 +206,19 @@ final class ProfileRecoverySession {
                         && (end == 0 || end == candidate.size() - 1)
                         && limiter >= 0 && limiter < candidate.size()) {
                     int originalEnd = end == 0 ? 0 : segments.size() - 1;
-                    for (int i = 0; i < segments.size(); i++) {
-                        if (segments.get(i) != candidate.get(limiter)) continue;
-                        if (ProfileCandidateGeometry.sameColumn(segments.get(originalEnd).middlePos(),
-                                candidate.get(end).middlePos())
-                                && (endpointConflict == null || (long) blocked.requiredMinY() - blocked.reachableMaxY()
-                                > (long) endpointConflict.requiredMinY() - endpointConflict.reachableMaxY())) {
-                            endpointConflict = new ProfileConflict(blocked.reason(), originalEnd, i,
-                                    blocked.requiredMinY(), blocked.reachableMaxY(), segments.get(i).middlePos());
+                    if (ProfileCandidateGeometry.sameColumn(segments.get(originalEnd).middlePos(),
+                            candidate.get(end).middlePos())
+                            && (endpointProposal == null || (long) blocked.requiredMinY() - blocked.reachableMaxY()
+                            > (long) endpointProposal.conflict().requiredMinY() - endpointProposal.conflict().reachableMaxY())) {
+                        var retained = new java.util.IdentityHashMap<RoadSegmentPlacement, Integer>();
+                        for (int i = 0; i < segments.size(); i++) retained.put(segments.get(i), before.heights().get(i));
+                        var proposed = new ArrayList<BlockPos>(candidate.size());
+                        for (var station : candidate) {
+                            // 窗口外原站仍用已定稿高程，新增站保留本次走线的高度提案。
+                            proposed.add(station.middlePos().atY(retained.getOrDefault(station, station.middlePos().getY())));
                         }
-                        break;
+                        endpointProposal = new EndpointProposal(List.copyOf(proposed),
+                                blocked.atRepairCenter(proposed.get(limiter)));
                     }
                 }
                 throw rejected;
@@ -223,13 +227,14 @@ final class ProfileRecoverySession {
 
         /** 沿用原搜索额度与终验，把真实端点拒因交给已有盘山接坡入口。 */
         private void tryEndpointDetour() {
-            if (endpointConflict == null || endpointConflict == searchedEndpointConflict) return;
-            var expanded = endpointConflict;
-            searchedEndpointConflict = expanded;
+            if (endpointProposal == null || endpointProposal == searchedEndpointProposal) return;
+            var proposal = endpointProposal;
+            var expanded = proposal.conflict();
+            searchedEndpointProposal = proposal;
             Road.LOGGER.info("【局部净空修复暴露远端坡长不足，扩大盘山接坡】 [ROAD-PROFILE-ENDPOINT] originalStations={}/{} endpoint={} limiter={} requiredY={} reachableY={}",
                     conflict.station(), conflict.limitingStation(), expanded.station(), expanded.limitingStation(),
                     expanded.requiredMinY(), expanded.reachableMaxY());
-            search.tryAround(searchLine, RoadProfileRecovery.repairStation(expanded, searchLine.size()),
+            search.tryAround(proposal.path(), RoadProfileRecovery.repairStation(expanded, proposal.path().size()),
                     expanded, this::acceptCandidate);
         }
 

@@ -21,6 +21,21 @@ class RoadConstructionPrewarmTest {
     private static final RoadWorldgenPlanCache.PlanConfig CONFIG = new RoadWorldgenPlanCache.PlanConfig(4, true);
     private static final RoadWorldgenPlanCache.Compiler EMPTY =
             (chunk, config, revision) -> RoadChunkPlan.empty(chunk, config.clearHeight(), revision);
+    private static final java.util.Map<String, Thread> INITIALIZED_ON = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Test void preparationRunsRootAndNestedStaticInitializersOnTheWorkerExactlyOnce() throws Exception {
+        assertTrue(INITIALIZED_ON.isEmpty());
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            Thread expected = worker.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            worker.submit(() -> {
+                var visited = new java.util.HashSet<Class<?>>();
+                RoadConstructionPrewarm.resolve(ColdConstructionType.class, visited);
+                RoadConstructionPrewarm.resolve(ColdConstructionType.class, visited);
+            }).get(5, TimeUnit.SECONDS);
+            assertEquals(java.util.Map.of("root", expected, "nested", expected), INITIALIZED_ON,
+                    "只解析签名会把静态初始化留给首站，嵌套类型也必须由预备线程完成");
+        }
+    }
 
     @Test void coldReadReturnsWithoutCompilingAndRepeatedReadsSharePreparation() {
         var queued = new QueuedWork();
@@ -222,6 +237,13 @@ class RoadConstructionPrewarmTest {
             if (job.result().isCancelled()) return;
             try { job.result().complete(job.action().get()); }
             catch (Throwable failure) { job.result().completeExceptionally(failure); }
+        }
+    }
+
+    private static final class ColdConstructionType {
+        static { INITIALIZED_ON.put("root", Thread.currentThread()); }
+        private static final class Nested {
+            static { INITIALIZED_ON.put("nested", Thread.currentThread()); }
         }
     }
 }

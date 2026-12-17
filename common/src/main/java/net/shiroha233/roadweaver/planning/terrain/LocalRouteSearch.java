@@ -587,15 +587,13 @@ final class LocalRouteSearch {
     private static final class FoldChecks {
         private final int width;
         private final boolean allowTunnel;
-        private final Map<Long, Integer> heights;
-        private final Map<Long, AccurateHeightSample> samples;
+        private final PathMetricsOps.LocalFoldCache sections;
         private int triggers;
 
         FoldChecks(int width, boolean allowTunnel, Map<Long, Integer> heights, Map<Long, AccurateHeightSample> samples) {
             this.width = width;
             this.allowTunnel = allowTunnel;
-            this.heights = heights;
-            this.samples = samples;
+            sections = new PathMetricsOps.LocalFoldCache(width, samples, heights);
         }
 
         private PathMetricsOps.LocalFoldClash find(Node current, int nextX, int nextY, int nextZ) {
@@ -606,7 +604,7 @@ final class LocalRouteSearch {
             boolean[] tunnel = new boolean[path.size()];
             // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。
             Arrays.fill(tunnel, allowTunnel);
-            return PathMetricsOps.findStableLocalFold(path, width, tunnel, samples, heights);
+            return sections.find(path, tunnel);
         }
     }
 

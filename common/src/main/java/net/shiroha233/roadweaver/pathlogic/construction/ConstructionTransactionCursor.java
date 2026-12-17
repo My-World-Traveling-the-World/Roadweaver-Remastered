@@ -65,7 +65,7 @@ public final class ConstructionTransactionCursor<P> {
                 if (access.isEmpty(checked)) { access.emptyPlan(); close(false); }
                 else stage = Stage.PREPARE;
             }
-            case PREPARE -> { access.prepare(checked); stage = Stage.PAINT; }
+            case PREPARE -> { if (access.prepareSlice(checked)) stage = Stage.PAINT; }
             case PAINT -> { if (access.processSlice(checked)) stage = Stage.REPAIR; }
             case REPAIR -> { repaired = access.repairRefusals(); stage = repaired ? Stage.REFRESH : Stage.DECORATE; }
             case REFRESH -> {
