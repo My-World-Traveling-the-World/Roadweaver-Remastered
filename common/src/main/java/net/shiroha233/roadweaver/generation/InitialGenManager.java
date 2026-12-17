@@ -28,6 +28,7 @@ import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
+import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -125,6 +126,7 @@ public final class InitialGenManager {
         if (active) return;
         if (!shouldRunInitialGeneration(level)) return;
         warmupStartedNanos = System.nanoTime();
+        RoadWorldgenPlanCache.prewarmClasses(level);
 
         // 先取断点（必须在 begin() 覆写 checkpoint 之前读），
         // 再决定是「从头开始」还是「从断点续接」。

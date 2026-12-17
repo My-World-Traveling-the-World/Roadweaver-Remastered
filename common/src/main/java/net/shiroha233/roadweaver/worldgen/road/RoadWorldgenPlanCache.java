@@ -5,6 +5,8 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +17,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * 世界生成计划的会话入口。磁盘存储只在首次编译计划时被访问，计划本身不可变。
@@ -46,6 +50,42 @@ public final class RoadWorldgenPlanCache {
         return session.get(level, chunkPos, planConfig);
     }
 
+    /** 已加载回填只消费准备好的计划，冷编译交后台，沿用原队列在后续刻重试。 */
+    public static RoadChunkPlan prepared(ServerLevel level, ChunkPos chunk, ModConfig config) {
+        if (level == null || chunk == null || !Level.OVERWORLD.equals(level.dimension())
+                || config == null || !config.roadAppearance().roadsEnabled()) return get(level, chunk, config);
+        var session = session(level);
+        return session.prepared(chunk, PlanConfig.from(config),
+                (pos, settings, revision) -> compile(level, pos, settings, revision, session.geometry),
+                System::nanoTime, () -> SESSIONS.get(level) == session, plan -> prepareInputs(plan, config));
+    }
+
+    /** 开局与旧档恢复可提前解析施工类，仍不访问或生成世界区块。 */
+    public static void prewarmClasses(ServerLevel level) {
+        if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
+        var session = session(level);
+        session.prewarm.request(null, () -> SESSIONS.get(level) == session, session.prewarm::prepareClasses);
+    }
+
+    /** 只给近期候选提交有界预备，排队上限之外的键仍由原施工待办轮询。 */
+    public static void prewarm(ServerLevel level, Collection<Long> chunks, ModConfig config) {
+        if (level == null || chunks == null || !Level.OVERWORLD.equals(level.dimension()) || config == null
+                || !config.roadAppearance().roadsEnabled()) return;
+        int count = 0;
+        for (long key : chunks) {
+            prepared(level, new ChunkPos(key), config);
+            if (++count == RoadConstructionPrewarm.MAX_PENDING) break;
+        }
+    }
+
+    private static void prepareInputs(RoadChunkPlan plan, ModConfig config) {
+        for (var slice : plan.slices()) {
+            var road = slice.road();
+            BuildFrame.of(slice.fingerprint(), road.roadSegmentList(), road.spans(), config);
+            ConstructionSpanMasks.of(road, config.bridgeRampSegments());
+        }
+    }
+
     public static void invalidate(ServerLevel level) {
         if (level == null) return;
         Session session = SESSIONS.get(level);
@@ -60,10 +100,12 @@ public final class RoadWorldgenPlanCache {
 
     public static void clear(ServerLevel level) {
         if (level == null) return;
-        SESSIONS.remove(level);
+        var session = SESSIONS.remove(level);
+        if (session != null) session.prewarm.close();
     }
 
     public static void clearAll() {
+        SESSIONS.values().forEach(session -> session.prewarm.close());
         SESSIONS.clear();
     }
 
@@ -160,6 +202,9 @@ public final class RoadWorldgenPlanCache {
     interface Compiler { RoadChunkPlan compile(ChunkPos chunk, PlanConfig config, long revision); }
 
     static final class Session {
+        private final RoadConstructionPrewarm prewarm;
+        Session() { this(new RoadConstructionPrewarm()); }
+        Session(RoadConstructionPrewarm prewarm) { this.prewarm = prewarm; }
         private final Object cacheLock = new Object();
         private final ChunkPlanVersions versions = new ChunkPlanVersions();
         // 只复用不可变的站位边界，版本变化后的高度、跨度和占用仍按本次道路数据重新编译。
@@ -202,6 +247,20 @@ public final class RoadWorldgenPlanCache {
         RoadChunkPlan get(ServerLevel level, ChunkPos chunkPos, PlanConfig requested) {
             return get(chunkPos, requested, (chunk, config, revision) -> compile(level, chunk, config, revision, geometry),
                     System::nanoTime);
+        }
+
+        RoadChunkPlan prepared(ChunkPos pos, PlanConfig config, Compiler compiler, LongSupplier clock,
+                BooleanSupplier current, Consumer<RoadChunkPlan> prepare) {
+            synchronized (cacheLock) {
+                var cached = lookup(pos.toLong());
+                if (cached != null && cached.matches(config, versions.revision(pos.toLong()), clock.getAsLong())
+                        && !prewarm.pending(pos)) return cached.plan();
+            }
+            prewarm.request(pos, current, () -> {
+                var plan = get(pos, config, compiler, clock);
+                if (current.getAsBoolean() && plan.isAvailable()) prepare.accept(plan);
+            });
+            return null;
         }
 
         RoadChunkPlan get(ChunkPos chunkPos, PlanConfig requested, Compiler compiler, LongSupplier clock) {

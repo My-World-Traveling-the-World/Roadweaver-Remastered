@@ -21,3 +21,4 @@ persistence <-> worldgen
 planning <-> route
 planning <-> runtime
 runtime <-> util
+runtime <-> worldgen

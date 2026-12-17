@@ -250,6 +250,8 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.worldgen.road.ChunkPlanVersionsTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.worldgen.road.ChunkPlanFlightTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.worldgen.road.RoadConstructionPrewarmTest"),
                         // 批 5 量尺：perpendicularDistance / reinstateUntilDense 的契约 + 锯齿保真度实测
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.postprocess.PostprocessMeasuringStickTest"),

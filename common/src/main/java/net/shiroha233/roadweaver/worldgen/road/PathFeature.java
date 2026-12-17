@@ -79,8 +79,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 configuration = ConfigService.get();
                 var cfg = configuration.snapshot();
                 var chunk = loaded.getPos();
-                var plan = RoadWorldgenPlanCache.get(server, chunk, cfg);
-                if (!plan.isAvailable()) return LoadedPlacement.DEFERRED;
+                var plan = RoadWorldgenPlanCache.prepared(server, chunk, cfg);
+                if (plan == null || !plan.isAvailable()) return LoadedPlacement.DEFERRED;
                 if (plan.slices().isEmpty()) return LoadedPlacement.EMPTY_PLAN;
                 key = chunk.toLong();
                 owner = new WeakReference<>(loaded);

@@ -45,7 +45,7 @@ features -> config 1
 features -> core 1
 generation -> api 1
 generation -> compat 5
-generation -> config 28
+generation -> config 29
 generation -> core 92
 generation -> map 5
 generation -> pathfinding 7
@@ -56,7 +56,7 @@ generation -> route 7
 generation -> runtime 42
 generation -> structures 3
 generation -> util 16
-generation -> worldgen 1
+generation -> worldgen 3
 map -> api 2
 map -> config 4
 map -> core 24
@@ -175,6 +175,7 @@ worldgen -> api 1
 worldgen -> config 8
 worldgen -> core 20
 worldgen -> decoration 3
-worldgen -> pathlogic 28
+worldgen -> pathlogic 35
 worldgen -> persistence 9
-worldgen -> util 2
+worldgen -> runtime 1
+worldgen -> util 3

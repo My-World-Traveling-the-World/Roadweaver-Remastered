@@ -5,10 +5,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,6 +39,7 @@ public final class DeferredInitialRoadConstructionService {
         State state = STATES.computeIfAbsent(level, ignored -> new State());
         // 逐键入队，不让大批规划持锁到整张路网入队完。
         for (long key : chunkKeys) state.pending.add(key);
+        RoadWorldgenPlanCache.prewarm(level, chunkKeys, ConfigService.get().snapshot());
         state.total = Math.max(state.total, state.completed + state.pending.size());
         LOGGER.info("【初始道路区块已加入延迟施工队列】 " + "RoadWeaver deferred initial construction queued: chunks={}", state.pending.size());
     }
@@ -45,6 +48,7 @@ public final class DeferredInitialRoadConstructionService {
     public static void recover(ServerLevel level) {
         if (!isOverworld(level)) return;
         State state = STATES.computeIfAbsent(level, ignored -> new State());
+        RoadWorldgenPlanCache.prewarmClasses(level);
         // 启动时文件占用不能被解释成所有道路未施工；tick 会在完整重读后补做恢复。
         if (!RoadConstructionLedger.isAvailable(level) || !RoadShardStorage.readyForRecovery(level)) {
             state.needsRecovery = true;
@@ -84,7 +88,12 @@ public final class DeferredInitialRoadConstructionService {
     /** 加载事件只提示已待施工的键，避免在事件栈里读台账或落块。 */
     public static void onChunkLoaded(ServerLevel level, long chunkKey) {
         State state = STATES.get(level);
-        if (state != null) state.pending.hint(chunkKey);
+        if (state != null) {
+            state.pending.hint(chunkKey);
+            if (state.pending.version(chunkKey) != 0) {
+                RoadWorldgenPlanCache.prewarm(level, List.of(chunkKey), ConfigService.get().snapshot());
+            }
+        }
     }
 
     static void hintNear(ServerLevel level, ChunkPos center, int radius) {
