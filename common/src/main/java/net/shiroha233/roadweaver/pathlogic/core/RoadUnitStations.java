@@ -123,7 +123,9 @@ final class RoadUnitStations {
             rebound.add(start.equals(span.start()) && end.equals(span.end()) ? span
                     : new RoadSpan(start, end, span.type()));
         }
-        return changed ? new Canonical(List.copyOf(result), List.copyOf(rebound)) : new Canonical(segments, spans);
+        if (!changed) return new Canonical(segments, spans);
+        ProfileCandidateScope.rebindGradePermissions(segments, result);
+        return new Canonical(List.copyOf(result), List.copyOf(rebound));
     }
 
     private static int otherFirst(int station, int partner, Map<BlockPos, Integer> counts,

@@ -255,6 +255,8 @@ final class RoadProfileRecovery {
             var enclosing = RETAINED_HEIGHTS.get();
             var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
             inherit(enclosing);
+            var approved = ProfileCandidateScope.approvedGradePairs(centers);
+            if (approved != null) for (int i = 0; i < wholeStepPairs.length; i++) wholeStepPairs[i] |= approved[i];
             // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
             boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
             boolean[] soft = new boolean[fixed.length];
@@ -292,9 +294,14 @@ final class RoadProfileRecovery {
 
     static boolean[] retainedWholeStepPairs(List<BlockPos> centers) {
         var retained = RETAINED_HEIGHTS.get();
-        if (retained == null || !retained.centers().equals(centers)) return null;
-        for (boolean permitted : retained.wholeStepPairs()) if (permitted) return retained.wholeStepPairs().clone();
-        return null;
+        var pairs = ProfileCandidateScope.approvedGradePairs(centers);
+        if (retained == null || !retained.centers().equals(centers)) return pairs;
+        for (int i = 0; i < retained.wholeStepPairs().length; i++) {
+            if (!retained.wholeStepPairs()[i]) continue;
+            if (pairs == null) pairs = new boolean[retained.wholeStepPairs().length];
+            pairs[i] = true;
+        }
+        return pairs;
     }
 
     static boolean[] retainedTrialStations(List<RoadSegmentPlacement> segments) {

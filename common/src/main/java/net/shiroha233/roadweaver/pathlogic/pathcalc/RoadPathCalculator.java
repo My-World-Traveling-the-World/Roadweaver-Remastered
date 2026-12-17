@@ -373,7 +373,9 @@ public final class RoadPathCalculator {
             return null;
         }
 
-        return road.withRebuiltProfile(rebuilt, stations.stream().map(BlockPos::getY).toList());
+        var result = road.withRebuiltProfile(rebuilt, stations.stream().map(BlockPos::getY).toList());
+        net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope.rebindGradePermissions(road, result);
+        return result;
     }
 
     /** 读取并消费最后冲突点，避免粗路平坦时无法定位真实宽路面深沟。 */

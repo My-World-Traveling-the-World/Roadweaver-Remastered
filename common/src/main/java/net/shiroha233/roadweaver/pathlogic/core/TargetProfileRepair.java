@@ -105,7 +105,9 @@ final class TargetProfileRepair {
                 }
                 if (hasPlannedGrade) LOGGER.info("【高山候选按定稿标记重算】 [ROAD-STEEP-PLANNED] stations={} allowedPairs={}",
                         terrain.length, permitted);
-                return solve.get();
+                var result = solve.get();
+                if (result.isPresent()) ProfileCandidateScope.rememberGradePermissions(centers, plannedPairs);
+                return result;
             }
             if (allowSteepApproach && step == 1 && two == 1) {
                 try {
@@ -230,6 +232,7 @@ final class TargetProfileRepair {
                     conflict.requiredMinY() - conflict.reachableMaxY(), eligible,
                     result.isPresent() ? "profile_ready" : "profile_rejected", rejected[0]);
             if (result.isEmpty()) throw failure;
+            ProfileCandidateScope.rememberGradePermissions(centers, wholeStepPairs);
             return result;
         }
 

@@ -2,12 +2,15 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
 /** 候选偏好与真实硬约束分开传递，不能通过草稿高度隐式授予整格坡许可。 */
@@ -24,8 +27,12 @@ public final class ProfileCandidateScope {
         private final Set<List<BlockPos>> attempted = new HashSet<>();
         private final Set<Vertical> vertical = new HashSet<>();
         private final BooleanSupplier recoveryTrial;
+        private final Map<List<BlockPos>, boolean[]> approvedGrades;
 
-        private Route(BooleanSupplier recoveryTrial) { this.recoveryTrial = recoveryTrial; }
+        private Route(BooleanSupplier recoveryTrial, Map<List<BlockPos>, boolean[]> approvedGrades) {
+            this.recoveryTrial = recoveryTrial;
+            this.approvedGrades = approvedGrades;
+        }
     }
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
     private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
@@ -39,12 +46,76 @@ public final class ProfileCandidateScope {
 
     static <T> T inRoute(BooleanSupplier recoveryTrial, Supplier<T> action) {
         var enclosing = ROUTE.get();
-        ROUTE.set(new Route(recoveryTrial));
+        return withRoute(new Route(recoveryTrial,
+                enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades), action);
+    }
+
+    /** 单条候选的后处理沿用已求解许可；另一条道路和取消退出都不能继承本次资格。 */
+    static <T> T inRoadCandidate(Supplier<T> action) {
+        return withRoute(new Route(() -> false, new LinkedHashMap<>()), action);
+    }
+
+    private static <T> T withRoute(Route route, Supplier<T> action) {
+        var enclosing = ROUTE.get();
+        ROUTE.set(route);
         try { return action.get(); }
         finally {
             if (enclosing == null) ROUTE.remove();
             else ROUTE.set(enclosing);
         }
+    }
+
+    /** 只登记真实求坡成功使用的三站许可。中心保留原三维身份，目标路面高度另由剖面承担。 */
+    static void rememberGradePermissions(List<BlockPos> centers, boolean[] pairs) {
+        var route = ROUTE.get();
+        if (route == null || centers == null || pairs == null) return;
+        var saved = route.approvedGrades.computeIfAbsent(List.copyOf(centers),
+                ignored -> new boolean[Math.max(0, centers.size() - 2)]);
+        for (int i = 0; i < saved.length; i++) saved[i] |= pairs[i];
+    }
+
+    /** 改线仅继承有序首尾的完整旧路腿，不能凭同列或最近点把其他路层的资格贴到新腿。 */
+    static boolean[] approvedGradePairs(List<BlockPos> centers) {
+        var route = ROUTE.get();
+        if (route == null || route.approvedGrades.isEmpty() || centers == null) return null;
+        boolean[] pairs = new boolean[Math.max(0, centers.size() - 2)];
+        boolean any = false;
+        for (var entry : route.approvedGrades.entrySet()) {
+            var original = entry.getKey();
+            int prefix = 0, suffix = 0;
+            while (prefix < Math.min(original.size(), centers.size())
+                    && original.get(prefix).equals(centers.get(prefix))) prefix++;
+            while (suffix < Math.min(original.size() - prefix, centers.size() - prefix)
+                    && original.get(original.size() - suffix - 1).equals(centers.get(centers.size() - suffix - 1))) suffix++;
+            for (int i = 0; i + 2 < prefix; i++) {
+                pairs[i] |= entry.getValue()[i];
+                any |= pairs[i];
+            }
+            for (int i = centers.size() - suffix; i < pairs.length; i++) {
+                pairs[i] |= entry.getValue()[original.size() - centers.size() + i];
+                any |= pairs[i];
+            }
+        }
+        return any ? pairs : null;
+    }
+
+    /** 原站序显式重绑路层或垂直提案时按索引交接，避免把原地形Y和定稿Y当作不同路腿。 */
+    static void rebindGradePermissions(List<RoadSegmentPlacement> before, List<RoadSegmentPlacement> after) {
+        var original = before.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var candidate = after.stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (!sameColumns(original, candidate)) return;
+        rememberGradePermissions(candidate, approvedGradePairs(original));
+    }
+
+    /** 施工重栅格以路面Y替换地形Y。先按原站序交接真实旧剖面，再匹配改线后的有序旧路腿。 */
+    public static void rebindGradePermissions(RoadData before, RoadData after) {
+        var centers = before.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var pairs = approvedGradePairs(centers);
+        if (pairs == null) return;
+        var profile = java.util.stream.IntStream.range(0, centers.size()).mapToObj(i ->
+                i < before.targetY().size() ? centers.get(i).atY(before.targetY().get(i)) : centers.get(i)).toList();
+        rememberGradePermissions(profile, pairs);
+        rebindGradePermissions(before.roadSegmentList(), after.roadSegmentList());
     }
 
     /** 断面变体与平台、几何恢复共用本条路的试案额度，嵌套求坡不能重置预算。 */

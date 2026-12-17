@@ -169,7 +169,8 @@ public final class Road {
             long roadStartedAt, java.util.function.Predicate<RoadData> accept) {
         var junction = new RuntimeRoadJunction();
         try {
-            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, roadStartedAt, junction, accept);
+            RoadData result = ProfileCandidateScope.inRoadCandidate(() ->
+                    tryGenerateRoadCandidate(persistImmediately, planned, roadStartedAt, junction, accept));
             if (result != null || !junction.changed()) return result;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -178,7 +179,8 @@ public final class Road {
         }
         if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
         PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
-        return tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null, accept);
+        return ProfileCandidateScope.inRoadCandidate(() ->
+                tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null, accept));
     }
 
     /** 同一对端点的所有备选共用选材规则，求坡前就能确定允许的半砖过渡。 */

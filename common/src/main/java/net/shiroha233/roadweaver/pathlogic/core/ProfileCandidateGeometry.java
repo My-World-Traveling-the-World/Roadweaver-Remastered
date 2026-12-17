@@ -30,6 +30,7 @@ final class ProfileCandidateGeometry {
             }
             Road.LOGGER.info("【同XY局部候选保留新高程及明确坡度资格】 [ROAD-PROFILE-VERTICAL] stations={} wholeSteps={} result=profile_candidate",
                     result.size(), ProfileCandidateScope.permitsWholeSteps(candidate));
+            ProfileCandidateScope.rebindGradePermissions(original, result);
             return result.equals(original) ? original : List.copyOf(result);
         }
         // 局部重路由的接坡要按一格施工站密化，才能让普通半格坡在正式DP中看到真实站距。
