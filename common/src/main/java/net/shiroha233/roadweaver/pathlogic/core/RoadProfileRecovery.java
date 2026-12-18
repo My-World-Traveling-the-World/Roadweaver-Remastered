@@ -224,11 +224,11 @@ final class RoadProfileRecovery {
             this.trial = trial;
         }
 
-        private void inherit(RetainedHeights enclosing) {
+        private void inherit(RetainedHeights enclosing, List<BlockPos> centers) {
             if (enclosing == null) return;
             int[] inherited = RetainedProfileConstraints.trialMapping(enclosing.centers(), enclosing.trial(),
-                    before.segments(), candidate, previous);
-            // 内层可重新安排临时草稿，但不能覆盖外层仍在验收的平台或丢掉旧路腿的明确整格许可。
+                    before.segments(), centers, previous);
+            // 内层继承保留路腿的平台锁高与明确坡度许可。
             if (enclosing.trial() != null) {
                 if (trial == null) trial = new boolean[fixed.length];
                 for (int i = 0; i < fixed.length; i++) {
@@ -254,7 +254,7 @@ final class RoadProfileRecovery {
         Profile run(Function<List<RoadSegmentPlacement>, Profile> solve, Function<Profile, Profile> continuation) {
             var enclosing = RETAINED_HEIGHTS.get();
             var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
-            inherit(enclosing);
+            inherit(enclosing, centers);
             var approved = ProfileCandidateScope.approvedGradePairs(centers);
             if (approved != null) for (int i = 0; i < wholeStepPairs.length; i++) wholeStepPairs[i] |= approved[i];
             // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。

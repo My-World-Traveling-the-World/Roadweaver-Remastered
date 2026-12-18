@@ -9,11 +9,13 @@ import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 新几何仍继承已验平台，且所有候选共用当前整路额度。 */
+/** 新几何只继承保留路腿上的试算平台，所有候选共用当前整路额度。 */
 class ProfileRecoveryGeometryScopeTest {
     @Test void reroutedExteriorKeepsTheEnclosingVerifiedPlatform() {
         var before = straight();
@@ -38,17 +40,44 @@ class ProfileRecoveryGeometryScopeTest {
         assertFalse(RoadProfileRecovery.retainedTrialStations(before.segments())[4]);
     }
 
-    @Test void changingVerifiedPlatformGeometryIsRejectedBeforeTheInnerSolver() {
+    @Test void reroutedPartOfTrialPlatformGetsANewProfileWhileBothSidesStayPinned() {
         var before = straight();
-        var moved = new ArrayList<>(before.segments());
-        var original = moved.get(5);
-        moved.set(5, new RoadSegmentPlacement(original.middlePos().north(), original.positions()));
-        RoadProfileRecovery.solveRetainingPlatform(before, 4, 7, 81, 2, outer -> {
+        var moved = movedStation(before.segments(), 5);
+        var result = RoadProfileRecovery.solveRetainingPlatform(before, 4, 7, 81, 2, outer -> {
             var profile = profileWithRetainedHeights(outer);
-            assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
-                    outer, profile, moved, candidate -> fail("已验平台移位应在进入求解前拒绝")));
-            return profile;
+            var rerouted = RoadProfileRecovery.solveRetainingExterior(outer, profile, moved, candidate -> {
+                var trial = RoadProfileRecovery.retainedTrialStations(candidate);
+                assertFalse(trial[5]);
+                assertFalse(constraints(candidate).pinned(5));
+                assertTrue(trial[4] && trial[6] && trial[7]);
+                return profileWithRetainedHeights(candidate);
+            });
+            assertTrue(RoadProfileRecovery.retainedTrialStations(outer)[5]);
+            return rerouted;
         });
+        assertEquals(List.of(81, 80, 81, 81), result.heights().subList(4, 8));
+    }
+
+    @Test void replacingAnEntireTrialPlatformStillProtectsActualRoadMetadata() {
+        var source = straight();
+        var segments = source.segments().subList(0, 21);
+        var heights = source.heights().subList(0, 21);
+        var moved = new ArrayList<>(segments);
+        for (int i = 6; i <= 12; i++) {
+            var center = moved.get(i).middlePos().north();
+            moved.set(i, new RoadSegmentPlacement(center, List.of(center.atY(0))));
+        }
+        var before = new RoadProfileRecovery.Profile(segments, List.of(), heights);
+        var result = RoadProfileRecovery.solveRetainingPlatform(before, 7, 9, 81, 2, outer ->
+                RoadProfileRecovery.solveRetainingExterior(outer, profileWithRetainedHeights(outer), moved,
+                        ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights));
+        assertEquals(heights, result.heights());
+        for (var type : List.of(SpanType.JUNCTION_ANCHOR, SpanType.NETWORK_REUSE, SpanType.PROTECTED_GAP)) {
+            var span = new RoadSpan(segments.get(5).middlePos(), segments.get(13).middlePos(), type);
+            var protectedRoad = new RoadProfileRecovery.Profile(segments, List.of(span), heights);
+            assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
+                    segments, protectedRoad, moved, ignored -> fail("已有路段中间移位，不能只比较首尾")));
+        }
     }
 
     @Test void reroutedContinuationCanRepairAnotherPlatformWithoutLosingTheFirst() {

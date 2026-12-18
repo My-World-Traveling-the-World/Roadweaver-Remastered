@@ -7,7 +7,41 @@ import java.util.Objects;
 public record ProfileFailureSnapshot(int format, String dimension, String connection,
         long[] stationXZ, int[] terrain, boolean[] crossing, int[] pin, boolean[] pinnedStations,
         boolean[] mustBeCovered, int minCover, int[] deckFloor,
-        int cut, int fill, int step, int perTwo, Conflict conflict, ProfileGradeWindow gradeWindow, int[] ceilingY) {
+        int cut, int fill, int step, int perTwo, Conflict conflict, ProfileGradeWindow gradeWindow, int[] ceilingY,
+        Projection projection) {
+    /** 第一版快照只保存公共施工窗口，实际采用的候选偏好和局部坡限不可从地形推断。 */
+    public ProfileFailureSnapshot(int format, String dimension, String connection,
+            long[] stationXZ, int[] terrain, boolean[] crossing, int[] pin, boolean[] pinnedStations,
+            boolean[] mustBeCovered, int minCover, int[] deckFloor,
+            int cut, int fill, int step, int perTwo, Conflict conflict, ProfileGradeWindow gradeWindow, int[] ceilingY) {
+        this(format, dimension, connection, stationXZ, terrain, crossing, pin, pinnedStations,
+                mustBeCovered, minCover, deckFloor, cut, fill, step, perTwo, conflict, gradeWindow, ceilingY, null);
+    }
+
+    /** 空数组表示该次调用没有此输入。全假数组表示已经核实并且各站均不适用。 */
+    public record Projection(String source, int[] preferredY, boolean[] wholeStepPairs,
+                             boolean[] gradeCrossing, boolean[] excavation) {
+        public Projection {
+            if (source == null || source.isBlank()) throw new IllegalArgumentException("缺少纵坡候选来源");
+            preferredY = preferredY.clone();
+            wholeStepPairs = wholeStepPairs.clone();
+            gradeCrossing = gradeCrossing.clone();
+            excavation = excavation.clone();
+        }
+        @Override public int[] preferredY() { return preferredY.clone(); }
+        @Override public boolean[] wholeStepPairs() { return wholeStepPairs.clone(); }
+        @Override public boolean[] gradeCrossing() { return gradeCrossing.clone(); }
+        @Override public boolean[] excavation() { return excavation.clone(); }
+
+        private void checkLength(int stations) {
+            if (preferredY.length != 0 && preferredY.length != stations
+                    || wholeStepPairs.length != 0 && wholeStepPairs.length != stations - 2
+                    || gradeCrossing.length != 0 && gradeCrossing.length != stations
+                    || excavation.length != 0 && excavation.length != stations) {
+                throw new IllegalArgumentException("纵坡候选输入与原站序长度不一致");
+            }
+        }
+    }
     /** 早期长坡快照没有独立物理上界，沿用原先记录的覆土与水位约束。 */
     public ProfileFailureSnapshot(int format, String dimension, String connection,
             long[] stationXZ, int[] terrain, boolean[] crossing, int[] pin, boolean[] pinnedStations,
@@ -27,9 +61,10 @@ public record ProfileFailureSnapshot(int format, String dimension, String connec
     /** 文件只携带拒绝见证的值，避免诊断格式把数学输入层反向绑定到施工异常类。 */
     public record Conflict(String reason,int station,int limitingStation,int requiredMinY,int reachableMaxY) {}
     public ProfileFailureSnapshot {
-        if(format!=1)throw new IllegalArgumentException("未知的纵断面诊断格式");
+        if (format != (projection == null ? 1 : 2)) throw new IllegalArgumentException("纵断面诊断版本与候选输入不匹配");
         Objects.requireNonNull(dimension);Objects.requireNonNull(connection);Objects.requireNonNull(conflict);
         int n=terrain.length;
+        if (projection != null) projection.checkLength(n);
         if(n==0||stationXZ.length!=n||crossing.length!=n||pin.length!=n||pinnedStations.length!=n
                 ||mustBeCovered.length!=n||deckFloor.length!=n||ceilingY!=null&&ceilingY.length!=n)
             throw new IllegalArgumentException("失败快照必须保留每站的全部约束");
@@ -51,6 +86,7 @@ public record ProfileFailureSnapshot(int format, String dimension, String connec
     }
     /** 锁高和覆土冲突先于本轮选洞，已选洞身的物理上界也随数学输入保存。 */
     public boolean beforePhysicalSelection(){
+        if (projection != null) return projection.excavation.length == 0;
         return conflict.reason().equals("LOCKED_HEIGHT")||conflict.reason().equals("COVER");
     }
 }

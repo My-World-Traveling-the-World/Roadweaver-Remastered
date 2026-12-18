@@ -51,7 +51,7 @@ final class ProfileFailureFiles {
     static void recordTo(Path directory,ProfileFailureSnapshot snapshot) {
         try {
             var file=write(directory,snapshot);
-            LOGGER.warn("【纵断面失败快照已保存】 file={} stations={} conflict={} 可纯数学重放={}",
+            LOGGER.warn("【纵断面失败快照已保存】 file={} stations={} conflict={} 选洞前拒绝={}",
                     file,snapshot.terrain().length,snapshot.conflict(),snapshot.beforePhysicalSelection());
         } catch(IOException|RuntimeException failure) {
             // 磁盘错误只影响诊断，原拒绝仍原样上抛；失败与正常没有失败必须能区分。
@@ -108,6 +108,9 @@ final class ProfileFailureFiles {
         // Gson会把缺失的int变成0；重放预算不能被损坏文件静默改写。
         requireFields(value,ProfileFailureSnapshot.class);
         requireFields(value.getAsJsonObject("conflict"),ProfileFailureSnapshot.Conflict.class);
+        if (value.has("projection")) {
+            requireFields(value.getAsJsonObject("projection"), ProfileFailureSnapshot.Projection.class);
+        }
         if (value.has("gradeWindow") && !value.get("gradeWindow").isJsonNull()) {
             requireFields(value.getAsJsonObject("gradeWindow"),
                     net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.class);
@@ -117,7 +120,8 @@ final class ProfileFailureFiles {
 
     private static void requireFields(com.google.gson.JsonObject value,Class<?> type) {
         for (var field : type.getRecordComponents()) {
-            // 兼容长坡接入前写出的完整快照，其他输入仍必须齐全。
+            // 旧版没有投影输入，第二版由快照构造器核对版本及站序。
+            if (type == ProfileFailureSnapshot.class && field.getName().equals("projection")) continue;
             if (type == ProfileFailureSnapshot.class && field.getName().equals("gradeWindow")) continue;
             if (type == ProfileFailureSnapshot.class && field.getName().equals("ceilingY")) continue;
             // 早期长坡快照只保存整站窗，缺少括点或桥头偏好时仍按当时的约束重放。

@@ -162,8 +162,9 @@ public final class RoadConstructionSafety {
     public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
             BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk) {
         return prepareRoadGrade(world, road, center, positions, profile, terrain, currentChunk,
-                currentChunk == null ? null : net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain
-                        .source(world.getLevel()));
+                currentChunk == null ? null : (x, z) ->
+                        net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain
+                                .heightAt(world.getLevel(), x, z));
     }
 
     /** 原始中心列决定既有5/8格侧填许可，实地逐列预检和当前块写入仍按现状执行。 */
@@ -196,11 +197,7 @@ public final class RoadConstructionSafety {
                 new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
         private int centerIndex;
         private boolean[] skipEarthwork;
-        private int centerCutDepth;
-        private int centerFillDepth;
-        private int stationCenterCutDepth;
-        private int stationCenterFillDepth;
-        private boolean extendedCenterGrade;
+        private int fillLimit;
 
         private GradePreparationContext(WorldGenLevel world, RoadData road, BlockPos center,
                 List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
@@ -223,9 +220,9 @@ public final class RoadConstructionSafety {
             if (centerIndex < 0) return GradePreparation.failure("missing-center-column", center, 0);
 
             skipEarthwork = findWallColumns();
-            resolveCenterGrade();
             GradePreparation failure = validateCenterGrade();
             if (failure != null) return failure;
+            fillLimit = resolveFillLimit();
             failure = validateCrossSection();
             if (failure != null) return failure;
             applyCrossSection();
@@ -244,34 +241,31 @@ public final class RoadConstructionSafety {
             return protectedColumns;
         }
 
-        private void resolveCenterGrade() {
-            centerCutDepth = Math.max(0, terrain[centerIndex] - profile[centerIndex]);
-            centerFillDepth = Math.max(0, profile[centerIndex] - terrain[centerIndex]);
-            int allowanceCutDepth = centerCutDepth;
-            int allowanceFillDepth = centerFillDepth;
-            if (originalHeight != null) {
-                BlockPos centerColumn = positions.get(centerIndex);
-                int original = originalHeight.applyAsInt(centerColumn.getX(), centerColumn.getZ());
-                int originalCut = Math.max(0, original - profile[centerIndex]);
-                int originalFill = Math.max(0, profile[centerIndex] - original);
-                // 原始列只恢复合法的短挖填许可，不扩大侧填上限。
-                boolean originalExtended = isExtendedCenterGrade(originalCut, originalFill);
-                allowanceCutDepth = originalExtended ? originalCut : 0;
-                allowanceFillDepth = originalExtended ? originalFill : 0;
+        /** 只有六至八格填方依赖原始中心列。检查完整横断面，跨区块施工顺序不能改变许可。 */
+        private int resolveFillLimit() {
+            if (skipEarthwork[centerIndex]) return MAX_CROSS_SECTION_FILL_DEPTH;
+            for (int i = 0; i < positions.size(); i++) {
+                int depth = profile[i] - terrain[i];
+                if (skipEarthwork[i] || depth <= MAX_CROSS_SECTION_FILL_DEPTH || depth > MAX_LOCAL_CENTER_GRADE_DEPTH) continue;
+                BlockPos center = positions.get(centerIndex);
+                int ground = originalHeight == null ? terrain[centerIndex]
+                        : originalHeight.applyAsInt(center.getX(), center.getZ());
+                int cut = ground - profile[centerIndex];
+                return crossSectionFillLimit(Math.max(0, cut), Math.max(0, -cut));
             }
-            extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
-            stationCenterCutDepth = skipEarthwork[centerIndex] ? 0 : allowanceCutDepth;
-            stationCenterFillDepth = skipEarthwork[centerIndex] ? 0 : allowanceFillDepth;
+            return MAX_CROSS_SECTION_FILL_DEPTH;
         }
 
         private GradePreparation validateCenterGrade() {
-            if (!skipEarthwork[centerIndex]
-                    && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
+            if (skipEarthwork[centerIndex]) return null;
+            int centerCutDepth = terrain[centerIndex] - profile[centerIndex];
+            if (centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("cut-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
             }
-            if (!skipEarthwork[centerIndex] && centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
+            int centerFillDepth = -centerCutDepth;
+            if (centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("fill-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerFillDepth);
@@ -318,8 +312,7 @@ public final class RoadConstructionSafety {
 
         private GradePreparation validateCut(BlockPos column, BlockPos construction, int target, int original) {
             int depth = original - target;
-            if ((!extendedCenterGrade && stationCenterCutDepth > MAX_CUT_DEPTH)
-                    || depth > MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
+            if (depth > MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
                 return GradePreparation.failure("cross-section-cut-too-deep", construction, depth);
             }
             for (int y = target; y < original; y++) {
@@ -342,7 +335,7 @@ public final class RoadConstructionSafety {
 
         private GradePreparation validateFill(BlockPos column, BlockPos construction, int original, int target) {
             int depth = target - original;
-            if (!isCrossSectionFillAllowed(stationCenterCutDepth, stationCenterFillDepth, depth)) {
+            if (depth > fillLimit) {
                 return GradePreparation.failure("fill-too-deep", construction, depth);
             }
             for (int y = original; y < target; y++) {
@@ -373,9 +366,7 @@ public final class RoadConstructionSafety {
                 if (original > target) {
                     clearColumn(column, target, original - 1);
                 } else if (original < target) {
-                    int maxFillDepth = extendedCenterGrade
-                            ? MAX_LOCAL_CENTER_GRADE_DEPTH : MAX_CROSS_SECTION_FILL_DEPTH;
-                    fillColumn(column, original, target, maxFillDepth);
+                    fillColumn(column, original, target, fillLimit);
                 }
             }
         }

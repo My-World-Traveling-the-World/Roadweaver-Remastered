@@ -148,6 +148,36 @@ public final class ProfileSlopeLimits {
         return feasible;
     }
 
+    /** 仅在获准接坡的连续干地内均摊起伏。区间外、桥面和锁高站固定为已求出的可行值。 */
+    public int[] smoothApproach(int[] profile, int[] lower, int[] upper, boolean[] permitted, int radius) {
+        int[] preferred = profile.clone(), floor = profile.clone(), roof = profile.clone();
+        for (int i = 1; i + 1 < profile.length; i++) {
+            if (!permitted[i - 1] || lower[i] == upper[i]) continue;
+            floor[i] = lower[i];
+            roof[i] = upper[i];
+            long sum = profile[i];
+            int count = 1;
+            for (int direction = -1; direction <= 1; direction += 2) {
+                for (int j = i + direction; Math.abs(j - i) <= radius; j += direction) {
+                    sum += profile[j];
+                    count++;
+                    if (j == 0 || j == profile.length - 1 || !permitted[j - 1] || lower[j] == upper[j]) break;
+                }
+            }
+            preferred[i] = (int) Math.round((double) sum / count);
+        }
+        if (Arrays.equals(preferred, profile)) return profile;
+        var next = project(preferred, floor, roof).orElse(profile);
+        long oldVariation = ProfileFeasibility.variation(profile), newVariation = ProfileFeasibility.variation(next);
+        if (newVariation > oldVariation) return profile;
+        int extraSteep = 0;
+        for (int i = 2; i < profile.length; i++) {
+            if (Math.abs(next[i] - next[i - 2]) > 1) extraSteep++;
+            if (Math.abs(profile[i] - profile[i - 2]) > 1) extraSteep--;
+        }
+        return extraSteep < 0 || extraSteep == 0 && newVariation < oldVariation ? next : profile;
+    }
+
     /** 失败时沿同一约束图反查上界来源，局部改线据此扩大到真正矛盾的区间。 */
     public int limitingStation(int station, int[] upper, int reachableMax) {
         if (upper[station] == reachableMax) return station;

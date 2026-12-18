@@ -78,6 +78,80 @@ class ProfileFailureSnapshotTest {
         assertEquals(expected,replay.conflict());
     }
 
+    @Test void rejectedVerticalProposalReplaysItsFilteredGradePermissionsOutsideTheOriginalScope() throws Exception {
+        int[] terrain = {64, 65, 66, 67, 68, 69, 70, 82};
+        int[] preferred = {64, 65, 66, 66, 67, 68, 69, 82};
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var pins = new boolean[terrain.length];
+        pins[0] = pins[terrain.length - 1] = true;
+        var planned = new boolean[terrain.length - 2];
+        Arrays.fill(planned, true);
+        var crossings = new boolean[terrain.length];
+        crossings[2] = true;
+        var cfg = new ModConfig();
+        cfg.roadAppearance().setSlopeLimitEnabled(true);
+        cfg.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        var request = new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, pins, 64, 82,
+                RoadGenerationConfig.from(cfg), new SurfaceGradeLimits(1, 1, 1, 1, 3, 1), null);
+        var solver = new TargetProfileRepair(ignored -> new TargetProfileRepair.Options(null, null,
+                true, planned, crossings, null, preview -> fail("锁高在选洞之前冲突"), centers));
+        var snapshots = new ArrayList<ProfileFailureSnapshot>();
+        var original = assertThrows(ProfileConflict.Rejected.class, () ->
+                ProfileCandidateScope.vertical(centers, preferred, () -> TargetProfileSolver.solve(
+                        request, null, ProfileDpSource::solve, solver, snapshots::add, null)));
+        preferred[3] = 100;
+        Arrays.fill(planned, false);
+        var file = ProfileFailureFiles.write(directory, snapshots.getFirst());
+        var snapshot = ProfileFailureFiles.read(file);
+        assertEquals(2, snapshot.format());
+        assertEquals("local_vertical", snapshot.projection().source());
+        assertEquals(66, snapshot.projection().preferredY()[3]);
+        assertArrayEquals(new boolean[]{false, false, false, true, true, true}, snapshot.projection().wholeStepPairs());
+        assertArrayEquals(crossings, snapshot.projection().gradeCrossing());
+        snapshot.projection().wholeStepPairs()[3] = false;
+        assertTrue(snapshot.projection().wholeStepPairs()[3]);
+        assertTrue(snapshot.beforePhysicalSelection());
+        assertEquals(original.conflict(), assertThrows(ProfileConflict.Rejected.class,
+                () -> TargetProfileRepair.replay(snapshot)).conflict());
+        var damaged = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        damaged.getAsJsonObject("projection").remove("wholeStepPairs");
+        Files.writeString(file, damaged.toString());
+        assertThrows(IllegalArgumentException.class, () -> ProfileFailureFiles.read(file));
+        damaged.remove("projection");
+        Files.writeString(file, damaged.toString());
+        assertThrows(RuntimeException.class, () -> ProfileFailureFiles.read(file));
+    }
+
+    @Test void physicalRejectionKeepsTheFirstSelectionAndReplaysWithoutTerrainAccess() throws Exception {
+        int[] terrain = {64, 64, 64, 100, 64, 64, 64};
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var cfg = new ModConfig();
+        cfg.roadAppearance().setSlopeLimitEnabled(true);
+        cfg.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        var request = new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, null, 64, 64,
+                RoadGenerationConfig.from(cfg), new SurfaceGradeLimits(1, 1, 1, 1, 3, 1), null);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var solver = new TargetProfileRepair(ignored -> new TargetProfileRepair.Options(null, null, false,
+                null, null, () -> terrain, preview -> {
+                    var selected = new boolean[terrain.length];
+                    if (calls.incrementAndGet() > 1) selected[1] = true;
+                    return selected;
+                }, centers));
+        var snapshots = new ArrayList<ProfileFailureSnapshot>();
+        var original = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileSolver.solve(request,
+                null, (t, c, cut, fill, step, two, constraints) -> Optional.empty(), solver, snapshots::add, null));
+        assertEquals(2, calls.get());
+        var snapshot = ProfileFailureFiles.read(ProfileFailureFiles.write(directory, snapshots.getFirst()));
+        assertFalse(snapshot.beforePhysicalSelection());
+        assertEquals("terrain", snapshot.projection().source());
+        assertArrayEquals(new boolean[terrain.length], snapshot.projection().excavation());
+        assertEquals(original.conflict(), assertThrows(ProfileConflict.Rejected.class,
+                () -> TargetProfileRepair.replay(snapshot)).conflict());
+        assertEquals(2, calls.get());
+    }
+
     @Test void lateNegativePinAndExplicitDeckFloorAreNeverTruncated() throws Exception {
         int n=4097;int[] terrain=new int[n];Arrays.fill(terrain,-9);terrain[n-1]=-1;
         boolean[] crossing=new boolean[n];crossing[123]=true;

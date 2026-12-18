@@ -6,6 +6,28 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ProfileFeasibilityTest {
+    @Test void mountainApproachReducesReversalsWithinItsOwnDryLeg() {
+        int[] profile = {72, 71, 70, 71, 70, 69, 68, 68, 68, 69, 69, 70};
+        int[] lower = profile.clone(), upper = profile.clone();
+        for (int i = 1; i < profile.length - 1; i++) {
+            lower[i]--;
+            upper[i]++;
+        }
+        lower[4] = upper[4] = 70;
+        boolean[] allowed = new boolean[profile.length - 2];
+        java.util.Arrays.fill(allowed, 0, 6, true);
+        var slopes = new ProfileSlopeLimits(profile.length, 1, 1, allowed, null);
+        int[] smooth = slopes.smoothApproach(profile, lower, upper, allowed, 7);
+        assertTrue(ProfileFeasibility.variation(smooth) < ProfileFeasibility.variation(profile));
+        assertEquals(70, smooth[4]);
+        assertEquals(72, smooth[0]);
+        for (int i = 7; i < profile.length; i++) assertEquals(profile[i], smooth[i]);
+        for (int i = 0; i < profile.length; i++) {
+            assertTrue(smooth[i] >= lower[i] && smooth[i] <= upper[i]);
+            if (i > 0) assertTrue(Math.abs(smooth[i] - smooth[i - 1]) <= 1);
+        }
+    }
+
     @Test void envelopeMatchesAllPairsShortestPathsIncludingTighterSkipEdges() {
         var random = new Random(20261121);
         for (int trial = 0; trial < 500; trial++) {

@@ -184,12 +184,12 @@ final class TargetProfileSolver {
             repaired = window.solve(request, repair);
         } catch (RuntimeException failure) {
             var witness = TargetProfileRepair.failureWitness(failure);
-            if (witness != null) recordFailure(request, window, witness, rejected);
+            if (witness != null) recordFailure(request, window, witness, rejected, repair);
             throw failure;
         }
         if (repaired.isEmpty()) {
             recordFailure(request, window,
-                    new ProfileFailureSnapshot.Conflict("NO_FEASIBLE_PROFILE", -1, -1, 0, 0), rejected);
+                    new ProfileFailureSnapshot.Conflict("NO_FEASIBLE_PROFILE", -1, -1, 0, 0), rejected, repair);
             throw new IllegalArgumentException("纵断面在桥面锁高、已选隧道和施工预算下仍无解，拒绝发布，stations=" + request.terrainY().length);
         }
         return repaired.get();
@@ -272,7 +272,7 @@ final class TargetProfileSolver {
 
     /** 快照只在拒绝时创建，观察端异常不会覆盖原始拒绝见证。 */
     private static void recordFailure(Request request, ProfileWindow window, ProfileFailureSnapshot.Conflict conflict,
-            java.util.function.Consumer<ProfileFailureSnapshot> output) {
+            java.util.function.Consumer<ProfileFailureSnapshot> output, Solver repair) {
         if (output == null) return;
         try {
             var centers = request.centers();
@@ -285,12 +285,14 @@ final class TargetProfileSolver {
             for (int i = 0; i < coordinates.length; i++) {
                 coordinates[i] = (long) centers.get(i).getX() << 32 | centers.get(i).getZ() & 0xffffffffL;
             }
-            output.accept(new ProfileFailureSnapshot(1, level == null ? "offline" : level.dimension().location().toString(),
+            var projection = repair instanceof TargetProfileRepair actual ? actual.failureProjection() : null;
+            output.accept(new ProfileFailureSnapshot(projection == null ? 1 : 2,
+                    level == null ? "offline" : level.dimension().location().toString(),
                     connection == null ? "unidentified" : connection.from() + "->" + connection.to(), coordinates, terrain,
                     crossing == null ? new boolean[terrain.length] : crossing, constraints.pin(), constraints.pinnedStations(),
                     constraints.mustBeCovered() == null ? new boolean[terrain.length] : constraints.mustBeCovered(),
                     constraints.minCover(), constraints.deckFloor(), window.cut(), window.fill(), window.step(), window.two(),
-                    conflict, constraints.gradeWindow(), constraints.ceilingY()));
+                    conflict, constraints.gradeWindow(), constraints.ceilingY(), projection));
         } catch (RuntimeException diagnosticFailure) {
             TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
             // 目录解析、序列化和测试端口的异常均按诊断失败记录，继续抛出原始施工拒绝。

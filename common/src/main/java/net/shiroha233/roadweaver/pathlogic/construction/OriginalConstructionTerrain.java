@@ -15,16 +15,21 @@ public final class OriginalConstructionTerrain {
 
     public static IntBinaryOperator source(ServerLevel level) {
         var accurate = AccurateHeightSampler.create(level);
+        return memoized((x, z) -> heightAt(level, accurate, x, z));
+    }
+
+    /** 单站只查一次，无需为一个中心列分配整路缓存。 */
+    public static int heightAt(ServerLevel level, int x, int z) {
+        return heightAt(level, AccurateHeightSampler.create(level), x, z);
+    }
+
+    private static int heightAt(ServerLevel level, AccurateHeightSampler accurate, int x, int z) {
+        var sample = accurate.cachedSample(x, z);
+        if (sample != null) return sample.motionBlockingNoLeaves();
+        // 缺列只查生成器，不请求区块，也不读取已被邻站改写的高度图。
         var chunks = level.getChunkSource();
-        var generator = chunks.getGenerator();
-        var random = chunks.getGeneratorState().randomState();
-        return memoized((x, z) -> {
-            // 精采存储按实际存档隔离，重进仍能复用生成前的列；缺列只查生成器，不请求区块。
-            var sample = accurate.cachedSample(x, z);
-            return sample == null
-                    ? generator.getBaseHeight(x, z, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, level, random)
-                    : sample.motionBlockingNoLeaves();
-        });
+        return chunks.getGenerator().getBaseHeight(x, z, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                level, chunks.getGeneratorState().randomState());
     }
 
     static IntBinaryOperator memoized(IntBinaryOperator original) {

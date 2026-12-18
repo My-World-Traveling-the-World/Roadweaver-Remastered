@@ -13,31 +13,19 @@ final class RetainedProfileConstraints {
     private RetainedProfileConstraints() {}
 
     static int[] trialMapping(List<BlockPos> enclosing, boolean[] trial,
-            List<RoadSegmentPlacement> before, List<RoadSegmentPlacement> candidate, int[] previous) {
-        int[] inherited = new int[candidate.size()];
-        Arrays.fill(inherited, -1);
-        var nextCenters = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
+            List<RoadSegmentPlacement> before, List<BlockPos> nextCenters, int[] previous) {
         if (ProfileCandidateScope.sameColumns(enclosing, nextCenters)) {
+            int[] inherited = new int[nextCenters.size()];
             for (int i = 0; i < inherited.length; i++) inherited[i] = i;
             return inherited;
         }
         var oldCenters = before.stream().map(RoadSegmentPlacement::middlePos).toList();
-        if (!ProfileCandidateScope.sameColumns(enclosing, oldCenters)) {
-            // 当前候选已脱离外层站序，不能凭最近XZ猜测既有平台的归属。
-            if (trial != null) for (boolean fixed : trial) if (fixed) throw rejected(-1, -1);
-            return inherited;
-        }
-        boolean[] preserved = new boolean[enclosing.size()];
-        for (int i = 0; i < previous.length; i++) {
-            int old = previous[i];
-            if (old < 0) continue;
-            inherited[i] = old;
-            preserved[old] = true;
-        }
-        if (trial != null) for (int i = 0; i < trial.length; i++) {
-            // XY改线可插入和重排草稿，已经联立验收的平台站必须仍能按旧站序映射。
-            if (trial[i] && !preserved[i]) throw rejected(i, i);
-        }
+        // 平台只约束仍在原路腿上的站。绕开的站没有对应列，由新路腿重新求坡并验整幅净空。
+        if (ProfileCandidateScope.sameColumns(enclosing, oldCenters)) return previous;
+        // 连父方案的站序也无法对应时，不能猜测平台归属或把坡度许可传给另一条路。
+        if (trial != null) for (boolean fixed : trial) if (fixed) throw rejected(-1, -1);
+        int[] inherited = new int[nextCenters.size()];
+        Arrays.fill(inherited, -1);
         return inherited;
     }
 
@@ -139,16 +127,26 @@ final class RetainedProfileConstraints {
             int old = previous[i];
             if (old >= 0 && candidate.get(i) == original.get(old)) indices[old] = i;
         }
-        // 只有完整保留原站对象的单位插站可延续已交付剖面，XY改线仍走原候选终验。
-        for (int index : indices) if (index < 0) return;
+        boolean rerouted = false;
+        for (int index : indices) if (index < 0) { rerouted = true; break; }
+        if (rerouted && before.spans().stream().noneMatch(RoadCrossingOps::isConstructionRepairMetadata)) return;
         boolean[] protectedEdges = new boolean[Math.max(0, original.size() - 1)];
         var centers = original.stream().map(RoadSegmentPlacement::middlePos).toList();
         for (var span : before.spans()) {
             if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
             int a = centers.indexOf(span.start()), b = centers.indexOf(span.end());
             if (a < 0 || b < 0) throw rejected(-1, -1);
-            Arrays.fill(protectedEdges, Math.min(a, b), Math.max(a, b), true);
+            int first = Math.min(a, b), last = Math.max(a, b);
+            if (rerouted) {
+                // 交接点、借道和保护段已对应实际占地，普通改线必须原样保留整段。
+                for (int i = first; i <= last; i++) {
+                    if (indices[i] < 0 || indices[i] != indices[first] + i - first) throw rejected(first, last);
+                }
+            } else {
+                Arrays.fill(protectedEdges, first, last, true);
+            }
         }
+        if (rerouted) return;
         boolean[] permittedSteps = new boolean[Math.max(0, candidate.size() - 1)];
         int insertedPins = 0;
         for (int old = 0; old < protectedEdges.length; old++) {

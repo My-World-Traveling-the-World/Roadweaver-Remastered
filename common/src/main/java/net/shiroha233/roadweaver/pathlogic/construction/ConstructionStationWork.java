@@ -27,6 +27,15 @@ import java.util.function.IntConsumer;
 
 public final class ConstructionStationWork implements java.util.function.IntConsumer {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+
+    /** 首站涉及的铺面和净空类型统一在施工包登记。只初始化类，世界数据仍由施工线程读取。 */
+    public static List<Class<?>> prewarmTypes() {
+        return List.of(ConstructionStationWork.class, WorldConstructionStationAccess.class,
+                ConstructionSliceState.class, ConstructionStationCursor.class, ConstructionChunkBounds.class,
+                ConstructionGround.class, RoadFluidClearance.class, SegmentPaver.class,
+                SegmentPavingWork.class, PavingMaterials.class);
+    }
+
     /** 仅归集本次准备结果；掩码和配置保持原引用语义，不宣称可跨tick冻结。 */
     public record Inputs(RoadData data,
             long roadFingerprint,

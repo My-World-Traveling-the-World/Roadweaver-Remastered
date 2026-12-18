@@ -21,10 +21,19 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
 /** 在固定走廊内先检验可行性，再依据真实隧道许可修复地形窗口，必要时使用已登记的接坡候选。 */
-final class TargetProfileRepair {
+final class TargetProfileRepair implements TargetProfileSolver.Solver {
     private static final int MIN_STEEP_GRADE_DEFICIT = 12;
 
-    private TargetProfileRepair() {}
+    private final Function<ProfileDpSource.Constraints, Options> prepare;
+    private ProfileFailureSnapshot.Projection failureProjection;
+    private boolean[] selected;
+
+    /** 每次正式修复独占一个求解器，取得实际锁高后再准备旧式候选。 */
+    TargetProfileRepair(Function<ProfileDpSource.Constraints, Options> prepare) {
+        this.prepare = prepare;
+    }
+
+    ProfileFailureSnapshot.Projection failureProjection() { return failureProjection; }
 
     /** 拒绝类型由既有施工边界识别，诊断输入层只接收标量，避免增加反向层依赖。 */
     static ProfileFailureSnapshot.Conflict failureWitness(RuntimeException failure) {
@@ -46,8 +55,26 @@ final class TargetProfileRepair {
 
     static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels) {
-        return new RepairWindow(terrain, crossing, cut, fill, step, two, constraints, null)
+        return new RepairWindow(terrain, crossing, cut, fill, step, two, constraints, null, null)
                 .solve(tunnels, ignored -> {}, null, null, null);
+    }
+
+    /** 直接重放被拒的那次投影，不读取当前线程的候选、路网或游戏世界。 */
+    static Optional<int[]> replay(ProfileFailureSnapshot snapshot) {
+        var projection = snapshot.projection();
+        var pairs = projection == null ? new boolean[0] : projection.wholeStepPairs();
+        var preferred = projection == null ? new int[0] : projection.preferredY();
+        var crossings = projection == null ? snapshot.crossing() : projection.gradeCrossing();
+        var excavation = projection == null ? new boolean[0] : projection.excavation();
+        var options = new Options(null, null, false, null, crossings.length == 0 ? null : crossings,
+                null, null, null);
+        var window = new RepairWindow(snapshot.terrain(), snapshot.crossing(), snapshot.cut(), snapshot.fill(),
+                snapshot.step(), snapshot.perTwo(), snapshot.constraints(), options, null);
+        return window.solve(preview -> {
+            if (excavation.length == 0) throw new IllegalStateException("快照缺少本轮选洞结果");
+            return excavation;
+        }, conflict -> { throw new ProfileConflict.Rejected(conflict); }, null,
+                pairs.length == 0 ? null : pairs, preferred.length == 0 ? null : preferred);
     }
 
     /** 本次求解的可选策略整体传递，避免重载隐式修改隧道与接坡默认值。 */
@@ -64,6 +91,14 @@ final class TargetProfileRepair {
 
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Options options) {
+        return new TargetProfileRepair(ignored -> options).solve(terrain, crossing, cut, fill, step, two, constraints);
+    }
+
+    @Override public Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
+            ProfileDpSource.Constraints constraints) {
+        failureProjection = null;
+        selected = null;
+        var options = prepare.apply(constraints);
         var windowTiming = options.windowTiming();
         var dpTiming = options.dpTiming();
         boolean allowSteepApproach = options.allowSteepApproach();
@@ -72,7 +107,7 @@ final class TargetProfileRepair {
         var fixedCorridor = options.fixedCorridor();
         var tunnels = options.tunnels();
         var centers = options.centers();
-        var window = new RepairWindow(terrain, crossing, cut, fill, step, two, constraints, options);
+        var window = new RepairWindow(terrain, crossing, cut, fill, step, two, constraints, options, this);
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
             Function<List<Integer>, boolean[]> physicalTunnels = preview -> {
@@ -83,6 +118,7 @@ final class TargetProfileRepair {
                         if (gradeCrossing[i]) selected[i] = false;
                     }
                 }
+                this.selected = selected;
                 return selected;
             };
             boolean[] retainedPairs = step == 1 && two == 1 ? RoadProfileRecovery.retainedWholeStepPairs(centers) : null;
@@ -93,7 +129,7 @@ final class TargetProfileRepair {
             // 末次旧式剖面直接投影到同一施工窗口，沿用候选偏好且省去再次分配DP代价矩阵。
             Supplier<Optional<int[]>> solve = () -> options.preferredProfile() == null
                     ? window.solveWithFixedCorridor(physicalTunnels, dpTiming, plannedPairs, fixedCorridor)
-                    : window.solve(physicalTunnels, conflict -> { throw new ProfileConflict.Rejected(conflict); },
+                    : window.solve(physicalTunnels, window.rejecting(plannedPairs, options.preferredProfile()),
                             null, plannedPairs, options.preferredProfile(), false);
             if (plannedPairs != null || hasPlannedGrade) {
                 // 新高山候选与已定稿旧路一样，按明确标记的三站范围重算，不能把整路普通坡一起放宽。
@@ -153,9 +189,24 @@ final class TargetProfileRepair {
 
     /** 本次修复共享的地形、施工预算和固定约束，走廊回退与接坡只交接变化的策略。 */
     private record RepairWindow(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-                                ProfileDpSource.Constraints constraints, Options options) {
+                                ProfileDpSource.Constraints constraints, Options options, TargetProfileRepair owner) {
         private List<BlockPos> centers() {
             return options == null ? null : options.centers();
+        }
+
+        /** 备用走廊和接坡试算失败时仍上抛首个冲突，快照也必须与该次冲突一一对应。 */
+        private Consumer<ProfileConflict> rejecting(boolean[] pairs, int[] preferred) {
+            return conflict -> {
+                if (owner.failureProjection == null) {
+                    String source = ProfileCandidateScope.requested(centers()) ? ProfileCandidateScope.source()
+                            : options.preferredProfile() != null ? "legacy_final" : "terrain";
+                    owner.failureProjection = new ProfileFailureSnapshot.Projection(source,
+                            preferred == null ? new int[0] : preferred, pairs == null ? new boolean[0] : pairs,
+                            options.gradeCrossing() == null ? new boolean[0] : options.gradeCrossing(),
+                            owner.selected == null ? new boolean[0] : owner.selected);
+                }
+                throw new ProfileConflict.Rejected(conflict);
+            };
         }
 
         private Optional<int[]> solveWithFixedCorridor(Function<List<Integer>, boolean[]> tunnels,
@@ -168,12 +219,10 @@ final class TargetProfileRepair {
                 }
                 LOGGER.info("【完整走廊提案进入真实约束投影】 [ROAD-FIXED-CORRIDOR] source={} stations={} reference=proposal constraints=retained",
                         ProfileCandidateScope.source(), terrain.length);
-                return solve(tunnels,
-                        conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, wholeStepPairs, reference);
+                return solve(tunnels, rejecting(wholeStepPairs, reference), dpTiming, wholeStepPairs, reference);
             }
             try {
-                return solve(tunnels,
-                        conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, wholeStepPairs, null);
+                return solve(tunnels, rejecting(wholeStepPairs, null), dpTiming, wholeStepPairs, null);
             } catch (ProfileConflict.Rejected original) {
                 if (proposal == null) throw original;
                 long started = System.nanoTime();
@@ -408,6 +457,11 @@ final class TargetProfileRepair {
                 // 理论上包络应给出见证；若实现异常，保留独立分类，不捏造站号。
                 rejected.accept(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
                 return Optional.empty();
+            }
+            if (wholeStepPairs != null && options != null && options.allowSteepApproach()
+                    && options.plannedWholeStepPairs() == null && !ProfileCandidateScope.requested(centers())) {
+                feasible = Optional.of(slopes.smoothApproach(feasible.orElseThrow(), lower, upper,
+                        wholeStepPairs, GradeCap.riseStations(GradeCap.current())));
             }
             // 短反坡逐段复用投影的坡限图，局部整格接坡许可只作用于标记的路段。
             if (!optimize) {

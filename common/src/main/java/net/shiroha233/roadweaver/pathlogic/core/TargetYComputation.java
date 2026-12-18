@@ -359,11 +359,9 @@ public final class TargetYComputation {
         Function<List<Integer>, boolean[]> tunnels = options.tunnelSelector() == null
                 ? ignored -> excavation.clone() : options.tunnelSelector();
         int[] result = TargetProfileSolver.closeLegacyProfile(finalRequest,
-                (heights, bridge, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                        heights, bridge, cut, fill, step, two, constraints,
-                        new TargetProfileRepair.Options(options.windowTiming(), options.dpTiming(),
-                                options.allowSteepApproach(), plannedWholeStepPairs, crossings.all(), null,
-                                tunnels, centers, reference)),
+                new TargetProfileRepair(ignored -> new TargetProfileRepair.Options(options.windowTiming(),
+                        options.dpTiming(), options.allowSteepApproach(), plannedWholeStepPairs, crossings.all(),
+                        null, tunnels, centers, reference)),
                 (station, clearance) -> TargetProfileSolver.deckFloorFromWater(water.applyAsInt(station), clearance),
                 floors);
         return finishProfile(request, finalRequest, crossings.ranges(), result, true);
@@ -421,12 +419,10 @@ public final class TargetYComputation {
         try {
             return TargetProfileSolver.applyProfileSolver(profile,
                     // 取得正式约束后再创建候选，失败见证由外层按连接汇总。
-                    (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                            heights, crossing, cut, fill, step, two, constraints,
-                            new TargetProfileRepair.Options(windowTiming, dpTiming, allowSteepApproach,
-                                    plannedWholeStepPairs, isCrossing,
-                                    LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
-                                            proposalLocks, proposalPasses, constraints), tunnelSelector, centers)),
+                    new TargetProfileRepair(constraints -> new TargetProfileRepair.Options(windowTiming, dpTiming,
+                            allowSteepApproach, plannedWholeStepPairs, isCrossing,
+                            LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
+                                    proposalLocks, proposalPasses, constraints), tunnelSelector, centers)),
                     (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                             footprintWater.applyAsInt(station), clearance), shortDeckFloors);
         } catch (IllegalArgumentException failure) {

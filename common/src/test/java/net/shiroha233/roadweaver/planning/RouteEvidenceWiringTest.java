@@ -71,12 +71,14 @@ class RouteEvidenceWiringTest {
         var solve = (MethodInvocationTree)only(calls(target, "TargetProfileSolver.applyProfileSolver")).getLeaf();
         assertEquals("shortDeckFloors", solve.getArguments().getLast().toString(),
                 "必须把短跨的甲板高度窗口交给正式求解器");
-        var repair = assertInstanceOf(LambdaExpressionTree.class, solve.getArguments().get(solve.getArguments().size() - 3));
-        var call = assertInstanceOf(MethodInvocationTree.class, repair.getBody());
-        // 正式入口除了物理隧道选择还必须保留拒绝见证。
-        assertEquals("TargetProfileRepair.solveForRoad", call.getMethodSelect().toString());
+        var repair = assertInstanceOf(NewClassTree.class, solve.getArguments().get(solve.getArguments().size() - 3));
+        assertEquals("TargetProfileRepair", repair.getIdentifier().toString());
+        var factory = assertInstanceOf(LambdaExpressionTree.class, repair.getArguments().getFirst());
+        assertEquals("constraints", factory.getParameters().getFirst().getName().toString());
+        var repairOptions = assertInstanceOf(NewClassTree.class, factory.getBody());
+        assertEquals("TargetProfileRepair.Options", repairOptions.getIdentifier().toString());
         // 中心站携带精采后确定的洞内高程，物理选择器仍负责确认洞身。
-        var arguments = assertInstanceOf(NewClassTree.class, call.getArguments().getLast()).getArguments();
+        var arguments = repairOptions.getArguments();
         assertEquals("plannedWholeStepPairs", arguments.get(arguments.size() - 5).toString(),
                 "新候选的具体整格许可必须进入真实纵断面回调");
         assertEquals("isCrossing", arguments.get(arguments.size() - 4).toString(),

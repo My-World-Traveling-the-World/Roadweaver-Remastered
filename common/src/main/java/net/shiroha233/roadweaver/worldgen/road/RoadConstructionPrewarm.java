@@ -11,8 +11,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
@@ -81,11 +79,11 @@ final class RoadConstructionPrewarm {
         synchronized (classesLock) {
             if (classesReady || closed) return;
             var roots = List.of(RoadChunkConstruction.class, RoadSliceConstruction.class, PathFeature.LoadedReplay.class,
-                    ConstructionStationWork.class, WorldConstructionStationAccess.class, SegmentPaver.class,
                     RoadConstructionSafety.class, RoadTunnelBuilder.class,
                     StructureAvoidanceService.class, WorldgenAvoidance.class);
             var visited = new HashSet<Class<?>>();
             for (var root : roots) resolve(root, visited);
+            for (var type : ConstructionStationWork.prewarmTypes()) resolve(type, visited);
             classesReady = true;
         }
     }

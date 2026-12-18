@@ -98,6 +98,22 @@ class ConstructionChunkSafetyTest {
         }
     }
 
+    @Test void onlyExtendedFillsReadOriginalTerrainAndOnlyOncePerStation() {
+        for (int depth = -11; depth <= 9; depth++) {
+            var site = new Site(64 - depth);
+            site.current = new ChunkPos(0, 0);
+            var reads = new AtomicInteger();
+            var result = prepare(site, (x, z) -> {
+                reads.incrementAndGet();
+                assertEquals(CENTER.getX(), x);
+                assertEquals(CENTER.getZ(), z);
+                return site.ground;
+            });
+            assertEquals(depth >= 6 && depth <= 8 ? 1 : 0, reads.get(), "填方深度 " + depth);
+            assertEquals(depth >= -10 && depth <= 8, result.ready(), "挖填边界 " + depth);
+        }
+    }
+
     @Test void originalFlatCenterCannotAuthorizeASixBlockSideFill() {
         var site = new Site(58);
         site.initialGround.put(columnKey(CENTER), 64);
