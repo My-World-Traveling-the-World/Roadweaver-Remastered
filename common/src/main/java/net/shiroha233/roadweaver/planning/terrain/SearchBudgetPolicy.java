@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import java.util.List;
 
 
@@ -82,12 +83,18 @@ final class SearchBudgetPolicy {
     static final java.util.concurrent.atomic.AtomicLong LENGTH_CAP_PRUNED =
             new java.util.concurrent.atomic.AtomicLong();
 
-    static double profileLengthBudget(double existingCap, double originalLength, double rise, int step, int perTwo) {
+    /** 盘山按连续坡窗预留里程。单位站走对角线时还需要容纳实际边长。 */
+    static double climbLength(double rise) {
+        return Math.ceil(rise * GradeCap.riseStations(GradeCap.current()) * Math.sqrt(2.0D));
+    }
+
+    static double profileLengthBudget(double existingCap, double originalLength, double rise, int perTwo) {
         if (perTwo < 1) return existingCap;
         // 正式新窗口逐格落站，每两站的高度差就是每两格的预算，搜索网格不应改变实际坡限。
         double grade = Math.min(1.0D, perTwo / 2.0D);
         double deficit = Math.max(0.0D, rise - originalLength * grade);
-        return Math.max(existingCap, CoarseHeightAwarePlanner.surfaceLengthBudget(originalLength, 1.0D, deficit, grade));
+        double shortSteps = CoarseHeightAwarePlanner.surfaceLengthBudget(originalLength, 1.0D, deficit, grade);
+        return Math.max(existingCap, Math.max(shortSteps, climbLength(rise)));
     }
 
     /** 起终点水平弦长，与{@link AccurateGradeRepairPlanner#routeLength(List)}同样只计水平分量。 */

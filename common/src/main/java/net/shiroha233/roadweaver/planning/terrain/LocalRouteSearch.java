@@ -310,7 +310,7 @@ final class LocalRouteSearch {
             }
             if (profilePerTwo >= 0) {
                 double previousCap = lengthBound;
-                lengthBound = SearchBudgetPolicy.profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), step, profilePerTwo);
+                lengthBound = SearchBudgetPolicy.profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), profilePerTwo);
                 AccurateGradeRepairPlanner.LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} stationStep=1 verticalStep=1 rise={} lengthCap={} previousCap={}",
                         profilePerTwo, Math.abs((double) goalY - startY), lengthBound, previousCap);
             }

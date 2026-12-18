@@ -613,8 +613,8 @@ public final class PathMetricsOps {
                     int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
                             x, z, centers, profile, earlier, 2) : profile[earlier];
                     long separation = Math.abs((long) column.getValue() - oldY);
-                    boolean bothTunnel = tunnel[earlier] && tunnel[later];
-                    if (separation < 2 || bothTunnel && separation >= RoadTunnelBuilder.roofOffset() + 4) continue;
+                    if (separation < 2 || RoadDataValidator.clearsLowerTunnel(
+                            oldY, tunnel[earlier], column.getValue(), tunnel[later])) continue;
                     var position = new BlockPos(x, column.getValue(), z);
                     int sectionWidth = tunnel[earlier] || tunnel[later] ? width + 4 : width;
                     if (!RoadDataValidator.sharesApproach(centers, distance, position, earlier, later, sectionWidth)) {

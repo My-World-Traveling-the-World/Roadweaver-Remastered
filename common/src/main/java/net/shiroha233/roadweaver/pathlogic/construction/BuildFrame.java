@@ -103,6 +103,14 @@ public final class BuildFrame {
                          boolean[] skipSegments,
                          StationSpacing stationSpacing) {
 
+        /** 发布前只需首个无法施工的位置，直接读取计划，避免为诊断复制整条路。 */
+        public int firstSkippedStation() {
+            for (int i = 0; i < skipSegments.length; i++) {
+                if (skipSegments[i]) return i;
+            }
+            return -1;
+        }
+
         /**
          * 发一份可以随便改的副本给调用方。
          *

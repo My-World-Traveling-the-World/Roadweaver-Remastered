@@ -14,7 +14,7 @@ public final class RoadConstants {
     public static final int MAX_CENTER_STEP = 2;
     /** 相邻两站的高差阈值（格）。实际坡度还取决于两站的水平距离。 */
     public static final int MAX_HEIGHT_STEP = 1;
-    /** 单条路允许的超限步进次数上限。 */
+    /** 两格间距的稀疏站可在中间插一步，逐格站没有这个余量。 */
     public static final int MAX_HEIGHT_STEP_EXCEPTIONS = 3;
 
     public static final int DEFAULT_PATH_GRID_STEP = 8;

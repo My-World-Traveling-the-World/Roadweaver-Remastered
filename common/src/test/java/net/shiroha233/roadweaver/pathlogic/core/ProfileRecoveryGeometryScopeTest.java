@@ -7,6 +7,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -17,6 +19,53 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 新几何只继承保留路腿上的试算平台，所有候选共用当前整路额度。 */
 class ProfileRecoveryGeometryScopeTest {
+    @Test void overlongDeckKeepsSearchingTheOtherSideOfTheMountain() {
+        var draft = straight();
+        var config = new ModConfig();
+        config.bridge().setUseBuoysInstead(false);
+        config.bridge().setMaxLengthBlocks(16);
+        try (var ignored = ConfigService.useRouteSettings(config.snapshot())) {
+            var result = RoadProfileRecovery.solve(draft.segments(), 1, line -> {
+                if (line == draft.segments()) {
+                    throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 15, 0, 80, 78));
+                }
+                int end = line.get(15).middlePos().getZ() > 0 ? 28 : 10;
+                var span = new RoadSpan(line.get(2).middlePos(), line.get(end).middlePos(), SpanType.BRIDGE);
+                return new RoadProfileRecovery.Profile(line, List.of(span), draft.heights());
+            }, (line, station, conflict, accept) -> {
+                for (int side : new int[]{1, -1}) {
+                    var route = IntStream.range(0, line.size()).mapToObj(i ->
+                            i >= 4 && i <= 26 ? line.get(i).offset(0, 0, side) : line.get(i)).toList();
+                    if (ProfileCandidateScope.testMountainDetour(route, true, accept)) return;
+                }
+                fail("另一侧桥跨在限长内，应当能接回原路");
+            });
+            assertEquals(-1, result.segments().get(15).middlePos().getZ());
+        }
+    }
+
+    @Test void firstSearchReceivesThePinnedHeightInEitherDirection() {
+        var draft = IntStream.rangeClosed(0, 40).mapToObj(i -> {
+            var center = new BlockPos(i, 105 - i / 8, 0);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        for (var path : List.of(draft, draft.reversed())) {
+            int high = path == draft ? 0 : 40;
+            var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, high, 40 - high, 160, 107);
+            var attempts = new AtomicInteger();
+            assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(path, 1,
+                    ignored -> { throw new ProfileConflict.Rejected(conflict); },
+                    (line, station, witness, accept) -> {
+                        attempts.incrementAndGet();
+                        assertEquals(160, line.get(high).getY());
+                        assertEquals(100, line.get(40 - high).getY());
+                        assertEquals(path.get(20).middlePos(), line.get(20));
+                    }));
+            assertEquals(1, attempts.get());
+            assertEquals(105, path.get(high).middlePos().getY());
+        }
+    }
+
     @Test void reroutedExteriorKeepsTheEnclosingVerifiedPlatform() {
         var before = straight();
         var moved = new ArrayList<>(before.segments());

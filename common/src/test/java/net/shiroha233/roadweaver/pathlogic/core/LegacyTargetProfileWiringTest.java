@@ -1,4 +1,4 @@
-/* 文件职责：以语法树限定旧模式分派和世界端口接线；此守卫不冒充真实世界施工测试。 */
+/* 文件职责：检查旧模式分派和世界端口接线，验证桥梁端点在求坡与施工中的分层定位。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import com.sun.source.tree.*;
@@ -6,6 +6,10 @@ import com.sun.source.util.*;
 import java.nio.file.*;
 import java.util.*;
 import javax.tools.ToolProvider;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -68,24 +72,27 @@ class LegacyTargetProfileWiringTest {
         }
     }
 
-    @Test void crossingMasksResolveTemporaryEndpointsBeforeTheFirstProfileWithoutColumnFallback() throws Exception {
-        Path root=Files.isDirectory(Path.of("src/main/java"))?Path.of("src/main/java"):Path.of("common/src/main/java");
-        var compiler=ToolProvider.getSystemJavaCompiler();
-        assertNotNull(compiler);
-        try(var files=compiler.getStandardFileManager(null,null,java.nio.charset.StandardCharsets.UTF_8)) {
-            var task=(JavacTask)compiler.getTask(null,files,null,List.of("-proc:none"),null,
-                    files.getJavaFileObjects(root.resolve("net/shiroha233/roadweaver/pathlogic/core/TargetYComputation.java")));
-            var unit=task.parse().iterator().next();
-            var calls=new ArrayList<String>();
-            new TreeScanner<Void,Void>() {
-                public Void visitMethodInvocation(MethodInvocationTree call,Void unused) {
-                    if(call.getMethodSelect().toString().startsWith("indexMap.")) calls.add(call.toString());
-                    return super.visitMethodInvocation(call,unused);
-                }
-            }.scan(unit,null);
-            assertEquals(List.of("indexMap.findExact(sp.start())","indexMap.findExact(sp.end())"),calls,
-                    "第一轮桥涵掩码不能先按asLong首末站吞掉端点身份，也不能新增XZ回退");
-        }
+    @Test void crossingMasksPreserveTemporaryEndpointIdentityBeforeTheFirstProfile() {
+        var first = new BlockPos(0, 64, 0);
+        var second = new BlockPos(0, 64, 0);
+        var end = new BlockPos(1, 64, 0);
+        var centers = List.of(first, new BlockPos(0, 64, -1), second, end);
+        var span = new RoadSpan(second, end, SpanType.BRIDGE);
+        assertArrayEquals(new boolean[]{false, false, true, true},
+                TargetYComputation.crossings(centers, List.of(span)).bridges());
+    }
+
+    @Test void profileAndConstructionUseTheSameBridgeLayerAfterRegrading() {
+        var centers = List.of(new BlockPos(0, 60, 0), new BlockPos(1, 60, 0),
+                new BlockPos(1, 81, 0), new BlockPos(0, 81, 0));
+        var settings = new BridgeRangeCalculator.Settings(true, 0, 0);
+        var spans = List.of(new RoadSpan(centers.get(2).below(), centers.get(3).above(), SpanType.BRIDGE));
+        var expected = new boolean[]{false, false, true, true};
+        assertArrayEquals(expected, TargetYComputation.crossings(centers, spans).bridges());
+        assertArrayEquals(expected, BridgeRangeCalculator.compute(settings, centers, spans).isBridge());
+        var missing = List.of(new RoadSpan(centers.get(2).east(), centers.get(3), SpanType.BRIDGE));
+        assertTrue(TargetYComputation.crossings(centers, missing).ranges().isEmpty());
+        assertTrue(BridgeRangeCalculator.compute(settings, centers, missing).mergedRanges().isEmpty());
     }
 
     @Test

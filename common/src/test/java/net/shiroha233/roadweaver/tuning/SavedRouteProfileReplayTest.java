@@ -18,6 +18,8 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -41,6 +43,67 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SavedRouteProfileReplayTest {
     @TempDir Path directory;
+
+    /** 两端固定、水平相距 40 格而高差 60 格，山尖四面都没有可直接接坡的路肩。 */
+    @Test
+    void steepConeKeepsBothPinsAndBuildsActualDecksInBothDirections() throws Exception {
+        var terrain = directory.resolve("cone.csv");
+        try (var csv = Files.newBufferedWriter(terrain)) {
+            csv.write("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+            for (int z = 352; z <= 672; z++) {
+                for (int x = 352; x <= 672; x++) {
+                    int y = coneHeight(x, z);
+                    csv.write(x + "," + z + "," + y + "," + y + ",false,0,minecraft:plains\n");
+                }
+            }
+        }
+        // 两份审查复核时，平面寻路在同一圆锥上给出了这组稀疏列。
+        int[] offsets = {0, 2, 3, 2, 2, 2, 2, 2, 2, 1, 0};
+        var points = new ArrayList<String>();
+        for (int i = 0; i < offsets.length; i++) {
+            int x = 512 + 4 * i, z = 512 + offsets[i];
+            points.add("0 " + x + " " + z + " " + coneHeight(x, z));
+        }
+        for (int width : List.of(3, 5, 9)) {
+            for (boolean down : List.of(true, false)) {
+                var output = directory.resolve("cone-" + width + (down ? "-down" : "-up"));
+                var path = Files.write(directory.resolve("cone.txt"), down ? points : points.reversed());
+                String summit = "512,160,512", foot = "552,100,512";
+                SavedRouteProfileReplay.main(new String[]{terrain.toString(), output.toString(), "--strict-endpoints",
+                        down ? summit : foot, down ? foot : summit, "--width", String.valueOf(width), path.toString()});
+                var result = report(output);
+                assertEquals("offline-candidate-valid", result.get("result").getAsString(), output::toString);
+                var road = SharedRouteObjectiveReplay.readRoad(output.resolve("cone.nbt"));
+                assertEquals(down ? 160 : 100, road.targetY().getFirst());
+                assertEquals(down ? 100 : 160, road.targetY().getLast());
+                assertConeDeck(road);
+            }
+        }
+    }
+
+    private static int coneHeight(int x, int z) {
+        return 100 + (int) Math.round(Math.max(0, 60 - 1.5 * Math.hypot(x - 512, z - 512)));
+    }
+
+    private static void assertConeDeck(RoadData road) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var deck = BridgeRangeCalculator.compute(centers, road.spans());
+        assertFalse(deck.mergedRanges().isEmpty());
+        assertTrue(road.spans().stream().noneMatch(s -> s.type() == SpanType.TUNNEL || s.type() == SpanType.PROTECTED_GAP));
+        int climb = 0;
+        for (int i = 0; i < centers.size(); i++) {
+            int y = road.targetY().get(i);
+            if (i > 0) climb += Math.abs(y - road.targetY().get(i - 1));
+            if (i >= 7) assertTrue(Math.abs(y - road.targetY().get(i - 7)) <= 1, "七站坡窗终点 " + i);
+            assertFalse(deck.skipSegments()[i]);
+            for (var column : road.roadSegmentList().get(i).positions()) {
+                int fill = y - coneHeight(column.getX(), column.getZ());
+                assertTrue(fill >= -10, "明挖超限 " + column);
+                if (fill >= 16) assertTrue(deck.isBridge()[i], "深谷没有实际甲板 " + column);
+            }
+        }
+        assertEquals(60, climb, "绕行提供坡长，不能引入反坡");
+    }
 
     @Test
     void longerContinuousRoutePassesButExtraClimbSteepWindowsAndMissingStationsFail() {

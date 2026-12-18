@@ -38,6 +38,11 @@ final class RoadProfileRecovery {
         static Profile fromRoad(RoadData road) {
             return new Profile(road.roadSegmentList(), road.spans(), road.targetY(), SegmentPaver.pavementMode(road));
         }
+
+        RoadData geometry(int width) {
+            return new RoadData(width, 0, List.of(), List.of(), segments, spans, heights,
+                    RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        }
     }
     private record RetainedHeights(List<BlockPos> centers, int[] heights, boolean[] fixed, boolean[] wholeStepPairs,
                                   boolean[] trial, boolean[] soft) {}
@@ -548,10 +553,8 @@ final class RoadProfileRecovery {
 
     static RoadDataValidator.FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width,
             java.util.function.IntPredicate heightChanged) {
-        var data = new RoadData(width, 0, List.of(), List.of(), candidate.segments(), candidate.spans(),
-                candidate.heights(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
         // 薄剖面没有材料列表，真实铺面模式仍须进入终验，不能因“空材料”漏掉共列净空争用。
-        return RoadDataValidator.findFootprintClash(data, before, heightChanged, candidate.pavementMode());
+        return RoadDataValidator.findFootprintClash(candidate.geometry(width), before, heightChanged, candidate.pavementMode());
     }
 
 }

@@ -104,7 +104,8 @@ public final class ProfileSurfaceRepair {
                     (previous, pos) -> trees != null
                             && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ()));
             if (!allowed) return false;
-            boolean accepted = scope.testInParent(() -> ProfileCandidateScope.testMountainDetour(candidate.path(), accept));
+            boolean accepted = scope.testInParent(() ->
+                    ProfileCandidateScope.testMountainDetour(candidate.path(), candidate.elevated(), accept));
             LOGGER.info("【山腰折返求坡】 end={} window={}..{} stations={} accepted={}",
                     end, candidate.first(), candidate.last(), candidate.path().size(), accepted);
             return accepted;
@@ -360,9 +361,9 @@ public final class ProfileSurfaceRepair {
         double ordinaryBudget = CoarseHeightAwarePlanner.surfaceLengthBudget(baseline, 1.0D, deficit, grade);
         // 逐站坡限下，斜走一站计一站爬升量，却计 √2 格水平长度。给必要的爬升站留足这部分路程。
         double climbingBudget = Math.ceil(Math.ceil(rise / grade) * Math.sqrt(2.0D));
-        double climbLimit = baseline + Math.min(baseline, 512.0D);
-        // 隔谷两岸可能近在咫尺，绕到谷头却远超原线两倍。至少允许在已采样的圆窗内走一个直径。
-        return Math.max(2.0D * radius, Math.max(ordinaryBudget, Math.min(climbingBudget, climbLimit)));
+        // 两岸近时原线的倍数会把必要的折返剪掉。空间、状态数和时限仍由搜索窗口控制。
+        double gradeBudget = Math.max(climbingBudget, SearchBudgetPolicy.climbLength(rise));
+        return Math.max(2.0D * radius, Math.max(ordinaryBudget, gradeBudget));
     }
 
     private static boolean rejectPinnedApproach(PinnedApproach window, double lengthLimit, String reason) {

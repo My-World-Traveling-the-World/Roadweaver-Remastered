@@ -91,7 +91,7 @@ pathfinding -> runtime 14
 pathfinding -> util 3
 pathlogic -> compat 23
 pathlogic -> config 89
-pathlogic -> core 352
+pathlogic -> core 353
 pathlogic -> decoration 26
 pathlogic -> generation 19
 pathlogic -> pathfinding 90
@@ -116,15 +116,15 @@ pipeline -> band 4
 pipeline -> metric 5
 pipeline -> topology 8
 planning -> compat 13
-planning -> config 71
-planning -> core 96
+planning -> config 72
+planning -> core 97
 planning -> decoration 1
 planning -> generation 13
 planning -> map 2
 planning -> metric 3
 planning -> network 1
 planning -> pathfinding 67
-planning -> pathlogic 58
+planning -> pathlogic 59
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2

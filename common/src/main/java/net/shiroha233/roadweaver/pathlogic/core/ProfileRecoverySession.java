@@ -143,8 +143,7 @@ final class ProfileRecoverySession {
                     before == null ? "profile_constraint" : "physical_footprint",
                     line.get(conflict.station()), line.get(conflict.limitingStation()), line.get(station),
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
-            searchLine = before == null ? line : java.util.stream.IntStream.range(0, line.size())
-                    .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
+            searchLine = recoveryLine();
             tryEndpointDetour();
             if (accepted != null) return accepted;
             tryLateralCandidates();
@@ -170,6 +169,20 @@ final class ProfileRecoverySession {
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
             RoadProfileRecovery.recordFootprintFailure(failureOutput, before, conflict);
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
+        }
+
+        /** 已定稿的洞内接缝沿用路面高。首稿求坡失败时，只有锁高见证能覆盖草稿端点。 */
+        private List<BlockPos> recoveryLine() {
+            if (before != null) {
+                return java.util.stream.IntStream.range(0, line.size())
+                        .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
+            }
+            int end = conflict.station();
+            if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT || !conflict.hasGradeDeficit()
+                    || end != 0 && end != line.size() - 1) return line;
+            var pinned = new ArrayList<>(line);
+            pinned.set(end, line.get(end).atY(conflict.requiredMinY()));
+            return List.copyOf(pinned);
         }
 
         private Profile tryHeightRepairs() {
@@ -264,6 +277,12 @@ final class ProfileRecoverySession {
                     result = vertical ? RoadProfileRecovery.solveCorridorCandidate(before, rebuilt, this::solveTracked,
                             candidate.stream().mapToInt(BlockPos::getY).toArray(), this::finishCandidate)
                             : RoadProfileRecovery.solveRetainingExterior(segments, before, rebuilt, this::solveTracked, this::finishCandidate);
+                }
+                // 一侧山腰的临空段可能超过桥长上限，趁折返搜索还在继续，给另一侧留一次机会。
+                if (result != null && ProfileCandidateScope.isMountainDetour(candidate)
+                        && !RoadDataValidator.validateBridgeLimit(result.geometry(width)).valid()) {
+                    candidateVerdict = "bridge_over_length_limit";
+                    return false;
                 }
                 accepted = result;
                 return result != null;

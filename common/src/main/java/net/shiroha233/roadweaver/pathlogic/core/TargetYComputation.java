@@ -306,7 +306,7 @@ public final class TargetYComputation {
         }
     }
 
-    /** 桥涵转换前后均按同一精确站身份重建权限，范围只描述本轮实际跨度。 */
+    /** 桥涵优先匹配原三维站，重定高的端点只允许在原列选择最近路层。 */
     record Crossings(boolean[] all, boolean[] bridges, List<SpanRange> ranges) {}
 
     static Crossings crossings(List<BlockPos> centers, List<RoadSpan> spans) {
@@ -319,8 +319,8 @@ public final class TargetYComputation {
             RoadSpanProfileOps.throwIfInterrupted();
             if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.ROAD_CROSSING
                     && sp.type() != SpanType.CULVERT) continue;
-            Integer si = indexMap.findExact(sp.start());
-            Integer ei = indexMap.findExact(sp.end());
+            Integer si = indexMap.find(sp.start());
+            Integer ei = indexMap.find(sp.end());
             if (si == null || ei == null) continue;
             int a = Math.min(si, ei), b = Math.max(si, ei);
             for (int k = a; k <= b; k++) {

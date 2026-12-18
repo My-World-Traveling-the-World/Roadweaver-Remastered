@@ -161,7 +161,12 @@ public final class ProfileCandidateScope {
 
     /** 折返提案只服务于本次完整站序。重新改线后不得把旧坡高套到新列。 */
     public static boolean testMountainDetour(List<BlockPos> centers, Predicate<List<BlockPos>> accept) {
-        var request = new Request(centers, centers.stream().mapToInt(BlockPos::getY).toArray(), "mountain_detour");
+        return testMountainDetour(centers, false, accept);
+    }
+
+    public static boolean testMountainDetour(List<BlockPos> centers, boolean elevated, Predicate<List<BlockPos>> accept) {
+        var request = new Request(centers, centers.stream().mapToInt(BlockPos::getY).toArray(),
+                elevated ? "mountain_viaduct" : "mountain_detour");
         return requested(request, () -> accept.test(centers));
     }
 
@@ -171,7 +176,21 @@ public final class ProfileCandidateScope {
 
     static boolean isMountainDetour(List<BlockPos> centers) {
         var request = REQUEST.get();
-        return request != null && request.source().equals("mountain_detour") && sameColumns(request.centers(), centers);
+        return request != null && (request.source().equals("mountain_detour") || request.source().equals("mountain_viaduct"))
+                && sameColumns(request.centers(), centers);
+    }
+
+    static List<Integer> viaductProfile(List<RoadSegmentPlacement> segments) {
+        if (!"mountain_viaduct".equals(source())) return null;
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var heights = viaductReference(centers);
+        return heights == null ? null : java.util.Arrays.stream(heights).boxed().toList();
+    }
+
+    static int[] viaductReference(List<BlockPos> centers) {
+        var request = REQUEST.get();
+        return request != null && request.source().equals("mountain_viaduct") && sameColumns(request.centers(), centers)
+                ? request.reference().clone() : null;
     }
 
     private static <T> T requested(Request request, Supplier<T> action) {

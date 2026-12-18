@@ -6,13 +6,12 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 桥梁范围计算器
@@ -77,13 +76,13 @@ public final class BridgeRangeCalculator {
 
         int maxLenBlocks = settings.maxLengthBlocks();
 
-        if (spans != null) {
-            Map<Long, Integer> indexMap = new HashMap<>();
-            for (int i = 0; i < n; i++) indexMap.put(middlePositions.get(i).asLong(), i);
+        if (spans != null && !spans.isEmpty()) {
+            // 与施工掩码共用分层索引。重新定高后桥端仍在原列，按最近层找回实际甲板。
+            var indexMap = RoadSpanStationIndex.lastMatch(middlePositions);
             for (RoadSpan sp : spans) {
                 if (sp.type() != SpanType.BRIDGE) continue;
-                Integer si = indexMap.get(sp.start().asLong());
-                Integer ei = indexMap.get(sp.end().asLong());
+                Integer si = indexMap.find(sp.start());
+                Integer ei = indexMap.find(sp.end());
                 if (si == null || ei == null) continue;
                 int a = Math.max(0, Math.min(si, ei));
                 int b = Math.min(n - 1, Math.max(si, ei));

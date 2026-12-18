@@ -69,7 +69,7 @@ final class FinalRoadHeightRepair {
             }
             var repaired = ProfileFeasibility.projectRepair(centers.subList(start, end + 1),
                     preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, -1);
-            // 固定两端确需少量两格过渡时，线性分配最少跳变，仍由终验限制例外总数。
+            // 仅稀疏站之间还可能插入中间台阶，逐格铺面上的断阶由终验交回选线。
             int[] profile = repaired.orElseGet(() -> straightProfile(preferred));
             for (int i = 0; i < length; i++) {
                 if (profile[i] < lower[i] || profile[i] > upper[i]) return road;

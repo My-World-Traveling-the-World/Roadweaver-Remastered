@@ -9,6 +9,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -18,7 +19,10 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 为坡长严重不足的锁高端点提供候选。正式求坡仍按原始地形、结构锁和实际跨度决定能否使用。 */
 public final class PinnedMountainDetour {
-    public record Candidate(List<BlockPos> path, int first, int last) {
+    public record Candidate(List<BlockPos> path, int first, int last, boolean elevated) {
+        public Candidate(List<BlockPos> path, int first, int last) {
+            this(path, first, last, false);
+        }
         public List<BlockPos> changed() { return path.subList(first, last + 1); }
     }
 
@@ -57,7 +61,19 @@ public final class PinnedMountainDetour {
         if (planner.missing <= terrain.radius() || terrain.radius() <= 2 * planner.run
                 || planner.axis.sign() == 0) return false;
         int limiter = planner.reverse ? path.size() - 1 - conflict.limitingStation() : conflict.limitingStation();
-        return planner.search(limiter, accept);
+        if (planner.search(limiter, accept)) return true;
+        // 山尖向四面陡降，等高线折返也可能无处支撑。仅在两端锁高的短窗口内试干谷桥。
+        return limiter == 0 && planner.viaduct(accept);
+    }
+
+    private boolean viaduct(Predicate<Candidate> accept) {
+        var settings = ConfigService.routeSettings();
+        if (!settings.bridgeEnabled() || settings.bridgeUseBuoysInstead()) return false;
+        return MountainViaduct.search(uphill.getLast().atY(goal), uphill.getFirst(), run, terrain, line -> {
+            if (!fits(line) || !MountainApproachProfile.dryApproach(line, terrain)) return false;
+            var path = reverse ? line : line.reversed();
+            return accept.test(new Candidate(path, 0, path.size() - 1, true));
+        });
     }
 
     private boolean search(int limiter, Predicate<Candidate> accept) {

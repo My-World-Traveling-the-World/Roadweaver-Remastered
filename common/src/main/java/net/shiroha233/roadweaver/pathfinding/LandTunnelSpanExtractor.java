@@ -103,7 +103,9 @@ final class LandTunnelSpanExtractor {
                 continue;
             }
             for (int i = candidate.start(); i <= candidate.end(); i++) {
-                envelopeSealed[i] = !crossing[i] && prominence[i] >= TunnelEnvelopeCriterion.TARGET_BURIAL_BLOCKS;
+                // 折返时下方的小山脊也有突起度。路面已高出山脊的站不能作为洞身向两侧延伸洞口。
+                envelopeSealed[i] = !crossing[i] && terrainHeight[i] >= footprint.targetY().get(i)
+                        && prominence[i] >= TunnelEnvelopeCriterion.TARGET_BURIAL_BLOCKS;
             }
         }
         return envelopeSealed;

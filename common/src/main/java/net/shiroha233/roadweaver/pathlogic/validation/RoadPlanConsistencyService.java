@@ -140,9 +140,10 @@ public final class RoadPlanConsistencyService {
         List<RoadSpan> physical = PathSpanExtractor.extractSpans(
                 road.roadSegmentList(), level, cache, terrain, streams, bridgeMinWaterDepth,
                 spanExtractionCache);
-        physical = PathSpanExtractor.refineTunnelSpans(
-                physical, road.roadSegmentList(), road.targetY(), level, cache);
+        // 先划定全幅临空段。洞口向外寻找稳定地表时必须止于桥头，不能横穿整段干谷桥。
         physical = FillBridgeExtender.refineFinalFillBridgeSpans(
+                physical, road.roadSegmentList(), road.targetY(), level, cache);
+        physical = PathSpanExtractor.refineTunnelSpans(
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
         RoadData merged = mergeRecomputedSpans(road, physical);
         // Streams 河岸外延在合并后保留原桥，再接岸；无模组时原流程不变。

@@ -192,18 +192,16 @@ class PinnedApproachTest {
     }
 
     @Test
-    void pinnedClimbLengthIsReservedInsideTheExistingRepairBudget() {
+    void pinnedClimbReservesTheSustainedGradeRunEvenAtNearEndpoints() {
         double baseline = 221.08326112068522;
         double oldCap = baseline * 1.05;
-        for (int step : new int[]{1, 2, 4}) {
-            double budget = SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, step, 1);
-            assertEquals(oldCap, budget, "1056真实高差62格，普通单位站坡至少约124格，原221格走廊已留足距离");
-            double shortBudget = SearchBudgetPolicy.profileLengthBudget(100.0D, 100.0D, 62, step, 1);
-            assertTrue(shortBudget >= 124.0D, "短走廊仍须补足62格爬升需要的普通坡长");
-            assertTrue(shortBudget <= 200.0D, "仍沿用现有有界追加路程，不能无限放大搜索");
+        int run = GradeCap.riseStations(GradeCap.current());
+        for (int perTwo : new int[]{1, 2}) {
+            assertTrue(SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, perTwo) >= 62 * run);
+            assertTrue(SearchBudgetPolicy.profileLengthBudget(240, 40, 60, perTwo) >= 60 * run);
         }
-        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 0, 2, 1));
-        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, 2, -1));
+        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 0, 1));
+        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, -1));
     }
 
     @Test
@@ -323,7 +321,8 @@ class PinnedApproachTest {
         assertEquals(shelf.stream().map(p -> p.atY(0)).toList(), result.stream().map(p -> p.atY(0)).toList());
         assertEquals(end, result.getLast());
         assertEquals(6 * Math.sqrt(2), AccurateGradeRepairPlanner.routeLength(result), 0.001);
-        assertEquals(9, ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 100, 100, 0.5D, 4));
+        assertTrue(ProfileSurfaceRepair.pinnedApproachLengthBudget(40, 60, 53, 0.5D, 52) >=
+                60 * GradeCap.riseStations(GradeCap.current()));
     }
 
     @Test

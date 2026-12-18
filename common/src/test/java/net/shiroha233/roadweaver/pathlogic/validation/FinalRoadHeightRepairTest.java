@@ -66,19 +66,29 @@ class FinalRoadHeightRepairTest {
     }
 
     @Test
-    void fixedEndpointsCanUseTheExistingLimitedTwoBlockTransitions() {
+    void aSingleTwoBlockCliffIsRepairedBeforePublicationInEitherDirection() {
+        var heights = List.of(100, 100, 100, 102, 102, 102);
+        for (var slope : List.of(heights, heights.reversed())) {
+            var cliff = road(slope, null, 0, 0);
+            var result = RoadDataValidator.validateForPublication(cliff);
+            assertEquals("invalid-height-step", result.reason());
+            assertEquals(3, result.index());
+            var repaired = FinalRoadHeightRepair.repair(cliff, p -> 101);
+            assertTrue(RoadDataValidator.validateForPublication(repaired).valid());
+            assertEquals(slope.getFirst(), repaired.targetY().getFirst());
+            assertEquals(slope.getLast(), repaired.targetY().getLast());
+            assertTrue(repaired.targetY().contains(101));
+            assertTrue(repaired.spans().isEmpty());
+        }
+    }
+
+    @Test
+    void eightUnitStepsCannotCoverTenBlocksOfRise() {
         var road = road(List.of(64, 66, 68, 70, 70, 70, 72, 72, 74), null, 0, 0);
         assertEquals("invalid-height-step", RoadDataValidator.validateFinalRoad(road).reason());
         var repaired = RoadDataValidator.repairFinalHeightSteps(road);
-        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
-        assertEquals(64, repaired.targetY().getFirst());
-        assertEquals(74, repaired.targetY().getLast());
-        int exceptions = 0;
-        for (int i = 1; i < repaired.targetY().size(); i++) {
-            if (Math.abs(repaired.targetY().get(i) - repaired.targetY().get(i - 1)) == 2) exceptions++;
-        }
-        assertEquals(2, exceptions, "八段提升十格只需要两次现有允许的两格过渡");
-        assertTrue(repaired.spans().isEmpty());
+        assertSame(road, repaired, "坡长不足时保留锁高和原始冲突，交回规划绕行");
+        assertFalse(RoadDataValidator.validateForPublication(repaired).valid());
     }
 
     @Test

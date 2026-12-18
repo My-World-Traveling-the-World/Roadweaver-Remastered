@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -19,6 +21,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 以两格站距的平路为基准，区分需要重建跨度的错误和可以进入末次修坡的高差。 */
 class RoadDataValidatorFailureModesTest {
+
+    @Test
+    void stackedClearanceDependsOnTheLowerRoadInEitherDirection() {
+        var centers = new ArrayList<BlockPos>();
+        for (int x = -16; x <= 40; x++) centers.add(new BlockPos(x, 64, 0));
+        for (int z = 1; z <= 40; z++) centers.add(new BlockPos(40, 64 + z / 7, z));
+        for (int x = 39; x >= 0; x--) centers.add(new BlockPos(x, 64 + (80 - x) / 7, 40));
+        for (int z = 39; z >= -16; z--) centers.add(new BlockPos(0, Math.min(78, 64 + (120 - z) / 7), z));
+        var lower = new RoadSpan(new BlockPos(-8, 64, 0), new BlockPos(8, 64, 0), SpanType.TUNNEL);
+        var upper = new RoadSpan(new BlockPos(0, 78, 8), new BlockPos(0, 78, -8), SpanType.TUNNEL);
+        for (var line : List.of(centers, centers.reversed())) {
+            var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(line, 3);
+            for (var tunnel : List.of(lower, upper)) {
+                var road = new RoadData(3, 1, List.of(), List.of(), stations, List.of(tunnel),
+                        line.stream().map(BlockPos::getY).toList(), 1, 2);
+                var check = RoadDataValidator.validateForPublication(road);
+                assertEquals(tunnel == lower, check.valid(), () -> "下层有洞时允许上跨，反向仍按路面高判断 " + check);
+            }
+        }
+    }
 
     @Test
     void reloadingPreservesTwoTunnelSpansWithTheSameHorizontalEndpoints() {
@@ -314,16 +336,33 @@ class RoadDataValidatorFailureModesTest {
     }
 
     @Test
-    void 少量高度例外是被容忍的() {
+    void 两格间距的稀疏站仍允许在中间补步() {
         RoadData base = road(11);
         List<Integer> heights = new ArrayList<>(base.targetY());
         heights.set(5, 66);   // 单次跳 2 格，在 MAX_HEIGHT_STEP_EXCEPTIONS(3) 之内
         RoadData ok = withSegments(base, base.roadSegmentList(), heights, List.of());
         RoadDataValidator.ValidationResult r = RoadDataValidator.validateFinalRoad(ok);
-        assertTrue(r.valid(),
-                "★ 少量（≤3 次）高度例外是**明确容忍**的 —— 合并/修复会让相邻剖面差一格。"
-                        + "若这里红了，说明容忍窗口被收掉，正常合并出来的路会被整条丢弃。"
-                        + "实际 reason=" + r.reason() + " detail=" + r.detail());
+        assertTrue(r.valid(), r::detail);
+    }
+
+    @Test
+    void publicationChecksTheActualDeckLengthAfterHeightDriftAndConfigChanges() {
+        var base = road(15);
+        var stations = base.roadSegmentList();
+        var span = new RoadSpan(stations.get(1).middlePos().above(), stations.get(13).middlePos().below(), SpanType.BRIDGE);
+        var road = withSegments(base, stations, base.targetY(), List.of(span));
+        var config = new ModConfig();
+        config.bridge().setUseBuoysInstead(false);
+        for (int max : new int[]{24, 16, 24}) {
+            config.bridge().setMaxLengthBlocks(max);
+            try (var ignored = ConfigService.useRouteSettings(config.snapshot())) {
+                var result = RoadDataValidator.validateForPublication(road);
+                if (max == 16) {
+                    assertEquals("bridge-over-length-limit", result.reason());
+                    assertEquals(1, result.index());
+                } else assertTrue(result.valid(), result::detail);
+            }
+        }
     }
 
     @Test

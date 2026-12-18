@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFallback;
@@ -256,10 +257,22 @@ final class TargetProfileSolver {
             LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
                     deckFailure.toString());
         }
+        // 只有经路幅精采判定的干谷桥可以保留折返坡面。原有接入锁和实测水位优先。
+        var viaduct = ProfileCandidateScope.viaductReference(centers);
+        if (isCrossing != null && viaduct != null) {
+            for (int i = 0; i < n; i++) {
+                if (isCrossing[i] && !fixed[i] && deckFloor[i] == Integer.MIN_VALUE) {
+                    pin[i] = viaduct[i];
+                    fixed[i] = true;
+                }
+            }
+        }
         int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
         int maxStep = Math.max(1, (perTwo + 1) / 2);
+        // 山腰干谷桥只负责支撑，不承担抬高避水的任务。桥头和短跨同样要守整段缓坡。
         var gradeWindow = request.gradeCrossing() == null ? null
-                : ProfileGradeWindow.from(centers, request.gradeCrossing(), deckFloor, GradeCap.current());
+                : ProfileGradeWindow.from(centers, viaduct == null ? request.gradeCrossing() : null,
+                        deckFloor, GradeCap.current());
         var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
                 new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow,
                         request.ceilingY()), maxStep, perTwo);
@@ -267,6 +280,8 @@ final class TargetProfileSolver {
         boolean mountain = ProfileCandidateScope.isMountainDetour(centers);
         int maxCut = Math.max(0, gradeLimits.cut(mountain));
         int maxFill = Math.max(0, gradeLimits.fill(mountain));
+        // 干谷桥边缘留在桥下界以内的短接坡允许使用路肩填筑额度，零填方设置仍生效。
+        if (viaduct != null && maxFill > 0) maxFill = Math.max(maxFill, RoadConstructionSafety.crossSectionFillLimit(0, 0));
         return new ProfileWindow(constraints, maxCut, maxFill, maxStep, perTwo);
     }
 

@@ -16,6 +16,25 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 final class MountainApproachProfile {
     private MountainApproachProfile() {}
 
+    /** 只补干地临空段。缺列、水体、深切交回其他候选，桥下净空由施工断面复核。 */
+    static boolean dryApproach(List<BlockPos> line, PinnedMountainDetour.Terrain terrain) {
+        TaskFailures.throwIfInterrupted();
+        var sections = PathPostProcessor.rasterizeStations(line, terrain.width());
+        var samples = terrain.sample().apply(sections.stream().flatMap(s -> s.positions().stream()).toList());
+        boolean elevated = false;
+        for (var section : sections) {
+            int deck = section.middlePos().getY();
+            for (var column : section.positions()) {
+                var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return false;
+                int cut = terrain.height().applyAsInt(sample) - deck;
+                if (cut > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH) return false;
+                if (-cut > RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH) elevated = true;
+            }
+        }
+        return elevated;
+    }
+
     private record Bounds(int[] upper, int[] ground, int[] shoulder) {
         Bounds(int[] ground) {
             this(new int[ground.length], ground, new int[ground.length]);

@@ -20,6 +20,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class MountainApproachProfileTest {
     @Test
+    void dryViaductDistinguishesShoulderCutWaterAndMissingSamples() {
+        var line = IntStream.rangeClosed(0, 20).mapToObj(x -> new BlockPos(x, 80, 0)).toList();
+        var samples = new HashMap<Long, AccurateHeightSample>();
+        for (var section : PathPostProcessor.rasterizeStations(line, 5)) {
+            for (var pos : section.positions()) {
+                samples.put(AccurateHeightSample.key(pos.getX(), pos.getZ()), new AccurateHeightSample(80, 80, 80));
+            }
+        }
+        var terrain = new PinnedMountainDetour.Terrain(96, 5, points -> samples,
+                AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+        assertFalse(MountainApproachProfile.dryApproach(line, terrain), "平地无需高架");
+        samples.put(AccurateHeightSample.key(9, 0), new AccurateHeightSample(62, 62, 62));
+        long edge = AccurateHeightSample.key(10, 2);
+        assertNotNull(samples.put(edge, new AccurateHeightSample(90, 90, 90)));
+        assertTrue(MountainApproachProfile.dryApproach(line, terrain));
+        samples.put(edge, new AccurateHeightSample(91, 91, 91));
+        assertFalse(MountainApproachProfile.dryApproach(line, terrain), "第十一格应另查隧道或改线");
+        samples.put(edge, new AccurateHeightSample(80, 79, 80));
+        assertFalse(MountainApproachProfile.dryApproach(line, terrain), "水边应按实际水位求解");
+        samples.remove(edge);
+        assertFalse(MountainApproachProfile.dryApproach(line, terrain));
+    }
+
+    @Test
     void shortMountainApproachKeepsBothPinsAndEnoughSpaceForTheWideBend() {
         var high = new BlockPos(0, 206, 0);
         var low = new BlockPos(48, 188, 64);

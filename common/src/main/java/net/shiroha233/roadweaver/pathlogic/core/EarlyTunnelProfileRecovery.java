@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -62,8 +63,7 @@ final class EarlyTunnelProfileRecovery {
         Road.LOGGER.info("【路线跨度提取阶段结果】 RoadWeaver route stage=span_extraction connection={}->{} spans={} {}",
                 owner.connection.from(), owner.connection.to(), spans.size(), RoadSpanProfileOps.summarizeSpans(spans));
         // 所有求坡模式都先比较水下穿行，再按实际覆土保留地上跨越。
-        boolean previewBridges = true;
-        Supplier<RoadProfileRecovery.Profile> initial = () -> finish(context, segments, spans, UnaryOperator.identity(), previewBridges);
+        Supplier<RoadProfileRecovery.Profile> initial = () -> finish(context, segments, spans, UnaryOperator.identity(), true);
         if (!automatic) return initial.get();
         var raw = data(template, segments, spans, segments.stream().map(station -> station.middlePos().getY()).toList());
         return recover(initial, () -> variants(context, raw), variant -> {
@@ -188,6 +188,12 @@ final class EarlyTunnelProfileRecovery {
                 Road.LOGGER.debug("【水底方案不可行，继续求解已选跨越】 {}", unusableTunnel.conflict());
             }
         }
+        BiFunction<List<RoadSpan>, List<Integer>, List<RoadSpan>> classifyFill = (physical, profile) ->
+                filter.apply(FillBridgeExtender.refineFinalFillBridgeSpans(
+                        physical, segments, profile, context.level(), context.cache()));
+        // 高架折返先用提案划出临空段，否则普通路基填方上限会在首次求坡前压低山尖锁高。
+        var proposedDeck = ProfileCandidateScope.viaductProfile(segments);
+        if (proposedDeck != null) spans = classifyFill.apply(spans, proposedDeck);
         var mutable = new ArrayList<>(spans);
         var heights = compute(context, segments, mutable, filter);
         spans = filter.apply(PathSpanExtractor.refineTunnelSpans(mutable, segments, heights, context.level(), context.cache()));
@@ -204,8 +210,7 @@ final class EarlyTunnelProfileRecovery {
                     var marked = settleSteep ? ProfileCandidateGeometry.markSteepStations(planned, profile)
                             : RoadProfileRecovery.retainPermittedSteepStations(planned, profile);
                     return new RoadProfileRecovery.Profile(marked, refined, profile, context.mode());
-                }, current -> filter.apply(FillBridgeExtender.refineFinalFillBridgeSpans(
-                        current.spans(), segments, current.heights(), context.level(), context.cache())));
+                }, current -> classifyFill.apply(current.spans(), current.heights()));
         // canonicalize 若报告同层自交端点，保留带第二冲突站的局修见证，由外层会话恢复。
         var canonical = RoadUnitStations.canonicalize(finished);
         if (canonical != finished) Road.LOGGER.info("【定稿高程消除同列路层端点歧义】 [ROAD-PROFILE-UNIT] stage=profile stations={}",

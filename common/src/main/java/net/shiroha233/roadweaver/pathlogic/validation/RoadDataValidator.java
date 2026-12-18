@@ -60,11 +60,28 @@ public final class RoadDataValidator {
     public static ValidationResult validateForPublication(RoadData road) {
         var data = validateFinalRoad(road);
         if (!data.valid()) return data;
+        var bridge = validateBridgeLimit(road);
+        if (!bridge.valid()) return bridge;
         var clash = findFootprintClash(road, List.of(), i -> false);
         return clash == null ? data : ValidationResult.failure("full-width-clearance-conflict", clash.later(),
                 clash.column(), "stations=" + clash.earlier() + "/" + clash.later()
                         + " profileY=" + road.targetY().get(clash.earlier()) + "/" + road.targetY().get(clash.later())
                         + (clash.pavementConflict() == null ? "" : " pavementConflict=" + clash.pavementConflict()));
+    }
+
+    /** 候选改线与定稿共用施工计划中的实际限长，含相邻桥段合并。 */
+    public static ValidationResult validateBridgeLimit(RoadData road) {
+        // 限长随本次施工配置变化，不能缓存到只按道路实例复用的数据校验结果中。
+        var settings = ConfigService.routeSettings();
+        if (settings.bridgeMaxLengthBlocks() > 0 && road.spans().stream().anyMatch(s -> s.type() == SpanType.BRIDGE)) {
+            var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), settings);
+            int skipped = frame.firstSkippedStation();
+            if (skipped >= 0) {
+                return ValidationResult.failure("bridge-over-length-limit", skipped,
+                        road.roadSegmentList().get(skipped).middlePos(), "maxLength=" + settings.bridgeMaxLengthBlocks());
+            }
+        }
+        return ValidationResult.success();
     }
 
     public record PavementConflict(int pavedStation, int clearingStation, BlockPos pavement,
@@ -133,8 +150,7 @@ public final class RoadDataValidator {
                             column.getX(), column.getZ(), centers, profile, earlier, 2) : profile[earlier];
                     long separation = Math.abs((long) y - oldY);
                     // 只要下层是洞身且竖向间距足以留出洞顶保护层，就可让上层地表路或高架桥经过。
-                    boolean stackedTunnel = tunnel[earlier]
-                            && separation >= RoadTunnelBuilder.roofOffset() + 4;
+                    boolean stackedTunnel = clearsLowerTunnel(oldY, tunnel[earlier], y, tunnel[i]);
                     int sectionWidth = tunnel[i] || tunnel[earlier] ? candidate.width() + 4 : candidate.width();
                     if (separation >= 2 && !stackedTunnel
                             && !sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
@@ -148,6 +164,12 @@ public final class RoadDataValidator {
             }
         }
         return null;
+    }
+
+    /** 折返时先经过的站也可能在上层。局搜与定稿均按当前共列的实际铺面高度决定下层。 */
+    public static boolean clearsLowerTunnel(int firstY, boolean firstTunnel, int secondY, boolean secondTunnel) {
+        return (firstY < secondY ? firstTunnel : secondTunnel)
+                && Math.abs((long) firstY - secondY) >= RoadTunnelBuilder.roofOffset() + 4;
     }
 
     /** 一次验收按站懒建铺面列，避免每对共列都重算整站插值和半砖归属。 */
@@ -338,7 +360,7 @@ public final class RoadDataValidator {
         return null;
     }
 
-    /** 先报告首处硬断层。全路没有硬断层时，才报告两格台阶首次超过容许次数的位置。 */
+    /** 硬断层优先。相邻施工站之间无处补台阶，首次两格跳变就交给末次接坡。 */
     private static ValidationResult validateHeightSteps(RoadData road, boolean[] protectedGap) {
         var segments = road.roadSegmentList();
         var targetY = road.targetY();
@@ -350,7 +372,13 @@ public final class RoadDataValidator {
                 if (heightStep > RoadConstants.MAX_HEIGHT_STEP + 1) {
                     return heightStepFailure("height-step-over-hard-limit", segments, targetY, i, heightStep);
                 }
-                if (++heightStepExceptions == RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS + 1) firstExcessStep = i;
+                if (firstExcessStep < 0) {
+                    var previous = segments.get(i - 1).middlePos();
+                    var current = segments.get(i).middlePos();
+                    boolean adjacent = Math.abs(previous.getX() - current.getX()) <= 1
+                            && Math.abs(previous.getZ() - current.getZ()) <= 1;
+                    if (adjacent || ++heightStepExceptions > RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS) firstExcessStep = i;
+                }
             }
         }
         if (firstExcessStep > 0) {
