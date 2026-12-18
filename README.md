@@ -108,3 +108,12 @@ flowchart LR
 - 原作基于 [shiroha233 的 RoadWeaver](https://github.com/shiroha-233/RoadWeaver) 进行深度架构重制与算法迭代。
 - 设计灵感亦借鉴自 [Countered's Settlement Roads](https://modrinth.com/mod/countereds-settlement-roads) 与 [RoadArchitect](https://github.com/FranckRJ/RoadArchitect)。
 - 本项目采用 [MIT 许可证](LICENSE) 开源；第三方声明与版权归属请参阅 [NOTICE](NOTICE)。
+---
+
+## 🧩 云游四海生态
+
+本项目属于 **[云游四海（PlainCraft）](https://github.com/My-World-Traveling-the-World)** Minecraft 1.21.1 Fabric 开源模组生态：
+
+- 🌏 **[云游四海组织主页](https://github.com/My-World-Traveling-the-World)** — 全生态 44 个公开模组/组件索引与世界生成架构总览
+- 🔌 **[PlainCraft-Worldgen-API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API)** — 公共世界生成与负载协同前置契约（`roadweaver_api`）
+- 🌊 **[Streams-Reflowing](https://github.com/My-World-Traveling-the-World/Streams-Reflowing)** → 🏯 **[PlainCraft-Great-Wall](https://github.com/My-World-Traveling-the-World/PlainCraft-Great-Wall)** → 🛤️ **[Roadweaver-Remastered](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered)** — 主世界严格串行生成核心三部曲
