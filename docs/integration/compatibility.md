@@ -1,0 +1,57 @@
+# 模组兼容性说明
+
+---
+
+## 1. 云游四海系列与结构保护模组
+
+### Streams Reflowing（河流）
+- **状态**：✅ 已深度兼容
+- **机制**：
+  - 开局由 `RoadRiverStartupProbe` 轮询本存档的 `RiverPlanApi.startup(world)`，等待阶段进入 `COMPLETE` 或 `DISABLED`（若进入 `FAILED`/`STOPPED` 则中止道路启动）。
+  - 通过 `StreamsPlanContractAccess`（实现 `StreamsPlanAccess`）读取河道、走廊与湖泊规划水位与河床高度，无需反射内部数据类。
+  - 道路顶层施工特征注册在 `dev.streamsreflowing.compat.roadweaver.RoadWeaverPathFeature` 包名下，避免被河流模组的通用植被否决误拦。
+
+### PlainCraft Great Wall（万里长城）
+- **状态**：🚧 部分兼容（施工保护已接线，规划期避让与城门协商待完成）
+- **机制**：
+  - 开局等待 `GreatWallPrewarmCompat`（通过 `GreatWallReadinessApi`）确认长城预热与占地恢复完成。
+  - 地形压印阶段 `BeardifierMixin` 调用 `GreatWallRoadGuard.coarseBlocks(x, z)` 在长城走廊内抑制道路地形压印。
+  - 施工、清理、挖方、桥梁、浮标与装饰阶段通过 `GreatWallRoadGuard` → `WallRoadAdapter` 查询 `WallRoadApi.blocks(...)` / `blocksWithin(...)`，遇到墙体（含余量）自动止于墙脚或保留保护方块。
+- **已知边界**：
+  - ⚠️ **粗路径规划/选线阶段尚未调用 `WallRoadApi` 避让墙体**。
+  - ⚠️ **城门穿行/开口协商尚未接线**（对应 `TASKS.md` 中的 `L02`）。
+
+### Tan's Huge Trees（巨树）
+- **状态**：✅ 已兼容
+- **机制**：通过 `RoadWeaverApi.reserveStructure(...)` 调用 `HugeTreeReservation.reserveResult(...)`，反射读取 `Caches$TreeShape.getTreeShapeData` 并按旋转/镜像/倒伏方向投影精确树干占用列（自动过滤 `#nature_stuffs/` 与 `/rock` 模板）。寻路时获取不可变 `PlanningMask`，施工按实时占用避让并在区块完成道路特征后按区块释放（`releaseChunk`）。
+
+---
+
+## 2. 地图底图模组
+
+### Diorama（推荐底图）
+- **版本匹配**：`DioramaBackgroundCompat` 匹配 `0.11.\d++1.21(.1|-1.21.1)`。
+- **行为**：在 H 道路地图中只读读取 Diorama 内存中已采集的地表快照绘制俯视底图，按相同世界 X/Z 对齐道路、桥隧和手绘点位；不加载额外区块，也不修改 Diorama 原生地图标记或存档。
+
+### Xaero's World Map
+- **模组 ID**：`xaeroworldmap`
+- **行为**：`XaeroMapBackgroundRenderer` 在检测到已安装且存在可用 `WorldMapSession` 时，通过反射借用其 `GuiMap` 单帧相机渲染作为 H 地图底图，渲染结束后恢复静态状态字段；若反射绑定或版本不匹配，则自动静默降级为普通道路叠加图。
+
+---
+
+## 3. 性能与世界预生成模组
+
+### Chunky AutoGen / HyperSpeed
+- **机制**：外部模组通过 `RoadLoadSignalsRegistry` 注册 `RoadLoadSignals`（含旧身份 `"chunky-autogen"`、`"hyperspeed"`，也支持任意自定义 `ownerId` 参与统一投票）。
+- **协同动作**：
+  - `LoadSignalBridge.RuntimeSignals` 汇总所有提供方的 `shouldPauseAuxiliaryWorldgen`、`shouldPauseRoadCoordinator`、`foregroundInteraction`、`cpuProtection` 保护标记，并对推荐线程数与规划道数取最小值（保守限流）。
+  - Chunky 独占预生成开始时，`ServerPlanningHooks` 触发 `RuntimeLoadPolicy.onChunkyOwnershipStarted` 释放可重建缓存；同时提供泄漏看门狗避免独占标志永久卡死。
+
+---
+
+## 4. 第三方地形与树木模组
+
+- **Oh The Trees You'll Grow（OTYG）**：通过 `@Pseudo` Mixin `TreeFromStructureNBTFeatureMixin` 与 `TreeFromStructureNBTFeatureV2Mixin` 拦截在道路及保护带上生成 NBT 树木结构。
+- **ReTerraForged（RTF）**：通过 `@Pseudo` Mixin `RTFTemplateFeatureMixin` 与 `RTFBushFeatureMixin` 拦截模板树与灌木覆盖道路。
+- **Tectonic 等重型噪声地形**：兼容运行，模组内建有专属提示 `tip.roadweaver.loading.tectonic`；建议适当调小 `initialPlanRadiusChunks` 并启用 OpenCL 粗采样。
+- **原版树木与大型植被**：通过 `TreeFeatureMixin`、`HugeMushroomFeatureMixin`、`HugeFungusFeatureMixin`、`BambooFeatureMixin`、`GenericVegetationFeatureMixin` 受 `roadAppearance.preventTreesOnRoad` 统一控制。

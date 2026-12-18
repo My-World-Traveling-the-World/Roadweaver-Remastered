@@ -1,0 +1,37 @@
+# 数据流设计
+
+RoadWeaver Remastered 的单条及整网道路遵循 **“结构发现 → 地形采样 → 拓扑选边 → 连续求路 → 纵坡/跨度/保护定稿 → 分片落盘 → 分刻按区块施工 → 地图发布”** 的清晰管线。
+
+---
+
+## 端到端数据流
+
+```mermaid
+flowchart LR
+    S["1. 结构发现与预测 (StructureDiscovery / Prediction)"] --> T["2. 粗地形采样 (CPU / OpenCL + CoarseTerrainTile)"]
+    T --> G["3. 测地代价图与 MST 连边 (PIPELINE Topology + Component Join)"]
+    G --> B["4. 单路连续寻路 (BandPathfinder: FMM + ElasticBand)"]
+    B --> P["5. 精采样与纵坡求解 (TargetProfileSolver / Repair)"]
+    P --> V["6. 跨度分类与终态保护验证 (Bridge/Culvert/Tunnel + FinalValidator)"]
+    V --> D["7. 分片持久化与路口协调 (RoadShardStorage / JunctionCoordinator)"]
+    D --> C["8. 跨刻分块施工 (PathFeature / LoadedChunkRoadBackfill + Ledger v3)"]
+    D --> M["9. 客户端地图同步与渲染 (MapPatchService / RoadOverlayProvider)"]
+```
+
+---
+
+## 各环节核心数据结构与流转要点
+
+1. **配置快照隔离（`ModConfig` / `RouteScope`）**
+   - 每个规划或生成任务在入口调用 `ConfigService.captureRouteSettings()` 获取只读配置副本并绑定到工作线程，保证同一条路从粗搜到定稿不会因玩家中途改菜单而出现参数撕裂。
+2. **粗地形采样与会话复用（`TerrainSamplingSessions` / `CoarseTerrainTile`）**
+   - 在 `COARSE_CORRIDOR`（默认）模式下，粗采样优先复用原版 preliminary surface；满足条件时通过 `OpenCLCoarseHeightBatchSampler` 批量计算并由磁盘瓦片按生成器与参数指纹隔离缓存。
+   - 开局首轮粗搜与结构复核之间的草稿通过 `DeferredRouteBatch` 携带坡差、缺片与桥隧倾向交接，输入一致时免重复求解。
+3. **拓扑与连接状态机（`StructureConnection` & `ConnectionStatus`）**
+   - 连接在 `PLANNED → GENERATING → COMPLETED / PROTECTED_GAP / FAILED / FILTERED` 间流转，由 `WorldDataProvider` 与 `ConnectionTopologyReconciler` 维护唯一三维端点视图与原子替换。
+4. **定稿产物（`RoadData`）**
+   - 包含 `roadType`（人工/自然）、站位列表（`RoadSegmentPlacement`，含中心点与宽度列）、定稿高度序列（`targetY`）、跨度表（`RoadSpan`：桥、短跨、涵洞、隧道、借道、保护缺口）以及道路指纹（`fingerprint`）。
+5. **施工与完工确认（`RoadWorldgenPlanCache` + `RoadConstructionLedger`）**
+   - 区块加载或世界生成 feature 回调时，按 `RoadShardStorage` 索引编译当前区块的 `RoadChunkSlice` 与建造帧；施工完成后向 v3 施工台账写入 `(ChunkPos, roadFingerprint)` 结案记录，防止重进重复施工。
+6. **地图增量发布（`MapPatchService`）**
+   - 拓扑变更、施工缺口变化或新路提交后，按字节/计数拆包（`MapPacketSplit`）异步增量推送到拥有 `/roadweaver mapaccess` 权限的客户端。

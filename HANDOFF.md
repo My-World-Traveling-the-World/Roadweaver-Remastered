@@ -13,13 +13,13 @@ A106 圆锥山回放已打通。下一步核查 A109 的长桥、洞壳和 `tunn
 - `SavedRouteProfileReplay --strict-endpoints` 双向宽 3、5、9 六组均为 `offline-candidate-valid`。下坡宽 3、5 各 436 站、509.97 格，宽 9 为 431 站、442.43 格。上坡均 431 站，宽 3 为 438.28 格，宽 5、9 为 442.43 格。七格窗口最大升降 1，累计升降均为 60，最大明挖 2 至 7 格。逐站核对定稿 NBT 的甲板、限长和铺面，均无保护缺口。独立输出在 `build/a106/delivered/`，下坡 `d`、上坡 `u`。此前陡壁和横向斜坡的 681、575 站结果属于外审对照。
 - A107 单位站的两格跳变交回末次接坡。A108 折返按实际上下层核对净空，193 站倒序结果一致。桥端高程漂移按最近路层定位，桥长随本轮配置核算。新测试覆盖超长桥换侧、路肩挖深 10/11、缺列和积水。
 
-复核原始输入和失败记录在仓外 `_audit/双模组复核-20261218-Codex/replay/`。`recheck.py` 可在空目录复现原始输入。已归档的两份外审、独立探针与回放均按同目录索引查找。
+复核原始输入和失败记录在仓外 `<local-audit>/双模组复核-20261218-Codex/replay/`。`recheck.py` 可在空目录复现原始输入。已归档的两份外审、独立探针与回放均按同目录索引查找。
 
 ## 隔离服与证据保留
 
-当前暂停。恢复复测时，Codex 专属对话统一复用 `_audit/roadweaver-harness-retest/_fresh_route_09321/server`。先核对待测 JAR 摘要和唯一性，按场景切换模组及世界。基准目录里的历史包与当前开发包各有版本，启动前以待测清单为准。旧脚本有按轮复制整服的路径，下一次运行前改用这一个目录。
+当前暂停。恢复复测时，Codex 专属对话统一复用 `<local-audit>/roadweaver-harness-retest/_fresh_route_09321/server`。先核对待测 JAR 摘要和唯一性，按场景切换模组及世界。基准目录里的历史包与当前开发包各有版本，启动前以待测清单为准。旧脚本有按轮复制整服的路径，下一次运行前改用这一个目录。
 
-每轮退出后保留必要日志、摘要、失败快照、原始性能证据和明确需复测的存档。用完清理可重建临时副本，记录剩余占用。已有世界、区域、玩家数据和测试证据单独保留。旧实例的 `mods`、`config` 和资源包可按相对路径和 SHA-256 从仓外 `cleanup/旧隔离服配置与模组去重包.zip` 取回，运行缓存可重建。下方旧批次的工作服目录只用于追溯当时的证据。
+每轮退出后保留必要日志、摘要、失败快照、原始性能证据和明确需复测的存档。用完清理可重建临时副本，记录剩余占用。已有世界、区域、玩家数据和测试证据单独保留。旧实例的 `mods`、`config` 和资源包可按相对路径和 SHA-256 从仓外 `<local-audit>/archive/legacy-harness-dedup.zip` 取回，运行缓存可重建。下方旧批次的工作服目录只用于追溯当时的证据。
 
 ### 2026-12-18 A104 高山接坡与绕行
 
@@ -54,7 +54,7 @@ Codex专属隔离复测脚本已改为复用固定工作服，逐轮保留世界
 
 冻结新包`305D4876…7740F`的1056正式规划、原子换稿、分刻施工及重开通过。初始26条路变23条，同连接4份旧稿被1份新稿替换，其余22条不变。新稿1554站、指纹`-2881662499256828688`，152/152块完成，缺口和拒建为0，9401列形状、材质和通行全过，严格遍历到1553。站点探针及21份诊断通过，运行时46类来源与冻结包一致。四轮性能及dense采样等待长城全量测试结束后的空闲窗口，本轮并发功能耗时不用于提速结论。
 
-A104前向实际调用完整生产生成及发布验证，463.1秒后仍以`SLOPE_WINDOW`拒绝，站629、限制站620、所需74、可达72，44个候选均未接纳。checkpoint续跑实际仍是同一前向连接，900秒内93个候选均拒绝，没有整网落盘；不能记成反向通过或单纯等待超时。失败候选、线程转储与原始JFR已保留，正在继续核查接坡及跨度约束。完整证据在仓外`_audit/roadweaver-harness-retest/_fresh_route_09321/a92-preflight_20261217/ROAD_FUNCTIONAL_REPORT_20261218.md`。
+A104前向实际调用完整生产生成及发布验证，463.1秒后仍以`SLOPE_WINDOW`拒绝，站629、限制站620、所需74、可达72，44个候选均未接纳。checkpoint续跑实际仍是同一前向连接，900秒内93个候选均拒绝，没有整网落盘；不能记成反向通过或单纯等待超时。失败候选、线程转储与原始JFR已保留，正在继续核查接坡及跨度约束。完整证据在仓外`<local-audit>/roadweaver-harness-retest/_fresh_route_09321/a92-preflight_20261217/ROAD_FUNCTIONAL_REPORT_20261218.md`。
 
 ### 2026-12-18 A104 长坡许可交接
 
@@ -64,7 +64,7 @@ A104前向实际调用完整生产生成及发布验证，463.1秒后仍以`SLOP
 
 最终主套件3455项、Fabric8项、全新世界GameTest103项、Python33项及25份API/82份资源契约通过，跳过、中止和失败均为0。日志为`build/a104-permission-final-full-20261218.log`与`a104-permission-final-gametest-20261218.log`。首次重跑唯一失败是实际新增`RoadData`导入使依赖计数351→352，已逐项核对并更新，没有增加根包依赖方向。1440份维护代码最大993有效行，位于测试文件。
 
-正式包冻结在`build/a104-permission-isolation-release/`，8324172字节，SHA-256 `CB78F71F6F8F27FB9132E0E69F6DDA32E0ED35642C2306C21555B7CCE7FE01D6`。已部署到WAYFARING，旧305D包备份在`mod-backups/roadweaver-71613bd8883d41a6b23dfb10eb2fd607`，部署摘要见冻结目录`deployment.json`。隔离运行时53类核验通过，新增交接涉及的8类均来自该冻结件。
+正式包冻结在`build/a104-permission-isolation-release/`，8324172字节，SHA-256 `CB78F71F6F8F27FB9132E0E69F6DDA32E0ED35642C2306C21555B7CCE7FE01D6`。已部署到<minecraft-instance>，旧305D包备份在`<minecraft-instance>/mod-backups/roadweaver-71613bd8883d41a6b23dfb10eb2fd607`，部署摘要见冻结目录`deployment.json`。隔离运行时53类核验通过，新增交接涉及的8类均来自该冻结件。
 
 CB78新包1056正式规划、原子换稿、分刻施工和重开通过。索引26→23，换掉同连接4份旧NBT，其余22路保留；1554站、152块全部完成，9401列全幅形状、材质、通行及整路遍历通过，0缺口。两个洞段及半格方案实际执行，传送石上下两格保留。旧铺面的独立贡献未隔离测量，不将该结果扩写成全部新旧空间重叠均已验证。
 
@@ -74,11 +74,11 @@ A104同包前向1202.7秒内仍未产生有效稿，160个候选未接纳，正�
 
 ### 2026-12-18 A91 五轮施工性能回传
 
-北京时间08:43:38至09:05:03完成旧754F与新CB78两轮交替对照及新包密采样，总用时21分25秒。每轮均为新JVM与独立恢复模板世界，实际使用`LoadedChunkRoadBackfill.placeLoadedChunksExact`及延迟回填。五轮全部正常保存退出，152块、9401列及1554站严格形状、材质和通行通过，缺口与待建均为0。报告为仓外`_audit/roadweaver-harness-retest/_fresh_route_09321/a92-preflight_20261217/A91_CB78_PERFORMANCE_REPORT_20261218.md`，机器汇总为同目录`a91-performance-summary-cb78-1.json`。世界、日志和五份原始JFR保留。
+北京时间08:43:38至09:05:03完成旧754F与新CB78两轮交替对照及新包密采样，总用时21分25秒。每轮均为新JVM与独立恢复模板世界，实际使用`LoadedChunkRoadBackfill.placeLoadedChunksExact`及延迟回填。五轮全部正常保存退出，152块、9401列及1554站严格形状、材质和通行通过，缺口与待建均为0。报告为仓外`<local-audit>/roadweaver-harness-retest/_fresh_route_09321/a92-preflight_20261217/A91_CB78_PERFORMANCE_REPORT_20261218.md`，机器汇总为同目录`a91-performance-summary-cb78-1.json`。世界、日志和五份原始JFR保留。
 
 新包两轮自动入口调用P95为4.306/4.339毫秒、最大24.631/8.431毫秒，密采样最大15.817毫秒；旧包最大44.125/40.404毫秒。该入口五轮均无超过50毫秒调用。完整服务端刻仍约3.0%～3.7%超过50毫秒，最大1.06～1.31秒；延迟回填单次最大81.9～118.1毫秒。首块跨帧施工阶段累计127.5～171.1毫秒，各层指标分别保留。四轮完整进程旧均值181.65秒、新178.30秒，相差1.84%，两对样本与GC波动不足以确认稳定整体提速。整轮开局仍受A104阻塞。
 
-长城完整测试实际07:34:16已成功结束，收尾子代理断连后没有写出人为完成标记，隔离对话因此额外空等约1小时7分。主代理08:41接手取消该门槛，后续按真实进程、退出码和测试结果判断空闲窗口，部署及Git收尾独立进行。长城新83F3包08:44:57部署到WAYFARING，1157项JUnit与115项完整GameTest通过，新包FTB原生任务和冷重开通过，在线玩家自动检查及奖励另按长城清单核验。
+长城完整测试实际07:34:16已成功结束，收尾子代理断连后没有写出人为完成标记，隔离对话因此额外空等约1小时7分。主代理08:41接手取消该门槛，后续按真实进程、退出码和测试结果判断空闲窗口，部署及Git收尾独立进行。长城新83F3包08:44:57部署到<minecraft-instance>，1157项JUnit与115项完整GameTest通过，新包FTB原生任务和冷重开通过，在线玩家自动检查及奖励另按长城清单核验。
 
 ## 当前安排
 
@@ -142,7 +142,7 @@ A99施工实际生成回调paint约906.99毫秒；11次实际replay合计336毫�
 
 A100跨夜复测确认恢复顺序修复生效，局部净空恢复已实际执行。正式规划471.851秒后仍失败于洞内921/925站，最终为 `SLOPE_WINDOW`。该处高路铺面205进入低路必需净空204..208，平台、侧移与局搜候选均未通过。未生成新稿，同连接4份旧稿与全部26份道路NBT保持原样。新稿缺口、换稿、重开及施工性能均未进入验证，隔离服已停止。后续须对照局修锁高和跨度约束，不可只取消全幅检查放行。
 
-完整证据根目录为 `D:/云游四海-Mod源码/_audit/roadweaver-harness-retest/_fresh_route_09321/`。最新报告为 `a100_20261216/REPORT_A100_20261216.md`，失败完整路稿为 `a100_20261216/first-conflict-921-925-full-road.json`，原站及插站后候选位于同目录 `capture/`。目录名沿用启动日期，实际结束于北京时间12月17日。
+完整证据根目录为 `<local-audit>/roadweaver-harness-retest/_fresh_route_09321/`。最新报告为 `a100_20261216/REPORT_A100_20261216.md`，失败完整路稿为 `a100_20261216/first-conflict-921-925-full-road.json`，原站及插站后候选位于同目录 `capture/`。目录名沿用启动日期，实际结束于北京时间12月17日。
 
 A101继续处理局修拒因的反馈。平台试算曾报告终点954与限制站749之间高程215只能到178，但原恢复器只留下921/925的净空见证，后续搜索无法进入已有终点盘山接坡。现从候选求坡拒因中保留真实端点和原站对象仍存在的限制站，按原站序重新定位后尝试扩大绕行。候选下标不能直接用于旧站序，也不能解除真实端点或共享路面的锁高。
 
@@ -298,7 +298,7 @@ Python 证据工具 28 项、契约工具 5 项通过。冻结旧仓 25 份 API 
 
 冻结包为`build/a91-a104-isolation-release/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，8321567字节，SHA-256为`305D4876D526611298207EB2EE7A5125833A09897045E4AB8BC076A7EB77740F`。真实1006站输入的5328次局部检查微基准1344.359→342.306毫秒，冲突摘要一致，不能由此推导整轮倍数。正式1056、双向远端候选接受及首用帧对照仍由Codex专属隔离对话验证。
 
-已使用根目录`deploy.ps1`将该冻结包部署到WAYFARING的`mods`，复查只有一个启用的`roadweaver`，字节数与SHA-256均匹配。原0.9.160包移至同实例`mod-backups/roadweaver-93ca9c4e661645919b190072bc68021d`。部署清单见`build/a91-a104-isolation-release/deployment.json`，主客户端和玩家存档未启动。
+已使用本地部署脚本将该冻结包部署到<minecraft-instance>的`mods`，复查只有一个启用的`roadweaver`，字节数与SHA-256均匹配。原0.9.160包移至同实例`<minecraft-instance>/mod-backups/roadweaver-93ca9c4e661645919b190072bc68021d`。部署清单见`build/a91-a104-isolation-release/deployment.json`，主客户端和玩家存档未启动。
 
 当时独立复核确认 1006、1289 站路幅冲突可重现，侧移候选各自唯一。1495 站纵坡拒因可逐字段复现，1100 站快照缺少线程内坡度许可和候选偏好，原拒因无法完整复算。A105 已在 v2 中补齐新录制输入，旧样本见 `build/a104-review/constraint-summary.json`。
 
@@ -504,10 +504,10 @@ Windows 默认执行全部共享锁测试。`build/audit22-portable.log` 记录�
 
 ## 仓库与历史基线
 
-- 工作区为D:\云游四海-Mod源码，新版主仓为roadweaver-next。
+- 工作区为<workspace>，新版主仓为roadweaver-next。
 - 旧版整合包仓为roadweaver，功能对照固定提交2c6547a683f6219a5b7c9c4d9f871a77cf3751e0。
 - 新仓内有 [16 份冻结参照及 2 份候选原型](TASKS.md#frozenreference-文件名录)，另有 1 份施工事务文本夹具。涉及旧版行为时追到旧仓源码及其依赖。
-- 原版参考为RoadWeaver原版仓库，关联模组为streams-reflowing-src、plaincraft-great-wall、tanshugetrees及plaincraft-worldgen-api。
+- 原版参考为<vanilla-reference>，关联模组为streams-reflowing-src、plaincraft-great-wall、tanshugetrees及plaincraft-worldgen-api。
 - 0.9.319代码提交为89a0d9efb00777cb05a3549f9924405b21903b32。历史2553项离线回归、89项GameTest及成品摘要保存在build/validation319/release.json，原冻结件保留。
 - 正式客户端安装版本本轮未核对。
 
@@ -520,8 +520,8 @@ metric提供地形与障碍度量，topology在测地距离矩阵上选择连接
 以下命令供后续代码修改使用，依赖本机 JDK 21、Gradle 8.8 和已缓存的依赖。本批离线构建使用已缓存的依赖并附加 `--dependency-verification=off`。
 
 ```powershell
-$env:JAVA_HOME='C:\Program Files\Java\jdk-21'
-& 'C:\Users\18364\.gradle\wrapper\dists\gradle-8.8-bin\4u0rgm4geyrm56fyhoco0c9in\gradle-8.8\bin\gradle.bat' :fabric:test --rerun :fabric:compileGametestJava :fabric:remapJar --rerun :common:roadJUnitRegressionSuite --rerun --no-parallel --offline --console=plain --dependency-verification=off --stacktrace
+$env:JAVA_HOME='<java-home>'
+& '<gradle-home>\wrapper\dists\gradle-8.8\bin\gradle.bat' :fabric:test --rerun :fabric:compileGametestJava :fabric:remapJar --rerun :common:roadJUnitRegressionSuite --rerun --no-parallel --offline --console=plain --dependency-verification=off --stacktrace
 python -m unittest discover -s scripts/parity -v
 python -m unittest discover -s scripts/evidence -v
 python scripts/parity/verify_legacy_contract.py --api-root ../plaincraft-worldgen-api

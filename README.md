@@ -1,30 +1,110 @@
-# 云游四海 · RoadWeaver 重制版
+<div align="center">
 
-**沿路寻找村庄与遗迹，过桥渡河，穿隧道翻山。**
+# 🛤️ 云游四海 · 道路重制版
+### RoadWeaver Remastered
 
-`Minecraft 1.21.1` · `Fabric` · `Java 21+`
+沿路寻村与遗迹，过桥渡河，穿隧翻山；集成 BAND 测地寻路、OpenCL GPU 粗采样与三维手绘路网编辑。
 
-[安装](#安装) · [模组联动](#模组联动) · [版本更新](CHANGELOG.md) · [开发指南](HANDOFF.md) · [任务清单](TASKS.md)
+![Version](https://img.shields.io/badge/Version-2.3.1--1.21.1--plaincraft--direct--core.0.9.321-blue?style=flat-square)
+![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-brightgreen?style=flat-square)
+![Fabric](https://img.shields.io/badge/Fabric-%3E%3D0.16.10-beige?style=flat-square)
+![Java](https://img.shields.io/badge/Java-21-orange?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)
+[![GitHub Stars](https://img.shields.io/github/stars/My-World-Traveling-the-World/Roadweaver-Remastered?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/My-World-Traveling-the-World/Roadweaver-Remastered?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/issues)
+[![Contract Check](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/actions/workflows/contract-check.yml/badge.svg?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/actions/workflows/contract-check.yml)
 
-| 功能 | 游戏里的体验 |
-| --- | --- |
-| 自动路网 | 村庄与其他结构自动连线，道路顺着地形延伸并绕开受保护建筑。 |
-| 桥、隧道和坡道 | 遇水架桥，必要时穿山，整砖和半砖衔接地表坡道。 |
-| 路边设施 | 路牌、路灯和路边装饰随道路生成。 |
-| 路网地图 | 按 **H** 查看已规划的路线，也可以手绘连接。 |
+[文档中心](docs/README.md) · [快速开始](docs/guide/quick-start.md) · [配置指南](docs/guide/configuration.md) · [模组联动](docs/integration/overview.md) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
-## 安装
+</div>
 
-使用 **Fabric Loader 0.16.10+**，安装道路重制版、Fabric API、Cloth Config API 和[云游四海世界生成 API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)。各版本的成品状态见[版本更新](CHANGELOG.md)。
+---
 
-## 模组联动
+## 核心特性与实现状态
 
-道路可独立生成。合装兼容版本时，开局按 **河流 → 长城 → 道路** 推进，跳过未安装的阶段，前置只装一份。
+| 特性模块 | 状态 | 能力说明 |
+| --- | --- | --- |
+| **测地路网规划（PIPELINE + BAND）** | ✅ 已实现 | 基于测地代价最小生成树（MST）连边与分量补连，结合 Finsler 度量、Fast Marching 与弹性带平滑生成主世界道路（`minecraft:overworld`）。 |
+| **纵断面求坡与半砖缓坡** | ✅ 已实现 | 依据水平里程与两段高差约束（`GradeCap`）求解可施工高程，支持整砖与半砖平滑衔接、局部山体绕行与之字弯。 |
+| **桥梁、短跨与涵洞** | ✅ 已实现 | 支持程序化桥梁、模板桥（含桥墩/海晶灯/弧线弯曲）、深水浮标、干洼地/窄河短跨与浅水涵洞；相邻短间隔桥段自动合并。 |
+| **跨路并行共桥协商** | 🧪 实验性 | `bridge.shareRadius`（默认 `24` 格）在粗规划阶段协商共享过河点；施工前仍会核对实际桥面之后再复用。 |
+| **陆地与水下/海底隧道** | ✅ 已实现 | 支持陆地高地隧道、干封防水衬砌、山腰半开放断面与跨海海底隧道转换，以及路面突起削平控制。 |
+| **路旁设施与路边聚落** | ✅ 已实现 | 随路生成路灯、路标、路旁小型结构与路旁村庄，并提供 2 项路面踏足进度（`初识道路` / `踏上铺装道路`）。 |
+| **H 路网地图与双底图兼容** | ✅ 已实现 | 按 **H** 打开全屏道路地图，支持结构搜索、筛选、传送、权限控制（`/roadweaver mapaccess`）、玩家笔记，以及 **Diorama** 俯视快照底图与 **Xaero 世界地图** 兼容底图。 |
+| **J 键 3D 手绘路线编辑器** | ✅ 已实现 | 支持地图内画线与世界内 **J** 键实时 3D 拖拽编辑，共提供 **17 个可自定义键位**（含分段切换为路/桥/隧道、施工预览与区块预加载）。 |
+| **OpenCL GPU 粗采样与 CPU 回退** | ✅ 已实现 | 粗地形高度批量采样支持 OpenCL GPU 加速并自动回退至 CPU；精确地形采样固定运行于 CPU，游玩期默认回落 CPU 避免抢占渲染。 |
+| **长高差山地远端接坡 / 多层桥隧核查** | 🚧 开发中 | 离线回放与局部修坡已持续推进，长距离大高差整网落盘（`A104`）、路幅与多层桥隧断面（`A109`）、缺样恢复（`A110`）及预热耗时优化（`A112`）仍在迭代中。 |
+| **长城规划期避让与城门穿行协商** | 📋 计划中 | 规划阶段提前避让墙体与城门开口/穿行协商（`L02`）及跨模组串行启动全量核验（`L01`）正在推进。 |
+| **ModMenu 配置入口** | ⚠️ 已知限制 | `fabric.mod.json` 当前未注册 `modmenu` 入口，请通过 **创建世界界面 → 游戏标签页 → RoadWeaver 配置** 或 **H 地图底部 Dock → 打开配置** 进入设置。 |
 
-- **StreamsReflowing** 提供规划水道，供道路选线和安排跨水路段。
-- **万里长城** 公布墙体保护范围，供道路规划和施工避让。[长城项目](https://github.com/My-World-Traveling-the-World/PlainCraft-Great-Wall)
-- **Tans Huge Trees** 的兼容版本可登记巨树占地，供道路避让。
-- **SeedGen 远景适配** 可读取已规划的道路几何，实际施工后由真实区块覆盖；需要对应补丁。
-- **Diorama 底图**：安装 Diorama `0.11.0+1.21-1.21.1` 后，H 道路地图可用 Diorama 内存中的地表快照绘制俯视底图，叠上自己的路线、桥隧和手绘内容。Diorama 的原生地图独立运行，道路不修改它的标记或存档。底图随探索范围变化；没有可用快照时仍可使用原地图。
+---
 
-基于 [shiroha233 的 RoadWeaver](https://github.com/shiroha-233/RoadWeaver)。灵感也来自 [Countered’s Settlement Roads](https://modrinth.com/mod/countereds-settlement-roads) 和 [RoadArchitect](https://github.com/FranckRJ/RoadArchitect)。[MIT 许可](LICENSE) · [第三方声明](NOTICE)
+## 安装与依赖
+
+> 完整版本要求、客户端/服务端部署细节见 [安装指南](docs/guide/installation.md) 与 [依赖矩阵](docs/integration/dependencies.md)。
+
+| 类型 | 模组 / 组件 | 版本要求 | 说明 |
+| --- | --- | --- | --- |
+| **运行环境** | Minecraft / Fabric Loader / Java | `1.21.1` / `>=0.16.10` / `Java 21` | 服务端与客户端均需安装 |
+| **必需前置** | Fabric API | 最新 `1.21.1` 兼容版 | 基础事件、网络与命令接口 |
+| **必需前置** | [PlainCraft Worldgen API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)（`roadweaver_api`） | `>=1.3.0` | 独立公共契约模组（主包已校验不内嵌该 API） |
+| **可选内置** | Cloth Config API（`cloth-config2`） | `15.0.130` | 构建产物已随主包内嵌（`include`），同时在依赖中声明 |
+| **可选联动** | Streams Reflowing / PlainCraft Great Wall / Tan's Huge Trees | 兼容版本 | 河流、长城与巨树占地保护及顺序启动 |
+| **可选底图** | Diorama（`0.11.x+1.21/1.21.1`） / Xaero's World Map（`xaeroworldmap`） | 对应兼容版本 | 为 H 道路地图提供实时俯视底图（未安装也可正常使用） |
+
+---
+
+## 严格串行世界生成与模组联动
+
+合装云游四海系列模组时，主世界初始生成严格遵循 **串行启动闸门（`RoadStartupGate`）**，按阶段依次释放控制权，不跳过未就绪的前置阶段（未安装对应模组时自动视该阶段通过）：
+
+```mermaid
+flowchart LR
+    A["1. 河流生成 (Streams Reflowing)"] -->|"RiverPlanApi.startup() 就绪"| B["2. 长城预热 (PlainCraft Great Wall)"]
+    B -->|"GreatWallReadinessApi 就绪"| C["3. 道路规划 (RoadWeaver Remastered)"]
+    C -->|"InitialGenManager.begin()"| D["出生点优先路网与后台续建"]
+```
+
+### 联动精度边界（如实说明）
+
+- **Streams Reflowing（河流）**：通过独立契约 `RiverPlanApi`（`StreamsPlanContractAccess`）读取河道、走廊与湖泊规划水位，用于选线与过水断面；`RoadWeaverPathFeature` 保留兼容包名以避免道路顶层施工被河流通用植被否决误拦。
+- **PlainCraft Great Wall（万里长城）**：
+  - ✅ **已接入**：在 **施工与最终结构验证** 阶段，通过 `GreatWallRoadGuard` → `WallRoadAdapter`（`WallRoadApi`）拦截撞墙写块、挖方、清理、桥梁、浮标、装饰与地形压印，使道路在墙脚停止。
+  - ⚠️ **当前限制**：**粗路径规划/选线阶段尚未查询长城保护范围**，且**城门穿行/开口协商尚未接线**（跟踪任务 `L02`）。
+- **Tan's Huge Trees**：通过 `ApiBackendImpl` / `HugeTreeReservation` 在树干投影写方块前预留精确占用列，道路规划避让并于区块道路施工完成后释放。
+- **Diorama 与 Xaero 世界地图**：优先检测受支持的 Diorama `0.11.x+1.21/1.21.1` 只读地表快照（`DioramaBackgroundCompat`），若未安装或不可用可由 `XaeroMapBackgroundRenderer` 复用 Xaero 世界地图会话作为底图；两者均为只读借用，不修改原地图存档与标记。
+- **Chunky AutoGen / HyperSpeed**：通过 `RoadLoadSignalsRegistry`（`LoadSignalBridge`）接入多源负载信号，在玩家高速移动或区块预生成独占期间自动降载让路。
+
+---
+
+## 常用操作与快捷键
+
+- **打开道路地图**：按 **`H`**（可在游戏设置中修改）；地图底部 Dock 提供搜索、筛选、刷新、手动连线、删线、手绘编辑、端点标记开关与配置入口。
+- **切换 3D 路线编辑器**：在世界内按 **`J`** 进入/退出手绘路线编辑模式；按住编辑修饰符（默认 **`左 Ctrl`**）配合方向键与鼠标滚轮调整控制点位置与高度，共支持 **17 个可绑定按键**。
+- **配置入口**：通过 **创建世界界面 → 游戏标签页 → RoadWeaver 配置**，或打开 **H 道路地图 → 点击设置图标**；配置文件位于 `config/roadweaver/roadweaver.json`。
+- **多人服务器地图权限**（需 OP 权限等级 2）：
+  - `/roadweaver mapaccess info` — 查看当前地图权限模式与白名单
+  - `/roadweaver mapaccess mode all | ops_only` — 切换所有玩家可用或仅 OP/白名单可用
+  - `/roadweaver mapaccess allow <player>` / `deny <player>` — 授权或移除指定玩家
+
+完整按键表与命令说明见 [命令与快捷键](docs/guide/commands.md)。
+
+---
+
+## 文档导航
+
+- 📚 **[文档总览](docs/README.md)** — 完整目录索引
+- 🚀 **[玩家指南](docs/guide/quick-start.md)** — [安装](docs/guide/installation.md) · [玩法机制](docs/guide/gameplay.md) · [全量配置手册](docs/guide/configuration.md) · [命令与键位](docs/guide/commands.md) · [常见问题](docs/guide/faq.md)
+- 🔗 **[联动与集成](docs/integration/overview.md)** — [依赖关系](docs/integration/dependencies.md) · [兼容性说明](docs/integration/compatibility.md) · [世界生成协同](docs/integration/world-generation.md)
+- 🧩 **[公共 API](docs/api/README.md)** — 独立前置 `roadweaver_api` 与包分离约束
+- 🏗️ **[架构设计](docs/architecture/overview.md)** — [生命周期](docs/architecture/lifecycle.md) · [数据流](docs/architecture/data-flow.md) · [寻路与纵坡算法](docs/architecture/algorithms.md) · [持久化存储](docs/architecture/persistence.md) · [性能与 OpenCL](docs/architecture/performance.md)
+- 🛠️ **[开发与构建](docs/development/building.md)** — [测试与回归](docs/development/testing.md) · [代码结构](docs/development/code-structure.md) · [故障排查](docs/development/troubleshooting.md)
+- 📌 **[维护与状态](docs/maintenance/known-issues.md)** — [已知问题](docs/maintenance/known-issues.md) · [路线图](docs/maintenance/roadmap.md) · [开发交接](HANDOFF.md) · [任务清单](TASKS.md)
+
+---
+
+## 致谢与许可
+
+- 原作基于 [shiroha233 的 RoadWeaver](https://github.com/shiroha-233/RoadWeaver) 进行深度架构重制与算法迭代。
+- 设计灵感亦借鉴自 [Countered's Settlement Roads](https://modrinth.com/mod/countereds-settlement-roads) 与 [RoadArchitect](https://github.com/FranckRJ/RoadArchitect)。
+- 本项目采用 [MIT 许可证](LICENSE) 开源；第三方声明与版权归属请参阅 [NOTICE](NOTICE)。
