@@ -1,5 +1,13 @@
 # RoadWeaver 当前交接
 
+## 2026-12-19 结构快照走廊排队计时
+
+CorridorSnapshotQueue 在走廊等待并发名额超过 50 毫秒时新增 ROAD-SNAPSHOT-QUEUE 日志，记录 waitMs、活动数和队列数。原有每轮结构快照阶段日志继续记录处理总时长，两项合起来可区分名额排队与实际处理时间。最多两条活动走廊、任务优先级、启动串行流程和取消逻辑保持原样。
+
+CorridorSnapshotQueue 已由道路主套件覆盖。RoadJUnitRegressionSuite 3575 项、Fabric 7 项、Python 33 项、旧版契约 25 个 API 文件和 82 项资源通过。正式包 SHA-256 为 DC96F8D9F3E8CD9087C4E1913A84FDD815088AA6C1B601AF0D51A4D9340DABCA，大小 8353009 字节。GameTest 仅编译，客户端未部署，隔离服保持暂停。
+
+实际开局日志尚未采集，尚不能判断队列是否构成瓶颈或报告性能提升。构建与全回归日志为 build/verification-snapshot-queue-timing-release.log。
+
 ## 2026-12-19 局修回折候选增量准备
 
 LocalRouteSearch.FoldChecks 现在按父节点准备一次稠密站序、高程、洞标记和累计距离。兄弟候选只追加当前边的稠密站，不再逐候选展开整条父路径并重建三组数组。完整路径入口仍作为对拍基准，回折比较及断面几何未改。

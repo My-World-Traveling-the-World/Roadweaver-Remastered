@@ -6,17 +6,22 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 走廊从实际启动到异步终态占用名额，排队取消直接跳过。 */
 final class CorridorSnapshotQueue {
+    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final long REPORTED_QUEUE_WAIT_NANOS = 50_000_000L;
     private final ArrayDeque<Pending> queue = new ArrayDeque<>();
     private final Set<Pending> active = new HashSet<>();
     private boolean draining;
 
-    private record Pending(Supplier<CompletableFuture<Void>> operation, CompletableFuture<Void> result) {}
+    private record Pending(Supplier<CompletableFuture<Void>> operation,
+            CompletableFuture<Void> result, long submittedAtNanos) {}
 
     CompletableFuture<Void> submit(Supplier<CompletableFuture<Void>> operation) {
-        var pending = new Pending(operation, new CompletableFuture<>());
+        var pending = new Pending(operation, new CompletableFuture<>(), System.nanoTime());
         synchronized (this) { queue.addLast(pending); }
         drain();
         return pending.result();
@@ -29,6 +34,8 @@ final class CorridorSnapshotQueue {
         }
         while (true) {
             Pending pending;
+            int activeCount;
+            int queuedCount;
             synchronized (this) {
                 if (active.size() >= 2 || queue.isEmpty()) {
                     draining = false;
@@ -37,6 +44,13 @@ final class CorridorSnapshotQueue {
                 pending = queue.removeFirst();
                 if (pending.result().isDone()) continue;
                 active.add(pending);
+                activeCount = active.size();
+                queuedCount = queue.size();
+            }
+            long waited = System.nanoTime() - pending.submittedAtNanos();
+            if (waited >= REPORTED_QUEUE_WAIT_NANOS) {
+                LOGGER.info("【结构走廊并发名额排队耗时】 [ROAD-SNAPSHOT-QUEUE] waitMs={} active={} queued={}",
+                        waited / 1_000_000L, activeCount, queuedCount);
             }
             try {
                 var source = pending.operation().get();
