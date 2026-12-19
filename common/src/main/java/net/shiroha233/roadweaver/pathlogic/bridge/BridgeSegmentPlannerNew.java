@@ -273,7 +273,7 @@ public final class BridgeSegmentPlannerNew {
     /** 施工和审计共用曲线里程及区块归属，才不会在弯桥上核查原弦线。 */
     public static void visitTemplatePierColumns(Line line, ChunkPos chunk, int configuredInterval,
             PierColumnVisitor visitor) {
-        int interval = Math.max(2, configuredInterval);
+        int interval = Math.max(3, configuredInterval);
         double length = Math.max(1.0D, line.getTotalLength());
         var distances = samplesNearChunk(line, chunk, 0, length, interval * 0.5D, interval);
         for (double at = distances.first(); at <= distances.last() && at < length; at += interval) {

@@ -22,6 +22,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 
 class BridgeTemplatePlacementTest {
+    @Test
+    void templatePierSpacingUsesTheSameMinimumAsTheConfiguration() {
+        var line = new Line(new Vec3(0, 64, 8), new Vec3(24, 64, 8));
+        var clamped = new ArrayList<BlockPos>();
+        var explicit = new ArrayList<BlockPos>();
+        BridgeSegmentPlannerNew.visitTemplatePierColumns(line, new ChunkPos(0, 0), 2,
+                (x, z) -> clamped.add(new BlockPos(x, 0, z)));
+        BridgeSegmentPlannerNew.visitTemplatePierColumns(line, new ChunkPos(0, 0), 3,
+                (x, z) -> explicit.add(new BlockPos(x, 0, z)));
+        assertEquals(explicit, clamped);
+        assertFalse(explicit.isEmpty());
+    }
+
     private static final int DECK = 64;
     private static final Line LINE = new Line(new Vec3(15, DECK, 8), new Vec3(39, DECK, 8));
     private static final BlockPos MOUTH = new BlockPos(15, DECK, 8);

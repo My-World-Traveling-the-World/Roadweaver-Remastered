@@ -207,7 +207,7 @@
 | `slopeLimitEnabled` | Boolean | `true` | — | 基础 | 启用坡度限制与纵断面修复。 |
 | `tunnelDrySeal` | Boolean | `true` | — | 高级 | 隧道干封防水衬砌并排空洞内积水。 |
 | `culvertEnabled` | Boolean | `true` | — | 基础 | 允许浅窄水域使用涵洞跨越。 |
-| `culvertMaxStations` | Int | `6` | `1..16` 站 | 高级 | 涵洞最大连续站数。 |
+| `culvertMaxStations` | Int | `6` | `1..16` 站 | 高级 | 涵洞最大连续水站数，同时受 `planning.shortCrossingMaxWidthBlocks` 的实际水平里程约束。 |
 | `culvertMaxWaterDepth` | Int | `2` | `1..4` 格 | 高级 | 涵洞最大允许水深。 |
 | `slopeByArcLength` | Boolean | `false` | — | 专家 | 按实际水平弧长而非离散站数核定坡度。 |
 | `forcedClearProtected` | Boolean | `true` | — | 专家 | 控制额外桥侧清障与地表、桥面凸起削平，始终保留真实保护；关闭时仍清理通行必需净空。 |
@@ -225,13 +225,13 @@
 | `enabled` | Boolean | `true` | — | 基础 | 启用桥梁（关闭后过水改由涵洞或路基处理）。 |
 | `lightIntervalBlocks` | Int | `16` | `0..2048` 格 | 基础 | 模板桥沿跨度里程布置新增海晶灯的间隔（`0` 关闭新增）。 |
 | `deckClearance` | Int | `2` | `1..8` 格 | 高级 | 桥面高出水面的净空高度。 |
-| `maxLengthBlocks` | Int | `0` | `0..10000` 格 | 专家 | 单桥最大长度（`0` 表示不限制）。 |
+| `maxLengthBlocks` | Int | `0` | `0..10000` 格 | 专家 | 单桥最大长度（`0` 表示不限制），已加载水带修复也沿用本轮限长；超长候选交回后续跨越或绕行。 |
 | `useBuoysInstead` | Boolean | `false` | — | 专家 | 深水区不建桥墩，改用浮标。 |
 | `useBuoysWhenSkipped` | Boolean | `false` | — | 专家 | 放弃架桥时用浮标标出过河点。 |
 | `buoyIntervalBlocks` | Int | `32` | `4..256` 格 | 专家 | 浮标放置间隔。 |
-| `pierInterval` | Int | `6` | `3..32` 站 | 高级 | 桥墩放置间隔站数。 |
-| `pierWidth` | Int | `1` | `1..3` 格 | 高级 | 程序桥桥墩横向宽度（模板桥不缩放体素）。 |
-| `pierMaxHeight` | Int | `0` | `0..64` 格 | 专家 | 桥墩向下最大延伸高度（`0` 不延伸/关闭限制）。 |
+| `pierInterval` | Int | `6` | `3..32` 站/格 | 高级 | 程序桥按接段索引的站数布墩，模板桥按实际曲线里程的格数布墩。独立墩遇保护截停，桥面继续施工。 |
+| `pierWidth` | Int | `1` | `1..3` | 高级 | 取值分别对应 `1×1`、`3×3`、`5×5` 格；水道固定单列，模板桥不缩放体素。 |
+| `pierMaxHeight` | Int | `0` | `0..64` 格 | 专家 | 桥墩向下最大延伸高度（`0` 关闭独立桥墩）。 |
 | `rampSegments` | Int | `4` | `0..12` 站 | 高级 | 桥头引桥过渡段数。 |
 | `minWaterDepth` | Int | `1` | `1..10` 格 | 高级 | 架桥所需最小水深（`BRIDGE_FIRST` 模式下固定按 `1`）。 |
 | `mergeGap` | Int | `8` | `1..32` 格 | 专家 | 相邻两段桥间距小于此值时合并为同一座桥。 |

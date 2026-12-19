@@ -200,7 +200,7 @@ final class ShortCrossingWaterValidationTest {
                         ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(64, 63)
                         : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.dry();
                 var generated = type == SpanType.CULVERT
-                        ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.cross(base, 20, 2, probe).road()
+                        ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.cross(base, 20, 2, 1, 30, probe).road()
                         : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.crossObserved(base,
                                 type == SpanType.BRIDGE ? 12 : 30, 1, 8, clearance, probe).road();
                 assertEquals(required, generated.targetY().get(39));

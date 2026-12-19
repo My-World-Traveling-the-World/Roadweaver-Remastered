@@ -181,6 +181,8 @@ public final class FinalRoadStructureValidator {
         boolean completed = RoadConstructionVolumePlanner.visitForStructures(road, context,
                 audit == null ? snapshot : null, volume -> {
             // 净空与实体共同决定道路能否施工。落块另按能否被清除的规则判定，保留挡得住下落的实心块。
+            if (volume.kind() == RoadConstructionVolumePlanner.Kind.BRIDGE_PIER && audit != null)
+                audit.visitTemplatePier(snapshot, volume);
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
             Collision hit = findCollision(snapshot, volume);
@@ -255,7 +257,9 @@ public final class FinalRoadStructureValidator {
             // 模板净空决定桥面是否可走，与实体甲板一样使用最终结构占地校验。
             case ROAD, TUNNEL, TUNNEL_PORTAL, TUNNEL_JUNCTION, BRIDGE_DECK, BRIDGE_HEADROOM -> true;
             case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP -> true;
-            case BRIDGE_TEMPLATE, BRIDGE_GLASS, BRIDGE_SUPPORT, BRIDGE_PIER -> true;
+            case BRIDGE_TEMPLATE, BRIDGE_GLASS -> true;
+            // 独立墩和短支撑施工会在实物保护前截停，不能用可选支撑拒收桥面。
+            case BRIDGE_PIER, BRIDGE_SUPPORT -> false;
         };
     }
 

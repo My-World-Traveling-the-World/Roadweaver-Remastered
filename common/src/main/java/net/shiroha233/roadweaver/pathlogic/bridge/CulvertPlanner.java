@@ -71,6 +71,13 @@ public final class CulvertPlanner {
     }
 
     public static Result cross(RoadData road, int maxRunStations, int maxWaterDepth, int perTwo, Probe probe) {
+        return cross(road, maxRunStations, maxWaterDepth, perTwo,
+                net.shiroha233.roadweaver.core.constants.RoadConstants.DEFAULT_SHORT_CROSSING_MAX_WIDTH, probe);
+    }
+
+    /** 站数与实际水平里程分别约束，稀疏站点不能把宽河误作涵洞。 */
+    public static Result cross(RoadData road, int maxRunStations, int maxWaterDepth, int perTwo,
+                                int maxWidthBlocks, Probe probe) {
         if (road == null || probe == null || road.roadSegmentList() == null
                 || road.targetY() == null
                 || road.roadSegmentList().size() != road.targetY().size()
@@ -127,6 +134,7 @@ public final class CulvertPlanner {
             int spanStart = start > 0 && !blocked[start - 1] ? start - 1 : start;
             int spanEnd = end + 1 < size && !blocked[end + 1] ? end + 1 : end;
             if (spanStart == spanEnd) continue;
+            if (horizontalLength(road, spanStart, spanEnd) > maxWidthBlocks) continue;
             // 涵洞不能改动已固定的路线端点；上升空间不足时继续交给后续修复。
             if (start == 0 || end == size - 1) continue;
             int rise = 0;
@@ -163,6 +171,13 @@ public final class CulvertPlanner {
     /** 长水段遵守本轮桥面配置，短跨继续使用过水断面的固定净空。 */
     public static Result crossObserved(RoadData road, int maxShortWidth, int perTwo, int bridgeRamp,
                                        int bridgeClearance, Probe probe) {
+        return crossObserved(road, new CrossingLimits(maxShortWidth, 0, bridgeClearance), perTwo, bridgeRamp, probe);
+    }
+
+    /** 水带修复只消费本轮冻结的短跨宽度、桥限长和桥面净空。零桥限长表示不限。 */
+    public record CrossingLimits(int shortWidth, int bridgeLength, int bridgeClearance) {}
+
+    public static Result crossObserved(RoadData road, CrossingLimits limits, int perTwo, int bridgeRamp, Probe probe) {
         if (road == null || probe == null || road.targetY() == null || road.roadSegmentList() == null
                 || road.targetY().size() != road.roadSegmentList().size() || road.targetY().size() < 3) {
             return new Result(road, 0, 0);
@@ -194,7 +209,7 @@ public final class CulvertPlanner {
             }
             if (waterSurface[i] != Integer.MIN_VALUE)
                 required[i] = Math.max(required[i], waterSurface[i]
-                        + (bridge[i] ? Math.max(1, bridgeClearance) : DECK_ABOVE_WATER));
+                        + (bridge[i] ? Math.max(1, limits.bridgeClearance()) : DECK_ABOVE_WATER));
         }
         var spans = new ArrayList<>(road.spans());
         int runs = 0, stations = 0;
@@ -220,13 +235,15 @@ public final class CulvertPlanner {
             var b = road.roadSegmentList().get(end).middlePos();
             boolean existingBridge = false;
             for (int i = start; i <= end; i++) existingBridge |= bridge[i];
-            var type = existingBridge || a.distSqr(b.atY(a.getY())) > (long) maxShortWidth * maxShortWidth
+            double length = horizontalLength(road, start, end);
+            var type = existingBridge || length > limits.shortWidth()
                     ? SpanType.BRIDGE : SpanType.ROAD_CROSSING;
             if (type == SpanType.BRIDGE) {
+                if (limits.bridgeLength() > 0 && length > limits.bridgeLength()) continue;
                 rise = 0;
                 for (int i = start; i <= end; i++) {
                     required[i] = waterSurface[i] == Integer.MIN_VALUE ? heights[i]
-                            : Math.max(heights[i], waterSurface[i] + Math.max(1, bridgeClearance));
+                            : Math.max(heights[i], waterSurface[i] + Math.max(1, limits.bridgeClearance()));
                     rise = Math.max(rise, required[i] - heights[i]);
                 }
             }
@@ -247,6 +264,16 @@ public final class CulvertPlanner {
                 road.roadSegmentList(), spans, java.util.Arrays.stream(heights).boxed().toList(),
                 road.ownerA2dKey(), road.ownerB2dKey());
         return new Result(candidate, runs, stations);
+    }
+
+    private static double horizontalLength(RoadData road, int start, int end) {
+        double length = 0;
+        for (int i = start + 1; i <= end; i++) {
+            var previous = road.roadSegmentList().get(i - 1).middlePos();
+            var current = road.roadSegmentList().get(i).middlePos();
+            length += Math.hypot((double) current.getX() - previous.getX(), (double) current.getZ() - previous.getZ());
+        }
+        return length;
     }
 
     private static boolean isWetStation(RoadSegmentPlacement segment, Probe probe) {

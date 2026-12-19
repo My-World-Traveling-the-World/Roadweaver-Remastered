@@ -14,8 +14,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class VolumeKindContractTest {
 
     @Test
-    void 体积规划产出的每一种都必须被校验器认可() {
+    void 体积规划产出的必要路体都必须被校验器认可() {
         for (RoadConstructionVolumePlanner.Kind kind : RoadConstructionVolumePlanner.Kind.values()) {
+            if (kind == RoadConstructionVolumePlanner.Kind.BRIDGE_PIER
+                    || kind == RoadConstructionVolumePlanner.Kind.BRIDGE_SUPPORT) {
+                assertFalse(FinalRoadStructureValidator.isRoadBodyVolume(kind), "可选支撑遇保护可截停");
+                continue;
+            }
             assertTrue(FinalRoadStructureValidator.isRoadBodyVolume(kind),
                     "种类 " + kind + " 会被体积规划产出，但校验器不认可它 —— "
                             + "要么把它加进 isRoadBodyVolume，要么从 Kind 里删掉它。"

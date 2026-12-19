@@ -31,7 +31,7 @@ public final class BridgeKeys {
             ConfigCategory.CROSSING.expert().integer("maxLengthBlocks", RoadConstants.DEFAULT_BRIDGE_MAX_LENGTH_BLOCKS,
                     0, RoadConstants.BRIDGE_MAX_LENGTH_MAX,
                     "单桥最大长度", "Max bridge length",
-                    "0 表示不限制。超过此长度的水域改走涵洞或绕行",
+                    "0 表示不限制。超长桥不会施工，规划需另选可接坡的跨越或绕行路线",
                     "格"),
 
             ConfigCategory.CROSSING.expert().bool("useBuoysInstead", false,
@@ -52,14 +52,14 @@ public final class BridgeKeys {
             ConfigCategory.CROSSING.advanced().integer("pierInterval", RoadConstants.DEFAULT_BRIDGE_PIER_INTERVAL,
                     RoadConstants.BRIDGE_PIER_INTERVAL_MIN, RoadConstants.BRIDGE_PIER_INTERVAL_MAX,
                     "桥墩间隔", "Pier interval",
-                    "每隔多少站立一个桥墩",
-                    "站"),
+                    "程序桥按接段索引的站数布墩，模板桥按实际曲线里程的格数布墩；最小间隔为3",
+                    "站/格"),
 
             ConfigCategory.CROSSING.advanced().integer("pierWidth", RoadConstants.DEFAULT_BRIDGE_PIER_WIDTH,
                     RoadConstants.BRIDGE_PIER_WIDTH_MIN, RoadConstants.BRIDGE_PIER_WIDTH_MAX,
                     "程序桥桥墩宽度",
                     "Procedural bridge pier width",
-                    "程序桥桥墩的横向宽度；模板桥的补充支撑仍使用模板已有列，不缩放体素。",
+                    "取值1、2、3分别为1×1、3×3、5×5格；水道固定单列，模板桥不缩放体素。",
                     "格"),
 
             ConfigCategory.CROSSING.expert().integer("pierMaxHeight", RoadConstants.DEFAULT_BRIDGE_PIER_MAX_HEIGHT,

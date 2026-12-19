@@ -130,11 +130,13 @@ public final class ConflictWindowOps {
 
     public static List<LocalSamplingWindow> mergeNearbyWindows(List<LocalSamplingWindow> windows, int padding) {
         if (windows == null || windows.isEmpty()) return List.of();
-        // 仅合并粗路径上的相邻冲突。半径设为零时按采样窗口的四分之一估算。
         int configuredClusterRadius = ConfigService.routeSettings().planning().localRepairWindowClusterRadiusBlocks();
-        int clusterRadius = configuredClusterRadius > 0
-                ? configuredClusterRadius
-                : Math.max(8, Math.min(32, padding / 4));
+        return mergeNearbyWindowsWithRadius(windows, configuredClusterRadius);
+    }
+
+    /** 零半径保留独立窗口；合并只扩展覆盖范围，不能裁掉已识别的冲突。 */
+    static List<LocalSamplingWindow> mergeNearbyWindowsWithRadius(List<LocalSamplingWindow> windows, int clusterRadius) {
+        if (windows == null || windows.isEmpty()) return List.of();
         List<LocalSamplingWindow> result = new ArrayList<>();
         for (LocalSamplingWindow current : windows) {
             if (current == null || current.bounds().length < 4) continue;
@@ -144,14 +146,20 @@ public final class ConflictWindowOps {
                 if (existing.center() == null || current.center() == null) continue;
                 long dx = (long) existing.center().getX() - current.center().getX();
                 long dz = (long) existing.center().getZ() - current.center().getZ();
-                if (dx * dx + dz * dz <= (long) clusterRadius * clusterRadius) {
+                if (clusterRadius > 0 && Math.hypot(dx, dz) <= clusterRadius) {
                     BlockPos a = existing.center();
                     BlockPos b = current.center();
                     BlockPos midpoint = new BlockPos(
-                            Math.floorDiv(a.getX() + b.getX(), 2),
-                            Math.floorDiv(a.getY() + b.getY(), 2),
-                            Math.floorDiv(a.getZ() + b.getZ(), 2));
-                    result.set(index, windowForConflictCenter(midpoint, padding));
+                            (int) Math.floorDiv((long) a.getX() + b.getX(), 2),
+                            (int) Math.floorDiv((long) a.getY() + b.getY(), 2),
+                            (int) Math.floorDiv((long) a.getZ() + b.getZ(), 2));
+                    int[] first = existing.bounds(), second = current.bounds();
+                    int[] bounds = {Math.min(first[0], second[0]), Math.min(first[1], second[1]),
+                            Math.max(first[2], second[2]), Math.max(first[3], second[3])};
+                    long radius = Math.max(Math.max((long) midpoint.getX() - bounds[0], (long) midpoint.getZ() - bounds[1]),
+                            Math.max((long) bounds[2] - midpoint.getX(), (long) bounds[3] - midpoint.getZ()));
+                    result.set(index, new LocalSamplingWindow(bounds, midpoint,
+                            (int) Math.min(Integer.MAX_VALUE, radius), existing.protectedGap() || current.protectedGap()));
                     merged = true;
                     break;
                 }

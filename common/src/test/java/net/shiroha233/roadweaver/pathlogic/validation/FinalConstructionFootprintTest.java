@@ -388,6 +388,43 @@ final class FinalConstructionFootprintTest {
                         .collect(java.util.stream.Collectors.toSet()));
     }
 
+    @Test
+    void optionalProceduralPierStopsAtProtectionWithoutRejectingTheDeck() {
+        var road = bridge(0, 24);
+        var cfg = new ModConfig();
+        cfg.bridge().setPierInterval(3);
+        cfg.bridge().setPierMaxHeight(4);
+        var context = new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 0, (x, z) -> false, null);
+        var audit = new FinalRoadStructureValidator.FootprintAudit((x, z) -> false);
+        var hazard = new BlockPos(1, 60, 0);
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(hazard), road, context, audit).safe());
+        assertNotNull(audit.firstProtectedTemplatePier());
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_PIER, audit.firstProtectedTemplatePier().kind());
+        assertFalse(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(new BlockPos(0, 63, 0)), road, context).safe());
+    }
+
+    @Test
+    void optionalShortBridgeSupportCannotCreateAProtectionGap() {
+        var base = bridge(0, 24);
+        var segments = base.roadSegmentList().stream().map(station -> {
+            var center = station.middlePos();
+            return new RoadSegmentPlacement(center, java.util.stream.IntStream.rangeClosed(-3, 3)
+                    .mapToObj(center::south).toList());
+        }).toList();
+        var road = new RoadData(7, 0, List.of(), List.of(), segments, base.spans(), base.targetY(),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var context = new RoadConstructionVolumePlanner.Context(new ModConfig(), (x, z) -> 0, (x, z) -> false, null);
+        var hazard = new BlockPos(1, 60, -2);
+        var volumes = new ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, context, volume -> { volumes.add(volume); return true; }));
+        assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == RoadConstructionVolumePlanner.Kind.BRIDGE_SUPPORT
+                && volume.x() == hazard.getX() && volume.z() == hazard.getZ()
+                && volume.minY() <= hazard.getY() && volume.maxY() >= hazard.getY()));
+        assertTrue(FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(hazard), road, context).safe());
+    }
+
     private static RoadConstructionVolumePlanner.Context templateBridge(ModConfig cfg, boolean onlyNorthColumn) {
         return new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 64, (x, z) -> false, station -> {
             var center = station.line().mapRoadPosition(station.middle()).atY(station.deckY() - 1);

@@ -209,6 +209,28 @@ class BridgeProceduralPlacementTest {
     }
 
     @Test
+    void protectedPierBottomKeepsTheDeckAndStopsTheOptionalSupport() {
+        var middle = new BlockPos(4, 64, 8);
+        var station = new RoadSegmentPlacement(middle, List.of(middle));
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(0);
+        config.bridge().setPierMaxHeight(4);
+        config.bridge().setPierWidth(1);
+        var road = new RoadData(1, 0, List.of(), List.of(), List.of(station), List.of(), List.of(64), 1, 2);
+        var context = BridgeSegmentPlanner.newContext(new ChunkPos(middle), List.of(station), null, 1, i -> 0);
+        var request = new BridgeSegmentPlanner.SegmentRequest(road, station, middle, middle.west(), middle.east(),
+                64, 0, config, List.of(), 0, context, null);
+        var site = new BridgePlacementWorld(null);
+        site.initial.put(middle.below(3), Blocks.CHEST.defaultBlockState());
+        assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED,
+                BridgeSegmentPlanner.processSegmentResult(site.world(), request));
+        assertFalse(site.state(middle.below()).isAir());
+        assertTrue(site.state(middle.below(2)).is(Blocks.OAK_LOG));
+        assertTrue(site.state(middle.below(3)).is(Blocks.CHEST));
+        assertTrue(site.state(middle.below(4)).isAir());
+    }
+
+    @Test
     void failedHalfStepLandingWriteDefersWithoutCreatingAProtectionGap() {
         var stations = IntStream.rangeClosed(0, 630).mapToObj(x -> {
             var center = new BlockPos(x, 65, 0);

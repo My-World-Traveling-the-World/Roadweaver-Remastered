@@ -144,9 +144,11 @@ final class RoadWaterFinalizer {
         private void tryObservedCrossing() {
             if (!automatic || waterCollision == null
                     || !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) return;
-            var observed = CulvertPlanner.crossObserved(rd, RoadSpanProfileOps.shortCrossingMaxWidth(),
+            var limits = new CulvertPlanner.CrossingLimits(roadCfg.planning().shortCrossingMaxWidthBlocks(),
+                    roadCfg.bridgeUseBuoysInstead() ? 0 : roadCfg.bridgeMaxLengthBlocks(), roadCfg.bridgeDeckClearance());
+            var observed = CulvertPlanner.crossObserved(rd, limits,
                     owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2,
-                    owner.genConfig.bridgeRampSegments(), owner.genConfig.bridgeDeckClearance(),
+                    owner.genConfig.bridgeRampSegments(),
                     FinalRoadWaterValidator.loadedWaterProbe(level, rd));
             if (!observed.changed()) {
                 LOGGER.info("【已加载地表水跨越未找到可施工的引道】 [ROAD-SURFACE-WATER] connection={}->{} station={}",
@@ -176,6 +178,7 @@ final class RoadWaterFinalizer {
             CulvertPlanner.Result culvert = CulvertPlanner.cross(rd,
                     roadCfg.culvertMaxStations(), roadCfg.culvertMaxWaterDepth(),
                     owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2,
+                    roadCfg.planning().shortCrossingMaxWidthBlocks(),
                     FinalRoadWaterValidator.probe(level, cache, streams));
             if (!culvert.changed() || !RoadDataValidator.validateFinalRoad(culvert.road()).valid()
                     || !RoadPathCalculator.hasBuildableConstructionHeight(culvert.road(), level, cache)) return;

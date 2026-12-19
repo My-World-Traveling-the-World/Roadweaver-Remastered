@@ -24,6 +24,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 对象，调用方可以据此判断「什么都没改」。
  */
 final class CulvertPlannerTest {
+    @Test void sparseStationsCannotTurnAWideRiverIntoACulvert() {
+        var base = straightRoad(101, GROUND);
+        var sparse = base.roadSegmentList().stream().map(station -> {
+            var center = station.middlePos();
+            var moved = new BlockPos(center.getX() * 8, center.getY(), center.getZ());
+            return new RoadSegmentPlacement(moved, List.of(moved));
+        }).toList();
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                sparse, base.spans(), base.targetY(), 1, 2);
+        var water = waterBetween(48 * 8, 52 * 8, WATER_SURFACE, BED);
+        assertFalse(CulvertPlanner.cross(road, 6, 2, 1, 12, water).changed());
+        assertTrue(CulvertPlanner.crossObserved(road, new CulvertPlanner.CrossingLimits(12, 0, 1),
+                1, 8, water).changed());
+    }
+
+    @Test void observedBridgeUsesSnapshotLengthCapWithoutBlockingShortCrossings() {
+        var road = straightRoad(101, 64);
+        var water = waterBetween(38, 60, 64, 62);
+        assertSame(road, CulvertPlanner.crossObserved(road, new CulvertPlanner.CrossingLimits(12, 16, 1),
+                1, 8, water).road());
+        assertTrue(CulvertPlanner.crossObserved(road, new CulvertPlanner.CrossingLimits(12, 0, 1),
+                1, 8, water).changed());
+        assertTrue(CulvertPlanner.crossObserved(road, new CulvertPlanner.CrossingLimits(12, 1, 1),
+                1, 8, waterBetween(48, 50, 64, 62)).changed());
+    }
+
     @Test void longDryBanksCanReachTheCulvertAndObservedCrossingAtTheOrdinaryGrade() {
         var road = straightRoad(101, GROUND);
         var water = waterBetween(48, 52, WATER_SURFACE, BED);

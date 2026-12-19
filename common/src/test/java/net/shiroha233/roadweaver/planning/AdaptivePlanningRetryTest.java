@@ -22,6 +22,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdaptivePlanningRetryTest {
+    @Test
+    void windowMergingHonorsZeroAndRetainsUnionBoundsAndGapHints() {
+        var first = ConflictWindowOps.windowForConflictCenter(new BlockPos(0, 64, 0), 16);
+        var second = new RoadPlanningService.LocalSamplingWindow(new int[]{-6, -16, 26, 16},
+                new BlockPos(10, 64, 0), 16, true);
+        assertEquals(2, ConflictWindowOps.mergeNearbyWindowsWithRadius(List.of(first, second), 0).size());
+        var merged = ConflictWindowOps.mergeNearbyWindowsWithRadius(List.of(first, second), 32).getFirst();
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{-16, -16, 26, 16}, merged.bounds());
+        assertTrue(merged.protectedGap());
+        assertEquals(21, merged.radius());
+    }
+
     private static final StructureConnection FIRST = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(16));
     private static final StructureConnection SECOND = new StructureConnection(BlockPos.ZERO.north(16), BlockPos.ZERO.north(32));
     private static final List<StructureConnection> CONNECTIONS = List.of(FIRST, SECOND);
