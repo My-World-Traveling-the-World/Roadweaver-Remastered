@@ -1,5 +1,15 @@
 # RoadWeaver 当前交接
 
+## 2026-12-19 坡度与盘山预算批次
+
+本批在道路仓完成高差路线的同输入预算修正。`CoarseHeightAwarePlanner.surfaceLengthBudget` 由固定的两倍基线限制改为按 `高差 / 目标坡度` 计算所需水平行程，并在 `MountainSwitchbackPlanner` 中同步扩大高差路线的候选长度和横向走廊。普通路线仍沿用原有预算，未改变道路只在主世界生成、允许绕行和装饰不能挡路的规则。
+
+已新增高差 60、水平距离 40 的预算回归，以及同一山口地形的正反向搜索回归并登记进自定义套件。离线主套件本批输出 `RoadJUnitRegressionSuite: PASS tests=3569 skipped=0 aborted=0 failed=0`。Fabric 测试、GameTest 编译、正式包和 sources JAR 均成功，日志为 `build/verification-slope-switchback-20261219.log`。
+
+正式包 `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8343394 字节，SHA-256 `49868A444465ACF5EBB2F643594D697306CA987AD1B4D019489F95663098BB9E`。北京时间 18:07:23 只替换客户端当前启用的道路 JAR，启用 JAR 保持 524，非道路文件逐项未变。回滚包与前后清单在 `_audit/client-mod-deploy-20261219-180723/`。
+
+仍待补齐同一地形输入从粗规划到终验施工的完整正反向对照，以及 R7 真实山地绕行和接坡验证。隔离服保持暂停。
+
 ## 2026-12-19 借道接点、结构重试与重叠站选择
 
 实施基线 `b4dd041d`。`NetworkReuseMerger.validMergedSequence` 此前会顺手改写候选高程，现在只判断结果。显式接坡修复保护借来的主路站、原路端点及桥隧跨度锁高站，允许普通接入侧双向修一格接缝。`JunctionTrimOps` 移除原稿缠绕时的整链提前退出，先构造各接驳方案，再按配置筛除仍缠绕的候选。新增动态回归确认原稿近平行起伏能够变为共用走廊。

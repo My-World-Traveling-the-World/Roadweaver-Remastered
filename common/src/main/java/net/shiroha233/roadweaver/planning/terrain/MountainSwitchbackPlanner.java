@@ -84,13 +84,14 @@ final class MountainSwitchbackPlanner {
         double maxLengthMultiplier = coarsePlanning
                 ? (3.0D + switchback) * terrainMultiplier
                 : MAX_ROUTE_LENGTH_MULTIPLIER * terrainMultiplier;
+        double maxRouteLength = routeLengthBudget(primary, start, goal, maxLengthMultiplier);
         // 粗盘山与地表候选共用坡限，不能把 4 格跨 2 层的合法粗边提前拒掉。
         double maxBuildableGrade = coarsePlanning ? CoarseHeightAwarePlanner.surfaceGradeLimit() : MAX_BUILDABLE_SURFACE_GRADE;
         double acceptedImprovement = coarsePlanning ? 0.03D : ACCEPTED_MAX_GRADE_IMPROVEMENT;
         // 主线超坡时优先保住能爬上去的走廊。两线都可用时再按配置比较绕行代价与坡度收益。
         if (candidate.maxGrade() > maxBuildableGrade) return workingPath;
         if (primary.maxGrade() <= maxBuildableGrade
-                && (candidate.length() > primary.length() * maxLengthMultiplier
+                && (candidate.length() > maxRouteLength
                 || candidate.maxGrade() > primary.maxGrade() - acceptedImprovement
                 && candidate.steepSteps() >= primary.steepSteps())) return workingPath;
         LOGGER.info("【山地盘山折返已接受】 " + "Accepted RoadWeaver {} mountain switchback: maxGrade={} -> {}, steepSteps={} -> {}, length={} -> {}, expanded={}",
@@ -169,7 +170,9 @@ final class MountainSwitchbackPlanner {
                                          long maxSearchNanos) {
         int step = Math.max(1, config.effectivePathGridStep());
         double direct = horizontalDistance(start.getX(), start.getZ(), goal.getX(), goal.getZ());
-        if (direct < step * 8.0D || !terrain.contains(start.getX(), start.getZ())
+        double requiredRun = requiredGradeRun(start, goal);
+        boolean highDifference = requiredRun > direct * 1.25D;
+        if ((direct < step * 8.0D && !highDifference) || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
             return SearchResult.empty("route too short or outside terrain");
         }
@@ -392,6 +395,23 @@ final class MountainSwitchbackPlanner {
         return Math.hypot(x2 - x1, z2 - z1);
     }
 
+    /** 以最终纵坡契约估算端点高差所需的最低水平行程。 */
+    private static double requiredGradeRun(BlockPos start, BlockPos goal) {
+        var mode = GradeCap.current();
+        double grade = GradeCap.riseBlocks(mode)
+                / (GradeCap.riseStations(mode) * GradeCap.stationSpacing(mode));
+        return Math.abs((double) start.getY() - goal.getY()) / Math.max(1.0E-6D, grade);
+    }
+
+    /** 高差路线按实际爬升行程放宽长度，普通路线继续使用原有地形倍数。 */
+    private static double routeLengthBudget(GradeStats primary, BlockPos start, BlockPos goal,
+                                           double multiplier) {
+        double direct = horizontalDistance(start.getX(), start.getZ(), goal.getX(), goal.getZ());
+        double requiredRun = requiredGradeRun(start, goal);
+        double climbBudget = direct + Math.max(0.0D, requiredRun - direct) * 1.5D;
+        return Math.max(primary.length() * multiplier, climbBudget);
+    }
+
     private static String format(double value) {
         return String.format(java.util.Locale.ROOT, "%.2f", value);
     }
@@ -410,7 +430,10 @@ final class MountainSwitchbackPlanner {
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
                             double directLength, double lateralLimit, double endpointPadding, int width, boolean needsClimb) {
         static Corridor forRoute(BlockPos start, BlockPos goal, int step, double direct) {
-            double lateral = Math.min(384.0D, Math.max(step * 18.0D, direct * 0.45D));
+            double requiredRun = requiredGradeRun(start, goal);
+            double climbExtra = Math.max(0.0D, requiredRun - direct);
+            double lateral = Math.min(640.0D, Math.max(step * 18.0D,
+                    Math.max(direct * 0.45D, climbExtra * 0.25D)));
             double padding = Math.max(step * 6.0D, Math.min(112.0D, direct * 0.18D));
             double run = Math.abs((double) start.getY() - goal.getY()) * GradeCap.riseStations(GradeCap.current());
             return new Corridor(start.getX(), start.getZ(), goal.getX(), goal.getZ(), direct, lateral, padding,

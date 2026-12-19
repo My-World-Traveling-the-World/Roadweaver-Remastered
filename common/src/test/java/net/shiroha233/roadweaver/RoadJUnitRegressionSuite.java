@@ -391,6 +391,8 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.MountainSwitchbackSymmetryTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseRouteSketchRulesTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseRouteHandoffTest"),

@@ -689,7 +689,7 @@ final class CoarseSurfacePreferenceTest {
         assertNotNull(detour);
         assertEquals(direct.getLast(), detour.getLast());
         assertTrue(detour.stream().anyMatch(p -> p.getX() == 40 && p.getZ() >= 24));
-        assertEquals(1512, CoarseHeightAwarePlanner.surfaceLengthBudget(1000, 1.25, 500, 0.5));
+        assertEquals(2500, CoarseHeightAwarePlanner.surfaceLengthBudget(1000, 1.25, 500, 0.5));
     }
 
     @Test void accurateRefreshOfSparseCorridorDoesNotFlattenALegalSlope() {

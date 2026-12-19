@@ -153,8 +153,10 @@ final class CoarseHeightAwarePlanner {
     static double surfaceLengthBudget(double baseline, double multiplier, double deficit, double grade) {
         double configured = baseline * multiplier;
         if (!(deficit > 0.0D) || !Double.isFinite(deficit)) return configured;
-        // 高度缺口除以坡度得到至少还缺多少路程；给转弯留余量，但不扩大状态或时间上限。
-        return Math.max(configured, baseline + Math.min(Math.min(baseline, 512.0D), 1.5D * deficit / grade));
+        // 高度缺口除以坡度得到必须补足的水平行程。高山盘旋可能远超直线两倍，
+        // 不能再用“最多加一条基线”的硬上限把可行的 U 型路线提前剪掉。
+        double requiredRun = deficit / Math.max(1.0E-6D, grade);
+        return Math.max(configured, baseline + 1.5D * requiredRun);
     }
 
     static double surfaceGradeLimit() {
