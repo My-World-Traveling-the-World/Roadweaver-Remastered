@@ -26,9 +26,14 @@ public final class RuntimeCoarseGpuBudget {
     private static final long REFRESH_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long RECOVERY_NANOS = TimeUnit.SECONDS.toNanos(3);
     private static final long LOG_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private static final long REPORTED_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final AtomicLong NEXT_REFRESH = new AtomicLong();
     private static final AtomicLong LOW_PRESSURE_SINCE = new AtomicLong();
     private static final AtomicLong NEXT_LOG = new AtomicLong();
+    private static final AtomicLong NEXT_LOAD_PAUSE_WAIT_LOG = new AtomicLong();
+    private static final AtomicLong NEXT_SCREEN_PAUSE_WAIT_LOG = new AtomicLong();
+    private static final AtomicLong NEXT_CONCURRENCY_WAIT_LOG = new AtomicLong();
+    private static final AtomicLong NEXT_INTERVAL_WAIT_LOG = new AtomicLong();
     private static final AtomicLong LAST_GPU_SUBMIT = new AtomicLong();
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean();
     private static final AtomicInteger BUDGET = new AtomicInteger(MIN_BUDGET);
@@ -44,11 +49,19 @@ public final class RuntimeCoarseGpuBudget {
         if (runtime == null || !runtime.isUsable()) {
             return null;
         }
+        long waitStartedAt = 0L;
+        String waitReason = null;
         while (!Thread.currentThread().isInterrupted()) {
             if (!runtime.isUsable()) {
+                reportBudgetWait(waitReason, waitStartedAt, BUDGET.get(), ACTIVE.get());
                 return null;
             }
             if (RuntimeLoadPolicy.shouldPauseOpenClCoarseSampling()) {
+                if (!"load_pause".equals(waitReason)) {
+                    reportBudgetWait(waitReason, waitStartedAt, BUDGET.get(), ACTIVE.get());
+                    waitReason = "load_pause";
+                    waitStartedAt = System.nanoTime();
+                }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25));
                 continue;
             }
@@ -62,6 +75,11 @@ public final class RuntimeCoarseGpuBudget {
             // INTERACTION_ACTIVE 与 RuntimePlayerActivity 都不亮，且当时预算**已经是**
             // budget=1/1 pressure=HIGH（节流已完全生效却仍卡），故必须走暂停而非再调预算。
             if (shouldPauseForScreen()) {
+                if (!"screen_pause".equals(waitReason)) {
+                    reportBudgetWait(waitReason, waitStartedAt, BUDGET.get(), ACTIVE.get());
+                    waitReason = "screen_pause";
+                    waitStartedAt = System.nanoTime();
+                }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
                 continue;
             }
@@ -69,18 +87,28 @@ public final class RuntimeCoarseGpuBudget {
             int budget = BUDGET.get();
             int active = ACTIVE.get();
             if (active >= budget) {
+                if (!"concurrency_budget".equals(waitReason)) {
+                    reportBudgetWait(waitReason, waitStartedAt, budget, active);
+                    waitReason = "concurrency_budget";
+                    waitStartedAt = System.nanoTime();
+                }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
                 continue;
             }
             if (ACTIVE.compareAndSet(active, active + 1)) {
+                reportBudgetWait(waitReason, waitStartedAt, budget, active + 1);
                 return new Permit();
             }
         }
+        reportBudgetWait(waitReason, waitStartedAt, BUDGET.get(), ACTIVE.get());
         throw new CancellationException("Interrupted while waiting for runtime OpenCL coarse GPU budget");
     }
 
     /** 在粗瓦片提交之间按运行负载等待，让出前台资源。 */
     public static void awaitTileSubmitInterval() {
+        long waitStartedAt = 0L;
+        long waitIntervalMs = 0L;
+        String waitReason = null;
         while (!Thread.currentThread().isInterrupted()) {
             long minimum;
             if (RuntimeLoadPolicy.isGameplayIdle()) {
@@ -100,6 +128,11 @@ public final class RuntimeCoarseGpuBudget {
             }
             long elapsedMs = (System.nanoTime() - last) / 1_000_000L;
             if (elapsedMs < minimum) {
+                if (waitReason == null) {
+                    waitStartedAt = System.nanoTime();
+                    waitReason = "tile_submit_interval";
+                }
+                waitIntervalMs = minimum;
                 LockSupport.parkNanos(
                         TimeUnit.MILLISECONDS.toNanos(Math.max(1L, minimum - elapsedMs)));
                 continue;
@@ -107,9 +140,37 @@ public final class RuntimeCoarseGpuBudget {
             break;
         }
         if (Thread.currentThread().isInterrupted()) {
+            reportWait(NEXT_INTERVAL_WAIT_LOG, waitReason, waitStartedAt,
+                    0, 0, waitIntervalMs);
             throw new CancellationException("Interrupted while waiting for coarse GPU tile submit interval");
         }
+        reportWait(NEXT_INTERVAL_WAIT_LOG, waitReason, waitStartedAt, 0, 0, waitIntervalMs);
         LAST_GPU_SUBMIT.set(System.nanoTime());
+    }
+
+    private static void reportWait(AtomicLong nextLog, String reason, long startedAt,
+            int budget, int active, long configuredIntervalMs) {
+        if (reason == null) return;
+        long now = System.nanoTime();
+        long waited = now - startedAt;
+        long next = nextLog.get();
+        if (waited < REPORTED_WAIT_NANOS || now < next
+                || !nextLog.compareAndSet(next, now + LOG_NANOS)) return;
+        LOGGER.info("【OpenCL 粗采样预算等待耗时】 [ROAD-OPENCL-WAIT] reason={} waitMs={} budget={} active={} intervalMs={} phase={} pressure={}",
+                reason, waited / 1_000_000L, budget, active, configuredIntervalMs,
+                RuntimeLoadPolicy.currentPhase(), lastPressure.name());
+    }
+
+    private static void reportBudgetWait(String reason, long startedAt, int budget, int active) {
+        AtomicLong nextLog = switch (reason == null ? "" : reason) {
+            case "load_pause" -> NEXT_LOAD_PAUSE_WAIT_LOG;
+            case "screen_pause" -> NEXT_SCREEN_PAUSE_WAIT_LOG;
+            case "concurrency_budget" -> NEXT_CONCURRENCY_WAIT_LOG;
+            default -> null;
+        };
+        if (nextLog != null) {
+            reportWait(nextLog, reason, startedAt, budget, active, 0L);
+        }
     }
 
     private static long gpuMinIntervalMs() {
