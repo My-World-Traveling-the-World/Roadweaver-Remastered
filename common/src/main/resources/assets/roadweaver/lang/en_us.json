@@ -962,7 +962,7 @@
   "config.roadweaver.option.roadAppearance.bumpCutEnabled": "Bump cut",
   "config.roadweaver.option.roadAppearance.bumpCutEnabled.tooltip": "Allow removal of isolated terrain bumps above the road, subject to height and column fraction limits.",
   "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks": "Bump cut max blocks",
-  "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks.tooltip": "Maximum blocks removed from one bump column, from 0 to 24.",
+  "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks.tooltip": "Maximum blocks removed from one bump column, from 0 to 10. Deeper cuts require a planned tunnel or detour.",
   "config.roadweaver.option.roadAppearance.bumpCutMaxColumnRatio": "Bump cut max column ratio",
   "config.roadweaver.option.roadAppearance.bumpCutMaxColumnRatio.tooltip": "Do not shave a section when too many of its columns exceed the road height. Fraction from 0 to 1.",
   "config.roadweaver.option.roadsideStructure.enabled": "Roadside structures",

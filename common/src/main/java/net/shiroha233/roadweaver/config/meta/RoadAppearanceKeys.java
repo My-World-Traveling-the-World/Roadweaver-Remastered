@@ -118,9 +118,9 @@ public final class RoadAppearanceKeys {
                     "削平路面突起", "Bump cut",
                     "把路面上的单格突起削掉"),
 
-            ConfigCategory.PROFILE.advanced().integer("bumpCutMaxBlocks", 5, 0, 24,
+            ConfigCategory.PROFILE.advanced().integer("bumpCutMaxBlocks", 5, 0, RoadConstants.MAX_OPEN_CUT_DEPTH,
                     "削平最大高度", "Bump cut max blocks",
-                    "最多削掉多少格高的突起",
+                    "可选削平的单列高度，范围 0～10 格。更深地形由规划选择隧道或绕行。",
                     "格"),
 
             ConfigCategory.PROFILE.advanced().decimal("bumpCutMaxColumnRatio", 0.5D, 0.0, 1.0D,

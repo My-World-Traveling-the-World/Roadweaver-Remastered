@@ -3,6 +3,7 @@
 package net.shiroha233.roadweaver.pathlogic.grade;
 
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,13 +32,19 @@ public record SurfaceGradeLimits(int plainCut,
     private static volatile long LIMIT_LOG_AT = 0L;
 
     public static SurfaceGradeLimits capture() {
-        return capture(ConfigService.routeSettings().planning().terrainProfileMode());
+        var config = ConfigService.captureRouteSettings();
+        return capture(config, config.planning().terrainProfileMode());
     }
 
     /** 以本连接有效模式取得挖填限制，不回写全局或其他连接。 */
     public static SurfaceGradeLimits capture(PlanningConfig.TerrainProfileMode mode) {
-        var planning = ConfigService.routeSettings().planning();
-        var terrain = ConfigService.routeSettings().terrainProfile();
+        return capture(ConfigService.captureRouteSettings(), mode);
+    }
+
+    /** 同一次求坡的模式、挖填和隧道段长均来自调用方快照。 */
+    public static SurfaceGradeLimits capture(ModConfig config, PlanningConfig.TerrainProfileMode mode) {
+        var planning = config.planning();
+        var terrain = config.terrainProfile();
         boolean reducedCut = mode == PlanningConfig.TerrainProfileMode.TUNNEL_FIRST
                 || mode == PlanningConfig.TerrainProfileMode.LIGHT_CUT;
         boolean reducedFill = mode == PlanningConfig.TerrainProfileMode.BRIDGE_FIRST

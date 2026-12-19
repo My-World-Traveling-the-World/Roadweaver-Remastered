@@ -27,7 +27,7 @@ import java.util.function.IntFunction;
 /** 清理道路净空时检查上方落块，避免挖开后落块重新堵路。 */
 public final class AboveColumnClearer {
     /** 桥段凸起削平的最大高度，限制向山体上方扩挖。 */
-    private static final int MAX_BUMP_CUT = 12;
+    private static final int MAX_BUMP_CUT = RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH;
     public static final int MAX_FALLING_SCAN = 128;
     static final int MAX_SURFACE_CLUTTER_SCAN = 16;
     private static final Predicate<BlockPos> ALLOW_NONE = ignored -> false;
@@ -149,7 +149,7 @@ public final class AboveColumnClearer {
     }
 
     private static int bumpCutMaxBlocks(ModConfig cfg) {
-        return cfg == null ? MAX_BUMP_CUT : Math.max(0, Math.min(24, cfg.roadAppearance().bumpCutMaxBlocks()));
+        return cfg == null ? MAX_BUMP_CUT : Math.max(0, Math.min(MAX_BUMP_CUT, cfg.roadAppearance().bumpCutMaxBlocks()));
     }
 
     private static double bumpCutMaxColumnRatio(ModConfig cfg) {
@@ -274,14 +274,14 @@ public final class AboveColumnClearer {
     public static int clearForcedHeadroom(WorldGenLevel world, BlockPos surfacePos, RoadData road,
                                           int height) {
         if (world == null || surfacePos == null) return 0;
-        List<BlockPos> removals = planBridgeColumn(world, surfacePos, road, Math.clamp(height, 1, 16), true);
+        List<BlockPos> removals = planBridgeColumn(world, surfacePos, road, Math.clamp(height, 1, 16), MAX_BUMP_CUT);
         return removals == null ? 0 : removeTopDown(world, removals);
     }
 
     /** 关闭额外整坡仍需清理必需净空，否则桥头可能铺成却无法走过。 */
     public static boolean clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
                                                        RoadData road, ModConfig cfg) {
-        return clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg), bumpCutEnabled(cfg));
+        return clearBridgeHeadroom(world, surfaceColumns, road, cfg);
     }
 
     /**
@@ -289,10 +289,29 @@ public final class AboveColumnClearer {
      */
     public static boolean clearBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
                                               RoadData road, int height, boolean flattenBumps) {
+        return clearBridgeHeadroom(world, surfaceColumns, road, height, flattenBumps ? MAX_BUMP_CUT : 0);
+    }
+
+    /** 桥身与桥口共用本片段快照，关闭可选削坡仍保留必要净空。 */
+    public static boolean clearBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
+                                              RoadData road, ModConfig config) {
+        return clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(config),
+                bumpCutEnabled(config) ? bumpCutMaxBlocks(config) : 0);
+    }
+
+    /** 桥外侧的可选清障使用同一份净空和削坡预算。 */
+    public static int clearForcedHeadroom(WorldGenLevel world, BlockPos surface, RoadData road, ModConfig config) {
+        List<BlockPos> removals = planBridgeColumn(world, surface, road, bridgeHeadroom(config),
+                bumpCutEnabled(config) ? bumpCutMaxBlocks(config) : 0);
+        return removals == null ? 0 : removeTopDown(world, removals);
+    }
+
+    private static boolean clearBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
+                                               RoadData road, int height, int maxCut) {
         int headroom = Math.clamp(height, 1, 16);
         List<BlockPos> removals = new ArrayList<>();
         for (BlockPos surface : surfaceColumns) {
-            List<BlockPos> column = planBridgeColumn(world, surface, road, headroom, flattenBumps);
+            List<BlockPos> column = planBridgeColumn(world, surface, road, headroom, maxCut);
             if (column == null) return false;
             removals.addAll(column);
         }
@@ -301,14 +320,14 @@ public final class AboveColumnClearer {
     }
 
     private static List<BlockPos> planBridgeColumn(WorldGenLevel world, BlockPos surface, RoadData road,
-                                                   int headroom, boolean flattenBumps) {
+                                                   int headroom, int maxCut) {
         int x = surface.getX(), z = surface.getZ();
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CLEAR, x, surface.getY(), z)) return null;
         int motionTop = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
         int columnTop = Math.max(motionTop, world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z));
         int bumpHeight = motionTop - surface.getY();
-        if (flattenBumps && bumpHeight > headroom && bumpHeight <= MAX_BUMP_CUT) {
+        if (bumpHeight > headroom && bumpHeight <= maxCut) {
             // 突起属于可选土方。上方的保护块或落块有冲突时，保留凸起，仍可施工必需净空。
             List<BlockPos> extended = planBridgeBand(world, surface, road, bumpHeight, columnTop);
             if (extended != null) return extended;

@@ -40,7 +40,7 @@ public final class RoadAppearanceConfig implements SubConfig {
     /** 陆地覆土充分时允许隧道候选，不被水跨越的桥判据一并否决。 */
     private boolean landTunnelEnabled = true;
     private boolean bumpCutEnabled = true;
-    /** 单列最多削掉多少格（默认 5）；≥6 格一律不削，交给「陆上隧道」判定（见 landTunnelEnabled）。 */
+    /** 可选凸起削平的单列上限，默认五格、最多十格；更深地形由规划选择隧道或绕行。 */
     private int bumpCutMaxBlocks = 5;
     /** 局部「高列」占比超过此值就整段不削（避免把一段山路削成壕沟）。 */
     private double bumpCutMaxColumnRatio = 0.5D;
@@ -61,7 +61,7 @@ public final class RoadAppearanceConfig implements SubConfig {
         tunnelClearHeight = Math.max(RoadConstants.TUNNEL_CLEAR_HEIGHT_MIN, Math.min(RoadConstants.TUNNEL_CLEAR_HEIGHT_MAX, tunnelClearHeight));
         setCulvertMaxStations(culvertMaxStations);
         setCulvertMaxWaterDepth(culvertMaxWaterDepth);
-        bumpCutMaxBlocks = Math.max(0, Math.min(24, bumpCutMaxBlocks));
+        bumpCutMaxBlocks = Math.max(0, Math.min(RoadConstants.MAX_OPEN_CUT_DEPTH, bumpCutMaxBlocks));
         // JSON可绕过菜单校验，非有限占比必须恢复默认，避免削平比例判据失效。
         bumpCutMaxColumnRatio = Math.max(0.0D, Math.min(1.0D,
                 Double.isFinite(bumpCutMaxColumnRatio) ? bumpCutMaxColumnRatio : 0.5D));
@@ -138,7 +138,7 @@ public final class RoadAppearanceConfig implements SubConfig {
     public void setCulvertMaxWaterDepth(int v) { this.culvertMaxWaterDepth = Math.max(1, Math.min(4, v)); }
     public boolean slopeByArcLength() { return slopeByArcLength; }
     public void setSlopeByArcLength(boolean v) { this.slopeByArcLength = v; }
-    /** 净空清理是否强行清掉受保护方块（保底档）。见字段注释。 */
+    /** 是否执行必需净空以外的桥侧清障与凸起削平。 */
     public boolean forcedClearProtected() { return forcedClearProtected; }
     public void setForcedClearProtected(boolean v) { this.forcedClearProtected = v; }
 
@@ -148,7 +148,7 @@ public final class RoadAppearanceConfig implements SubConfig {
     public boolean bumpCutEnabled() { return bumpCutEnabled; }
     public void setBumpCutEnabled(boolean v) { this.bumpCutEnabled = v; }
     public int bumpCutMaxBlocks() { return bumpCutMaxBlocks; }
-    public void setBumpCutMaxBlocks(int v) { this.bumpCutMaxBlocks = Math.max(0, Math.min(24, v)); }
+    public void setBumpCutMaxBlocks(int v) { this.bumpCutMaxBlocks = Math.max(0, Math.min(RoadConstants.MAX_OPEN_CUT_DEPTH, v)); }
     public double bumpCutMaxColumnRatio() { return bumpCutMaxColumnRatio; }
     public void setBumpCutMaxColumnRatio(double v) { this.bumpCutMaxColumnRatio = Math.max(0.0D, Math.min(1.0D, v)); }
 }

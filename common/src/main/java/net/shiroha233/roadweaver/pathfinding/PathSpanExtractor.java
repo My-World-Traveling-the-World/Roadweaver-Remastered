@@ -32,7 +32,6 @@ import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWat
  */
 public final class PathSpanExtractor {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    static final int TUNNEL_RUN_MIN_LENGTH = 3;
     static final int CANYON_BANK_SEARCH_SEGMENTS = 8;
     static final int CANYON_MIN_DEPTH_BLOCKS = 10;
     static final int CANYON_MIN_WIDTH_BLOCKS = 5;

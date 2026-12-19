@@ -26,6 +26,17 @@ final class CurrentConfigContractTest {
     private static final Gson GSON = new Gson();
 
     @Test
+    void savedAndEditedBumpLimitsShareTheTenBlockOpenCutCeiling() {
+        var loaded = ConfigService.decodeCurrent(JsonParser.parseString(
+                "{\"roadAppearance\":{\"bumpCutMaxBlocks\":24}}").getAsJsonObject());
+        assertEquals(RoadConstants.MAX_OPEN_CUT_DEPTH, loaded.roadAppearance().bumpCutMaxBlocks());
+        loaded.roadAppearance().setBumpCutMaxBlocks(24);
+        assertEquals(10, loaded.roadAppearance().bumpCutMaxBlocks());
+        loaded.roadAppearance().setBumpCutMaxBlocks(-1);
+        assertEquals(0, loaded.roadAppearance().bumpCutMaxBlocks());
+    }
+
+    @Test
     void reloadOnlyCreatesMissingSamplesAndPreservesUnreadablePresets(
             @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
         net.minecraft.SharedConstants.tryDetectVersion();

@@ -26,6 +26,19 @@ final class TerrainProfileModeGradeLimitsTest {
     }
 
     @Test
+    void capturedGradeLimitsKeepOneConfigurationAcrossLaterEdits() {
+        var original = new net.shiroha233.roadweaver.config.ModConfig();
+        original.planning().setTunnelMinRun(6);
+        original.terrainProfile().setPlainSurfaceCutMaxBlocks(9);
+        var captured = original.snapshot();
+        original.planning().setTunnelMinRun(2);
+        original.terrainProfile().setPlainSurfaceCutMaxBlocks(1);
+        var limits = SurfaceGradeLimits.capture(captured, PlanningConfig.TerrainProfileMode.AUTO);
+        assertEquals(6, limits.tunnelMinRun());
+        assertEquals(9, limits.plainCut());
+    }
+
+    @Test
     void autoIsTheBalancedBaseline() {
         SurfaceGradeLimits limits = capture(PlanningConfig.TerrainProfileMode.AUTO);
         assertEquals(5, limits.cut(false));

@@ -134,8 +134,7 @@ final class ProceduralBridgeConstruction {
             }
             return ConstructionResult.PLACED;
         }
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled()
-                && cfg.roadAppearance().forcedClearProtected())) {
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, cfg)) {
             if (!localJoins.isEmpty()) {
                 var first = localJoins.getFirst().atY(deckBlockY);
                 LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",
@@ -167,7 +166,7 @@ final class ProceduralBridgeConstruction {
             return ConstructionResult.PLACED;
         }
         if (sideClear > 0) {
-            clearBridgeSides(headroom, sideClear, edgeRange);
+            clearBridgeSides(sideClear, edgeRange);
         }
 
         placeCenterLightBlock();
@@ -202,12 +201,12 @@ final class ProceduralBridgeConstruction {
         }
     }
 
-    private void clearBridgeSides(int headroom, int radius, int[] width) {
+    private void clearBridgeSides(int radius, int[] width) {
         context.visitSideColumns(seg.positions(), deckBlockY, radius, position -> {
             // 方形邻域只用来枚举。沿走向的前后列交给各自的桥站，削坡只发生在实际路幅外侧。
             int projection = BridgeCrossSection.projection(position, prev, next);
             if (projection < width[0] || projection > width[1]) {
-                AboveColumnClearer.clearForcedHeadroom(world, position, road, headroom);
+                AboveColumnClearer.clearForcedHeadroom(world, position, road, cfg);
             }
         });
     }
@@ -312,7 +311,7 @@ final class ProceduralBridgeConstruction {
 
     /** 中心灯复用发布前验收的桥面几何计算。 */
     private void placeCenterLightBlock() {
-        BlockPos lightPos = mappedCenterLightPosition(seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine);
+        BlockPos lightPos = mappedCenterLightPosition(seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine, cfg.bridge().lightIntervalBlocks());
         if (lightPos == null || !context.writes(lightPos)
                 || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lightPos, road)) return;
         if (isWallOwned(lightPos)) return;

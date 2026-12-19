@@ -213,7 +213,7 @@
 | `forcedClearProtected` | Boolean | `true` | — | 专家 | 控制额外桥侧清障与地表、桥面凸起削平，始终保留真实保护；关闭时仍清理通行必需净空。 |
 | `landTunnelEnabled` | Boolean | `true` | — | 高级 | 允许陆地高地规划隧道。 |
 | `bumpCutEnabled` | Boolean | `true` | — | 高级 | 自动削平路面上的孤立小突起。 |
-| `bumpCutMaxBlocks` | Int | `5` | `0..24` 格 | 高级 | 削平突起的最大高度。 |
+| `bumpCutMaxBlocks` | Int | `5` | `0..10` 格 | 高级 | 普通路、桥口和桥侧共用的可选削坡上限，更深地形交给隧道或改线。 |
 | `bumpCutMaxColumnRatio` | Double | `0.5` | `0.0..1.0` | 高级 | 受影响列占比超过此比例则视为完整地形不削平。 |
 
 ---

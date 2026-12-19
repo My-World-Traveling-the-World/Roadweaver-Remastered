@@ -74,6 +74,72 @@ class BridgeProceduralPlacementTest {
         assertTrue(site.state(middle.below(4)).isAir(), "桥墩必须遵守快照中的两格最大深度");
     }
 
+    @ParameterizedTest
+    @CsvSource({"0,false", "3,false", "6,true", "10,true"})
+    void bridgeClearanceUsesTheCapturedOptionalCutBudget(int limit, boolean fullyCleared) {
+        var surface = new BlockPos(4, 64, 8);
+        var edited = ConfigService.get().snapshot();
+        edited.bridge().setClearHeight(2);
+        edited.roadAppearance().setForcedClearProtected(true);
+        edited.roadAppearance().setBumpCutEnabled(true);
+        edited.roadAppearance().setBumpCutMaxBlocks(limit);
+        var captured = edited.snapshot();
+        edited.bridge().setClearHeight(8);
+        edited.roadAppearance().setBumpCutMaxBlocks(10);
+        for (boolean side : List.of(false, true)) {
+            var site = new BridgePlacementWorld(null);
+            site.terrainHeight = 70;
+            for (int y = 64; y < 70; y++) site.initial.put(surface.atY(y), Blocks.STONE.defaultBlockState());
+            if (side) {
+                net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
+                        .clearForcedHeadroom(site.world(), surface, null, captured);
+            } else {
+                assertTrue(net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
+                        .clearBridgeHeadroom(site.world(), List.of(surface), null, captured));
+            }
+            assertTrue(site.state(surface).isAir(), "必要净空始终可清");
+            assertTrue(site.state(surface.above()).isAir());
+            assertEquals(fullyCleared, site.state(surface.above(5)).isAir());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,false", "3,true", "16,false"})
+    void actualProceduralLightsUseTheRequestSnapshot(int interval, boolean expectedLight) {
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(0);
+        config.bridge().setPierMaxHeight(0);
+        config.bridge().setLightIntervalBlocks(interval);
+        var captured = config.snapshot();
+        config.bridge().setLightIntervalBlocks(1);
+        var middle = new BlockPos(4, 64, 8);
+        var columns = IntStream.rangeClosed(-3, 3).mapToObj(middle::south).toList();
+        var station = new RoadSegmentPlacement(middle, columns);
+        var road = new RoadData(7, 0, List.of(), List.of(), List.of(station), List.of(), List.of(64), 1, 2);
+        var context = BridgeSegmentPlanner.newContext(new ChunkPos(middle), List.of(station), null, 1, i -> 0);
+        var site = new BridgePlacementWorld(null);
+        assertTrue(BridgeSegmentPlanner.processSegment(site.world(), new BridgeSegmentPlanner.SegmentRequest(
+                road, station, middle, middle.west(), middle.east(), 64, 3, captured,
+                List.of(), 3, context, null)));
+        assertEquals(expectedLight, site.state(middle.below()).is(Blocks.SEA_LANTERN));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"9,true", "10,true", "11,false"})
+    void bridgeOptionalGradingHonorsTheOpenCutBoundary(int depth, boolean fullyCleared) {
+        var config = ConfigService.get().snapshot();
+        config.bridge().setClearHeight(2);
+        config.roadAppearance().setBumpCutMaxBlocks(24);
+        var surface = new BlockPos(4, 64, 8);
+        var site = new BridgePlacementWorld(null);
+        site.terrainHeight = 64 + depth;
+        for (int y = 64; y < 64 + depth; y++) site.initial.put(surface.atY(y), Blocks.STONE.defaultBlockState());
+        assertTrue(net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
+                .clearBridgeHeadroom(site.world(), List.of(surface), null, config));
+        assertTrue(site.state(surface).isAir());
+        assertEquals(fullyCleared, site.state(surface.above(depth - 1)).isAir());
+    }
+
     @Test
     void curvedStationMapsDeckAndJoinColumnsOnce() {
         var centers = List.of(new BlockPos(-2282, 65, 735), new BlockPos(-2277, 65, 780),

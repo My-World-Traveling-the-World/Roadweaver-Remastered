@@ -962,7 +962,7 @@
   "config.roadweaver.option.roadAppearance.bumpCutEnabled": "削平路面突起",
   "config.roadweaver.option.roadAppearance.bumpCutEnabled.tooltip": "把路面上的单格突起削掉",
   "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks": "削平最大高度",
-  "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks.tooltip": "最多削掉多少格高的突起",
+  "config.roadweaver.option.roadAppearance.bumpCutMaxBlocks.tooltip": "可选削平的单列高度，范围 0～10 格。更深地形由规划选择隧道或绕行。",
   "config.roadweaver.option.roadAppearance.bumpCutMaxColumnRatio": "削平列占比上限",
   "config.roadweaver.option.roadAppearance.bumpCutMaxColumnRatio.tooltip": "受影响列超过这个比例就判定为地形而不是突起，不削",
   "config.roadweaver.option.roadsideStructure.enabled": "启用路旁结构",

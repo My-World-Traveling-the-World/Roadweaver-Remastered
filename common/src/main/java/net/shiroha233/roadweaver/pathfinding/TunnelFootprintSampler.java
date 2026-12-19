@@ -25,7 +25,7 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
     /** 两端都保留扫描过的深挖引道，遇到禁入站就退回洞身一侧。 */
     public void appendTunnelWithSurfaceMouths(List<RoadSpan> result, boolean[] blocked,
                                               int buriedStart, int buriedEnd) {
-        if (buriedEnd - buriedStart + 1 < PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) return;
+        if (buriedEnd - buriedStart + 1 < limits.tunnelMinRun()) return;
         extendToMouths(result, blocked, buriedStart, buriedEnd);
     }
 
@@ -131,7 +131,7 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
                 mandatory |= section.deepCut();
                 runCover = Math.min(runCover, section.minimum());
             } else if (start >= 0) {
-                if (mandatory || i - start >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
+                if (mandatory || i - start >= limits.tunnelMinRun()) {
                     PathSpanExtractor.LOGGER.info("【低位剖面形成洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={} deepCut={}",
                             start, i - 1, i - start, runCover, cover, mandatory);
                     extendToMouths(result, blocked, start, i - 1);

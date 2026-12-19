@@ -7,9 +7,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.minecraft.tags.FluidTags;
@@ -108,8 +108,7 @@ public final class BridgeBuilder {
         if (placements.isEmpty()) return true;
         // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。
         for (var entry : surfaceStations.entrySet()) {
-            if (!AboveColumnClearer.clearBridgeHeadroom(world, List.of(entry.getKey()), road,
-                    AboveColumnClearer.bridgeHeadroom(config), config.roadAppearance().bumpCutEnabled())) {
+            if (!AboveColumnClearer.clearBridgeHeadroom(world, List.of(entry.getKey()), road, config)) {
                 refusal.accept(entry.getValue(), "protected-bridge-landing-headroom");
                 LOGGER.warn("【桥口定稿铺面净空受阻】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=headroom_blocked",
                         chunk, surfaces.getFirst(), surfaces.size());
@@ -136,12 +135,12 @@ public final class BridgeBuilder {
             previous = line.mapRoadPosition(previous);
             next = line.mapRoadPosition(next);
         }
-        return mappedCenterLightPosition(segment, middle, previous, next, surfaceY - 1, segmentIndex, line);
+        return mappedCenterLightPosition(segment, middle, previous, next, surfaceY - 1, segmentIndex, line,
+                ConfigService.routeSettings().bridge().lightIntervalBlocks());
     }
 
     static BlockPos mappedCenterLightPosition(RoadSegmentPlacement seg, BlockPos middle, BlockPos prev,
-            BlockPos next, int deckBlockY, int segmentIndex, Line geometryLine) {
-        int interval = RoadConstants.DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS;
+            BlockPos next, int deckBlockY, int segmentIndex, Line geometryLine, int interval) {
         if (interval <= 0) return null;
         if (geometryLine != null) {
             double length = geometryLine.getTotalLength();

@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 final class BridgePlacementWorld {
+    int terrainHeight = 64;
     final Map<BlockPos, BlockState> writes = new HashMap<>();
     final java.util.Set<BlockPos> rejectedWrites = new java.util.HashSet<>();
     final Map<BlockPos, BlockState> initial = new HashMap<>();
@@ -38,7 +39,8 @@ final class BridgePlacementWorld {
                 new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "getLevel" -> null;
                     case "getBiome" -> biome;
-                    case "getSeaLevel", "getHeight" -> 64;
+                    case "getSeaLevel" -> 64;
+                    case "getHeight" -> terrainHeight;
                     case "getMinBuildHeight" -> -64;
                     case "getMaxBuildHeight" -> 320;
                     case "isOutsideBuildHeight" -> {

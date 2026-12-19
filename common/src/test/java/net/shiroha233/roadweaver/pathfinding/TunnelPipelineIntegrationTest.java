@@ -39,6 +39,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class TunnelPipelineIntegrationTest {
 
     @Test
+    void tunnelRunConfigurationAppliesToBothExtractorsAndKeepsMandatoryShortBores() {
+        var centers = java.util.stream.IntStream.range(0, 9)
+                .mapToObj(i -> new BlockPos(i, i >= 2 && i <= 5 ? 72 : 64, 0)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var profile = java.util.Collections.nCopies(centers.size(), 64);
+        for (int minimum : new int[]{3, 6}) {
+            var footprint = new TunnelFootprintSampler(stations, centers, profile, Map.of(), null,
+                    new SurfaceGradeLimits(10, 2, 10, 2, 7, minimum));
+            var envelope = new ArrayList<RoadSpan>();
+            footprint.appendTunnelWithSurfaceMouths(envelope, new boolean[centers.size()], 2, 5);
+            assertEquals(minimum == 3, hasTunnel(envelope));
+            var lowProfile = new ArrayList<RoadSpan>();
+            footprint.appendLowProfileTunnels(lowProfile, new boolean[centers.size()],
+                    centers.stream().mapToInt(BlockPos::getY).toArray());
+            assertEquals(minimum == 3, hasTunnel(lowProfile));
+        }
+        var terrain = centers.stream().mapToInt(p -> 64).toArray();
+        terrain[4] = 75;
+        var mandatory = new TunnelFootprintSampler(stations, centers, profile, Map.of(), null,
+                new SurfaceGradeLimits(10, 2, 10, 2, 7, 6));
+        var shortBore = new ArrayList<RoadSpan>();
+        mandatory.appendLowProfileTunnels(shortBore, new boolean[centers.size()], terrain);
+        assertTrue(hasTunnel(shortBore), "单站深挖十一格仍须保留隧道与接坡候选");
+    }
+
+    @Test
     void crossingMaskBuildsOneIndexForEverySpanAndKeepsCodecLayers() {
         var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
                 new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), new BlockPos(4, 68, 1), new BlockPos(4, 72, 2),
