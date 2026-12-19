@@ -51,18 +51,18 @@ class JunctionSpanIndexTest {
         assertEquals(Set.of(0, 1), marked(index.special()));
     }
 
-    /** 旧档零高度占位回退到末站，各掩码共用同一份站号索引。 */
+    /** 零高度占位等距时统一取首站，各掩码共用同一份站号索引。 */
     @Test
-    void reusesOneIndexAndKeepsLastStationAtDuplicateXZ() {
+    void reusesOneIndexAndKeepsFirstStationAtDuplicateXZ() {
         var source = new ArrayList<>(stations(6));
         source.set(4, new RoadSegmentPlacement(new BlockPos(0, 70, 0), List.of(new BlockPos(0, 70, 0))));
         var counted = new Counted(source);
         var index = new JunctionSpanIndex(counted,
                 List.of(new RoadSpan(new BlockPos(0, 0, 0), new BlockPos(5, 0, 0), SpanType.PROTECTED_GAP)));
         assertEquals(6, counted.reads);
-        assertEquals(Set.of(4, 5), marked(index.blocked()));
+        assertEquals(Set.of(0, 1, 2, 3, 4, 5), marked(index.blocked()));
         assertEquals(Set.of(), marked(index.searchExcluded()));
-        assertEquals(Set.of(4, 5), marked(index.special()));
+        assertEquals(Set.of(0, 1, 2, 3, 4, 5), marked(index.special()));
         assertEquals(6, counted.reads, "同一查询上下文不能为每份掩码再建一遍站号表");
         assertTrue(new JunctionSpanIndex(stations(6), List.of()).special().length == 6);
     }

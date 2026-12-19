@@ -146,7 +146,7 @@ public final class PathfindingCostKeys {
 
             ConfigCategory.STRUCTURE.expert().bool("braidAllowParallelOverlap", RoadConstants.DEFAULT_BRAID_ALLOW_PARALLEL_OVERLAP,
                     "允许并行重叠", "Allow parallel overlap",
-                    "允许两条路平行重叠而不做处理"),
+                    "接驳后允许保留近平行重叠；关闭时先尝试共用走廊，再排除仍缠绕的候选"),
 
             ConfigCategory.STRUCTURE.expert().bool("braidRerouteOnOverlap", RoadConstants.DEFAULT_BRAID_REROUTE_ON_OVERLAP,
                     "重叠时改道", "Reroute on overlap",

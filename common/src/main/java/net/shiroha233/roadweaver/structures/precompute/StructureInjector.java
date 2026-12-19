@@ -33,25 +33,29 @@ import java.util.function.Function;
  * 结构注入器
  */
 public final class StructureInjector {
-    /**
-     * 被丢弃的待注入项累计数。
-     *
-     * <p><b>为什么需要它：</b>本类每次扫完一个区块都会调用
-     * {@code markAsInjected(level, chunkPos)}，而该标记是<b>按区块</b>的、
-     * 不是按单条的。于是「解析失败」「类型不支持」「没有产出任何部件」这几种
-     * 情况下的待注入项，会在同一行标记里被一并清掉 —— <b>永久丢弃、不再重试</b>，
-     * 而日志里只有一条 ERROR，事后没有任何汇总能看出总共丢了多少。</p>
-     *
-     * <p>这个计数只用来回答「到底丢了多少」，<b>不参与任何逻辑</b>。
-     * 是否应该改成「全失败时不标记、保留重试」是另一个需要拍板的设计问题，
-     * 本轮不动标记语义（动它会改变注入结果，必须真机验证）。</p>
-     */
-    private static final java.util.concurrent.atomic.AtomicLong DROPPED_PENDING =
-            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.Map<ServerLevel, WorldRetries> RETRIES = new java.util.WeakHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong RETRIES_EXHAUSTED = new java.util.concurrent.atomic.AtomicLong();
 
-    /** 被丢弃的待注入项累计数（只读取证；见字段 javadoc）。 */
-    public static long droppedPendingCount() {
-        return DROPPED_PENDING.get();
+    /** 本进程已用尽三次注入机会的条目总数，待办仍保留在磁盘。 */
+    public static long retryExhaustedCount() { return RETRIES_EXHAUSTED.get(); }
+
+    private static final class WorldRetries {
+        final RetryBudget<PendingRoadsideStructure> structures = new RetryBudget<>();
+        final RetryBudget<PendingRoadsideVillage> villages = new RetryBudget<>();
+    }
+
+    /** 每个世界内每项最多尝试三次，失败项仍留在磁盘，下次开档可以重新尝试。 */
+    static final class RetryBudget<T> {
+        private final java.util.Map<T, Integer> failures = new java.util.HashMap<>();
+        synchronized boolean available(T item) { return failures.getOrDefault(item, 0) < 3; }
+        synchronized void failed(T item) {
+            if (failures.merge(item, 1, Integer::sum) == 3) RETRIES_EXHAUSTED.incrementAndGet();
+        }
+        synchronized void succeeded(T item) { failures.remove(item); }
+    }
+
+    private static WorldRetries retries(ServerLevel level) {
+        synchronized (RETRIES) { return RETRIES.computeIfAbsent(level, ignored -> new WorldRetries()); }
     }
 
     private StructureInjector() {}
@@ -113,7 +117,7 @@ public final class StructureInjector {
                 return true;
             }, item -> LOGGER.warn("【注册表中找不到结构，跳过注入】 " + "Structure {} not found in registry, skipping", item.structureId()),
             (item, error) -> LOGGER.error("【结构注入失败】 " + "Failed to inject structure {} at {}", item.structureId(), item.anchor(), error),
-            () -> PendingStructureStorage.markAsInjected(level, chunkPos), "structure", chunkPos);
+            items -> PendingStructureStorage.consume(level, chunkPos, items), retries(level).structures, "structure", chunkPos);
     }
 
     private static void injectRoadsideVillages(ServerLevel level, ChunkAccess chunk) {
@@ -150,48 +154,36 @@ public final class StructureInjector {
                 return true;
             }, item -> LOGGER.warn("【沿路村庄结构不可用】 " + "Roadside village structure {} is not available", item.structureId()),
             (item, error) -> LOGGER.error("【沿路村庄注入失败】 " + "Failed to inject roadside village {}", item.placementId(), error),
-            () -> PendingRoadsideVillageStorage.markAsInjected(level, chunkPos), "roadside village", chunkPos);
+            items -> PendingRoadsideVillageStorage.consume(level, chunkPos, items), retries(level).villages, "roadside village", chunkPos);
     }
 
+    /** 成功项逐条结算；缺注册项、空片段和临时异常保留待办，装饰失败不影响道路施工。 */
     static <T, S> void injectBatch(List<T> pending, Function<T, S> lookup, BiPredicate<T, S> inject,
                                   Consumer<T> missing, BiConsumer<T, Exception> failure,
-                                  Runnable mark, String kind, ChunkPos chunkPos) {
-        if (pending.isEmpty()) return;
-        int injectedCount = 0;
+                                  Consumer<List<T>> consume, RetryBudget<T> retries, String kind, ChunkPos chunkPos) {
         for (T item : pending) {
+            if (!retries.available(item)) continue;
             try {
                 S structure = lookup.apply(item);
                 if (structure == null) {
                     missing.accept(item);
+                    retries.failed(item);
                 } else if (inject.test(item, structure)) {
-                    injectedCount++;
+                    // 写盘成功后才从内存清账；结算失败的条目下次仍可重试。
+                    consume.accept(List.of(item));
+                    retries.succeeded(item);
+                } else {
+                    retries.failed(item);
                 }
             } catch (Exception e) {
                 net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(e);
+                retries.failed(item);
                 failure.accept(item, e);
             }
-        }
-
-        if (injectedCount > 0) {
-            LOGGER.debug("【当前区块结构注入结果】 " + "Injected {} {}(s) into chunk [{}, {}]", injectedCount, kind, chunkPos.x, chunkPos.z);
-        }
-        // 标记会清掉整批；用应处理减成功覆盖所有拒绝，包括找不到注册 ID 的分支。
-        finishInjection(mark, kind, chunkPos, injectedCount, pending.size() - injectedCount);
-    }
-
-    // 只有区块标记成功后才算永久丢弃；两条注入路径共用结算顺序以免口径走散。
-    static void finishInjection(Runnable mark, String kind, ChunkPos chunkPos, int injectedCount, int droppedCount) {
-        try {
-            mark.run();
-        } catch (java.io.UncheckedIOException failure) {
-            LOGGER.warn("【结构注入待办结算暂时失败，保留待办供重试】 kind={} chunk={}", kind, chunkPos, failure);
-            return;
-        }
-        if (droppedCount > 0) {
-            DROPPED_PENDING.addAndGet(droppedCount);
-            LOGGER.warn("【待注入结构已丢弃并标记处理，本项不会再重试】 " + "RoadWeaver dropped {} pending {}(s) in chunk [{}, {}]"
-                            + " — marked as injected, will NOT be retried (injected={})",
-                    droppedCount, kind, chunkPos.x, chunkPos.z, injectedCount);
+            if (!retries.available(item)) {
+                LOGGER.warn("【结构注入本轮重试已用尽，待办保留至下次开档】 kind={} chunk={} item={}",
+                        kind, chunkPos, item);
+            }
         }
     }
 }

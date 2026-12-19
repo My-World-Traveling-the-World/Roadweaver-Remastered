@@ -176,7 +176,7 @@
 | `corridorAttractFactor` | Double | `0.35` | `0.05..1.0` | 专家 | 走廊内步进代价折扣系数。 |
 | `braidMinDirectionDot` | Double | `0.75` | `0.0..1.0` | 专家 | 判定同向并排的方向点积下限。 |
 | `braidNearParallelDot` | Double | `0.90` | `0.0..1.0` | 专家 | 判定近平行重叠的点积阈值。 |
-| `braidAllowParallelOverlap` | Boolean | `false` | — | 专家 | 是否允许未合并的平行重叠。 |
+| `braidAllowParallelOverlap` | Boolean | `false` | — | 专家 | 接驳后是否允许保留近平行重叠。关闭时先尝试共用走廊，再筛除仍缠绕的候选。 |
 | `braidRerouteOnOverlap` | Boolean | `true` | — | 专家 | 检测到并排重叠时尝试改道。 |
 | `braidRerouteRadius` | Int | `18` | `4..64` 格 | 专家 | 改道避让禁行半径。 |
 | `braidRerouteMaxLengthRatio` | Double | `1.5` | `1.05..4.0` 倍 | 专家 | 改道后允许的最大长度比。 |

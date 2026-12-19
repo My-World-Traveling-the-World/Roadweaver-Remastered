@@ -80,7 +80,7 @@ public final class BridgeRangeCalculator {
 
         if (spans != null && !spans.isEmpty()) {
             // 与施工掩码共用分层索引。重新定高后桥端仍在原列，按最近层找回实际甲板。
-            var indexMap = RoadSpanStationIndex.lastMatch(middlePositions);
+            var indexMap = RoadSpanStationIndex.constructionMatch(middlePositions);
             for (RoadSpan sp : spans) {
                 if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.PROTECTED_GAP) continue;
                 Integer si = indexMap.find(sp.start());

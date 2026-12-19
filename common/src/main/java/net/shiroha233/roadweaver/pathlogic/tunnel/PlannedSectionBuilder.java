@@ -42,7 +42,7 @@ public final class PlannedSectionBuilder {
         IndexedCenters(List<BlockPos> centers, List<RoadSpan> spans) {
             this.centers = centers;
             // 同列等距和重复坐标都沿用最早站，未命中列才按旧档容差找邻站。
-            var index = RoadSpanStationIndex.lastMatch(centers);
+            var index = RoadSpanStationIndex.constructionMatch(centers);
             for (var span : spans) {
                 if (span.type() != SpanType.TUNNEL && span.type() != SpanType.TUNNEL_JUNCTION) continue;
                 ranges.put(span, range(resolve(index, span.start()), resolve(index, span.end())));

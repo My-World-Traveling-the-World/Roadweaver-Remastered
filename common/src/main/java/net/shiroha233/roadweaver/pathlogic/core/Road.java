@@ -285,6 +285,7 @@ public final class Road {
                                 && RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null
                                 : null, genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : -1);
             }
+            RoadData rolesPreparedFor = rd;
             if (automatic) {
                 var sampler = cache.getAccurateSampler(level);
                 rd = VillagePathConnector.connect(rd, connection, fixedEnd,
@@ -298,6 +299,8 @@ public final class Road {
             }
             // 村口接驳会插入新站，验收与持久化必须看到新路幅上的长城缺口。
             rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
+            if (persistImmediately && rd != rolesPreparedFor)
+                RoadPlanConsistencyService.prepareTunnelRoles(level, rd, cache);
             if (!accept.test(rd) || !RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->

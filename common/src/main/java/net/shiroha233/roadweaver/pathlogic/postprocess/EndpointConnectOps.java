@@ -97,7 +97,7 @@ public final class EndpointConnectOps {
         int[] stationMap = NetworkReuseMerger.removeConsecutiveDuplicateCenters(merged, mergedY);
         reuseStart = stationMap[reuseStart];
         reuseEnd = stationMap[reuseEnd];
-        if (!NetworkReuseMerger.validMergedSequence(merged, mergedY)) return null;
+        if (!NetworkReuseMerger.repairMergedSequence(primary, secondary, merged, mergedY)) return null;
 
         List<RoadSpan> spans = new ArrayList<>(
                 filterSecondarySpansOutsideRange(secondary, secFrom, secTo, merged));

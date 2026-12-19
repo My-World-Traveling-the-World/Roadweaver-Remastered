@@ -169,6 +169,23 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void partialStructureConsumptionSurvivesReopenAndKeepsNewEntries(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var chunk = new ChunkPos(3, -7);
+            var id = ResourceLocation.fromNamespaceAndPath("roadweaver", "test_pending");
+            PendingStructureStorage.addPendingStructure(level, id, chunk.getMiddleBlockPosition(64), Rotation.NONE, 3, 4, 3);
+            var completed = PendingStructureStorage.getPendingStructures(level, chunk);
+            PendingStructureStorage.addPendingStructure(level, id, chunk.getMiddleBlockPosition(65), Rotation.NONE, 3, 4, 3);
+            PendingStructureStorage.consume(level, chunk, completed);
+            PendingStructureStorage.clear(level);
+            var remaining = PendingStructureStorage.getPendingStructures(level, chunk);
+            assertEquals(1, remaining.size());
+            assertEquals(65, remaining.getFirst().anchor().getY());
+            PendingStructureStorage.consume(level, chunk, remaining);
+            assertFalse(PendingStructureStorage.hasPendingStructures(level, chunk));
+        });
+    }
+
     private static PendingRoadsideVillage pendingVillage(ChunkPos chunk) {
         var id = ResourceLocation.fromNamespaceAndPath("roadweaver", "test_pending");
         return new PendingRoadsideVillage(id, id, chunk, 0, 10, id, 1,

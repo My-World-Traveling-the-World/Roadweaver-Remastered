@@ -8,6 +8,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 既钉住精确几何，也验证准备工作确实复用，避免两份空产物相等冒充优化。 */
 class RoadReuseGeometryTest {
+    @Test void directionThresholdIsCapturedFromTheSameRouteSettingsAsPlanning() {
+        var settings = new net.shiroha233.roadweaver.config.ModConfig();
+        settings.pathfindingCost().setBraidMinDirectionDot(0.9);
+        try (var ignored = net.shiroha233.roadweaver.config.ConfigService.useRouteSettings(settings)) {
+            var straight = new RoadReuseGeometry(List.of(at(0, 0), at(4, 0)));
+            var oblique = new RoadReuseGeometry(List.of(at(0, 0), at(4, 3)));
+            assertFalse(straight.directionCompatible(0, oblique, 0));
+            settings.pathfindingCost().setBraidMinDirectionDot(0.7);
+            assertFalse(straight.directionCompatible(0, oblique, 0), "既有归属计算保持捕获的阈值");
+            assertTrue(new RoadReuseGeometry(List.of(at(0, 0), at(4, 0))).directionCompatible(0, oblique, 0));
+        }
+    }
+
     @Test void repeatedDirectionQueriesReadEachNeighborhoodOnlyOnce() {
         var first = new CountedStations(List.of(at(0, 0), at(1, 0), at(2, 0)));
         var second = new CountedStations(List.of(at(0, 1), at(1, 1), at(2, 1)));

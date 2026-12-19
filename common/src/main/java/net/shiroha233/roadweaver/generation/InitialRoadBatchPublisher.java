@@ -133,13 +133,13 @@ final class InitialRoadBatchPublisher {
                 mergeMs / roads.size());
         // 在网络合并后汇总避让来源及未解析端点计数，供定位缺失快照和结构准备。
         InitialGenManager.LOGGER.info("RoadWeaver structure-avoidance counters: blindQuery={} fallbackBoxOnly={} "
-                        + "droppedPending={} fullPassBatch={} unresolvedEndpointOwner={}"
+                        + "injectionRetryExhausted={} fullPassBatch={} unresolvedEndpointOwner={}"
                         + " (blindQuery>0 说明有避让查询发生在没有可用规划快照的线程上；"
                         + "snapshot=absent 时结构来源整段未生效)",
                 net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceCache.blindQueryCount(),
                 net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceDiagnostics
                         .fallbackBoxOnlyQueries(),
-                net.shiroha233.roadweaver.structures.precompute.StructureInjector.droppedPendingCount(),
+                net.shiroha233.roadweaver.structures.precompute.StructureInjector.retryExhaustedCount(),
                 net.shiroha233.roadweaver.search.StructureIndexService.fullPassBatchCount(),
                 net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver
                         .unresolvedEndpointOwnerCount());

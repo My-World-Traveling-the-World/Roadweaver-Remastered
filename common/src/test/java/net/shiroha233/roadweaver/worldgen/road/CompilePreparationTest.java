@@ -64,7 +64,7 @@ class CompilePreparationTest {
         for(var type:SpanType.values()){spans.add(new RoadSpan(stations.get(from).middlePos(),stations.get(from+3).middlePos(),type));from+=8;}
         return new RoadData(3,0,List.of(),List.of(),stations,spans,heights,id,id+100);
     }
-    @Test void sixExactMasksBuildOneIndexAndKeepNullAndLastDuplicate() {
+    @Test void sixExactMasksBuildOneIndexAndKeepNullAndFirstDuplicate() {
         var road=road(-35,-17,64,1);int[] reads={0};var stations=road.roadSegmentList();
         List<RoadSegmentPlacement> counted=new AbstractList<>(){public int size(){return stations.size();}
             public RoadSegmentPlacement get(int i){reads[0]++;return stations.get(i);}};
@@ -77,7 +77,7 @@ class CompilePreparationTest {
         assertNull(new RoadChunkPlanCompiler.ExactSpans(stations,List.of()).mask(SpanType.TUNNEL));
         var duplicate=List.of(stations.getFirst(),stations.get(1),stations.getFirst());
         var mask=new RoadChunkPlanCompiler.ExactSpans(duplicate,List.of(new RoadSpan(stations.getFirst().middlePos(),stations.getFirst().middlePos(),SpanType.TUNNEL))).mask(SpanType.TUNNEL);
-        assertArrayEquals(new boolean[]{false,false,true},mask);
+        assertArrayEquals(new boolean[]{true,false,false},mask);
     }
     @Test void completePlansMatchFrozenCompilerForMixedSpansAndNegativeChunks() {
         int nonempty=0;
@@ -114,7 +114,7 @@ class CompilePreparationTest {
             var roads = new ArrayList<RoadData>();
             roads.add(road(-40, -20, 64, 100));
             for (int i = 1; i < 5; i++) {
-                var base = road(-40 + trial, trial % 3 + i % 2, 64 + i % 2, 100 + i);
+                var base = road(-40 + trial, 0, 64 + i % 2, 100 + i);
                 // 旧版会把桥涵两侧隔空连接的站点并入普通借道。这里只对拍连续普通路面。
                 roads.add(new RoadData(3, 0, List.of(), List.of(), base.roadSegmentList(), List.of(),
                         base.targetY(), base.ownerA2dKey(), base.ownerB2dKey()));
@@ -145,7 +145,7 @@ class CompilePreparationTest {
             assertFalse(borrowed.isEmpty());
             // 相邻两条路的公共列位于较大 Z 一侧，允许中心旁的一格提供接点。
             for (var station : borrowed) {
-                assertTrue(station.positions().stream().anyMatch(p -> paved.contains(CoordKeys.blockXz(p))),
+                assertTrue(station.positions().stream().allMatch(p -> paved.contains(CoordKeys.blockXz(p))),
                         "借道没有铺面站 " + station.middlePos());
             }
         }

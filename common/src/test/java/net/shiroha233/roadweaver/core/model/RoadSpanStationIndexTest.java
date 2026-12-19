@@ -50,7 +50,7 @@ public class RoadSpanStationIndexTest {
         assertThrows(ProfileConflict.Rejected.class,()->index.findExact(decoded));
     }
 
-    @Test void defaultConstructionIndexKeepsLegacyLastStationFallbackForDecodedAmbiguity() {
+    @Test void defaultConstructionIndexUsesStableFirstStationFallbackForDecodedAmbiguity() {
         var a = new BlockPos(2,150,0);
         var b = new BlockPos(2,150,0);
         var index = new RoadSpanStationIndex();
@@ -58,9 +58,10 @@ public class RoadSpanStationIndexTest {
         index.add(b,14);
         var decoded = new BlockPos(2,150,0);
         assertTrue(index.isAmbiguous(decoded));
-        assertEquals(14,index.find(decoded),"旧档施工保持原末站回退，不中断区块任务");
-        assertEquals(14,index.findExact(decoded));
-        assertEquals(14,index.find(a),"默认施工口径也不随旧档是否恰好共享引用变化");
+        assertEquals(2,index.find(decoded),"重读后统一取首站，不中断区块任务");
+        assertEquals(2,index.findExact(decoded));
+        assertEquals(2,index.find(a));
+        assertEquals(2,index.find(b),"成稿原引用和重读坐标使用同一首站");
     }
 
     @Test void exactMasksKeepTheirOldThreeDimensionalBoundaryAndColumnFallbackKeepsItsOrder() {
@@ -73,7 +74,7 @@ public class RoadSpanStationIndexTest {
         last.add(upper,1);
         var drifted = new BlockPos(2,72,0);
         assertEquals(0,first.find(drifted));
-        assertEquals(1,last.find(drifted));
+        assertEquals(0,last.find(drifted));
         assertNull(first.findExact(drifted));
         assertNull(last.findExact(drifted));
         assertEquals(1,first.findExact(new BlockPos(2,80,0)));
@@ -93,4 +94,19 @@ public class RoadSpanStationIndexTest {
         var index = RoadSpanStationIndex.firstMatch(List.of(same,new BlockPos(4,150,0),same));
         assertThrows(ProfileConflict.Rejected.class,()->index.find(same));
     }
+    @Test void constructionAndPlanningUseTheSameFirstStationForEqualHeightDistance() {
+        var centers = List.of(new BlockPos(2,64,0), new BlockPos(4,64,0), new BlockPos(2,80,0));
+        var endpoint = new BlockPos(2,72,0);
+        assertEquals(RoadSpanStationIndex.firstMatch(centers).find(endpoint),
+                RoadSpanStationIndex.constructionMatch(centers).find(endpoint));
+        assertEquals(2, RoadSpanStationIndex.constructionMatch(centers).find(new BlockPos(2,80,0)));
+    }
+
+    @Test void decodedRepeatedConstructionCoordinatesHaveAStableFirstStationFallback() {
+        var centers = List.of(new BlockPos(2,64,0), new BlockPos(4,64,0), new BlockPos(2,64,0));
+        var index = RoadSpanStationIndex.constructionMatch(centers);
+        assertEquals(0, index.find(new BlockPos(2,64,0)));
+        assertEquals(0, index.findExact(centers.getLast()), "成稿选择不再依赖落盘后丢失的对象引用");
+    }
+
 }

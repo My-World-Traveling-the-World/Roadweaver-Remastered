@@ -143,6 +143,47 @@ class NetworkReuseDirectionTest {
         assertEquals(List.of(anchor), target.spans());
     }
 
+    @Test void sequenceValidationNeverSilentlyRewritesBorrowedHeights() {
+        var road = line(false, 0, 1, 2);
+        var heights = new java.util.ArrayList<>(road.targetY());
+        heights.set(20, 66);
+        var before = List.copyOf(heights);
+        NetworkReuseMerger.validMergedSequence(road.roadSegmentList(), heights);
+        assertEquals(before, heights);
+    }
+
+    @Test void joinRepairKeepsBorrowedStationsAndOriginalEndpoints() {
+        var primary = line(false, 0, 1, 2);
+        var secondary = line(false, 1, 3, 4);
+        var segments = new java.util.ArrayList<>(secondary.roadSegmentList());
+        segments.set(20, primary.roadSegmentList().get(20));
+        var heights = new java.util.ArrayList<>(secondary.targetY());
+        heights.set(20, 66);
+        heights.set(79, 66);
+        NetworkReuseMerger.repairMergedSequence(primary, secondary, segments, heights);
+        assertEquals(66, heights.get(20));
+        assertEquals(66, heights.getLast());
+        assertEquals(65, heights.get(19), "普通接入侧可向锁高接点修坡");
+    }
+
+    @Test void nearParallelInputStillTriesAUsableSharedCorridorBeforeRejectingThePair() {
+        var primary = line(false, 0, 1, 2);
+        var base = line(false, 0, 3, 4);
+        var stations = IntStream.range(0, 80).mapToObj(index -> {
+            int phase = index % 16;
+            int z = (int) (Math.min(phase, 16 - phase) * 0.75) - 3;
+            var point = new BlockPos(index, 64, z);
+            return new RoadSegmentPlacement(point, List.of(point));
+        }).toList();
+        var secondary = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), base.targetY(), 3, 4);
+        var targets = IntStream.range(0, 80).toArray();
+        assertTrue(NetworkReuseMerger.detectsBraid(primary, secondary, targets, List.of(new int[]{0, 79})));
+        var joined = JunctionTrimOps.tryConnect(primary, RoadSnapService.buildGrid(primary, null),
+                RoadSnapService.specialSpanMask(primary), secondary);
+        assertNotNull(joined, "原稿的缠绕可以通过接驳消除，不能提前跳过所有候选");
+        assertTrue(JunctionTrimOps.networkReuseStationCount(joined) > 0);
+    }
+
     private static RoadData line(boolean reverse, int z, long ownerA, long ownerB) {
         var stations = IntStream.range(0, 80).mapToObj(i -> {
             var center = new BlockPos(reverse ? 79 - i : i, 64, z);

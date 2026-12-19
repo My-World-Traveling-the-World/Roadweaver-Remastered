@@ -6,7 +6,7 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
-/** 同列先匹配高度，只有等距或旧档高度占位时才区分首末站。 */
+/** 同列优先匹配高度，等距统一取首站，规划与施工保持相同站序。 */
 final class RoadReuseStationIndex {
     private final List<RoadSegmentPlacement> stations;
     private RoadSpanStationIndex ranges;
@@ -14,25 +14,22 @@ final class RoadReuseStationIndex {
     RoadReuseStationIndex(List<RoadSegmentPlacement> stations) { this.stations = stations; }
 
     int first(BlockPos point) {
-        return lookup(point, true);
+        return lookup(point);
     }
 
     int last(BlockPos point) {
-        return lookup(point, false);
+        return lookup(point);
     }
 
-    private int lookup(BlockPos point, boolean first) {
+    private int lookup(BlockPos point) {
         if (point == null) return -1;
         if (ranges == null) {
-            var built = new RoadSpanStationIndex();
-            for (int i = 0; i < stations.size(); i++) {
-                var station = stations.get(i);
-                if (station != null) built.add(station.middlePos(), i);
-            }
+            var built = RoadSpanStationIndex.constructionMatch(stations.stream()
+                    .map(station -> station == null ? null : station.middlePos()).toList());
             // 完成后才发布，构建异常不能留下半张索引；实例只由本轮调用线程持有。
             ranges = built;
         }
-        Integer index = first ? ranges.findFirstOnTie(point) : ranges.find(point);
+        Integer index = ranges.find(point);
         return index == null ? -1 : index;
     }
 }

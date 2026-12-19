@@ -79,6 +79,26 @@ public final class PendingRoadsideVillageStorage {
         }
     }
 
+    /** 只消费本次实际注入的条目，并保留同块失败项及并发追加项。 */
+    public static void consume(ServerLevel level, ChunkPos chunkPos, List<PendingRoadsideVillage> consumed) {
+        if (!isOverworld(level) || chunkPos == null || consumed.isEmpty()) return;
+        long chunkKey = chunkPos.toLong();
+        WorldState state = state(level);
+        synchronized (state) {
+            if (!ensureLoaded(level, chunkKey, state)) return;
+            var remaining = new ArrayList<>(state.pending.getOrDefault(chunkKey, List.of()));
+            remaining.removeAll(consumed);
+            PendingRoadsideContentFileStorage.saveVillages(level, chunkKey, List.copyOf(remaining));
+            if (remaining.isEmpty()) {
+                state.pending.remove(chunkKey);
+                state.injected.add(chunkKey);
+            } else {
+                state.pending.put(chunkKey, remaining);
+            }
+            for (var item : consumed) state.placed.remove(item.placementId());
+        }
+    }
+
     public static void markAsInjected(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return;
         long chunkKey = chunkPos.toLong();

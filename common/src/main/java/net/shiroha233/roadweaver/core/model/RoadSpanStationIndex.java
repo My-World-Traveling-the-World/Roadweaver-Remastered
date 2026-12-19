@@ -17,9 +17,10 @@ public final class RoadSpanStationIndex {
     private final Long2ObjectOpenHashMap<Station> byColumn;
     private final Map<BlockPos, IdentityHashMap<BlockPos, Integer>> tied = new HashMap<>();
     private final boolean preferLast;
+    private boolean rejectAmbiguous;
 
     public RoadSpanStationIndex() {
-        this(true, 16);
+        this(false, 16);
     }
 
     private RoadSpanStationIndex(boolean preferLast, int size) {
@@ -54,6 +55,13 @@ public final class RoadSpanStationIndex {
 
     /** 规划在两层等距时沿用首站。 */
     public static RoadSpanStationIndex firstMatch(List<BlockPos> centers) {
+        var index = build(centers, false);
+        index.rejectAmbiguous = true;
+        return index;
+    }
+
+    /** 成稿查询统一先认三维坐标，等高差时取首站；重读后也不依赖临时对象引用。 */
+    public static RoadSpanStationIndex constructionMatch(List<BlockPos> centers) {
         return build(centers, false);
     }
 
@@ -109,9 +117,9 @@ public final class RoadSpanStationIndex {
         var fallback = byColumn.get(CoordKeys.blockXz(endpoint));
         if (fallback == null) return null;
         var references = tied.get(endpoint);
-        if (references != null && !preferLast) {
+        if (references != null && rejectAmbiguous) {
             Integer exact = references.get(endpoint);
-            // CODEC重读没有原引用，必须先由成稿targetY规范坐标，不能悄悄绑到另一遍经过。
+            // 仅规划中的重叠提示依赖原引用，成稿始终按坐标定位，重读前后保持一致。
             if (exact != null && exact >= 0) return exact;
             LOGGER.warn("【跨度端点提示坐标歧义，交回规划】 [ROAD-SPAN-AMBIGUOUS] endpoint={} stations={} source=memory_reference_missing",
                     endpoint, references.values());

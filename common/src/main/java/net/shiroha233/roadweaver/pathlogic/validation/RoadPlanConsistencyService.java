@@ -92,6 +92,13 @@ public final class RoadPlanConsistencyService {
                 && (structureSafe == null || structureSafe.test(crossings))) {
             selected = crossings;
         }
+        prepareTunnelRoles(level, selected, cache);
+        return selected;
+    }
+
+    /** 几何、接驳或缺口重建后，把角色缓存绑定到最终发布的同一份道路实例。 */
+    public static void prepareTunnelRoles(ServerLevel level, RoadData selected, TerrainSamplingCache cache) {
+        if (level == null) return;
         if (cache == null) {
             TunnelStationRoles.prepare(level, selected);
         } else if (selected.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL)) {
@@ -107,7 +114,6 @@ public final class RoadPlanConsistencyService {
                                 : original == null ? actual : Math.max(original, actual);
                     }, TunnelStationRoles.originalGround(level)));
         }
-        return selected;
     }
 
     /** 在已有站序与高程上重新提取物理跨度，细化隧道和高填方桥，再修复合并后的高度差。 */

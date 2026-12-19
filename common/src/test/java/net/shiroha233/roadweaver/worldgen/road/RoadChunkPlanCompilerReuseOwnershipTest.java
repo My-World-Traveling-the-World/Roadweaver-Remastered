@@ -84,6 +84,19 @@ final class RoadChunkPlanCompilerReuseOwnershipTest {
                 "桥段合并后不能漏掉两段中间原为旱地的桥站");
     }
 
+    @Test void narrowOwnerCannotConsumeTheShouldersOfAWiderRoad() {
+        var narrow = line(0, 64, 0, 11, 12, List.of());
+        var stations = narrow.roadSegmentList().stream().map(station -> {
+            var p = station.middlePos();
+            return new RoadSegmentPlacement(p, List.of(p.north(), p, p.south()));
+        }).toList();
+        var wide = new RoadData(7, 0, List.of(), List.of(), stations, List.of(), narrow.targetY(), 13, 14);
+        var normalized = RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(List.of(narrow, wide));
+        assertEquals(7, normalized.getFirst().width());
+        assertFalse(normalized.getFirst().spans().stream().anyMatch(span -> span.type() == SpanType.NETWORK_REUSE));
+        assertTrue(normalized.getLast().spans().stream().anyMatch(span -> span.type() == SpanType.NETWORK_REUSE));
+    }
+
     /** 32 站、每站 2 格间距的一条直线路。 */
     private static RoadData line(int x0, int y, int z, long ownerA, long ownerB, List<RoadSpan> spans) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();

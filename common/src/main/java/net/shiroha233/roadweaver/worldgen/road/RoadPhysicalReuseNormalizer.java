@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 按稳定指纹分配连续重叠路段的施工权。普通路及同层隧道逐站核对方向、高度和公共铺面列。
+ * 按路宽优先、稳定指纹次序分配连续重叠路段的施工权。普通路及同层隧道逐站核对方向、高度和公共铺面列。
  * 桥身由共桥施工按实际完成的甲板处理。这里只改区块编译输入，保留存档中的原始跨度。
  *
  * @see RoadChunkPlanCompiler
@@ -46,7 +46,8 @@ final class RoadPhysicalReuseNormalizer {
         // 道路替换会改变查询顺序，实体施工所有者使用规范指纹，确保各区块选择一致。
 
         List<RoadData> ordered = new ArrayList<>(roads);
-        ordered.sort(Comparator.comparingLong(RoadFingerprint::compute));
+        ordered.sort(Comparator.comparingInt(RoadData::width).reversed()
+                .thenComparingLong(RoadFingerprint::compute));
         Preparation preparation = new Preparation();
         for (int index = 0; index < ordered.size(); index++) {
             RoadData secondary = ordered.get(index);
@@ -285,8 +286,8 @@ final class RoadPhysicalReuseNormalizer {
                             ownerCenter.getY())) > PHYSICAL_REUSE_MAX_HEIGHT_DELTA
                             || !physicalSpanKindCompatible(primaryKind, secondaryKind)
                             || !geometry.directionCompatible(i, primary.geometry, j)) continue;
-                    // 借道会跳过整站施工。近距离平行的路也可能隔着空地，必须有共同铺面列。
-                    if (!primary.geometry.intersects(j, candidate)) continue;
+                    // 借道会跳过整站施工，保留方须覆盖全部铺面列。
+                    if (!primary.geometry.covers(j, candidate)) continue;
                     best = j;
                     bestDistance = distance;
                 }

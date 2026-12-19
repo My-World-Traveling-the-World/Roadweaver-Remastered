@@ -9,19 +9,22 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 /** 候选站会被多条道路访问；不应为同一站反复开方和构造装箱集合。 */
 final class RoadReuseGeometry {
     private final List<RoadSegmentPlacement> stations;
+    private final double minimumDirectionDot;
     private double[][] directions;
     private boolean[] directionReady;
     private LongOpenHashSet[] footprints;
 
     RoadReuseGeometry(List<RoadSegmentPlacement> stations) {
         this.stations = stations;
+        this.minimumDirectionDot = net.shiroha233.roadweaver.config.ConfigService.routeSettings()
+                .pathfindingCost().braidMinDirectionDot();
     }
 
     boolean directionCompatible(int index, RoadReuseGeometry other, int otherIndex) {
         double[] a = direction(index);
         double[] b = other.direction(otherIndex);
-        // 保留原先无方向则兼容、双向绝对点积及包含0.75边界的判据。
-        return a == null || b == null || Math.abs(a[0] * b[0] + a[1] * b[1]) >= 0.75D;
+        // 双向道路比较绝对点积，同向阈值与借道规划共用配置。
+        return a == null || b == null || Math.abs(a[0] * b[0] + a[1] * b[1]) >= minimumDirectionDot;
     }
 
     private double[] direction(int index) {
@@ -42,6 +45,19 @@ final class RoadReuseGeometry {
         LongOpenHashSet footprint = footprints[index];
         if (footprint == null) footprints[index] = footprint = footprint(stations.get(index));
         return intersects(footprint, candidate);
+    }
+
+    /** 整站让出施工权之前，保留方必须覆盖该站所有铺面列，避免宽路两侧被一并吞掉。 */
+    boolean covers(int index, RoadSegmentPlacement candidate) {
+        if (footprints == null) footprints = new LongOpenHashSet[stations.size()];
+        LongOpenHashSet footprint = footprints[index];
+        if (footprint == null) footprints[index] = footprint = footprint(stations.get(index));
+        if (candidate.middlePos() != null && !footprint.contains(key(candidate.middlePos()))) return false;
+        if (candidate.positions() != null) {
+            for (BlockPos pos : candidate.positions())
+                if (pos != null && !footprint.contains(key(pos))) return false;
+        }
+        return true;
     }
 
     /** 单次调用者共用同一精确实现，避免施工标记和归属匹配出现两套占地口径。 */

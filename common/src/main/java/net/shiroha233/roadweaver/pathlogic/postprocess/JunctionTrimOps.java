@@ -36,14 +36,9 @@ public final class JunctionTrimOps {
                 primary, primarySpecial, secondary, secondarySpecial, snapTarget, runs);
         List<ConnectionOption> options = new ArrayList<>();
 
-        // 配置禁止并排缠绕时，跳过无法形成共用走廊的并行接驳。
-        if (!ConfigService.routeSettings().pathfindingCost().braidAllowParallelOverlap()
-                && NetworkReuseMerger.detectsBraid(primary, secondary, snapTarget, runs)) {
-            RoadSnapService.LOGGER.info("【已抑制主次道路并行缠绕】 " + "RoadWeaver braid suppressed primary={} secondary={}",
-                    RoadShardStorage.computeFingerprint(primary),
-                    RoadShardStorage.computeFingerprint(secondary));
-            return null;
-        }
+        // 原稿近平行不能提前否决所有接法，先尝试共用走廊与端点接驳。
+        boolean rejectBraid = !ConfigService.routeSettings().pathfindingCost().braidAllowParallelOverlap()
+                && NetworkReuseMerger.detectsBraid(primary, secondary, snapTarget, runs);
 
         addConnectionOption(options, "endpoint-corridor",
                 EndpointConnectOps.tryAbsorbEndpointCorridor(primary, secondary, snapTarget, runs), secondary);
@@ -75,6 +70,7 @@ public final class JunctionTrimOps {
 
         ConnectionOption best = null;
         for (ConnectionOption option : options) {
+            if (rejectBraid && stillBraided(primary, primaryGrid, option.road())) continue;
             if (best == null || option.betterThan(best)) best = option;
         }
         if (best == null) return null;
@@ -89,6 +85,15 @@ public final class JunctionTrimOps {
         RoadData result = trimmed == null ? best.road() : trimmed;
         RoadData headTrimmed = trimSecondaryHeadAtJunction(primary, result);
         return headTrimmed == null ? result : headTrimmed;
+    }
+
+    /** 只拒绝修复后仍存在的缠绕，允许已解决重叠的候选继续参与接路选择。 */
+    private static boolean stillBraided(RoadData primary, SegmentGrid grid, RoadData candidate) {
+        var stations = candidate.roadSegmentList();
+        var targets = EndpointConnectOps.markSnapTargets(primary, candidate, stations,
+                primary.roadSegmentList(), grid);
+        return NetworkReuseMerger.detectsBraid(primary, candidate, targets,
+                RoadSnapService.extractRuns(targets, stations.size()));
     }
 
     /** 头部裁剪的重合容差（格）。真机共享端点那对相差 1~2 格。 */

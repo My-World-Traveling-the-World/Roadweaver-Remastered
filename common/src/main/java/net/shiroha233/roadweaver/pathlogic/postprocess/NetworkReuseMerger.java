@@ -86,7 +86,7 @@ final class NetworkReuseMerger {
             int[] stationMap = removeConsecutiveDuplicateCenters(merged, mergedY);
             reuseStart = stationMap[reuseStart];
             reuseEnd = stationMap[reuseEnd];
-            if (!validMergedSequence(merged, mergedY)) continue;
+            if (!repairMergedSequence(primary, secondary, merged, mergedY)) continue;
 
             List<RoadSpan> spans = new ArrayList<>(RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), merged));
             RoadSnapService.addClippedOwnerSpans(spans, secondary, from, to, merged);
@@ -180,7 +180,7 @@ final class NetworkReuseMerger {
                 appendDirected(primary, pFrom, pTo, merged, mergedY);
                 appendRange(secondary, secTo, sec.size(), merged, mergedY);
                 int[] stationMap = removeConsecutiveDuplicateCenters(merged, mergedY);
-                if (!validMergedSequence(merged, mergedY)) continue;
+                if (!repairMergedSequence(primary, secondary, merged, mergedY)) continue;
 
                 List<RoadSpan> spans = new ArrayList<>(RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), merged));
                 RoadSnapService.addClippedOwnerSpans(spans, secondary, secFrom, secTo, merged);
@@ -336,7 +336,7 @@ final class NetworkReuseMerger {
             int sharedEnd = merged.size() - 1;
             appendRange(secondary, sameEnd ? window.to() + 1 : window.to(),
                     secondarySegments.size(), merged, mergedY);
-            if (!validMergedSequence(merged, mergedY)) {
+            if (!repairMergedSequence(primary, secondary, merged, mergedY)) {
                 if (!alignApproaches(merged, mergedY, sharedStart, sharedEnd)) return null;
                 RoadSnapService.LOGGER.info("【并行走廊接入高度已对齐】 "
                                 + "RoadWeaver aligned parallel corridor join grades primary={} secondary={} "
@@ -365,6 +365,7 @@ final class NetworkReuseMerger {
             if (sharedEnd >= 0 && sharedEnd + 1 < mergedY.size()) {
                 lowered |= lowerToward(mergedY, sharedEnd, 1, mergedY.get(sharedEnd), fixed);
             }
+            repairLocalHeightJoins(mergedY, fixed);
             return lowered && validMergedSequence(merged, mergedY);
         }
 
@@ -483,9 +484,7 @@ final class NetworkReuseMerger {
         }
         if (checked == 0) return false;
         boolean accepted = votes == 0 || parallelVotes * 2 >= votes;
-        // 0.8.409 麻花危险区：方向接近平行（点积 ≥ minDot）却未通过平行合并判定时，
-        // 若禁麻花且不允许并排重叠，则记录但暂不改判定语义（新逻辑默认关闭，待真机验证）。
-        // 这里仅保留 worstDot 供日志诊断；braidAllowParallelOverlap 的强制拒绝在后续阶段接入。
+        // 原走廊是否缠绕交由接驳候选筛选，不在方向投票中提前结束整条接路链。
         if (!accepted) {
             RoadSnapService.LOGGER.info("【并行走廊采样方向不满足条件，拒绝合并】 " + "RoadWeaver parallel corridor rejected reason=not-parallel-samples "
                             + "primary={} secondary={} secondaryRange={}..{} primaryRange={}..{} "
@@ -653,7 +652,6 @@ final class NetworkReuseMerger {
 
     static boolean validMergedSequence(List<RoadSegmentPlacement> segments, List<Integer> targetY) {
         if (segments.size() < RoadSnapService.MIN_RUN || segments.size() != targetY.size()) return false;
-        repairLocalHeightJoins(targetY);
         int heightStepExceptions = 0;
         for (int i = 1; i < segments.size(); i++) {
             BlockPos a = segments.get(i - 1).middlePos();
@@ -664,6 +662,22 @@ final class NetworkReuseMerger {
                     && ++heightStepExceptions > RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS) return false;
         }
         return true;
+    }
+
+    /** 借来的整段主路、原路端点及桥隧锁高站保持原值，仅修普通接入路面。 */
+    static boolean repairMergedSequence(RoadData primary, RoadData secondary,
+            List<RoadSegmentPlacement> segments, List<Integer> targetY) {
+        var protectedStations = new java.util.IdentityHashMap<RoadSegmentPlacement, Boolean>();
+        for (var station : primary.roadSegmentList()) protectedStations.put(station, true);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(secondary, 0);
+        for (int i = 0; i < secondary.roadSegmentList().size(); i++) {
+            if (i == 0 || i == secondary.roadSegmentList().size() - 1 || masks.fixedGradeAt(i))
+                protectedStations.put(secondary.roadSegmentList().get(i), true);
+        }
+        boolean[] fixed = new boolean[segments.size()];
+        for (int i = 0; i < fixed.length; i++) fixed[i] = protectedStations.containsKey(segments.get(i));
+        repairLocalHeightJoins(targetY, fixed);
+        return validMergedSequence(segments, targetY);
     }
 
     static boolean corridorBoundaryNear(RoadData primary, RoadData secondary,
@@ -681,14 +695,22 @@ final class NetworkReuseMerger {
 
     /** 对替换接缝执行局部高程修复。 */
     static void repairLocalHeightJoins(List<Integer> targetY) {
+        repairLocalHeightJoins(targetY, null);
+    }
+
+    /** 锁高站不随顺序扫描被拖动，反向再扫一次允许接入侧朝固定接点平顺收口。 */
+    static void repairLocalHeightJoins(List<Integer> targetY, boolean[] fixed) {
         if (targetY == null || targetY.size() < 2) return;
-        for (int i = 1; i < targetY.size(); i++) {
-            Integer previous = targetY.get(i - 1);
-            Integer current = targetY.get(i);
-            if (previous == null || current == null) continue;
-            int delta = current - previous;
-            if (Math.abs(delta) == RoadConstants.MAX_HEIGHT_STEP + 1) {
-                targetY.set(i, previous + Integer.signum(delta));
+        for (int direction : fixed == null ? new int[]{1} : new int[]{1, -1}) {
+            for (int i = direction > 0 ? 1 : targetY.size() - 2;
+                    i >= 0 && i < targetY.size(); i += direction) {
+                if (fixed != null && fixed[i]) continue;
+                Integer previous = targetY.get(i - direction);
+                Integer current = targetY.get(i);
+                if (previous == null || current == null) continue;
+                long delta = (long) current - previous;
+                if (Math.abs(delta) == RoadConstants.MAX_HEIGHT_STEP + 1)
+                    targetY.set(i, previous + Long.signum(delta));
             }
         }
     }

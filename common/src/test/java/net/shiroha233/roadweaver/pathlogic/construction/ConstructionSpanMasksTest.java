@@ -47,8 +47,8 @@ class ConstructionSpanMasksTest {
         var random=new Random(4911);int marked=0;
         for(int trial=0;trial<100;trial++) {
             var centers=new ArrayList<BlockPos>();int x=-80,z=-80;
-            // 冻结对拍覆盖平面旧规则；同列不同高度的行为另有具体预期，不拿旧错误当标准。
-            for(int i=0;i<80;i++){x+=random.nextInt(5)-2;z+=random.nextInt(5)-2;centers.add(new BlockPos(x,40+Math.floorMod(x+z,20),z));}
+            // 冻结对拍覆盖无重叠列的曲线；重叠列的统一选站由具体预期单独覆盖。
+            for(int i=0;i<80;i++){x+=1+random.nextInt(3);z+=random.nextInt(5)-2;centers.add(new BlockPos(x,40+Math.floorMod(x+z,20),z));}
             var spans=new ArrayList<RoadSpan>();
             // 涵洞开始保留正式坡度；旧类型按原算法逐位对拍，涵洞另有行为验收。
             for(var type:SpanType.values())if(type!=SpanType.CULVERT)for(int j=0;j<3;j++) {

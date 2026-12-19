@@ -30,7 +30,7 @@ public final class ConstructionSpanMasks {
     public static Masks forSpans(List<BlockPos> centers, List<RoadSpan> spans, int rampSegments) {
         byte[] flags=new byte[centers.size()];int unmatched=0;
         if(spans.isEmpty())return new Masks(flags,0);
-        var indices = RoadSpanStationIndex.lastMatch(centers);
+        var indices = RoadSpanStationIndex.constructionMatch(centers);
         int ramps=Math.max(0,rampSegments);
         for(var span:spans) {
             if(span==null)continue;
