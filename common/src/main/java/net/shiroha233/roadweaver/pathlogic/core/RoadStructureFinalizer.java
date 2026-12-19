@@ -23,7 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureOwnerKey;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
@@ -44,11 +44,13 @@ final class RoadStructureFinalizer {
     /** 后一处绕行失败时，前一处已绕开的建筑不应重新变成缺口。两稿按各自站序复核。 */
     static RoadData recoverCorridor(RoadData original, RoadData detour, UnaryOperator<RoadData> recover) {
         RoadData repaired = recover.apply(detour);
-        if (original == detour || repaired != null && !repaired.hasProtectedGap()) return repaired;
+        if (original == detour || repaired != null
+                && ProtectedGapEvaluator.repairableGapMetrics(repaired).ranges().isEmpty()) return repaired;
         RoadData fallback = recover.apply(original);
         if (repaired == null) return fallback;
         if (fallback == null) return repaired;
-        return ProtectedGapMetrics.of(fallback).leavesFewerGapsThan(ProtectedGapMetrics.of(repaired))
+        return ProtectedGapEvaluator.repairableGapMetrics(fallback)
+                .leavesFewerGapsThan(ProtectedGapEvaluator.repairableGapMetrics(repaired))
                 ? fallback : repaired;
     }
 

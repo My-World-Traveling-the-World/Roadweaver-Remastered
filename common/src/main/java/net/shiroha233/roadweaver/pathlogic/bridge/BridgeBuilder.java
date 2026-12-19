@@ -116,7 +116,13 @@ public final class BridgeBuilder {
                 return false;
             }
         }
-        placements.forEach((pos, block) -> world.setBlock(pos, block, 3));
+        for (var entry : placements.entrySet()) {
+            world.setBlock(entry.getKey(), entry.getValue(), 3);
+            if (!world.getBlockState(entry.getKey()).equals(entry.getValue())) {
+                // 桥口半格仍属必要铺面，临时未落块交回区块重试。
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+            }
+        }
         LOGGER.info("【桥梁定稿半格铺面已落实】 [ROAD-BRIDGE-LANDING] chunk={} stations={}..{} first={} columns={} halfSteps={} result=placed",
                 chunk, firstStation, lastStation, surfaces.getFirst(), surfaces.size(), halfSteps);
         return true;

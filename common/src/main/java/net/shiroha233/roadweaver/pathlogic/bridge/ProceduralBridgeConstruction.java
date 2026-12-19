@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.ConstructionResult;
 
 import static net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder.BODY_PERIOD;
 import static net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder.SUPPORT_PHASE;
@@ -72,7 +73,7 @@ final class ProceduralBridgeConstruction {
         segmentIndex = request.segmentIndex();
     }
 
-    static boolean place(WorldGenLevel world, BridgeSegmentPlanner.SegmentRequest request,
+    static ConstructionResult place(WorldGenLevel world, BridgeSegmentPlanner.SegmentRequest request,
             BridgeMaterialPalette palette, boolean placeRail) {
         boolean plannedSubmerged = request.context().plannedSubmerged(request.station(), request.segment(),
                 request.geometryLine(), request.deckY());
@@ -85,11 +86,11 @@ final class ProceduralBridgeConstruction {
         return new ProceduralBridgeConstruction(world, request, palette).place(placeRail, plannedSubmerged);
     }
 
-    private boolean place(boolean placeRail, boolean plannedSubmerged) {
+    private ConstructionResult place(boolean placeRail, boolean plannedSubmerged) {
         boolean ownsPier = context.hasLocalPier(middle, cfg.bridgePierWidth());
         if (!context.hasLocalDeck(seg, null) && !context.writes(middle) && !plannedSubmerged) {
             if (ownsPier) placeStationPier();
-            return true;
+            return ConstructionResult.PLACED;
         }
         for (var join : localJoins) {
             BlockPos deck = join.atY(deckBlockY);
@@ -131,7 +132,7 @@ final class ProceduralBridgeConstruction {
             } else if (ownsPier) {
                 placeStationPier();
             }
-            return true;
+            return ConstructionResult.PLACED;
         }
         if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled())) {
             if (!localJoins.isEmpty()) {
@@ -147,10 +148,10 @@ final class ProceduralBridgeConstruction {
             // 材质仍用完整横断面计算。先裁列再计算会在中间造出额外的边栏。
             if (!context.writes(deckPos) || isWallOwned(deckPos)) continue;
             world.setBlock(deckPos, cell.state(), 3);
-            if (cell.join() && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
-                LOGGER.warn("【弯桥接缝桥板未落块】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
+            if (!world.getBlockState(deckPos).equals(cell.state())) {
+                LOGGER.warn("【程序桥甲板写入待重试】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
                         road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deckPos), deckPos);
-                return refuseStation(road, segmentIndex, deckPos, "join-deck-missing");
+                return refuseStation(road, segmentIndex, deckPos, "deck-write-deferred");
             }
         }
         if (!localJoins.isEmpty()) {
@@ -162,7 +163,7 @@ final class ProceduralBridgeConstruction {
         if (submerged) {
             BlockState glass = writeScenicGlass(glassBlocks);
             placeCorridorLights(glass);
-            return true;
+            return ConstructionResult.PLACED;
         }
         if (sideClear > 0) {
             clearBridgeSides(headroom, sideClear, edgeRange);
@@ -180,13 +181,13 @@ final class ProceduralBridgeConstruction {
         }
 
         if (ownsPier) placeStationPier();
-        return true;
+        return ConstructionResult.PLACED;
     }
 
-    private static boolean refuseStation(RoadData road, int station, BlockPos position, String reason) {
+    private static ConstructionResult refuseStation(RoadData road, int station, BlockPos position, String reason) {
         LOGGER.warn("【程序桥必要体积拒建】 [ROAD-BRIDGE-REFUSAL] owners={}->{} station={} chunk={} pos={} reason={}",
                 road.ownerA2dKey(), road.ownerB2dKey(), station, new ChunkPos(position), position, reason);
-        return false;
+        return reason.equals("deck-write-deferred") ? ConstructionResult.RETRY : ConstructionResult.PROTECTED;
     }
 
     private void placeStationPier() {
@@ -236,7 +237,13 @@ final class ProceduralBridgeConstruction {
 
     private BlockState writeScenicGlass(List<BlockPos> blocks) {
         BlockState glass = ScenicGlassShell.glass(scenicProgress(geometryLine, middle));
-        for (BlockPos at : blocks) world.setBlock(at, glass, 3);
+        for (BlockPos at : blocks) {
+            world.setBlock(at, glass, 3);
+            if (!world.getBlockState(at).equals(glass)) {
+                // 水下封护属于可通行断面，缺失时保留整站重试资格。
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+            }
+        }
         return glass;
     }
 

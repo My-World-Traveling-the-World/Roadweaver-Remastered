@@ -148,6 +148,38 @@ class WallBiomeProtectedGapTest {
         }
     }
 
+    @Test
+    void longerIntentionalWallStopCannotOutweighAFixedBuildingGap() {
+        var segments = stations(0, 200, 64);
+        var original = road(segments, List.of(
+                new RoadSpan(segments.get(40).middlePos(), segments.get(100).middlePos(), SpanType.PROTECTED_GAP),
+                new RoadSpan(segments.get(120).middlePos(), segments.get(124).middlePos(), SpanType.PROTECTED_GAP)));
+        var repaired = road(segments, List.of(
+                new RoadSpan(segments.get(30).middlePos(), segments.get(110).middlePos(), SpanType.PROTECTED_GAP)));
+        assertTrue(ProtectedGapMetrics.of(original).leavesFewerGapsThan(ProtectedGapMetrics.of(repaired)),
+                "按全部缺口比较会错误恢复仍穿建筑的原稿");
+        var first = ProtectedGapEvaluator.repairableGapMetrics(original, (x, z) -> x >= 30 && x <= 110);
+        var second = ProtectedGapEvaluator.repairableGapMetrics(repaired, (x, z) -> x >= 30 && x <= 110);
+        assertTrue(second.leavesFewerGapsThan(first));
+        assertFalse(first.leavesFewerGapsThan(second));
+        assertEquals(4, first.totalBlocks());
+        assertEquals(0, second.totalBlocks());
+        assertTrue(repaired.hasProtectedGap(), "候选变好不会把真实长城断口改成连通证据");
+    }
+
+    @Test
+    void mergedWallAndBuildingGapKeepsEveryBuildingStationOutsideTheWall() {
+        var segments = stations(0, 200, 64);
+        var product = road(segments, List.of(new RoadSpan(segments.get(40).middlePos(),
+                segments.get(75).middlePos(), SpanType.PROTECTED_GAP)));
+        var remaining = ProtectedGapEvaluator.repairableGapMetrics(product, (x, z) -> x >= 40 && x <= 60);
+        assertEquals(1, remaining.internalRuns());
+        assertEquals(61, remaining.ranges().getFirst().from());
+        assertEquals(75, remaining.ranges().getFirst().to());
+        assertEquals(14, remaining.totalBlocks());
+        assertEquals(35, ProtectedGapEvaluator.repairableGapMetrics(product, (x, z) -> false).totalBlocks());
+    }
+
     private static List<RoadSegmentPlacement> stations(int start, int end, int y) {
         var result = new ArrayList<RoadSegmentPlacement>();
         for (int x = start; x < end; x++) {

@@ -61,6 +61,11 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     }
 
     @Override
+    public BridgeSegmentPlanner.ConstructionResult proceduralBridgeResult(BridgeSegmentPlanner.SegmentRequest request) {
+        return BridgeSegmentPlanner.processSegmentResult(world, request);
+    }
+
+    @Override
     public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, Consumer<TunnelPlan> consumer, ChunkPos chunk) {
         RoadTunnelBuilder.processSegment(world, new RoadTunnelBuilder.SegmentRequest(data, seg, index,

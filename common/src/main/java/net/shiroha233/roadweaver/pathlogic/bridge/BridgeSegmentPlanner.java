@@ -153,7 +153,14 @@ public final class BridgeSegmentPlanner {
             BlockPos previous, BlockPos next, int deckY, int segmentIndex, ModConfig config,
             List<int[]> ranges, int station, Context context, Line geometryLine) {}
 
+    /** 临时落块失败保留重试资格，保护拒建交回缺口修复。 */
+    public enum ConstructionResult { PLACED, PROTECTED, RETRY }
+
     public static boolean processSegment(WorldGenLevel world, SegmentRequest request) {
+        return processSegmentResult(world, request) == ConstructionResult.PLACED;
+    }
+
+    public static ConstructionResult processSegmentResult(WorldGenLevel world, SegmentRequest request) {
         // 站序保留存档全局相位，桥段首尾开放护栏供普通路接入。
         int i = request.station();
         boolean placeRail = true;

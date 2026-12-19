@@ -218,10 +218,21 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
                     && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
             if (!ownsDeck && !waterCorridor && !localPier) return;
-            boolean placed = access.proceduralBridge(new BridgeSegmentPlanner.SegmentRequest(data, seg, middle, prev, next,
-                    actualDeckY, segmentIndex, cfg, inputs.bridgeRanges(), i, bridgeCtx, line));
-            if (!placed) {
-                refusals.putIfAbsent(i, "bridge-construction-refused");
+            BridgeSegmentPlanner.ConstructionResult result;
+            try {
+                result = access.proceduralBridgeResult(new BridgeSegmentPlanner.SegmentRequest(data, seg, middle, prev, next,
+                        actualDeckY, segmentIndex, cfg, inputs.bridgeRanges(), i, bridgeCtx, line));
+            } catch (RoadChunkPlan.Deferred unavailable) {
+                releaseClaim.accept(i);
+                throw unavailable;
+            }
+            if (result == BridgeSegmentPlanner.ConstructionResult.RETRY) {
+                // 未落成的桥板不写永久缺口。下一次区块事务重新准备现场后补建。
+                releaseClaim.accept(i);
+                throw new RoadChunkPlan.Deferred();
+            }
+            if (result == BridgeSegmentPlanner.ConstructionResult.PROTECTED) {
+                refusals.putIfAbsent(i, "protected-bridge-construction");
                 state.refuse(i);
                 releaseClaim.accept(i);
                 LOGGER.warn("【桥梁站点施工失败】 RoadWeaver bridge segment construction failed road={} segment={} pos={}",

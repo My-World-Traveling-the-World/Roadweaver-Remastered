@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -126,11 +127,12 @@ public final class InitialRoutePersistOps {
         return ProtectedGapMetrics.of(road).totalBlocks();
     }
 
-    /** 优先缩短总缺口，再缩短最长连续缺口，最后比较独立缺口数量。 */
+    /** 比较可修复建筑缺口的总里程、最长断口和数量，长城停铺不参与候选淘汰。 */
     public static boolean leavesFewerGaps(RoadData candidate, RoadData reference) {
         if (candidate == null) return false;
         if (reference == null) return true;
-        return ProtectedGapMetrics.of(candidate).leavesFewerGapsThan(ProtectedGapMetrics.of(reference));
+        return ProtectedGapEvaluator.repairableGapMetrics(candidate)
+                .leavesFewerGapsThan(ProtectedGapEvaluator.repairableGapMetrics(reference));
     }
 
     public static FinalRoadWork processFinalRoad(ServerLevel level,

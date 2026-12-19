@@ -338,11 +338,37 @@ class ConstructionStationWorkTest {
         fixture.allowSuccess = true;
         fixture.rejectProcedural = true;
         fixture.state.cursor().runAll(fixture.work());
-        assertEquals(Map.of(2, "bridge-construction-refused"), fixture.refusals);
+        assertEquals(Map.of(2, "protected-bridge-construction"), fixture.refusals);
         assertTrue(fixture.state.refused(2));
         assertFalse(fixture.claimed.contains(2));
         assertFalse(fixture.state.completed());
         assertTrue(fixture.events.contains("apply:9"));
+    }
+
+    @Test void temporaryProceduralFailureLeavesNoPermanentGapAndCanBuildOnTheNextAttempt() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.retryProcedural = true;
+        assertThrows(RoadChunkPlan.Deferred.class, () -> fixture.state.cursor().runAll(fixture.work()));
+        assertTrue(fixture.refusals.isEmpty(), "临时失败不能进入永久缺口报告或放弃台账");
+        assertFalse(fixture.claimed.contains(2));
+        assertFalse(fixture.state.refused(2));
+        fixture.retryProcedural = false;
+        var retry = fixture.retryState();
+        retry.cursor().runAll(fixture.work(retry));
+        assertTrue(retry.completed());
+        assertTrue(fixture.claimed.contains(2));
+        assertEquals(2, fixture.events.stream().filter("procedural:2"::equals).count());
+    }
+
+    @Test void deferredProceduralWorldAccessPreservesItsExceptionAndReleasesTheClaim() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.deferOperation = "proceduralBridgeResult";
+        assertSame(fixture.deferred, assertThrows(RoadChunkPlan.Deferred.class,
+                () -> fixture.work().accept(2)));
+        assertTrue(fixture.refusals.isEmpty());
+        assertFalse(fixture.claimed.contains(2));
     }
 
     private static final class Fixture {
@@ -363,6 +389,7 @@ class ConstructionStationWorkTest {
         boolean protectTunnel;
         boolean blockTemplate;
         boolean rejectProcedural;
+        boolean retryProcedural;
         boolean lavaPave;
         boolean scenicSealConflict;
         boolean unexplainedPaveFailure;
@@ -424,7 +451,7 @@ class ConstructionStationWorkTest {
                         if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
-                    case "proceduralBridge": {
+                    case "proceduralBridge", "proceduralBridgeResult": {
                         var request = (BridgeSegmentPlanner.SegmentRequest) args[0];
                         events.add("procedural:" + request.station());
                         assertEquals(state.profile()[request.station()], request.deckY(), "程序桥沿用同一站定稿脚底高程");
@@ -434,7 +461,10 @@ class ConstructionStationWorkTest {
                         assertSame(inputs.bridgeRanges(), request.ranges());
                         assertSame(segments.get(request.station()), request.segment());
                         assertEquals(Math.min(segments.size() - 2, request.station()), request.segmentIndex());
-                        return !rejectProcedural;
+                        if (method.getName().equals("proceduralBridge")) return !rejectProcedural;
+                        if (retryProcedural) return BridgeSegmentPlanner.ConstructionResult.RETRY;
+                        return rejectProcedural ? BridgeSegmentPlanner.ConstructionResult.PROTECTED
+                                : BridgeSegmentPlanner.ConstructionResult.PLACED;
                     }
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);

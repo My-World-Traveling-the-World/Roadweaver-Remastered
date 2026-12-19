@@ -1,5 +1,19 @@
 # RoadWeaver 当前交接
 
+## 2026-12-19 长城缺口分类与程序桥临时重试
+
+本轮道路实施基线为 `4e04ef9a`。候选比较的遗漏位于 `InitialRouteWaves.preferOriginalGap`、`InitialRoutePersistOps.leavesFewerGaps` 和 `RoadStructureFinalizer.recoverCorridor`，原先按全部保护缺口比较，会因较长的长城停铺恢复仍穿建筑的原稿。现在共用 `repairableGapMetrics`，仅剩长城停铺时直接保留当前走廊。`InitialConnectivityRepair.provenRejection` 同步排除长城停铺，避免把有意断开的边作为建筑冲突证据影响后续选边。完整缺口统计、持久跨度和真实连通规则继续记录实际断开。
+
+程序桥原先返回布尔值，施工端将所有失败记成 `bridge-construction-refused`。现在生产入口返回 `PLACED`、`PROTECTED` 或 `RETRY`，原布尔入口继续供已有调用者使用。甲板写入后未达到计划状态时返回 `RETRY`，施工释放本站认领并抛出 `RoadChunkPlan.Deferred`，由原区块回填机制重新准备事务。此路径没有永久缺口报告，也不会进入放弃台账。实际保护拒建使用 `protected-bridge-construction`，沿现有保护缺口修复和重铺流程处理。取消与临时异常按原作用域向外传播。
+
+桥口半格收尾及水下必要封护也核对实际写入，临时未落块交回同一区块重试。现有 `pathlogic → worldgen` 全限定引用基线由 7 调整为 9，增加项为桥口收尾和水廊封护传播既有延后异常，包依赖方向保持原集合。
+
+本轮补充直桥、弯桥、实体保护、临时异常、桥口半格、水下封护和混合缺口回归。最终 JDK 21 离线主套件 3533 项、Fabric 7 项、Python 33 项全部通过，跳过、中止与失败均为 0。25 份 API、82 份资源契约及 1455 份维护文件行数检查通过，最大 993 行。GameTest 仅编译。发行包 8336609 字节，SHA-256 `605677AD5F6E265031A75384692B32938D08E05B635D4A4E364849C357107698`。北京时间 15:37:36 只替换客户端已启用道路包，启用 JAR 仍为 524，其余文件名称、大小及修改时间逐项一致。隔离服保持暂停。 R7 未执行。
+
+全量日志为 `build/verification-wall-gap-bridge-delivery.log`，Python、契约与行数日志共用 `build/verification-wall-gap-bridge-` 前缀。首轮新增功能用例通过，随接口变化更新了既有施工调用守卫与全限定引用计数，最终完整复跑通过。部署摘要为 `build/wall-gap-bridge-deployment.json`，回滚包与完整清单位于仓外 `_audit/client-mod-deploy-20261219-153736/previous-road.zip` 和同目录 `manifest.json`。
+
+长城仓同步处理群系范围结构禁建及定稿后的楼体优先，保留选线阶段的建筑避让。仅替换已启用道路包，长城新包本轮保留在构建目录。
+
 ## 2026-12-19 桥隧线型、半格高程与地形遮挡交付
 
 DM-06 已接通冻结跨度、施工铺面与地图网络链。快照及增量逐点传递桥隧类型和半格位，分包、续包、裁切、去重与客户端冻结保持元数据。桥梁使用金色描边，隧道使用淡紫虚线；单站跨度在相邻站中点拆分，连续短站累加虚线相位。缩放保留线型与高程变化两侧。普通铺面复用 `SegmentPaver`，桥头复用 `BridgeSegment`，避免显示层另猜接坡。自然路及随机混合材料显示计划半砖方案，现场选中整砖时可相差半格。

@@ -135,10 +135,11 @@ final class InitialConnectivityRepair {
                 && !topology.connected(failed.from(), failed.to());
     }
 
-    /** 只有求解器给出冲突或本候选成品确有保护缺口，才影响以后选边。 */
+    /** 求坡冲突与可修复建筑缺口才影响后续选边，长城停铺单独保留。 */
     static boolean provenRejection(StructureConnection candidate, GenResult result) {
         return result != null && (result.profileConflict() != null || (result.road() != null
-                && result.road().hasOwnerPair() && result.road().hasProtectedGap()
+                && result.road().hasOwnerPair()
+                && !ProtectedGapEvaluator.repairableGapMetrics(result.road()).ranges().isEmpty()
                 && PlannedPathKey.of(candidate).equals(InitialPlanLifecycleOps.ownerKey(result.road()))));
     }
 

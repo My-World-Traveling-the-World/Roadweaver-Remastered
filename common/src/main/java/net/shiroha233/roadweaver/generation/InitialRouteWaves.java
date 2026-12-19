@@ -16,7 +16,6 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationRes
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
@@ -281,8 +280,8 @@ final class InitialRouteWaves {
     private GenResult preferOriginalGap(StructureConnection task, GenResult repaired) {
         GenResult original = routes.protectedGapFallbacks.get(PlannedPathKey.of(task));
         if (original == null) return repaired;
-        var first = ProtectedGapMetrics.of(original.road());
-        var second = ProtectedGapMetrics.of(repaired.road());
+        var first = ProtectedGapEvaluator.repairableGapMetrics(original.road());
+        var second = ProtectedGapEvaluator.repairableGapMetrics(repaired.road());
         if (!first.leavesFewerGapsThan(second)) return repaired;
         InitialPlanLifecycleOps.removeGeneratedRoad(routes.generatedRoads, repaired.road());
         routes.generatedRoads.add(original.road());

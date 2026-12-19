@@ -47,7 +47,7 @@ pathlogic -> planning 1
 pathlogic -> runtime 3
 pathlogic -> search 1
 pathlogic -> util 11
-pathlogic -> worldgen 7
+pathlogic -> worldgen 9
 persistence -> core 1
 persistence -> runtime 1
 persistence -> util 4

@@ -29,6 +29,12 @@ public interface ConstructionStationAccess {
     PlacementResult templateBridge(PlacementRequest request);
     boolean proceduralBridge(BridgeSegmentPlanner.SegmentRequest request);
 
+    /** 旧端口无法说明失败原因时等待重试，只有生产预检能确认保护拒建。 */
+    default BridgeSegmentPlanner.ConstructionResult proceduralBridgeResult(BridgeSegmentPlanner.SegmentRequest request) {
+        return proceduralBridge(request) ? BridgeSegmentPlanner.ConstructionResult.PLACED
+                : BridgeSegmentPlanner.ConstructionResult.RETRY;
+    }
+
     /** 同步消费隧道计划，返回前完成本站回调或向外传播异常。 */
     void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, Consumer<TunnelPlan> consumer, ChunkPos chunk);

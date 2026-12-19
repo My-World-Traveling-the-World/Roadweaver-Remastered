@@ -64,8 +64,16 @@ class ConstructionStationSequenceTest {
             }
             assertEquals("currentChunk", chunkArgument.toString(), entry.getKey());
         }
-        assertEquals(1, guardedTunnels.size(), "缺邻列等待统一从隧道铺装作用域交回事务");
-        var guarded = guardedTunnels.getFirst();
+        assertEquals(2, guardedTunnels.size(), "程序桥与隧道都须将临时依赖交回事务");
+        for (var operation : guardedTunnels) {
+            assertEquals(1, operation.getCatches().size());
+            assertEquals("{releaseClaim.accept(i);throwunavailable;}", operation.getCatches().getFirst()
+                    .getBlock().toString().replaceAll("\\s+", ""));
+        }
+        assertEquals(1, guardedTunnels.stream().filter(tree -> tree.getBlock().toString()
+                .contains("access.proceduralBridgeResult")).count());
+        var guarded = guardedTunnels.stream().filter(tree -> tree.getBlock().toString()
+                .contains("access.tunnel")).findFirst().orElseThrow();
         assertTrue(guarded.getResources().isEmpty());
         assertNull(guarded.getFinallyBlock());
         assertEquals(1, guarded.getBlock().getStatements().size());

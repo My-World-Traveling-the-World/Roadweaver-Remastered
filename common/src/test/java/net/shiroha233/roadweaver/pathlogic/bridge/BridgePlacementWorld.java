@@ -17,6 +17,7 @@ import java.util.Map;
 
 final class BridgePlacementWorld {
     final Map<BlockPos, BlockState> writes = new HashMap<>();
+    final java.util.Set<BlockPos> rejectedWrites = new java.util.HashSet<>();
     final Map<BlockPos, BlockState> initial = new HashMap<>();
     private final Holder<Biome> biome = Holder.direct(new Biome.BiomeBuilder()
             .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
@@ -47,6 +48,7 @@ final class BridgePlacementWorld {
                     case "getBlockState" -> state((BlockPos) args[0]);
                     case "getFluidState" -> state((BlockPos) args[0]).getFluidState();
                     case "setBlock" -> {
+                        if (rejectedWrites.contains((BlockPos) args[0])) yield false;
                         writes.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]);
                         yield true;
                     }

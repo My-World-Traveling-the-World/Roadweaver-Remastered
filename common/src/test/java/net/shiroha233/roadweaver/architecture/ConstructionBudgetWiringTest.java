@@ -104,6 +104,7 @@ class ConstructionBudgetWiringTest {
             Map.entry("buoy", "{BuoyBuilder.placeBuoy(world,middle,sea,random,cfg);}"),
             Map.entry("templateBridge", "{return BridgeSegmentPlannerNew.processSegment(world,config,request);}"),
             Map.entry("proceduralBridge", "{return BridgeSegmentPlanner.processSegment(world,request);}"),
+            Map.entry("proceduralBridgeResult", "{return BridgeSegmentPlanner.processSegmentResult(world,request);}"),
             Map.entry("tunnel", "{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,chunk,tunnelSettings),consumer);}"),
             Map.entry("terrain", "{return RoadConstructionSafety.terrainHeight(world,x,z);}"),
             Map.entry("grade", "{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}"),

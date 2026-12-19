@@ -103,7 +103,76 @@ class BridgeProceduralPlacementTest {
                     && !entry.getValue().isAir()).map(Map.Entry::getKey).collect(Collectors.toSet());
             assertFalse(expected.isEmpty());
             assertEquals(expected, actual, "实际甲板必须与一次映射的完整接缝列一致");
+            var retrySite = new BridgePlacementWorld(null);
+            retrySite.rejectedWrites.add(expected.iterator().next());
+            var request = new BridgeSegmentPlanner.SegmentRequest(road, station, centers.get(index),
+                    centers.get(index - 1), centers.get(index + 1), 65, index, config, List.of(), index, context, line);
+            assertEquals(BridgeSegmentPlanner.ConstructionResult.RETRY,
+                    BridgeSegmentPlanner.processSegmentResult(retrySite.world(), request));
+            retrySite.rejectedWrites.clear();
+            assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED,
+                    BridgeSegmentPlanner.processSegmentResult(retrySite.world(), request));
+            for (var deck : expected) assertFalse(retrySite.state(deck).isAir());
         }
+    }
+
+    @Test
+    void failedStraightDeckWriteRetriesWhileProtectedDeckRemainsAGap() {
+        var middle = new BlockPos(4, 64, 8);
+        var station = new RoadSegmentPlacement(middle, List.of(middle));
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(0);
+        config.bridge().setPierMaxHeight(0);
+        var road = new RoadData(1, 0, List.of(), List.of(), List.of(station), List.of(), List.of(64), 1, 2);
+        var context = BridgeSegmentPlanner.newContext(new ChunkPos(middle), List.of(station), null, 1, i -> 0);
+        var request = new BridgeSegmentPlanner.SegmentRequest(road, station, middle, middle.west(), middle.east(),
+                64, 1, config, List.of(), 0, context, null);
+        var site = new BridgePlacementWorld(null);
+        site.rejectedWrites.add(middle.below());
+        assertEquals(BridgeSegmentPlanner.ConstructionResult.RETRY,
+                BridgeSegmentPlanner.processSegmentResult(site.world(), request));
+        assertTrue(site.state(middle.below()).isAir());
+        site.rejectedWrites.clear();
+        assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED,
+                BridgeSegmentPlanner.processSegmentResult(site.world(), request));
+        var protectedSite = new BridgePlacementWorld(null);
+        protectedSite.initial.put(middle.below(), Blocks.CHEST.defaultBlockState());
+        assertEquals(BridgeSegmentPlanner.ConstructionResult.PROTECTED,
+                BridgeSegmentPlanner.processSegmentResult(protectedSite.world(), request));
+        assertTrue(protectedSite.state(middle.below()).is(Blocks.CHEST));
+    }
+
+    @Test
+    void failedHalfStepLandingWriteDefersWithoutCreatingAProtectionGap() {
+        var stations = IntStream.rangeClosed(0, 630).mapToObj(x -> {
+            var center = new BlockPos(x, 65, 0);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        int[] heights = new int[stations.size()];
+        java.util.Arrays.fill(heights, 65);
+        heights[630] = 64;
+        boolean[] bridges = new boolean[stations.size()];
+        java.util.Arrays.fill(bridges, true);
+        var geometry = new BridgeSegment(bridges, stations, heights);
+        var pavement = geometry.landingPavement(630);
+        assertTrue(pavement.halfStep());
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(),
+                java.util.Arrays.stream(heights).boxed().toList(), 1, 2);
+        var built = new java.util.BitSet();
+        built.set(630);
+        var site = new BridgePlacementWorld(null);
+        site.rejectedWrites.add(pavement.deck());
+        var refusals = new java.util.TreeMap<Integer, String>();
+        var config = ConfigService.get().snapshot();
+        var chunk = new ChunkPos(pavement.deck());
+        assertThrows(net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred.class,
+                () -> BridgeBuilder.finishLandingPavement(site.world(), chunk, road, config, geometry, built,
+                        refusals::put));
+        assertTrue(refusals.isEmpty());
+        site.rejectedWrites.clear();
+        assertTrue(BridgeBuilder.finishLandingPavement(site.world(), chunk, road, config, geometry, built,
+                refusals::put));
+        assertTrue(site.state(pavement.deck()).is(Blocks.CHERRY_SLAB));
     }
 
     @Test
@@ -165,6 +234,15 @@ class BridgeProceduralPlacementTest {
                     || site.writes.get(lamp.above()).is(Blocks.CYAN_STAINED_GLASS)
                     || site.writes.get(lamp.above()).is(Blocks.BLUE_STAINED_GLASS));
             if (lit) assertTrue(site.writes.get(lamp).getValue(LanternBlock.HANGING));
+            var retrySite = new BridgePlacementWorld(middle);
+            retrySite.rejectedWrites.add(lamp.above());
+            var request = new BridgeSegmentPlanner.SegmentRequest(road, station, middle, middle.west(), middle.east(),
+                    64, 0, config, List.of(), 0, context, line);
+            assertThrows(net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred.class,
+                    () -> BridgeSegmentPlanner.processSegmentResult(retrySite.world(), request));
+            retrySite.rejectedWrites.clear();
+            assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED,
+                    BridgeSegmentPlanner.processSegmentResult(retrySite.world(), request));
         } finally {
             global.setLightIntervalBlocks(saved);
         }
