@@ -523,6 +523,10 @@ public final class PathMetricsOps {
             return findStableLocalFold(raw, width, rawTunnel, samples, terrainHeights, this);
         }
 
+        public CandidateBuffer candidateBuffer() {
+            return new CandidateBuffer(width, samples, terrainHeights, this);
+        }
+
         private Geometry geometry(int station, List<BlockPos> centers, boolean tunnel) {
             // 单站落列最远读取两倍投影半径再加一站；截取时保留端点身份和完整高度。
             int reach = PathWidthRasterizer.followingStationsForOwnership(width);
@@ -536,6 +540,110 @@ public final class PathMetricsOps {
             if (sections.size() == MAX_SECTIONS) sections.pollFirstEntry();
             sections.put(key, result);
             return result;
+        }
+    }
+
+    /** 同一父节点的折返候选共享稠密中心、纵断面、洞标记和累计距离。 */
+    public static final class CandidateBuffer {
+        private final int width;
+        private final Map<Long, AccurateHeightSample> samples;
+        private final Map<Long, Integer> terrainHeights;
+        private final LocalFoldCache cache;
+        private final List<BlockPos> centers = new ArrayList<>();
+        private final Map<Integer, LocalSection> sections = new HashMap<>();
+        private int[] profile = new int[0];
+        private boolean[] tunnel = new boolean[0];
+        private double[] distance = new double[0];
+        private int baseSize;
+        private boolean modesValid;
+        private boolean cacheCompatible;
+        private boolean lastRawTunnel;
+
+        private CandidateBuffer(int width, Map<Long, AccurateHeightSample> samples,
+                Map<Long, Integer> terrainHeights, LocalFoldCache cache) {
+            this.width = width;
+            this.samples = samples;
+            this.terrainHeights = terrainHeights;
+            this.cache = cache;
+        }
+
+        public void prepareParent(List<BlockPos> raw, boolean[] rawTunnel) {
+            centers.clear();
+            baseSize = 0;
+            if (raw == null || raw.isEmpty()) return;
+            modesValid = rawTunnel != null && rawTunnel.length == raw.size();
+            lastRawTunnel = modesValid && rawTunnel[raw.size() - 1];
+            cacheCompatible = true;
+            ensureCapacity(raw.size());
+            BlockPos first = raw.getFirst();
+            centers.add(first);
+            profile[0] = first.getY();
+            tunnel[0] = false;
+            distance[0] = 0.0D;
+            for (int edge = 1; edge < raw.size(); edge++) {
+                BlockPos before = raw.get(edge - 1);
+                BlockPos after = raw.get(edge);
+                boolean deep = modesValid && rawTunnel[edge - 1] && rawTunnel[edge];
+                if (edge == 1) tunnel[0] = deep;
+                appendEdge(before, after, deep);
+            }
+            baseSize = centers.size();
+            for (int index = 1; index < baseSize; index++) {
+                BlockPos before = centers.get(index - 1);
+                BlockPos after = centers.get(index);
+                if (before.getX() == after.getX() && before.getZ() == after.getZ()) {
+                    cacheCompatible = false;
+                    break;
+                }
+            }
+        }
+
+        public LocalFoldClash findCandidate(BlockPos endpoint, boolean endpointTunnel) {
+            if (baseSize == 0 || endpoint == null) return null;
+            centers.subList(baseSize, centers.size()).clear();
+            sections.clear();
+            BlockPos before = centers.get(baseSize - 1);
+            boolean deep = modesValid && lastRawTunnel && endpointTunnel;
+            int lastParts = horizontalParts(before, endpoint);
+            if (baseSize == 1) tunnel[0] = deep;
+            appendEdge(before, endpoint, deep);
+            boolean repeatedColumn = before.getX() == endpoint.getX() && before.getZ() == endpoint.getZ();
+            LocalFoldCache usableCache = cacheCompatible && !repeatedColumn ? cache : null;
+            return findStableLocalFoldPrepared(centers, profile, tunnel, distance, lastParts, width,
+                    samples, terrainHeights, usableCache, sections);
+        }
+
+        private void appendEdge(BlockPos before, BlockPos after, boolean deep) {
+            int dx = after.getX() - before.getX();
+            int dy = after.getY() - before.getY();
+            int dz = after.getZ() - before.getZ();
+            int parts = Math.max(1, Math.max(Math.abs(dx), Math.abs(dz)));
+            for (int part = 1; part <= parts; part++) {
+                BlockPos point = part == parts ? after : new BlockPos(
+                        before.getX() + Math.round((float) dx * part / parts),
+                        before.getY() + Math.round((float) dy * part / parts),
+                        before.getZ() + Math.round((float) dz * part / parts));
+                append(point, deep);
+            }
+        }
+
+        private void append(BlockPos point, boolean deep) {
+            int index = centers.size();
+            ensureCapacity(index + 1);
+            BlockPos before = index == 0 ? null : centers.get(index - 1);
+            centers.add(point);
+            profile[index] = point.getY();
+            tunnel[index] = deep;
+            distance[index] = index == 0 ? 0.0D
+                    : distance[index - 1] + horizontalDistance(before, point);
+        }
+
+        private void ensureCapacity(int requested) {
+            if (profile.length >= requested) return;
+            int capacity = Math.max(requested, Math.max(16, profile.length * 2));
+            profile = java.util.Arrays.copyOf(profile, capacity);
+            tunnel = java.util.Arrays.copyOf(tunnel, capacity);
+            distance = java.util.Arrays.copyOf(distance, capacity);
         }
     }
 
@@ -566,9 +674,6 @@ public final class PathMetricsOps {
             if (before.getX() == after.getX() && before.getZ() == after.getZ()) cache = null;
         }
         int lastParts = horizontalParts(raw.get(raw.size() - 2), raw.get(raw.size() - 1));
-        int last = centers.size() - 1 - localFoldTail(width);
-        int first = Math.max(0, last - lastParts + 1);
-        if (first > last) return null;
         int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
         boolean[] tunnel = new boolean[centers.size()];
         int denseIndex = 0;
@@ -583,8 +688,16 @@ public final class PathMetricsOps {
         for (int i = 1; i < centers.size(); i++) {
             distance[i] = distance[i - 1] + horizontalDistance(centers.get(i - 1), centers.get(i));
         }
-        // 缓存只属于这一次提示命中，不能给几十万搜索节点永久挂整幅施工列。
-        Map<Integer, LocalSection> sections = new HashMap<>();
+        return findStableLocalFoldPrepared(centers, profile, tunnel, distance, lastParts, width,
+                samples, terrainHeights, cache, new HashMap<>());
+    }
+
+    private static LocalFoldClash findStableLocalFoldPrepared(List<BlockPos> centers, int[] profile, boolean[] tunnel,
+            double[] distance, int lastParts, int width, Map<Long, AccurateHeightSample> samples,
+            Map<Long, Integer> terrainHeights, LocalFoldCache cache, Map<Integer, LocalSection> sections) {
+        int last = centers.size() - 1 - localFoldTail(width);
+        int first = Math.max(0, last - lastParts + 1);
+        if (first > last) return null;
         double reach = width + 14.0D;
         for (int later = first; later <= last; later++) {
             for (int earlier = 0; earlier < later; earlier++) {

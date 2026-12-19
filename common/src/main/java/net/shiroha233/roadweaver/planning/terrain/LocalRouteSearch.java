@@ -588,6 +588,7 @@ final class LocalRouteSearch {
         private final int width;
         private final boolean allowTunnel;
         private final PathMetricsOps.LocalFoldCache sections;
+        private final PathMetricsOps.CandidateBuffer candidateBuffer;
         private final FoldCandidatePathBuffer candidatePath;
         private int triggers;
 
@@ -595,6 +596,7 @@ final class LocalRouteSearch {
             this.width = width;
             this.allowTunnel = allowTunnel;
             sections = new PathMetricsOps.LocalFoldCache(width, samples, heights);
+            candidateBuffer = sections.candidateBuffer();
             candidatePath = new FoldCandidatePathBuffer(allowTunnel);
         }
 
@@ -602,7 +604,11 @@ final class LocalRouteSearch {
             if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, width, allowTunnel)) return null;
             triggers++;
             // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。
-            return sections.find(candidatePath.update(current, nextX, nextY, nextZ), candidatePath.tunnelModes());
+            if (candidatePath.prepareParent(current)) {
+                candidateBuffer.prepareParent(candidatePath.path(), candidatePath.tunnelModes());
+            }
+            candidatePath.update(current, nextX, nextY, nextZ);
+            return candidateBuffer.findCandidate(new BlockPos(nextX, nextY, nextZ), allowTunnel);
         }
     }
 
@@ -612,22 +618,37 @@ final class LocalRouteSearch {
         private Node parent;
         private List<BlockPos> path = List.of();
         private boolean[] tunnelModes = new boolean[0];
+        private boolean candidateAdded;
 
         FoldCandidatePathBuffer(boolean allowTunnel) {
             this.allowTunnel = allowTunnel;
         }
 
+        boolean prepareParent(Node current) {
+            if (parent == current) return false;
+            path = AccurateGradeRepairPlanner.reconstruct(current);
+            tunnelModes = new boolean[path.size()];
+            Arrays.fill(tunnelModes, allowTunnel);
+            parent = current;
+            candidateAdded = false;
+            return true;
+        }
+
         List<BlockPos> update(Node current, int nextX, int nextY, int nextZ) {
+            prepareParent(current);
             var endpoint = new BlockPos(nextX, nextY, nextZ);
-            if (parent != current) {
-                path = AccurateGradeRepairPlanner.reconstruct(current);
-                path.add(endpoint);
-                tunnelModes = new boolean[path.size()];
-                Arrays.fill(tunnelModes, allowTunnel);
-                parent = current;
-            } else {
+            if (candidateAdded) {
                 path.set(path.size() - 1, endpoint);
+            } else {
+                path.add(endpoint);
+                tunnelModes = Arrays.copyOf(tunnelModes, path.size());
+                tunnelModes[path.size() - 1] = allowTunnel;
+                candidateAdded = true;
             }
+            return path;
+        }
+
+        List<BlockPos> path() {
             return path;
         }
 

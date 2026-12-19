@@ -103,6 +103,35 @@ final class LocalFoldCacheTest {
         }
     }
 
+    @Test
+    void incrementalSiblingPreparationMatchesFullCandidateRebuild() {
+        var random = new Random(20261219L);
+        var route = realMountainReturn();
+        for (int width : new int[]{1, 3, 5, 7, 9}) {
+            var prepared = new PathMetricsOps.LocalFoldCache(width, null, null).candidateBuffer();
+            for (int end = 4; end < route.size(); end++) {
+                var parent = route.subList(0, end);
+                boolean[] parentModes = new boolean[parent.size()];
+                for (int i = 0; i < parentModes.length; i++) parentModes[i] = random.nextBoolean();
+                prepared.prepareParent(parent, parentModes);
+                for (int branch = 0; branch < 5; branch++) {
+                    BlockPos last = parent.getLast();
+                    int dx = random.nextInt(-2, 3), dz = random.nextInt(-2, 3);
+                    if (dx == 0 && dz == 0) dx = 1;
+                    var endpoint = last.offset(dx, random.nextInt(-2, 3), dz);
+                    boolean endpointTunnel = random.nextBoolean();
+                    var candidate = new ArrayList<>(parent);
+                    candidate.add(endpoint);
+                    var modes = Arrays.copyOf(parentModes, candidate.size());
+                    modes[modes.length - 1] = endpointTunnel;
+                    assertEquals(PathMetricsOps.findStableLocalFold(candidate, width, modes),
+                            prepared.findCandidate(endpoint, endpointTunnel),
+                            "增量分支必须与整条候选重建一致 width=" + width + " parentEnd=" + end + " branch=" + branch);
+                }
+            }
+        }
+    }
+
     private static List<BlockPos> realMountainReturn() {
         // 历史高山回折保留真实三维站序，覆盖洞壳邻站与路面共列。
         int[][] points = {{1341,152,1527},{1340,151,1526},{1339,151,1525},{1338,151,1524},
