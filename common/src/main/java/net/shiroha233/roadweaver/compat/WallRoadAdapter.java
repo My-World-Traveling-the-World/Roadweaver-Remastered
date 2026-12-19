@@ -8,8 +8,15 @@ package net.shiroha233.roadweaver.compat;
  * 若长城不在，本类的这些方法永远不会被执行，JVM 也就不会去解析 {@code WallRoadApi}。
  */
 final class WallRoadAdapter {
+    private static final TemplateQueries LIVE_TEMPLATE_QUERIES = new TemplateQueries() {
+        @Override public boolean biomeExcludesRoad(int x, int z) { return WallRoadAdapter.biomeExcludesRoad(x, z); }
+        @Override public boolean coarseMayAffect(int x, int z) { return WallRoadAdapter.coarseMayAffect(x, z); }
+        @Override public boolean blocks(int x, int y, int z) { return WallRoadAdapter.blocks(x, y, z); }
+    };
     private static volatile boolean resolved;
     private static volatile boolean present;
+    private static volatile boolean templateQueriesResolved;
+    private static volatile boolean templateQueriesAvailable;
 
     private WallRoadAdapter() {
     }
@@ -49,6 +56,67 @@ final class WallRoadAdapter {
 
     static boolean coarseMayAffect(int x, int z) {
         return local.plaincraft.greatwall.api.WallRoadApi.coarseMayAffect(x, z);
+    }
+
+    static boolean blocksVolume(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        return local.plaincraft.greatwall.api.WallRoadApi.blocksVolume(
+                minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    static boolean biomeExcludesRoadBox(int minX, int minZ, int maxX, int maxZ) {
+        return local.plaincraft.greatwall.api.WallRoadApi.biomeExcludesRoadBox(
+                minX, minZ, maxX, maxZ);
+    }
+
+    static boolean templateOverlaps(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        if (hasTemplateQueries()) {
+            return biomeExcludesRoadBox(minX, minZ, maxX, maxZ)
+                    || blocksVolume(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+        return legacyTemplateOverlaps(minX, minY, minZ, maxX, maxY, maxZ,
+                LIVE_TEMPLATE_QUERIES);
+    }
+
+    private static boolean hasTemplateQueries() {
+        if (templateQueriesResolved) return templateQueriesAvailable;
+        synchronized (WallRoadAdapter.class) {
+            if (templateQueriesResolved) return templateQueriesAvailable;
+            try {
+                Class<?> api = Class.forName("local.plaincraft.greatwall.api.WallRoadApi", false,
+                        WallRoadAdapter.class.getClassLoader());
+                api.getMethod("blocksVolume", int.class, int.class, int.class,
+                        int.class, int.class, int.class);
+                api.getMethod("biomeExcludesRoadBox", int.class, int.class, int.class, int.class);
+                templateQueriesAvailable = true;
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                templateQueriesAvailable = false;
+            }
+            templateQueriesResolved = true;
+            return templateQueriesAvailable;
+        }
+    }
+
+    static boolean legacyTemplateOverlaps(int minX, int minY, int minZ,
+                                         int maxX, int maxY, int maxZ, TemplateQueries queries) {
+        if (minX > maxX || minY > maxY || minZ > maxZ) return false;
+        for (long x = minX; x <= maxX; x++) {
+            for (long z = minZ; z <= maxZ; z++) {
+                int columnX = (int) x;
+                int columnZ = (int) z;
+                if (queries.biomeExcludesRoad(columnX, columnZ)) return true;
+                if (!queries.coarseMayAffect(columnX, columnZ)) continue;
+                for (long y = minY; y <= maxY; y++) {
+                    if (queries.blocks(columnX, (int) y, columnZ)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    interface TemplateQueries {
+        boolean biomeExcludesRoad(int x, int z);
+        boolean coarseMayAffect(int x, int z);
+        boolean blocks(int x, int y, int z);
     }
 
 }

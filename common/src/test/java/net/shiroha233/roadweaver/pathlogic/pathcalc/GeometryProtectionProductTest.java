@@ -254,8 +254,12 @@ class GeometryProtectionProductTest {
         assertFalse(touches(safe));
         assertEquals(9, safe.size());
         var attempts = new AtomicInteger();
+        var gapScans = new AtomicInteger();
         var protection = new PathMetricsOps.GeometryProtection(GeometryProtectionProductTest::touches,
-                segments -> touches(segments) ? 1 : 0, () -> true);
+                segments -> {
+                    gapScans.incrementAndGet();
+                    return touches(segments) ? 1 : 0;
+                }, () -> true);
         var chosen = PathMetricsOps.chooseGeometry(curve, () -> {
             attempts.incrementAndGet();
             return safe;
@@ -263,6 +267,7 @@ class GeometryProtectionProductTest {
 
         assertSame(safe, chosen);
         assertEquals(1, attempts.get(), "旁路保护检查会直接返回侵入版");
+        assertEquals(2, gapScans.get(), "曲线与未平滑候选各扫描一次");
         assertFalse(touches(chosen));
     }
 

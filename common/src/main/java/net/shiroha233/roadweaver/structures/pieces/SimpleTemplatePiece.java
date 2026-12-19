@@ -185,16 +185,9 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
     }
 
     private boolean overlapsWallGuard() {
-        if (!GreatWallRoadGuard.isAvailable() || this.boundingBox == null) return false;
-        for (int x = this.boundingBox.minX(); x <= this.boundingBox.maxX(); x++) {
-            for (int z = this.boundingBox.minZ(); z <= this.boundingBox.maxZ(); z++) {
-                // 模板整体避让长城，任一占地列命中即跳过本次放置。
-                if (GreatWallRoadGuard.coarseBlocks(x, z)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        if (this.boundingBox == null) return false;
+        return GreatWallRoadGuard.templateOverlaps(this.boundingBox.minX(), this.boundingBox.minY(),
+                this.boundingBox.minZ(), this.boundingBox.maxX(), this.boundingBox.maxY(), this.boundingBox.maxZ());
     }
 
     private void initPostProcessState() {

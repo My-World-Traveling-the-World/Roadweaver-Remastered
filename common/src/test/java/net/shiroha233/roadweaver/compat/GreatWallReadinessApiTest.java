@@ -30,6 +30,33 @@ class GreatWallReadinessApiTest {
         }
     }
 
+    @Test
+    void legacyTemplateQueryChecksExactColumnsAndHeights() {
+        var checked = new java.util.ArrayList<String>();
+        var queries = new WallRoadAdapter.TemplateQueries() {
+            @Override public boolean biomeExcludesRoad(int x, int z) {
+                return x == 8 && z == 9;
+            }
+            @Override public boolean coarseMayAffect(int x, int z) {
+                return x == 1 && z == 2;
+            }
+            @Override public boolean blocks(int x, int y, int z) {
+                checked.add(x + "," + y + "," + z);
+                return x == 1 && y == 70 && z == 2;
+            }
+        };
+
+        assertFalse(WallRoadAdapter.legacyTemplateOverlaps(1, 60, 1, 3, 64, 3, queries),
+                "同区块粗筛命中不应跳过模板");
+        assertFalse(WallRoadAdapter.legacyTemplateOverlaps(1, 60, 2, 1, 64, 2, queries),
+                "保护列在模板高度之外不应跳过模板");
+        assertTrue(WallRoadAdapter.legacyTemplateOverlaps(1, 68, 2, 1, 72, 2, queries),
+                "实体列落在模板三维范围内时应跳过模板");
+        assertTrue(WallRoadAdapter.legacyTemplateOverlaps(8, 60, 9, 8, 64, 9, queries),
+                "长城群系保护整列，不受模板高度限制");
+        assertEquals(13, checked.size(), "粗筛仅对命中的模板列逐高度复核");
+    }
+
     @AfterEach
     void clearRegistry() {
         for (String id : GreatWallReadinessRegistry.providers()) {

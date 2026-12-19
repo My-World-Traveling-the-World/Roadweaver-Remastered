@@ -144,6 +144,18 @@ public final class GreatWallRoadGuard {
         }
     }
 
+    /** 模板只有碰到实际长城群系或三维保护占地时才跳过。 */
+    public static boolean templateOverlaps(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        if (!active()) return false;
+        try {
+            boolean stopped = WallRoadAdapter.templateOverlaps(minX, minY, minZ, maxX, maxY, maxZ);
+            if (stopped) firstHit();
+            return stopped;
+        } catch (Throwable failure) {
+            return protectOnFailure(failure);
+        }
+    }
+
     /** 地形压印先粗筛，再核对实际保护列和高程，避免整块或整列误挡。 */
     public static boolean densityBlocks(int x, int y, int z) {
         return coarseBlocks(x, z) && blocksFor(Ch.DENSITY, x, y, z);

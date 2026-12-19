@@ -295,11 +295,11 @@ public final class PathMetricsOps {
                 || !protection.intersects().test(curved))) {
             return curved;
         }
-        if (curved != null && connection != null
-                && protection.gapCount().applyAsInt(curved) > 0) {
+        int curvedGaps = curved == null || connection == null
+                ? 0 : protection.gapCount().applyAsInt(curved);
+        if (curvedGaps > 0) {
             // 平滑可能将已避开的折线推回建筑，保护缺口更少时交付未平滑候选。
             // 站点密化和有效绕行都可能增加站数，完整纵坡、结构及施工验收仍由后续入口执行。
-            int curvedGaps = protection.gapCount().applyAsInt(curved);
             if (protection.preferUnsmoothed().getAsBoolean()) {
                 List<RoadSegmentPlacement> unsmoothed = unrelaxed.get();
                 if (unsmoothed != null && unsmoothed.size() >= 3) {
