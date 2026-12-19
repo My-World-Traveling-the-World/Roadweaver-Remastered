@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Map;
 
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.unique;
@@ -18,7 +17,7 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
                       RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
                       boolean protectedGap, boolean halfOpen, String refusalReason) {
         this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked,
-                protectedGap, halfOpen, refusalReason, TunnelBuildSettings.from(ConfigService.routeSettings()));
+                protectedGap, halfOpen, refusalReason, TunnelBuildSettings.current());
     }
 
     public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,

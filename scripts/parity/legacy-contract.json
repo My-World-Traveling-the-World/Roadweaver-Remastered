@@ -1,6 +1,20 @@
 {
   "legacyCommit": "2c6547a683f6219a5b7c9c4d9f871a77cf3751e0",
   "approvedResourceMoves": {
+    "common/src/main/resources/data/roadweaver/structures/starting_cabin.nbt": "common/src/main/resources/data/roadweaver/structure/starting_cabin.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/medium/maid_house.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/medium/maid_house.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/medium/roadside_campsite_1.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/medium/roadside_campsite_1.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/medium/roadside_campsite_2.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/medium/roadside_campsite_2.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/medium/roadside_campsite_3.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/medium/roadside_campsite_3.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/medium/sakura_coffee_house.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/medium/sakura_coffee_house.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/roadside_bench.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/roadside_bench.nbt",
+    "common/src/main/resources/data/roadweaver/structures/roadside/small/small_campfire.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/small_campfire.nbt",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/maid_house.json": "common/src/main/resources/data/roadweaver/loot_table/chests/maid_house.json",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/graves/easter_egg.json": "common/src/main/resources/data/roadweaver/loot_table/chests/graves/easter_egg.json",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/graves/fogg05.json": "common/src/main/resources/data/roadweaver/loot_table/chests/graves/fogg05.json",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/graves/magic_muggle.json": "common/src/main/resources/data/roadweaver/loot_table/chests/graves/magic_muggle.json",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/graves/notch.json": "common/src/main/resources/data/roadweaver/loot_table/chests/graves/notch.json",
+    "common/src/main/resources/data/roadweaver/loot_tables/chests/graves/technoblade.json": "common/src/main/resources/data/roadweaver/loot_table/chests/graves/technoblade.json",
     "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/easter_egg.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/easter_egg.nbt",
     "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/fogg05.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/fogg05.nbt",
     "common/src/main/resources/data/roadweaver/structures/roadside/small/graves/magic_muggle.nbt": "common/src/main/resources/data/roadweaver/structure/roadside/small/graves/magic_muggle.nbt",
@@ -28,8 +42,12 @@
       "reason": "独立前置迁仓并改显示名，保留模组 ID、适用版本与依赖契约"
     },
     "fabric/src/main/resources/fabric.mod.json": {
-      "sha256": "88d69b66b2517308d887a327625e0549d2695eafb5fc84c5a5f27ecdc8bf2121",
-      "reason": "删除模板遗留的another-mod可选依赖，保留模组标识和现有依赖契约。"
+      "sha256": "9f9d33534bae60e3186e7830806c0a63de8e02f12f3076be52eb97e6841f72c6",
+      "reason": "去掉模板占位依赖，更新维护地址并注册可选 ModMenu 客户端配置入口。"
+    },
+    "fabric/src/main/resources/roadweaver.mixins.json": {
+      "sha256": "ec7631a449f5bd4609f1951e235580498e61365e201463e6966353f56dadaaa3",
+      "reason": "Mixin 兼容级别与项目运行和编译所需的 Java 21 对齐。"
     },
     "common/src/main/resources/data/roadweaver/worldgen/structure/bridge_bridge_0.json": {
       "sha256": "88d3476c1fe602856e39d950856b026a4066024f59dc9823257f118ddfcab08b",
@@ -1746,6 +1764,10 @@
     }
   },
   "approvedApiChanges": {
+    "api/src/main/java/net/shiroha233/roadweaver/api/incoming/PlanningLifecycleApi.java": {
+      "sha256": "81cf099a073d7f6c37cd642f5fd916bf74cb6accac1b0aa6d9352c7f06dc0127",
+      "reason": "B10 注册与逐项出队共用锁，锁外调用后端，保留公开签名。"
+    },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/GreatWallReadinessApi.java": {
       "sha256": "67a13b687ed4c3ad93ee81b42e04a9e7b2b69bd730b07432ebe28200d485aa8b",
       "reason": "新增 isTerminalFailure 查询及默认方法，原公开方法保留；错误或缺失探针仍不放行。GreatWallReadinessApiTest 与 PrewarmGateWorkTest 验收。"

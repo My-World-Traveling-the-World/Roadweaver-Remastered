@@ -246,6 +246,10 @@ class LegacyFinalGradeTest {
             fixture.oceanAt(water);
             var bridge = new RoadSpan(fixture.center(288), fixture.center(576), SpanType.BRIDGE);
             var spans = new ArrayList<>(List.of(bridge));
+            // 先以默认关闭状态检查同一跨海段，再允许转换并执行正式旧式求坡。
+            assertEquals(List.of(bridge), UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels(
+                    spans, fixture.segments, fixture.level, fixture.cache, Map.of()));
+            ConfigService.get().roadAppearance().setTunnelEnabled(true);
             var result = fixture.compute(64, 64, null, null, true, spans);
             assertEquals(List.of(new RoadSpan(fixture.center(160), fixture.center(704), SpanType.TUNNEL)), spans,
                     "正式旧式入口须实际完成海桥转洞，并保留两岸洞口引道");
@@ -265,6 +269,7 @@ class LegacyFinalGradeTest {
 
     @Test
     void wideBendKeepsTheWholeShellBelowTheBedAfterFinalProjection() throws Exception {
+        ConfigService.get().roadAppearance().setTunnelEnabled(true);
         ConfigService.get().terrainProfile().setOceanUnderseaChance(1.0);
         IntPredicate water = station -> station >= 288 && station <= 576;
         IntUnaryOperator surface = station -> station >= 161 && station <= 287
@@ -330,6 +335,7 @@ class LegacyFinalGradeTest {
 
     @Test
     void nearSeaSharedPlatformReportsARealConflictWhileTheSeabedCeilingStaysInForce() throws Exception {
+        ConfigService.get().roadAppearance().setTunnelEnabled(true);
         ConfigService.get().terrainProfile().setOceanUnderseaChance(1.0);
         ConfigService.get().planning().setMountainOverburdenBlocks(32);
         IntPredicate water = station -> station >= 288 && station <= 576;

@@ -9,7 +9,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
@@ -40,7 +39,7 @@ final class TunnelBoreFootprint {
     }
 
     static TunnelBoreFootprint of(RoadData road) {
-        return of(road, TunnelBuildSettings.from(ConfigService.routeSettings()));
+        return of(road, TunnelBuildSettings.current());
     }
 
     static TunnelBoreFootprint of(RoadData road, TunnelBuildSettings settings) {
@@ -58,7 +57,7 @@ final class TunnelBoreFootprint {
     BridgeRangeCalculator.Settings bridgeSettings() { return bridgeSettings; }
 
     static TunnelBoreFootprint build(RoadData road, int roof) {
-        return build(road, roof, ConfigService.routeSettings());
+        return build(road, roof, TunnelBuildSettings.current());
     }
 
     static TunnelBoreFootprint build(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {

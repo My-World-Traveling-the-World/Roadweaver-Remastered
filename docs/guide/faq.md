@@ -4,8 +4,9 @@
 
 ## 安装与界面入口
 
-### Q1：为什么在 ModMenu 里找不到 RoadWeaver 的配置按钮？
-这是当前版本的已知状态：`fabric.mod.json` 尚未注册 `modmenu` 入口（见 [已知问题](../maintenance/known-issues.md)）。你可以通过以下两个入口打开完整配置界面：
+### Q1：在哪里打开 RoadWeaver 配置？
+安装 ModMenu 后，在模组列表中选中 RoadWeaver，点击配置按钮。也可以通过以下入口打开同一界面。
+
 1. **创建世界界面 → 游戏标签页 → RoadWeaver 配置**
 2. 进入世界后按 **`H`** 打开道路地图 → 点击底部 Dock 最右侧的 **打开配置**（齿轮图标）
 

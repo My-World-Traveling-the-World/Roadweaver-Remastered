@@ -53,7 +53,7 @@ dependencies {
 	include("me.shedaniel.cloth:cloth-config-fabric:${project.cloth_config_version}")
 
 	modLocalRuntime("maven.modrinth:mOgUt4GM:${project.modmenu_version}")
-	modRuntimeOnly("maven.modrinth:mOgUt4GM:${project.modmenu_version}")
+	modCompileOnly("maven.modrinth:mOgUt4GM:${project.modmenu_version}")
 
 	// Diorama 的发行包由新版 Loom 生成。这里用同版 Mojang named 开发件编译，
 	// 让道路现有 Loom 正常重映射调用点，同时不把地图模组打进道路成品。

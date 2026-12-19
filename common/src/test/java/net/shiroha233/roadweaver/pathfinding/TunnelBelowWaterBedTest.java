@@ -115,9 +115,11 @@ class TunnelBelowWaterBedTest {
         var road = new RoadData(3, 0, List.of(), List.of(), stations,
                 List.of(new RoadSpan(stations.get(140).middlePos(), stations.get(419).middlePos(), SpanType.BRIDGE)),
                 java.util.Collections.nCopies(560, 65), 0L, 559L);
-        var cfg = ConfigService.get().terrainProfile();
-        double chance = cfg.oceanUnderseaChance();
-        try {
+        var snapshot = ConfigService.captureRouteSettings();
+        var cfg = snapshot.terrainProfile();
+        try (var scope = ConfigService.useRouteSettings(snapshot)) {
+            snapshot.roadAppearance().setTunnelEnabled(true);
+            snapshot.roadAppearance().setLandTunnelEnabled(false);
             cfg.setOceanUnderseaChance(1);
             var tunnel = FinalOceanTunnelPlanner.choose(road,
                     (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, z == 3 ? 36 : 42) : Water.dry(),
@@ -143,8 +145,26 @@ class TunnelBelowWaterBedTest {
             assertSame(road, FinalOceanTunnelPlanner.choose(road,
                     (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, 42) : Water.dry(),
                     pos -> true, (x, z, roof) -> false, -63, 1, ignored -> true));
-        } finally {
-            cfg.setOceanUnderseaChance(chance);
+        }
+    }
+
+    @Test
+    void disabledUnderseaConversionKeepsTheBridgeWithoutSamplingEvenAtFullChance() {
+        var stations = IntStream.range(0, 560).mapToObj(x -> new RoadSegmentPlacement(
+                new BlockPos(x, 65, 0), List.of(new BlockPos(x, 65, 0)))).toList();
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var bridge = new RoadSpan(centers.get(140), centers.get(419), SpanType.BRIDGE);
+        var road = new RoadData(1, 0, List.of(), List.of(), stations,
+                List.of(bridge), java.util.Collections.nCopies(560, 65), 0L, 559L);
+        var snapshot = ConfigService.captureRouteSettings();
+        snapshot.terrainProfile().setOceanUnderseaChance(1);
+        snapshot.roadAppearance().setTunnelEnabled(false);
+        snapshot.roadAppearance().setLandTunnelEnabled(true);
+        try (var scope = ConfigService.useRouteSettings(snapshot)) {
+            assertFalse(UnderseaTunnelPlanner.chooseUnderseaTunnel(bridge, centers));
+            assertSame(road, FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> { throw new AssertionError("关闭转洞后无需补采海床"); },
+                    pos -> true, (x, z, roof) -> false, -63, 1, ignored -> true));
         }
     }
 
@@ -160,13 +180,16 @@ class TunnelBelowWaterBedTest {
         var terrain = ConfigService.get().terrainProfile();
         var appearance = ConfigService.get().roadAppearance();
         double chance = terrain.oceanUnderseaChance();
+        boolean enabled = appearance.tunnelEnabled();
         int clearHeight = appearance.tunnelClearHeight();
         try {
+            appearance.setTunnelEnabled(true);
             terrain.setOceanUnderseaChance(1);
             appearance.setTunnelClearHeight(5);
             var result = FinalOceanTunnelPlanner.choose(road, (x, z) -> {
                 // 首座桥的首列触发热改，下一轮才应采用更高洞壳和零选洞概率。
                 if (x == 140 && z == 0) {
+                    appearance.setTunnelEnabled(false);
                     appearance.setTunnelClearHeight(16);
                     terrain.setOceanUnderseaChance(0);
                 }
@@ -177,6 +200,7 @@ class TunnelBelowWaterBedTest {
             assertEquals(33, result.targetY().get(280));
             assertEquals(33, result.targetY().get(840));
         } finally {
+            appearance.setTunnelEnabled(enabled);
             appearance.setTunnelClearHeight(clearHeight);
             terrain.setOceanUnderseaChance(chance);
         }

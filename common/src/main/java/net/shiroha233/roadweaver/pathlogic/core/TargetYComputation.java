@@ -140,13 +140,16 @@ public final class TargetYComputation {
                         public int[] undersea(int[] profile) {
                             List<RoadSpan> underseaSpans = UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels(
                                     spans, segments, level, cache, footprintSamples);
-                            if (underseaSpans != spans && spans != null) {
+                            if (spans != null && !underseaSpans.equals(spans)) {
                                 try {
                                     spans.clear();
                                     spans.addAll(underseaSpans);
                                 } catch (UnsupportedOperationException ignored) {
                                     // 临时不可变列表不携带桥归属；生产列表可写，保持旧模式的容错语义。
                                 }
+                            }
+                            if (spans == null || spans.stream().noneMatch(span -> span != null && span.type() == SpanType.TUNNEL)) {
+                                return profile;
                             }
                             int[] undersea = UnderseaTunnelPlanner.applyUnderseaTunnelProfile(
                                     RoadSpanProfileOps.toIntegerList(profile), spans, segments, level, cache, footprintSamples,

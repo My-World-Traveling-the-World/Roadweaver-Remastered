@@ -50,6 +50,19 @@ class TunnelStationRolesTest {
     }
 
     @Test
+    void disabledLandTunnelsLeaveTheCliffForSurfaceRepair() {
+        var snapshot = ConfigService.captureRouteSettings();
+        snapshot.roadAppearance().setTunnelEnabled(true);
+        snapshot.roadAppearance().setLandTunnelEnabled(false);
+        var road = cliffRoad();
+        try (var scope = ConfigService.useRouteSettings(snapshot)) {
+            assertSame(road, DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                    columns -> { throw new AssertionError("禁用陆上隧道后不应补采挂壁洞"); },
+                    candidate -> true));
+        }
+    }
+
+    @Test
     void anOrdinaryCliffRoadMovesIntoTheMountainAndPublishesAnOpenSide() {
         var road = cliffRoad();
         var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,

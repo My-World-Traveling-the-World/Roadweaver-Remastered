@@ -136,7 +136,8 @@ final class EarlyTunnelProfileRecovery {
     private static List<Variant> variants(Context context, RoadData raw) {
         var variants = new ArrayList<>(dryVariants(raw, context.level(), context.cache(),
                 classified -> DryRoadCutFinalizer.sectionCandidates(context.level(), classified, context.cache())));
-        if (raw.spans().stream().anyMatch(span -> span.type() == SpanType.BRIDGE)) {
+        if (UnderseaTunnelPlanner.conversionChance() > 0
+                && raw.spans().stream().anyMatch(span -> span.type() == SpanType.BRIDGE)) {
             var centers = raw.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
             var samples = context.cache().getAccurateSampler(context.level()).cachedSamples(centers);
             var spans = UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels(raw.spans(), raw.roadSegmentList(),

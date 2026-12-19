@@ -11,8 +11,8 @@
 		"Countered (settlement-roads-new, CC0-1.0)"
 	],
 	"contact": {
-		"homepage": "https://github.com/shiroha-233/RoadWeaver",
-		"sources": "https://github.com/shiroha-233/RoadWeaver"
+		"homepage": "https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered",
+		"sources": "https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered"
 	},
 	"license": "MIT",
 	"icon": "assets/roadweaver/icon.png",
@@ -23,6 +23,9 @@
 		],
 		"client": [
 			"net.shiroha233.roadweaver.client.fabric.ClientInit"
+		],
+		"modmenu": [
+			"net.shiroha233.roadweaver.client.fabric.RoadModMenu"
 		]
 	},
 	"mixins": [
@@ -37,6 +40,7 @@
 		"cloth-config2": "*"
 	},
 	"suggests": {
+		"modmenu": "*",
 		"diorama": "0.11.0+1.21-1.21.1",
 		"sereneseasons": "*",
 		"glitchcore": "*"

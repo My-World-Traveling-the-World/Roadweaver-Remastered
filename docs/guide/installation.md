@@ -54,5 +54,5 @@
 
 ## 5. 已知安装与入口提示
 
-- ⚠️ **ModMenu 入口缺失**：当前 `fabric.mod.json` 未注册 `modmenu` entrypoint，因此 ModMenu 模组列表中的“配置”按钮不会出现。请在 **创建世界界面 → 游戏标签页 → RoadWeaver 配置** 或 **进入世界后按 `H` → 点击地图底部 Dock 的“打开配置”** 中修改设置。
+- 🧩 客户端可选装 ModMenu，从模组列表打开 RoadWeaver 配置。创建世界界面和 H 地图的配置入口可以独立使用。
 - ⚠️ **仅生成于主世界**：RoadWeaver Remastered 目前仅在主世界（`minecraft:overworld`）规划和铺设道路，下界与末地不受影响。

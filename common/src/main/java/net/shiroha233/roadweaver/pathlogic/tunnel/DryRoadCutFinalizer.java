@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -264,6 +265,8 @@ public final class DryRoadCutFinalizer {
 
     static RoadData repairSideFill(RoadData road, int first, int last, int conflict, int bridgeRamp,
             Function<List<BlockPos>, ToIntFunction<BlockPos>> loadDryTerrain, Predicate<RoadData> accept) {
+        // 靠山移线会新增带顶板的挂壁洞。禁洞时把原线交回地表修复与绕行。
+        if (!ConfigService.routeSettings().roadAppearance().landTunnelEnabled()) return road;
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         if (first < 1 || last >= centers.size() - 1 || conflict < first || conflict > last) return road;
         int start = Math.max(1, first - 4), end = Math.min(centers.size() - 2, last + 4);

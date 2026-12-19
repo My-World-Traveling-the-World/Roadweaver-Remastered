@@ -21,6 +21,12 @@ import java.util.SplittableRandom;
 
 /** 按跨海长度、海洋占比、水深和配置概率选洞，再按洞壳各列的海床高度限制路面并接坡。 */
 public final class UnderseaTunnelPlanner {
+    /** 只控制新海桥的转洞概率。已有洞身仍按真实海床验算覆土。 */
+    public static double conversionChance() {
+        var config = ConfigService.routeSettings();
+        return config.tunnelEnabled() ? config.terrainProfile().oceanUnderseaChance() : 0.0D;
+    }
+
     public static List<RoadSpan> convertLongOceanBridgesToUnderseaTunnels(
             List<RoadSpan> existing,
             List<RoadSegmentPlacement> segments,
@@ -31,6 +37,8 @@ public final class UnderseaTunnelPlanner {
                 || segments.size() < 3 || level == null || cache == null) {
             return existing == null ? List.of() : List.copyOf(existing);
         }
+        double chance = conversionChance();
+        if (chance <= 0) return List.copyOf(existing);
         List<BlockPos> centers = new ArrayList<>(segments.size());
         for (RoadSegmentPlacement segment : segments) {
             if (segment == null || segment.middlePos() == null) return List.copyOf(existing);
@@ -61,7 +69,7 @@ public final class UnderseaTunnelPlanner {
                 result.add(span);
                 continue;
             }
-            if (!chooseUnderseaTunnel(span, centers)) {
+            if (!chooseUnderseaTunnel(span, centers, chance)) {
                 result.add(span);
                 PathSpanExtractor.LOGGER.info("【按配置概率保留长海桥】 range={}..{}",
                         from, to);
@@ -107,7 +115,7 @@ public final class UnderseaTunnelPlanner {
     }
 
     public static boolean chooseUnderseaTunnel(RoadSpan span, List<BlockPos> centers) {
-        return chooseUnderseaTunnel(span, centers, ConfigService.routeSettings().terrainProfile().oceanUnderseaChance());
+        return chooseUnderseaTunnel(span, centers, conversionChance());
     }
 
     /** 同一路段由端点和路线起点确定抽样值，定稿调用方可按整路冻结选洞概率。 */

@@ -55,7 +55,7 @@ public final class FinalOceanTunnelPlanner {
             StreamsReflowingCompat.SamplingSession streams, Predicate<RoadData> structureSafe) {
         if (level == null) return road;
         var config = ConfigService.routeSettings();
-        double chance = config.terrainProfile().oceanUnderseaChance();
+        double chance = UnderseaTunnelPlanner.conversionChance();
         if (chance <= 0
                 || road.spans().stream().noneMatch(span -> span.type() == SpanType.BRIDGE)) return road;
         var appearance = config.roadAppearance();
@@ -74,8 +74,10 @@ public final class FinalOceanTunnelPlanner {
     public static RoadData choose(RoadData road, CulvertPlanner.Probe probe, Predicate<BlockPos> ocean,
             TunnelStationRoles.Ground ground, int minimumY, int perTwo, Predicate<RoadData> valid) {
         var config = ConfigService.routeSettings();
+        double chance = UnderseaTunnelPlanner.conversionChance();
+        if (chance <= 0) return road;
         return new FinalOceanTunnelPlanner(road, probe, ground, minimumY, perTwo,
-                config.tunnelClearHeight(), config.terrainProfile().oceanUnderseaChance())
+                config.tunnelClearHeight(), chance)
                 .choose(road, ocean, valid);
     }
 

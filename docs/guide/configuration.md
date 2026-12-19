@@ -19,7 +19,7 @@
 
 - **入口 1（开局前）**：`单人游戏 → 创建新的世界 → 游戏标签页 → RoadWeaver 配置`（通过 `CreateWorldScreenMixin` 注入）。
 - **入口 2（游戏中）**：按 **`H`** 打开道路地图 → 点击底部 Dock 最右侧 **打开配置** 齿轮按钮。
-- ⚠️ **已知限制**：`fabric.mod.json` 尚未注册 `modmenu` entrypoint，因此 ModMenu 列表不提供配置按钮。
+- **入口 3（可选）**：安装 ModMenu 后，在模组列表中选择 RoadWeaver，点击配置按钮。三个入口共用同一份设置，确认保存时才发布到后台任务。
 
 ### UI 分类与层级
 

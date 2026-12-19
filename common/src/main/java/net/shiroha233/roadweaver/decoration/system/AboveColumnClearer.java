@@ -84,14 +84,8 @@ public final class AboveColumnClearer {
     }
 
     public static void clearAboveColumn(WorldGenLevel world, BlockPos surfacePos, ModConfig cfg) {
-        boolean tunnel = cfg != null && cfg.tunnelEnabled();
-        // 地表路面也按「隧道净空」取 max —— 玩家在路面和桥面之间不该一会儿顶头一会儿不顶。
-        int defaultClear = cfg != null
-                ? Math.max(cfg.roadClearHeight(), cfg.tunnelClearHeight())
-                : 3;
-        int maxH = tunnel
-                ? Math.max(2, Math.min(16, cfg.tunnelClearHeight()))
-                : Math.max(1, Math.min(16, defaultClear));
+        // 地表和桥面共用较高的净空。水下转洞开关只参与选线。
+        int maxH = cfg == null ? 3 : Math.clamp(Math.max(cfg.roadClearHeight(), cfg.tunnelClearHeight()), 1, 16);
         clearAboveColumn(world, surfacePos, cfg, null, maxH);
         // 地表段「凸起削平」—— 台地/小突起比净空高时，净空清不透（10 格台地只能清 5 格），
         // 会在两侧留下断头路。这里把高于路面的那一段直接削到与路面齐平（留 0 格），上限 MAX_BUMP_CUT。
