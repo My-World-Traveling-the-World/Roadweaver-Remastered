@@ -588,23 +588,51 @@ final class LocalRouteSearch {
         private final int width;
         private final boolean allowTunnel;
         private final PathMetricsOps.LocalFoldCache sections;
+        private final FoldCandidatePathBuffer candidatePath;
         private int triggers;
 
         FoldChecks(int width, boolean allowTunnel, Map<Long, Integer> heights, Map<Long, AccurateHeightSample> samples) {
             this.width = width;
             this.allowTunnel = allowTunnel;
             sections = new PathMetricsOps.LocalFoldCache(width, samples, heights);
+            candidatePath = new FoldCandidatePathBuffer(allowTunnel);
         }
 
         private PathMetricsOps.LocalFoldClash find(Node current, int nextX, int nextY, int nextZ) {
             if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, width, allowTunnel)) return null;
             triggers++;
-            var path = AccurateGradeRepairPlanner.reconstruct(current);
-            path.add(new BlockPos(nextX, nextY, nextZ));
-            boolean[] tunnel = new boolean[path.size()];
             // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。
-            Arrays.fill(tunnel, allowTunnel);
-            return sections.find(path, tunnel);
+            return sections.find(candidatePath.update(current, nextX, nextY, nextZ), candidatePath.tunnelModes());
+        }
+    }
+
+    /** 同一父节点的兄弟候选只替换末站，避免重复沿父链重建路径和隧道标记。 */
+    static final class FoldCandidatePathBuffer {
+        private final boolean allowTunnel;
+        private Node parent;
+        private List<BlockPos> path = List.of();
+        private boolean[] tunnelModes = new boolean[0];
+
+        FoldCandidatePathBuffer(boolean allowTunnel) {
+            this.allowTunnel = allowTunnel;
+        }
+
+        List<BlockPos> update(Node current, int nextX, int nextY, int nextZ) {
+            var endpoint = new BlockPos(nextX, nextY, nextZ);
+            if (parent != current) {
+                path = AccurateGradeRepairPlanner.reconstruct(current);
+                path.add(endpoint);
+                tunnelModes = new boolean[path.size()];
+                Arrays.fill(tunnelModes, allowTunnel);
+                parent = current;
+            } else {
+                path.set(path.size() - 1, endpoint);
+            }
+            return path;
+        }
+
+        boolean[] tunnelModes() {
+            return tunnelModes;
         }
     }
 

@@ -172,12 +172,19 @@ public final class LoadedRoadFluids {
             if (chunk == null) continue;
             var sections = new HashMap<Integer, PalettedContainer<BlockState>>();
             var sectionArray = chunk.getSections();
-            for (int index = 0; index < sectionArray.length; index++) {
-                int sectionY = chunk.getSectionYFromSectionIndex(index);
-                if ((sectionY << 4) > settings.maxY() || (sectionY << 4) + 15 < settings.minY()) continue;
-                var section = sectionArray[index];
-                if (section.maybeHas(state -> RoadFluidClearance.isHazard(state.getFluidState()))) {
-                    sections.put(sectionY, section.getStates().copy());
+            if (sectionArray.length > 0) {
+                // 高维世界只检查与道路剖面相交的区段，负高程仍按向下取整映射。
+                int firstSectionY = chunk.getSectionYFromSectionIndex(0);
+                long first = (long) Math.floorDiv(settings.minY(), 16) - firstSectionY;
+                long end = (long) Math.floorDiv(settings.maxY(), 16) - firstSectionY + 1;
+                int firstIndex = (int) Math.max(0L, Math.min(sectionArray.length, first));
+                int endIndex = (int) Math.max(0L, Math.min(sectionArray.length, end));
+                for (int index = firstIndex; index < endIndex; index++) {
+                    int sectionY = firstSectionY + index;
+                    var section = sectionArray[index];
+                    if (section.maybeHas(state -> RoadFluidClearance.isHazard(state.getFluidState()))) {
+                        sections.put(sectionY, section.getStates().copy());
+                    }
                 }
             }
             var water = settings.surfaceWater() ? surfaceWater(chunk, request.getValue()) : Map.<Integer, SurfaceWater>of();

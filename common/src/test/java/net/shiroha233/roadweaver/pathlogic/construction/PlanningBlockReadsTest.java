@@ -152,10 +152,71 @@ final class PlanningBlockReadsTest {
         assertEquals(roof, snapshot.firstHazard(surface, surface.getY(), 80));
     }
 
+    @Test
+    void scansOnlySectionsIntersectingTheRequestedHeightInTallWorlds() throws Exception {
+        var level = level();
+        level.server = allocate(FakeServer.class);
+        level.height = 6144;
+        var chunk = level.chunks.chunk;
+        level.chunks.onlyHome = true;
+        chunk.firstSectionY = -4;
+        chunk.sections = new LevelChunkSection[384];
+
+        var requestedSection = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        requestedSection.set(POSITION.getX() & 15, POSITION.getY() & 15, POSITION.getZ() & 15,
+                Blocks.LAVA.defaultBlockState());
+        chunk.sections[8] = new LevelChunkSection(requestedSection, null);
+
+        var distantSection = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        distantSection.set(POSITION.getX() & 15, 0, POSITION.getZ() & 15, Blocks.LAVA.defaultBlockState());
+        chunk.sections[300] = new LevelChunkSection(distantSection, null);
+
+        var snapshot = LoadedRoadFluids.capture(level, List.of(POSITION), List.of(POSITION.getY()), 3, false);
+        assertEquals(POSITION, snapshot.firstHazard(POSITION, POSITION.getY(), POSITION.getY()));
+        assertEquals(1, chunk.sectionYReads, "区段定位次数不随维度总高度增长");
+        assertNull(snapshot.firstHazard(POSITION, 4736, 4736),
+                "远离道路高程的流体段不应进入道路流体快照");
+    }
+
+    @Test
+    void clippedSectionRangeMatchesThePreviousHeightIntersectionAtBoundaries() throws Exception {
+        var lava = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.LAVA.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        int[][] cases = {{-64, -64, 1}, {-17, -16, 1}, {-1, 0, 16}, {15, 16, 1},
+                {6063, 6079, 16}, {-128, -65, 1}, {6080, 6100, 3}, {-64, 6079, 1}};
+        for (int[] example : cases) {
+            var level = level();
+            level.height = 6144;
+            level.server = allocate(FakeServer.class);
+            level.chunks.onlyHome = true;
+            var chunk = level.chunks.chunk;
+            chunk.firstSectionY = -4;
+            chunk.sections = new LevelChunkSection[384];
+            java.util.Arrays.fill(chunk.sections, new LevelChunkSection(lava, null));
+            var column = POSITION.atY(example[0]);
+            var snapshot = LoadedRoadFluids.capture(level, List.of(column), List.of(example[0], example[1]),
+                    example[2], false);
+            int minY = Math.max(-64, example[0] - 1);
+            int maxY = Math.min(6079, example[1] + example[2]);
+            for (int index = 0; index < chunk.sections.length; index++) {
+                int sectionBase = (chunk.firstSectionY + index) * 16;
+                boolean selected = sectionBase <= maxY && sectionBase + 15 >= minY;
+                var actual = snapshot.firstHazard(column, sectionBase, sectionBase + 15);
+                assertEquals(selected ? column.atY(sectionBase) : null, actual,
+                        "高度窗口 " + minY + ".." + maxY + " 的第 " + index + " 节快照必须与原交集规则一致");
+            }
+            assertEquals(1, chunk.sectionYReads);
+        }
+    }
+
     private static FakeLevel level() throws Exception {
         var level = allocate(FakeLevel.class);
+        level.height = 384;
         level.chunks = allocate(FakeChunks.class);
         level.chunks.chunk = allocate(FakeChunk.class);
+        level.chunks.chunk.firstSectionY = 5;
         level.chunks.state = allocate(ChunkGeneratorStructureState.class);
         return level;
     }
@@ -173,9 +234,10 @@ final class PlanningBlockReadsTest {
 
     private static final class FakeLevel extends ServerLevel {
         FakeServer server;
+        int height;
         @Override public FakeServer getServer() { return server; }
         @Override public int getMinBuildHeight() { return -64; }
-        @Override public int getHeight() { return 384; }
+        @Override public int getHeight() { return height; }
         FakeChunks chunks;
         private FakeLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
         @Override public ServerChunkCache getChunkSource() { return chunks; }
@@ -200,8 +262,10 @@ final class PlanningBlockReadsTest {
 
     private static final class FakeChunk extends LevelChunk {
         LevelChunkSection[] sections;
+        int firstSectionY;
+        int sectionYReads;
         @Override public LevelChunkSection[] getSections() { return sections; }
-        @Override public int getSectionYFromSectionIndex(int index) { return 5 + index; }
+        @Override public int getSectionYFromSectionIndex(int index) { sectionYReads++; return firstSectionY + index; }
         @Override public ChunkPos getPos() { return new ChunkPos(POSITION); }
         @Override public int getHeight(Heightmap.Types type, int x, int z) { return 80; }
         @Override public int getMinBuildHeight() { return -64; }

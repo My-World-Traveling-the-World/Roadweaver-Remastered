@@ -12,15 +12,41 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 用逐起点扫描对照首处纵坡冲突，并验证多窗口修复的拼接、限额和取消行为。
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
+    @Test
+    void siblingFoldCandidatesReuseTheParentPathBufferAndReplaceItsEndpoint() {
+        var root = new AccurateGradeRepairPlanner.Node(0, 64, 0, -1, 0.0D, 0.0D, 0, 0.0D, null);
+        var parent = new AccurateGradeRepairPlanner.Node(1, 64, 0, 0, 1.0D, 1.0D, 0, 1.0D, root);
+        var buffer = new LocalRouteSearch.FoldCandidatePathBuffer(true);
+        var first = buffer.update(parent, 2, 65, 0);
+        var modes = buffer.tunnelModes();
+        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 65, 0)), first);
+        assertArrayEquals(new boolean[]{true, true, true}, modes);
+
+        var sibling = buffer.update(parent, 2, 63, 1);
+        assertTrue(first == sibling);
+        assertTrue(modes == buffer.tunnelModes());
+        assertEquals(new BlockPos(2, 63, 1), sibling.getLast());
+        assertEquals(3, sibling.size());
+
+        var child = new AccurateGradeRepairPlanner.Node(2, 64, 0, 0, 2.0D, 2.0D, 0, 2.0D, parent);
+        var nextParent = buffer.update(child, 3, 64, 1);
+        assertFalse(sibling == nextParent);
+        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0),
+                new BlockPos(2, 64, 0), new BlockPos(3, 64, 1)), nextParent);
+        assertArrayEquals(new boolean[]{true, true, true, true}, buffer.tunnelModes());
+    }
+
     @Test void localSearchDistributesBothElevatedAndBuriedApproaches() {
         var measured = java.util.stream.IntStream.rangeClosed(0, 56).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
         for (int start : List.of(60, 68)) {
