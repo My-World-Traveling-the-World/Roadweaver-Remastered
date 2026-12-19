@@ -105,7 +105,7 @@ final class ProceduralBridgeConstruction {
 
         // 桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
         int headroom = AboveColumnClearer.bridgeHeadroom(cfg);
-        int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
+        int sideClear = cfg.roadAppearance().forcedClearProtected() ? cfg.bridge().sideClear() : 0;
 
         // 有定稿水体时，下一块即使只有玻璃也沿用相同的水廊判定。
         boolean submerged = plannedSubmerged || isSubmerged();
@@ -134,7 +134,8 @@ final class ProceduralBridgeConstruction {
             }
             return ConstructionResult.PLACED;
         }
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled())) {
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled()
+                && cfg.roadAppearance().forcedClearProtected())) {
             if (!localJoins.isEmpty()) {
                 var first = localJoins.getFirst().atY(deckBlockY);
                 LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",

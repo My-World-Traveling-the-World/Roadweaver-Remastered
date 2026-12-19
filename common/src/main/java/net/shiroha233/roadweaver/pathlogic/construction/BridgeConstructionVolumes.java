@@ -8,7 +8,6 @@ import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
-import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
@@ -89,9 +88,9 @@ final class BridgeConstructionVolumes {
         }
         var section = new CrossSection(positions, previous, next, BridgeCrossSection.projectionRange(
                 new RoadSegmentPlacement(segment.middlePos(), positions), previous, next));
+        // 桥外侧削坡可在保护前截停，不纳入决定整路能否施工的必要体积。
         return visitSupports(index, section, templateChunks)
                 && visitEdges(index, section, templateChunks)
-                && visitSideHeadroom(index, section)
                 && (coveredByTemplate(templateChunks, middle) || visitPier(index, line, middle));
     }
 
@@ -168,34 +167,6 @@ final class BridgeConstructionVolumes {
             if (projection != section.range()[0] && projection != section.range()[1]) continue;
             int y = geometry.profile()[index];
             if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK, position.getX(), position.getZ(), y, y))) return false;
-        }
-        return true;
-    }
-
-    private boolean visitSideHeadroom(int index, CrossSection section) {
-        int radius = context.config().bridge().sideClear();
-        if (!context.config().roadAppearance().forcedClearProtected() || radius <= 0) return true;
-        var occupied = new LongOpenHashSet();
-        for (int station = 0; station < geometry.segments().size(); station++) {
-            var line = geometry.bridge().getLine(station);
-            var original = geometry.segments().get(station).positions();
-            for (var column : line == null ? original : line.mapRoadPositions(original)) occupied.add(CoordKeys.blockXz(column));
-        }
-        var visited = new LongOpenHashSet();
-        int deckY = geometry.profile()[index];
-        int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
-        for (var column : section.positions()) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                for (int dx = -radius; dx <= radius; dx++) {
-                    var side = column.offset(dx, 0, dz);
-                    long key = CoordKeys.blockXz(side);
-                    if (occupied.contains(key) || !visited.add(key)) continue;
-                    int projection = section.projection(side);
-                    if (projection >= section.range()[0] && projection <= section.range()[1]) continue;
-                    if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM,
-                            side.getX(), side.getZ(), deckY, deckY - 1 + clearHeight))) return false;
-                }
-            }
         }
         return true;
     }

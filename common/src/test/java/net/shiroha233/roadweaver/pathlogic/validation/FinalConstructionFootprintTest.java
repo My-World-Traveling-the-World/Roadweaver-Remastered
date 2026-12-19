@@ -316,6 +316,20 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void protectedOptionalBridgeSideDoesNotRejectTheDeck() {
+        var road = bridge(0, 24);
+        var cfg = new ModConfig();
+        cfg.roadAppearance().setForcedClearProtected(true);
+        cfg.bridge().setSideClear(2);
+        cfg.bridge().setPierMaxHeight(0);
+        var context = new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 64, (x, z) -> false, null);
+        assertTrue(FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(
+                new BlockPos(10, 64, 2)), road, context).safe(), "桥侧保护不能阻止净空合格的桥面");
+        assertFalse(FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(
+                new BlockPos(10, 64, 1)), road, context).safe(), "甲板上的必需净空继续保护");
+    }
+
+    @Test
     void proceduralBridgeValidatesItsOwnHeadroomAndFallingCap() {
         var road = bridge(0, 24);
         var cfg = new ModConfig();

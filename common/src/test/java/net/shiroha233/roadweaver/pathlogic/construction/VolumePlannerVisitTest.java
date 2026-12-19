@@ -352,7 +352,7 @@ class VolumePlannerVisitTest {
         assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == Kind.ROAD && volume.minY() == 62));
     }
 
-    @Test void forcedBridgeSideClearanceUsesTheSameOuterColumnsAsConstruction() {
+    @Test void optionalBridgeSideClearanceDoesNotEnterRequiredConstructionVolumes() {
         var ordinary = straightRoad(5, 64);
         var spans = List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(
                 ordinary.roadSegmentList().getFirst().middlePos(), ordinary.roadSegmentList().getLast().middlePos(),
@@ -364,7 +364,8 @@ class VolumePlannerVisitTest {
         var context = new Context(config, (x, z) -> 64, (x, z) -> 64, (x, z) -> false,
                 station -> TemplateBridgePlan.none());
         var volumes = collect(road, context);
-        assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM && Math.abs(volume.z()) >= 2));
+        assertFalse(volumes.stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM),
+                "外侧可选削坡遇保护会跳过，不能反过来否决必需甲板");
         config.bridge().setSideClear(0);
         assertFalse(collect(road, context).stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM));
     }

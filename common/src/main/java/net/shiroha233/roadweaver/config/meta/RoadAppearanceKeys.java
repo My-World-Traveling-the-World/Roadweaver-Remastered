@@ -108,7 +108,7 @@ public final class RoadAppearanceKeys {
             ConfigCategory.CROSSING.expert().bool("forcedClearProtected", true,
                     "额外清障",
                     "Extra clearance",
-                    "开启后可额外削平桥面、清理桥侧，并在普通道路削凸起时允许清除受保护方块。桥面必需净空始终检查保护。"),
+                    "开启后按削平和桥侧范围配置清理额外地形，始终保留受保护方块。关闭后仍清理通行所需净空。"),
 
             ConfigCategory.CROSSING.advanced().bool("landTunnelEnabled", true,
                     "陆上隧道", "Land tunnel",

@@ -176,6 +176,81 @@ class BridgeProceduralPlacementTest {
     }
 
     @Test
+    void curvedOuterProtectionKeepsItsColumnWithoutBlockingTheMappedDeck() {
+        var centers = List.of(new BlockPos(-2282, 65, 735), new BlockPos(-2277, 65, 780),
+                new BlockPos(-2277, 65, 781), new BlockPos(-1652, 65, 1091));
+        var stations = centers.stream().map(pos -> new RoadSegmentPlacement(pos,
+                List.of(pos.north(), pos, pos.south()))).toList();
+        var geometry = new BridgeSegment(new boolean[]{true, true, true, true}, stations,
+                new int[]{65, 65, 65, 65});
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), List.of(65, 65, 65, 65), 1, 2);
+        int index = 1;
+        var station = stations.get(index);
+        var line = geometry.getLine(index);
+        assertTrue(line.isCurved());
+        var mapped = line.mapRoadPositions(station.positions());
+        assertNotEquals(station.positions(), mapped);
+        var chunk = new ChunkPos(line.mapRoadPosition(station.middlePos()));
+        var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry, 4, i -> i);
+        var previous = line.mapRoadPosition(centers.get(0));
+        var next = line.mapRoadPosition(centers.get(2));
+        var width = BridgeCrossSection.projectionRange(new RoadSegmentPlacement(station.middlePos(), mapped), previous, next);
+        var sides = new java.util.ArrayList<BlockPos>();
+        context.visitSideColumns(mapped, 64, 2, pos -> {
+            int projection = BridgeCrossSection.projection(pos, previous, next);
+            if (projection < width[0] || projection > width[1]) sides.add(pos);
+        });
+        assertTrue(sides.size() >= 2, "夹具须确实覆盖弯桥外沿");
+        var blocked = sides.getFirst();
+        var open = sides.getLast();
+        var outside = new BlockPos(chunk.getMaxBlockX() + 1, 64, chunk.getMinBlockZ());
+        var site = new BridgePlacementWorld(null);
+        site.initial.put(blocked, Blocks.STONE.defaultBlockState());
+        site.initial.put(blocked.above(), Blocks.CHEST.defaultBlockState());
+        site.initial.put(open, Blocks.STONE.defaultBlockState());
+        site.initial.put(outside, Blocks.STONE.defaultBlockState());
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(2);
+        config.bridge().setClearHeight(2);
+        config.bridge().setPierMaxHeight(0);
+        config.roadAppearance().setBumpCutEnabled(false);
+        assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED, BridgeSegmentPlanner.processSegmentResult(
+                site.world(), new BridgeSegmentPlanner.SegmentRequest(road, station, centers.get(index),
+                        centers.get(0), centers.get(2), 65, index, config, List.of(), index, context, line)));
+        assertTrue(site.state(blocked).is(Blocks.STONE));
+        assertTrue(site.state(blocked.above()).is(Blocks.CHEST));
+        assertTrue(site.state(open).isAir());
+        assertTrue(site.state(outside).is(Blocks.STONE));
+        assertTrue(site.writes.keySet().stream().allMatch(pos -> new ChunkPos(pos).equals(chunk)));
+        for (var deck : mapped) if (context.writes(deck)) assertFalse(site.state(deck.atY(64)).isAir());
+    }
+
+    @Test
+    void extraClearanceToggleKeepsRequiredHeadroomAndSkipsOptionalSides() {
+        var middle = new BlockPos(4, 64, 8);
+        var station = new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south()));
+        var geometry = new BridgeSegment(new boolean[]{true}, List.of(station), new int[]{64});
+        var road = new RoadData(3, 0, List.of(), List.of(), List.of(station), List.of(), List.of(64), 1, 2);
+        for (boolean enabled : List.of(false, true)) {
+            var context = BridgeSegmentPlanner.newContext(new ChunkPos(middle), List.of(station), geometry, 1, i -> 0);
+            var config = ConfigService.get().snapshot();
+            config.roadAppearance().setForcedClearProtected(enabled);
+            config.bridge().setSideClear(1);
+            config.bridge().setClearHeight(2);
+            config.bridge().setPierMaxHeight(0);
+            var site = new BridgePlacementWorld(null);
+            var side = middle.north(2).below();
+            site.initial.put(side, Blocks.STONE.defaultBlockState());
+            site.initial.put(middle, Blocks.STONE.defaultBlockState());
+            assertEquals(BridgeSegmentPlanner.ConstructionResult.PLACED, BridgeSegmentPlanner.processSegmentResult(
+                    site.world(), new BridgeSegmentPlanner.SegmentRequest(road, station, middle, middle.west(),
+                            middle.east(), 64, 1, config, List.of(), 0, context, null)));
+            assertEquals(enabled, site.state(side).isAir());
+            assertTrue(site.state(middle).isAir(), "关闭额外清障仍须保持桥面通行");
+        }
+    }
+
+    @Test
     void sideClearanceStartsAtTheEntityDeckHeight() {
         var middle = new BlockPos(4, 64, 8);
         var station = new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south()));

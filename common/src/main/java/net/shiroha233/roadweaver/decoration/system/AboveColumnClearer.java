@@ -23,16 +23,9 @@ import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.IntFunction;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** 清理道路净空时检查上方落块，避免挖开后落块重新堵路。 */
 public final class AboveColumnClearer {
-    /** 按配置清理受保护凸起时限制日志数量，避免每格重复刷屏。 */
-    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final java.util.concurrent.atomic.AtomicInteger FORCED_CLEAR_LOGGED =
-            new java.util.concurrent.atomic.AtomicInteger();
-    private static final int MAX_FORCED_CLEAR_LOGS = 64;
     /** 桥段凸起削平的最大高度，限制向山体上方扩挖。 */
     private static final int MAX_BUMP_CUT = 12;
     public static final int MAX_FALLING_SCAN = 128;
@@ -91,7 +84,7 @@ public final class AboveColumnClearer {
         // 会在两侧留下断头路。这里把高于路面的那一段直接削到与路面齐平（留 0 格），上限 MAX_BUMP_CUT。
         // 隧道不走这里：RoadTunnelBuilder 只用 checkAboveColumnExact / stabilizeFallingCap，
         // 从不调用本重载，所以不会把隧道打穿成天窗。
-        flattenBumpsAboveSurface(world, surfacePos, cfg, "road-bump");
+        flattenBumpsAboveSurface(world, surfacePos, cfg);
     }
 
     /**
@@ -101,7 +94,7 @@ public final class AboveColumnClearer {
      * @return 实际削掉的方块数
      */
     private static int flattenBumpsAboveSurface(WorldGenLevel world, BlockPos surfacePos,
-                                                ModConfig cfg, String tag) {
+                                                ModConfig cfg) {
         if (world == null || surfacePos == null) return 0;
         // 凸起削平受独立配置控制。
         if (!bumpCutEnabled(cfg)) return 0;
@@ -110,8 +103,6 @@ public final class AboveColumnClearer {
                 surfacePos.getX(), surfacePos.getY(), surfacePos.getZ())) return 0;
         int maxCut = bumpCutMaxBlocks(cfg);
         if (maxCut <= 0) return 0;
-        // 路面凸起削平不得删除受保护方块；保护建筑、基岩、容器和巨树预留始终保留。
-        boolean allowProtected = false;
         // 只用非 _WG 的 MOTION_BLOCKING_NO_LEAVES。
         // ① 正确性：_WG 是 worldgen 专用"粗"高度图，它在 TOP_LAYER_MODIFICATION 阶段是否已随
         //    setBlock 刷新，无法在本仓内取证；MOTION_BLOCKING_NO_LEAVES 从 FEATURES 起就随每次
@@ -143,14 +134,7 @@ public final class AboveColumnClearer {
             BlockPos bump = new BlockPos(surfacePos.getX(), y, surfacePos.getZ());
             BlockState state = world.getBlockState(bump);
             if (state.isAir()) continue;
-            if (isProtected(world, bump, null)) {
-                if (!allowProtected) continue;
-                if (FORCED_CLEAR_LOGGED.getAndIncrement() < MAX_FORCED_CLEAR_LOGS) {
-                    LOGGER.warn("【为修平路面凸起，按既有规则清理受保护方块】 " + "[ROAD-FORCED-CLEAR] flattening protected block {} at {} for surface bump tag={}",
-                            net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()),
-                            bump, tag);
-                }
-            }
+            if (isProtected(world, bump, null)) continue;
             world.setBlock(bump, Blocks.AIR.defaultBlockState(),
                     Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
             cleared++;
@@ -161,7 +145,7 @@ public final class AboveColumnClearer {
 
     /** 缺少配置时使用既有默认值，正常配置由对应分组提供。 */
     private static boolean bumpCutEnabled(ModConfig cfg) {
-        return cfg == null || cfg.roadAppearance().bumpCutEnabled();
+        return cfg == null || cfg.roadAppearance().bumpCutEnabled() && cfg.roadAppearance().forcedClearProtected();
     }
 
     private static int bumpCutMaxBlocks(ModConfig cfg) {
@@ -199,7 +183,7 @@ public final class AboveColumnClearer {
         removeTopDown(world, plan.capRemovals());
         clearNetCells(world, surfacePos, clearExtent(false, clearHeight));
         if (!stabilizeFallingCap) removeLegacyCapClutter(world, surfacePos.above(clearHeight), road);
-        if (flattenBumps) flattenBumpsAboveSurface(world, surfacePos, cfg, "road-bump");
+        if (flattenBumps) flattenBumpsAboveSurface(world, surfacePos, cfg);
     }
 
     /**
@@ -257,10 +241,16 @@ public final class AboveColumnClearer {
 
     /** 把 {@link ClearExtent} 描述的那一串格子清成空气；洞身段与地表路径共用这一个循环。 */
     private static int clearNetCells(WorldGenLevel world, BlockPos surfacePos, ClearExtent extent) {
+        return clearNetCells(world, surfacePos, extent, AboveColumnClearer::wallBlocks);
+    }
+
+    /** 保护按实际写入高度逐格查询，未受保护的相邻净空继续清理。 */
+    static int clearNetCells(WorldGenLevel world, BlockPos surfacePos, ClearExtent extent,
+                             Predicate<BlockPos> wallProtection) {
         int cleared = 0;
         for (int i = 0; i <= extent.topDy(); i++) {
             BlockPos up = surfacePos.above(i);
-            if (world.getBlockState(up).isAir()) continue;
+            if (world.getBlockState(up).isAir() || wallProtection.test(up)) continue;
             world.setBlock(up, Blocks.AIR.defaultBlockState(),
                     Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
             cleared++;
@@ -495,7 +485,13 @@ public final class AboveColumnClearer {
     }
 
     private static boolean isProtected(WorldGenLevel world, BlockPos position, RoadData road) {
-        return RoadConstructionSafety.isProtectedPreparedBlock(world, position, road);
+        return wallBlocks(position) || RoadConstructionSafety.isProtectedPreparedBlock(world, position, road);
+    }
+
+    private static boolean wallBlocks(BlockPos position) {
+        return net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
+                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CUT,
+                position.getX(), position.getY(), position.getZ());
     }
 
     private static int removeTopDown(WorldGenLevel world, List<BlockPos> positions) {

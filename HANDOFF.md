@@ -1,5 +1,21 @@
 # RoadWeaver 当前交接
 
+## 2026-12-19 清障体素与弯桥外沿保护
+
+本批道路基线 `692b5fa5`。`AboveColumnClearer` 的普通净空和洞身循环现按实际写入体素查询长城保护，保留同列较高处已发布的墙体保护。削平、桥面预检及落沙计划的公共保护判断也接入同一查询，实际落块移除继续复查保护。删除了始终不可达的强制清除日志、计数器和分支。新回归覆盖负高度、高空及清理过程中新增保护，保护外的格子继续清空，洞顶保留。
+
+`BridgeConstructionVolumes` 原先把桥外可选侧清列当成必要净空，开启额外清障时，侧面建筑也可能在施工前否决整路。该可选体积已从必要路体校验中移除，施工沿原精确保护检查跳过受保护侧列。真实曲线映射回归核对甲板落成、受保护外沿保留、安全侧列仍清理，以及当前区块以外没有写入。甲板和通行净空的真实冲突继续拒绝。
+
+`forcedClearProtected` 此前只被规划期侧清体积消费，施工没有相应开关效果。保留现有配置键并接到实际可选操作，关闭时跳过桥侧清障及凸起削平，通行必需净空继续清理，真实保护始终生效。已同步中英文说明与配置文档，避免界面继续承诺清除保护块。必需净空不受开关影响的正反例已通过。
+
+首轮新增功能用例通过，失败限于两项依赖计数和失去消费者的配置守卫。核实后将 import `pathlogic → core` 从 353 收紧到 352，逐体素墙体查询使既有全限定方向 `decoration → compat` 从 14 调整为 16，配置通过真实落块接线修复。最终完整复跑通过。
+
+最终 JDK 21 离线主套件 3540 项、Fabric 7 项、Python 33 项全部通过，跳过、中止与失败均为 0。25 份 API、82 份资源契约及 1456 份维护文件行数检查通过，最大 993 行。GameTest 仅编译。发行包 8335609 字节，SHA-256 `8FA3D0DCB3CA1679542CBA96F360102243F1560B68F4C27BBE8F416A52974F0C`。北京时间 15:58:43 只替换客户端已启用道路包，启用 JAR 保持 524，其余文件名称、大小及修改时间逐项一致。隔离服保持暂停。
+
+全量日志为 `build/verification-protection-boundaries-final.log`，Python、契约与行数日志共用 `build/verification-protection-boundaries-` 前缀，Fabric XML 位于 `fabric/build/test-results/test/`。部署摘要为 `build/protection-boundaries-deployment.json`，回滚包与完整清单位于仓外 `_audit/client-mod-deploy-20261219-155842/previous-road.zip` 和同目录 `manifest.json`。
+
+长城已完成 1234 项严格模式全量重跑，并再次通过严格构建。校验恢复记录见同级长城仓交接，长城包本批保留本地。R7 的真实保护边缘、视觉及施工验证继续等待，开局时序仍为河流 → 长城完成并发布保护 → 道路。
+
 ## 2026-12-19 长城缺口分类与程序桥临时重试
 
 本轮道路实施基线为 `4e04ef9a`。候选比较的遗漏位于 `InitialRouteWaves.preferOriginalGap`、`InitialRoutePersistOps.leavesFewerGaps` 和 `RoadStructureFinalizer.recoverCorridor`，原先按全部保护缺口比较，会因较长的长城停铺恢复仍穿建筑的原稿。现在共用 `repairableGapMetrics`，仅剩长城停铺时直接保留当前走廊。`InitialConnectivityRepair.provenRejection` 同步排除长城停铺，避免把有意断开的边作为建筑冲突证据影响后续选边。完整缺口统计、持久跨度和真实连通规则继续记录实际断开。

@@ -33,7 +33,7 @@ public final class RoadAppearanceConfig implements SubConfig {
     /** 按水平里程而非站号计坡；开关变化会影响重新规划的纵断面，不主动重建所有既有道路。 */
     private boolean slopeByArcLength = false;
     /**
-     * 控制桥面净空清理是否在既有规则内强制清除受保护方块，范围仅限路面上方；关闭时保持拒建行为。
+     * 控制必需净空以外的桥侧清障与凸起削平，真实保护始终生效。
      */
     private boolean forcedClearProtected = true;
 

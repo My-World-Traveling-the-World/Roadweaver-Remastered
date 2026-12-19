@@ -210,7 +210,7 @@
 | `culvertMaxStations` | Int | `6` | `1..16` 站 | 高级 | 涵洞最大连续站数。 |
 | `culvertMaxWaterDepth` | Int | `2` | `1..4` 格 | 高级 | 涵洞最大允许水深。 |
 | `slopeByArcLength` | Boolean | `false` | — | 专家 | 按实际水平弧长而非离散站数核定坡度。 |
-| `forcedClearProtected` | Boolean | `true` | — | 专家 | 额外清障开关：允许额外削平桥面、清理桥侧或普通路削凸起时清除保护方块（桥面必需净空始终检查保护）。 |
+| `forcedClearProtected` | Boolean | `true` | — | 专家 | 控制额外桥侧清障与地表、桥面凸起削平，始终保留真实保护；关闭时仍清理通行必需净空。 |
 | `landTunnelEnabled` | Boolean | `true` | — | 高级 | 允许陆地高地规划隧道。 |
 | `bumpCutEnabled` | Boolean | `true` | — | 高级 | 自动削平路面上的孤立小突起。 |
 | `bumpCutMaxBlocks` | Int | `5` | `0..24` 格 | 高级 | 削平突起的最大高度。 |
