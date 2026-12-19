@@ -1764,9 +1764,17 @@
     }
   },
   "approvedApiChanges": {
+    "api/src/main/java/net/shiroha233/roadweaver/api/RoadWeaverApi.java": {
+      "sha256": "247c6ae804f553ce896193db80f27ce5eefc8ef1dc1a15437a98a077384c289f",
+      "reason": "API-RACE-01 安装和卸载后端均迁移生命周期订阅；公开签名保留，ReadinessRaceContractTest 验证在途撤销和后端替换。"
+    },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/PlanningLifecycleApi.java": {
-      "sha256": "81cf099a073d7f6c37cd642f5fd916bf74cb6accac1b0aa6d9352c7f06dc0127",
-      "reason": "B10 注册与逐项出队共用锁，锁外调用后端，保留公开签名。"
+      "sha256": "8239ffcd100910d19df5c6cd680d8d5955824ba44df6fefdff422157a5f418a1",
+      "reason": "API-RACE-01 按后端绑定隔离订阅，修复在途注册、撤销、替换和同一监听器重加；后端始终锁外调用，公开签名保留，生命周期与并发契约回归通过。"
+    },
+    "api/src/main/java/net/shiroha233/roadweaver/api/incoming/RiverReadinessApi.java": {
+      "sha256": "785fd0416ca1fd3b5d115949de74fb5648d0d582da627e32f741804314b489e7",
+      "reason": "API-RACE-02 发布与重置按代际核对，旧快照不能通知尚未认领的订阅；晚订阅补发、重复发布和跨世界订阅保留，9 项确定性并发回归通过。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/GreatWallReadinessApi.java": {
       "sha256": "67a13b687ed4c3ad93ee81b42e04a9e7b2b69bd730b07432ebe28200d485aa8b",

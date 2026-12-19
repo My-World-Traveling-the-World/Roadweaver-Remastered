@@ -16,9 +16,14 @@ import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 public final class RoadJUnitRegressionSuite {
     private RoadJUnitRegressionSuite() {}
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
+        var report = java.nio.file.Path.of(System.getProperty("roadweaver.regression.report",
+                "build/reports/road-junit/summary.json"));
+        // 本轮在发现或启动阶段失败时，也不能留下上次成功报告供工具误读。
+        java.nio.file.Files.deleteIfExists(report);
         var request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.architecture.RegressionSuiteReportTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.render.MapRoadDashPhaseTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapRoadSurfaceTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapTerrainOcclusionTest"),
@@ -760,18 +765,19 @@ public final class RoadJUnitRegressionSuite {
         };
         launcher.registerTestExecutionListeners(summary, skipCollector);
         launcher.execute(request.build());
-        if (summary.getSummary().getTotalFailureCount() > 0) {
-            summary.getSummary().printFailuresTo(new java.io.PrintWriter(System.err, true));
-            throw new AssertionError("JUnit regressions failed: " + summary.getSummary().getTotalFailureCount());
-        }
+        boolean passed = net.shiroha233.roadweaver.architecture.RegressionSuiteReport.write(report,
+                System.getProperty("roadweaver.regression.version", "unspecified"), summary.getSummary(), skipped);
         long succeeded = summary.getSummary().getTestsSucceededCount();
         long failed = summary.getSummary().getTestsFailedCount();
         long aborted = summary.getSummary().getTestsAbortedCount()
                 + summary.getSummary().getContainersAbortedCount();
         long skippedCount = summary.getSummary().getTestsSkippedCount()
                 + summary.getSummary().getContainersSkippedCount();
-        if (aborted > 0 || skippedCount > 0) {
-            throw new AssertionError("回归存在未执行用例 aborted=" + aborted + " skipped=" + skipped);
+        if (!passed) {
+            summary.getSummary().printFailuresTo(new java.io.PrintWriter(System.err, true));
+            throw new AssertionError("回归未全部通过 found=" + summary.getSummary().getTestsFoundCount()
+                    + " failures=" + summary.getSummary().getTotalFailureCount()
+                    + " aborted=" + aborted + " skipped=" + skipped);
         }
         System.out.println("RoadJUnitRegressionSuite: PASS tests=" + succeeded
                 + " skipped=" + skippedCount

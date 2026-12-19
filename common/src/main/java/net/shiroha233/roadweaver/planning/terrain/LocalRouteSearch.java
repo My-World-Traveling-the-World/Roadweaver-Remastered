@@ -454,16 +454,20 @@ final class LocalRouteSearch {
                         && WaterCostModel.isWetColumn(samples.get(AccurateHeightSample.key(nextX, nextZ)))) {
                     continue;
                 }
-                int[] candidateYs;
-                // 固定接坡可能高于本列地表；先取定稿高程，再由下面的坡度与占地检查验收。
-                if (nextX == goalX && nextZ == goalZ) candidateYs = new int[]{goalY};
-                else if (nextX == startX && nextZ == startZ) candidateYs = new int[]{startY};
-                else candidateYs = allowTunnel
-                            ? SearchBudgetPolicy.reachableTunnelHeights(terrainY, profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
-                                    (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
-                            : new int[]{terrainY};
-                for (int nextY : candidateYs) {
-                    offerHeight(current, direction, nextX, nextY, nextZ, terrainY);
+                // 固定接坡可能高于本列地表；优先提交定稿高程，单层候选直接验收。
+                if (nextX == goalX && nextZ == goalZ) {
+                    offerHeight(current, direction, nextX, goalY, nextZ, terrainY);
+                } else if (nextX == startX && nextZ == startZ) {
+                    offerHeight(current, direction, nextX, startY, nextZ, terrainY);
+                } else if (!allowTunnel) {
+                    offerHeight(current, direction, nextX, terrainY, nextZ, terrainY);
+                } else {
+                    int[] candidateYs = SearchBudgetPolicy.reachableTunnelHeights(terrainY,
+                            profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
+                            (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())));
+                    for (int nextY : candidateYs) {
+                        offerHeight(current, direction, nextX, nextY, nextZ, terrainY);
+                    }
                 }
             }
         }

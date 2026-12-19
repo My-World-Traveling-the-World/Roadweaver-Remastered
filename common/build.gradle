@@ -93,6 +93,11 @@ registerMainRegression('roadStationBoundsBenchmark',
         'net.shiroha233.roadweaver.worldgen.road.RoadStationBoundsBenchmark')
 registerMainRegression('roadJUnitRegressionSuite',
         'net.shiroha233.roadweaver.RoadJUnitRegressionSuite')
+tasks.named('roadJUnitRegressionSuite', JavaExec).configure {
+    systemProperty 'roadweaver.regression.report',
+            layout.buildDirectory.file('reports/road-junit/summary.json').get().asFile.absolutePath
+    systemProperty 'roadweaver.regression.version', project.version.toString()
+}
 registerMainRegression('sharedSearchBenchmark',
         'net.shiroha233.roadweaver.tuning.SharedSearchBenchmark')
 
