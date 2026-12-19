@@ -68,8 +68,6 @@ public final class RoadPathCalculator {
     static final double LOCAL_DETOUR_MAX_LENGTH_RATIO = 1.6D;
     /** 重建成段前允许的最大相邻站点横向间距，与 RoadDataValidator.MAX_CENTER_STEP 对齐。 */
     static final int REBUILD_MAX_CENTER_STEP = 2;
-    /** 未平滑版本相对平滑版本的站数上限，超限沿用平滑版本。 */
-    static final double UNSMOOTHED_MAX_LENGTH_RATIO = 1.15D;
     static final ConcurrentHashMap<net.shiroha233.roadweaver.core.model.PlannedPathKey, BlockPos>
             CONSTRUCTION_CONFLICT_HINTS = new ConcurrentHashMap<>();
 

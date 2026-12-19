@@ -297,33 +297,19 @@ public final class PathMetricsOps {
         }
         if (curved != null && connection != null
                 && protection.gapCount().applyAsInt(curved) > 0) {
-            // 平滑（Catmull-Rom）会把已经绕开建筑的折线推进建筑里——真机
-            // 平滑可能将已避开的折线推回建筑，须比较未平滑候选。
-            // 旧代码在这里直接保留带缺口的平滑路径，连"不做平滑的直线版本"都没算过。
-            // 这里补算一次未平滑版本：只要它的保护缺口更少就换用它（缺口 = 路面被建筑
-            // 打断，比路稍显生硬严重得多），从源头减少交给局部修复的缺口数。
+            // 平滑可能将已避开的折线推回建筑，保护缺口更少时交付未平滑候选。
+            // 站点密化和有效绕行都可能增加站数，完整纵坡、结构及施工验收仍由后续入口执行。
             int curvedGaps = protection.gapCount().applyAsInt(curved);
             if (protection.preferUnsmoothed().getAsBoolean()) {
                 List<RoadSegmentPlacement> unsmoothed = unrelaxed.get();
                 if (unsmoothed != null && unsmoothed.size() >= 3) {
                     int unsmoothedGaps = protection.gapCount().applyAsInt(unsmoothed);
                     if (unsmoothedGaps < curvedGaps) {
-                        // 未平滑版是原始 A* 走廊，可能明显更长、更折。真机
-                        // 20260909 16.15 存档 (288,-256)->(880,208)：缺口 5->0，但站点
-                        // 从 1217 涨到 2067（+70%），8 次局部 splice 的成果全被丢弃，
-                        // 路面上留下 61 处来回折角。只有长度增幅不超过阈值才换用它。
-                        if (unsmoothed.size() <= Math.round(curved.size() * RoadPathCalculator.UNSMOOTHED_MAX_LENGTH_RATIO)) {
-                            RoadPathCalculator.LOGGER.info("【未平滑路线保护缺口更少，采用未平滑产物】 " + "RoadWeaver preferred unsmoothed route: protection gaps {} -> {} "
-                                            + "curvedSegments={} unsmoothedSegments={} connection={}->{}",
-                                    curvedGaps, unsmoothedGaps, curved.size(), unsmoothed.size(),
-                                    connection.from(), connection.to());
-                            return unsmoothed;
-                        }
-                        RoadPathCalculator.LOGGER.info("【未平滑路线过长，保留平滑产物】 " + "RoadWeaver kept smoothed route: unsmoothed variant too long "
-                                        + "protection gaps {} -> {} curvedSegments={} unsmoothedSegments={} "
-                                        + "connection={}->{}",
+                        RoadPathCalculator.LOGGER.info("【未平滑路线保护缺口更少，采用未平滑产物】 " + "RoadWeaver preferred unsmoothed route: protection gaps {} -> {} "
+                                        + "curvedSegments={} unsmoothedSegments={} connection={}->{}",
                                 curvedGaps, unsmoothedGaps, curved.size(), unsmoothed.size(),
                                 connection.from(), connection.to());
+                        return unsmoothed;
                     }
                 }
             }

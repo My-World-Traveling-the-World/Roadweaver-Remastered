@@ -198,6 +198,59 @@ class GeometryProtectionProductTest {
     }
 
     @Test
+    void densifyingTheSafeRouteDoesNotKeepTheProtectedGap() {
+        var sparse = PathPostProcessor.rasterizeStations(java.util.stream.IntStream.rangeClosed(0, 4)
+                .mapToObj(i -> new BlockPos(i * 2, 64, i == 2 ? 1 : 0)).toList(), 1);
+        var safe = footprint(false);
+        assertTrue(touches(sparse));
+        assertFalse(touches(safe));
+        assertTrue(safe.size() > sparse.size() * 1.15D);
+        var sparseSafe = PathPostProcessor.rasterizeStations(java.util.stream.IntStream.rangeClosed(0, 4)
+                .mapToObj(i -> START.east(i * 2)).toList(), 1);
+        assertEquals(GeometryDriftObserver.measure(GeometryDriftObserver.centersOf(sparseSafe)).length(),
+                GeometryDriftObserver.measure(GeometryDriftObserver.centersOf(safe)).length(),
+                "同一条安全路线密化前后里程相同");
+        var protection = new PathMetricsOps.GeometryProtection(GeometryProtectionProductTest::touches,
+                segments -> touches(segments) ? 1 : 0, () -> true);
+
+        for (var candidate : List.of(sparseSafe, safe)) {
+            assertSame(candidate, PathMetricsOps.chooseGeometry(sparse, () -> candidate, CONNECTION, protection),
+                    "同长路线密化前后都须消除实际保护缺口");
+        }
+    }
+
+    @Test
+    void aLongerClearDetourCanReplaceTheProtectedGap() {
+        var centers = new java.util.ArrayList<BlockPos>();
+        for (int z = 0; z >= -6; z--) centers.add(START.offset(0, 0, z));
+        for (int x = 1; x <= 8; x++) centers.add(START.offset(x, 0, -6));
+        for (int z = -5; z <= 0; z++) centers.add(END.offset(0, 0, z));
+        var safe = PathPostProcessor.rasterizeStations(centers, 1);
+        var curve = footprint(true);
+        var protection = new PathMetricsOps.GeometryProtection(GeometryProtectionProductTest::touches,
+                segments -> touches(segments) ? 1 : 0, () -> true);
+
+        var chosen = PathMetricsOps.chooseGeometry(curve, () -> safe, CONNECTION, protection);
+        assertSame(safe, chosen, "可行绕行即使更长，也应交给后续正式纵坡和施工验收");
+        assertEquals(START, chosen.getFirst().middlePos());
+        assertEquals(END, chosen.getLast().middlePos());
+        assertFalse(touches(chosen));
+        var road = new RoadData(1, 0, List.of(), List.of(), chosen, List.of(),
+                chosen.stream().map(segment -> segment.middlePos().getY()).toList(), 1, 2);
+        assertTrue(RoadDataValidator.validateForPublication(road).valid());
+    }
+
+    @Test
+    void disablingUnsmoothedPreferenceKeepsTheConfiguredChoice() {
+        var curve = footprint(true);
+        var protection = new PathMetricsOps.GeometryProtection(GeometryProtectionProductTest::touches,
+                segments -> touches(segments) ? 1 : 0, () -> false);
+        assertSame(curve, PathMetricsOps.chooseGeometry(curve, () -> {
+            throw new AssertionError("关闭未平滑优选时不应请求候选");
+        }, CONNECTION, protection));
+    }
+
+    @Test
     void 两种几何都侵入且无法声明施工缺口时拒绝() {
         var occupied = footprint(true);
         assertTrue(touches(occupied));
