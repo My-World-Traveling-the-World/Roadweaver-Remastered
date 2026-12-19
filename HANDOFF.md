@@ -4,13 +4,17 @@
 
 LoadedRoadFluids.readChunks 原先逐个检查每块的全部垂直区段，再丢弃与道路剖面无交集的区段。现在依据剖面范围和区块首区段高程直接计算起止索引，只遍历道路实际涉及的区段。6144 格高世界回归保留路面附近岩浆并排除远端岩浆；负高程、区段边界和维度上下限也与原高度交集逐项对拍。每块只做一次首区段定位，之后访问量随剖面跨越区段数增长，完整世界生成耗时仍需同输入测量。
 
-PlanningBlockReadsTest 定向 10 项通过。父路径缓冲区和区段裁剪合入后，RoadJUnitRegressionSuite 3573 项、Fabric 7 项、Python 33 项和 1457 份源码行数检查全部通过，失败、跳过和中止均为零。GameTest 仅编译。
+PlanningBlockReadsTest 定向 11 项通过。父路径缓冲区和区段裁剪合入后，RoadJUnitRegressionSuite 3574 项、Fabric 7 项、Python 33 项和 1457 份源码行数检查全部通过，失败、跳过和中止均为零。GameTest 仅编译。
 
 局部寻路的 FoldChecks 同一父节点会生成多个末站候选。本批加入父路径缓冲区，同一父节点复用已重建的站序和隧道标记，只替换末站；父节点变化时重建。27 项定向回归覆盖分支替换、父链更换和隧道标记。稠密站点、纵断面和累计距离仍在每个候选中准备，继续留待同输入操作量测量。
 
+ROAD-FLUID-SNAPSHOT 和 ROAD-LOCAL-WATER 现在分别记录服务端队列等待与区块读取耗时。后台请求按八区块一批，主线程请求仍保持当前读取方式；先用这两个时间字段区分排队与读取，再决定是否改调度。当前没有真实存档新增数据。
+
+后台分批回传已用假服务端覆盖，PlanningBlockReadsTest 11 项定向通过。本批主回归与构建将在清单入库前再次核验。
+
 局搜稠密站点与纵断面增量复用、OpenCL 开局续建预算、主线程水体批次、结构快照优先级、锁外序列化和长城嵌套线程池合并仍待分项测量。隔离服实机卡顿归 R7，隔离服保持暂停。
 
-道路发行包为 8347080 字节，SHA-256 为 B4CC0750B742B3F246563A2F098B1521671F0CD8C061B4114F4A91F83030E6ED。完整日志为 build/verification-road-performance-release.log，定向日志为 build/verification-road-performance-focused.log。客户端未部署本批新包。
+道路发行包为 8348578 字节，SHA-256 为 BB51825D98335156C92D346215FEFCCD17F095991245EC4CEC5D1E9DE21F2F20。完整日志为 build/verification-fluid-timing-release.log，读取定向日志为 build/verification-fluid-timing-focused.log，Python 和行数结果使用 verification-fluid-timing 前缀。客户端未部署本批新包。
 
 ## 2026-12-19 RW-GUARD-01 与路径检查提速
 

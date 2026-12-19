@@ -135,6 +135,23 @@ final class PlanningBlockReadsTest {
     }
 
     @Test
+    void workerSnapshotPathReturnsTheSameLoadedLavaEvidence() throws Exception {
+        var level = level();
+        level.server = allocate(FakeServer.class);
+        level.server.sameThread = false;
+        level.chunks.onlyHome = true;
+        var roadColumn = POSITION.atY(80);
+        var blocks = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        blocks.set(roadColumn.getX() & 15, roadColumn.getY() & 15, roadColumn.getZ() & 15,
+                Blocks.LAVA.defaultBlockState());
+        level.chunks.chunk.sections = new LevelChunkSection[]{new LevelChunkSection(blocks, null)};
+
+        var snapshot = LoadedRoadFluids.capture(level, List.of(roadColumn), List.of(80), 3, false);
+        assertEquals(roadColumn, snapshot.firstHazard(roadColumn, 80, 80));
+    }
+
+    @Test
     void capturesLavaInTheRoofWhenItCrossesASectionBoundary() throws Exception {
         var level = level();
         level.server = allocate(FakeServer.class);
@@ -228,8 +245,10 @@ final class PlanningBlockReadsTest {
     }
 
     private static final class FakeServer extends DedicatedServer {
+        boolean sameThread = true;
         private FakeServer() { super(null, null, null, null, null, null, null, null); }
-        @Override public boolean isSameThread() { return true; }
+        @Override public boolean isSameThread() { return sameThread; }
+        @Override public void execute(Runnable task) { task.run(); }
     }
 
     private static final class FakeLevel extends ServerLevel {

@@ -95,24 +95,34 @@ public final class LoadedRoadFluids {
         var readSettings = new ReadSettings(minY, maxY, portalGround, surfaceWater, waterClearance, allGround);
         long startedAt = System.nanoTime(), deadline = startedAt + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
         var server = level.getServer();
-        if (server.isSameThread()) {
+        boolean worker = !server.isSameThread();
+        long serverQueueNanos = 0L, chunkReadNanos = 0L;
+        if (!worker) {
+            long readStartedAt = System.nanoTime();
             found.putAll(readChunks(level, requests, waterProbes, readSettings));
+            chunkReadNanos = System.nanoTime() - readStartedAt;
         } else {
             for (int first = 0; first < requests.size(); first += CHUNKS_PER_TASK) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException("已加载流体快照等待中断");
                 if (System.nanoTime() >= deadline) throw new CancellationException("已加载流体快照超时");
                 var batch = requests.subList(first, Math.min(first + CHUNKS_PER_TASK, requests.size()));
-                var future = new CompletableFuture<Map<Long, HazardChunk>>();
+                long queuedAt = System.nanoTime();
+                var future = new CompletableFuture<ReadBatch>();
                 server.execute(() -> {
                     if (future.isCancelled()) return;
+                    long readStartedAt = System.nanoTime();
                     try {
-                        future.complete(readChunks(level, batch, waterProbes, readSettings));
+                        var result = readChunks(level, batch, waterProbes, readSettings);
+                        future.complete(new ReadBatch(result, readStartedAt, System.nanoTime()));
                     } catch (RuntimeException failure) {
                         future.completeExceptionally(failure);
                     }
                 });
                 try {
-                    found.putAll(future.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS));
+                    var read = future.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                    serverQueueNanos += Math.max(0L, read.startedAt() - queuedAt);
+                    chunkReadNanos += Math.max(0L, read.completedAt() - read.startedAt());
+                    found.putAll(read.chunks());
                 } catch (InterruptedException interrupted) {
                     future.cancel(false);
                     Thread.currentThread().interrupt();
@@ -144,14 +154,15 @@ public final class LoadedRoadFluids {
         }
         long elapsed = (System.nanoTime() - startedAt) / 1_000_000L;
         if (!found.isEmpty() || elapsed >= 500) {
-            LOGGER.debug("【规划已加载流体快照】 [ROAD-FLUID-SNAPSHOT] requestedChunks={} fluidChunks={} worker={} elapsedMs={}",
-                    requests.size(), found.size(), !server.isSameThread(), elapsed);
+            LOGGER.debug("【规划已加载流体快照】 [ROAD-FLUID-SNAPSHOT] requestedChunks={} fluidChunks={} worker={} elapsedMs={} serverQueueMs={} chunkReadMs={}",
+                    requests.size(), found.size(), worker, elapsed, serverQueueNanos / 1_000_000L,
+                    chunkReadNanos / 1_000_000L);
         }
         long coveredWater = found.values().stream().mapToLong(chunk -> chunk.roadWater().entrySet().stream()
                 .filter(entry -> !entry.getValue().equals(chunk.water().get(localIndex(
                         BlockPos.getX(entry.getKey()), BlockPos.getZ(entry.getKey()))))).count()).sum();
-        if (coveredWater > 0) LOGGER.info("【规划已读取定稿路面附近的下层水】 [ROAD-LOCAL-WATER] columns={} chunks={} elapsedMs={}",
-                coveredWater, found.size(), elapsed);
+        if (coveredWater > 0) LOGGER.info("【规划已读取定稿路面附近的下层水】 [ROAD-LOCAL-WATER] columns={} chunks={} elapsedMs={} serverQueueMs={} chunkReadMs={}",
+                coveredWater, found.size(), elapsed, serverQueueNanos / 1_000_000L, chunkReadNanos / 1_000_000L);
         return new LoadedRoadFluids(found, waterClearance);
     }
 
@@ -162,6 +173,8 @@ public final class LoadedRoadFluids {
 
     private record ReadSettings(int minY, int maxY, boolean portalGround, boolean surfaceWater,
                                 int waterClearance, boolean allGround) {}
+
+    private record ReadBatch(Map<Long, HazardChunk> chunks, long startedAt, long completedAt) {}
 
     private static Map<Long, HazardChunk> readChunks(ServerLevel level, List<Map.Entry<Long, BitSet>> requests,
             Map<Long, Set<BlockPos>> waterProbes, ReadSettings settings) {
