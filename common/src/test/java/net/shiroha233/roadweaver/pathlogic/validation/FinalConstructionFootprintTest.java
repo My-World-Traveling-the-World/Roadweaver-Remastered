@@ -1,6 +1,10 @@
 package net.shiroha233.roadweaver.pathlogic.validation;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
@@ -13,6 +17,10 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -289,7 +297,7 @@ final class FinalConstructionFootprintTest {
         var centers = java.util.stream.IntStream.range(0, 9).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
         var tunnel = new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL);
         var road = new RoadData(3, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 3),
-                List.of(tunnel), java.util.Collections.nCopies(9, 64), 1, 2);
+                List.of(tunnel), Collections.nCopies(9, 64), 1, 2);
         var columns = new ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
         assertTrue(RoadConstructionVolumePlanner.visit(road, FLAT, volume -> columns.add(volume)));
         var portal = columns.stream().filter(volume -> volume.kind() == RoadConstructionVolumePlanner.Kind.TUNNEL_PORTAL
@@ -387,7 +395,7 @@ final class FinalConstructionFootprintTest {
         }
         var span = new RoadSpan(new BlockPos(0, 64, z), new BlockPos(endX, 64, z), SpanType.BRIDGE);
         var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span),
-                java.util.Collections.nCopies(stations.size(), 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+                Collections.nCopies(stations.size(), 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
         // 真正进入终态校验的桥需要合法站距与跨度，不能只构造一个绕过前置门的点。
         assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
         return road;
@@ -416,15 +424,13 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
-    void duplicatesOfFootprintColumnsMustNotHideAWholeChunkPrefetch() {
+    void duplicateFootprintColumnsAreSampledOnceWithoutExpandingTheChunk() {
         var columns = List.of(new BlockPos(-5, 68, -2), new BlockPos(-4, 68, -2),
                 new BlockPos(-3, 68, -2), new BlockPos(-2, 68, -2), new BlockPos(-1, 68, -2));
         // 施工体积已提供路幅；同列的路面换了 Y，仍只算一次精确地形取样。
         var station = new RoadSegmentPlacement(columns.getFirst().above(), List.of(columns.getLast().below()));
         var unique = FinalRoadStructureValidator.validationColumns(columns, List.of(station));
         assertEquals(columns, unique);
-        assertTrue(FinalRoadStructureValidator.useWholeChunk(3, unique.size()));
-        assertFalse(FinalRoadStructureValidator.useWholeChunk(2, unique.size()));
 
         // 补充只出现在站点描述的列，防止去重实现误删整个路幅来源。
         var extra = new BlockPos(0, 68, -2);
@@ -432,5 +438,120 @@ final class FinalConstructionFootprintTest {
         var expanded = FinalRoadStructureValidator.validationColumns(columns, List.of(station, beside));
         assertEquals(6, expanded.size());
         assertEquals(extra, expanded.getLast());
+        var backend = new ValidationSamplingBackend();
+        var sampler = AccurateSamplerFixture.create(backend);
+        try {
+            var road = samplingRoad(List.of(station, beside));
+            var samples = FinalRoadStructureValidator.prefetchMissingValidationColumns(road, sampler);
+            assertEquals(3, samples.size());
+            assertEquals(1, backend.requests.size(), "跨块缺列合并为一个正式后端请求");
+            assertEquals(java.util.Set.of(columns.getLast().below(), extra.above(), columns.getFirst().above()),
+                    java.util.Set.copyOf(backend.requests.getFirst()));
+            assertEquals(0, backend.chunkRequests, "三列路幅不能放大成两块完整地形");
+        } finally {
+            sampler.clear();
+        }
     }
+
+    @Test
+    void finalValidationSamplesOnlyMissingColumnsAndReusesTheResult() {
+        var backend = new ValidationSamplingBackend();
+        var sampler = AccurateSamplerFixture.create(backend);
+        var columns = List.of(new BlockPos(-2, 64, -1), new BlockPos(-1, 64, -1),
+                new BlockPos(0, 64, -1), new BlockPos(1, 64, -1));
+        var road = samplingRoad(List.of(new RoadSegmentPlacement(columns.getFirst(), columns),
+                new RoadSegmentPlacement(columns.getLast().above(), List.of(columns.getFirst().above()))));
+        try {
+            var cold = FinalRoadStructureValidator.prefetchMissingValidationColumns(road, sampler);
+            assertEquals(4, cold.size());
+            assertEquals(List.of(columns), backend.requests, "冷请求只计算跨块的四个占地列");
+            assertEquals(cold, FinalRoadStructureValidator.prefetchMissingValidationColumns(road, sampler));
+            assertEquals(1, backend.requests.size(), "同输入复验复用四列结果");
+
+            var extra = columns.getLast().east();
+            var changed = samplingRoad(List.of(new RoadSegmentPlacement(columns.getFirst(), columns),
+                    new RoadSegmentPlacement(extra, List.of(extra, columns.getFirst().below()))));
+            var repaired = FinalRoadStructureValidator.prefetchMissingValidationColumns(changed, sampler);
+            assertEquals(5, repaired.size());
+            assertEquals(List.of(extra), backend.requests.getLast(), "改线后只补新增的一列");
+            assertEquals(2, backend.requests.size());
+            assertEquals(0, backend.chunkRequests);
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    @Test
+    void finalValidationPropagatesSamplingCancellationAndFailure() {
+        var road = samplingRoad(List.of(new RoadSegmentPlacement(OUTER_COLUMN, List.of(OUTER_COLUMN))));
+        for (var failure : List.of(new java.util.concurrent.CancellationException("取消补采"),
+                new IllegalStateException("补采失败"))) {
+            var backend = new ValidationSamplingBackend();
+            backend.failure = failure;
+            var sampler = AccurateSamplerFixture.create(backend);
+            try {
+                assertSame(failure, assertThrows(RuntimeException.class,
+                        () -> FinalRoadStructureValidator.prefetchMissingValidationColumns(road, sampler)));
+                assertTrue(sampler.cachedSamples(List.of(OUTER_COLUMN)).isEmpty(), "失败不能发布空地样本");
+            } finally {
+                sampler.clear();
+            }
+        }
+    }
+
+    @Test
+    void finalValidationRejectsAnOmittedSampleInsteadOfTreatingItAsClearGround() {
+        var backend = new ValidationSamplingBackend();
+        backend.omit = true;
+        var sampler = AccurateSamplerFixture.create(backend);
+        var road = samplingRoad(List.of(new RoadSegmentPlacement(OUTER_COLUMN, List.of(OUTER_COLUMN))));
+        try {
+            assertThrows(IllegalStateException.class,
+                    () -> FinalRoadStructureValidator.prefetchMissingValidationColumns(road, sampler));
+            assertTrue(sampler.cachedSamples(List.of(OUTER_COLUMN)).isEmpty());
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    private static RoadData samplingRoad(List<RoadSegmentPlacement> segments) {
+        return new RoadData(1, 0, List.of(), List.of(), segments, List.of(),
+                segments.stream().map(segment -> segment.middlePos().getY()).toList(),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+    }
+
+    /** 记录正式采样门面的后端请求，整块调用会使测试明确失败。 */
+    private static final class ValidationSamplingBackend
+            implements AccurateHeightBackend {
+        private final List<List<BlockPos>> requests = new ArrayList<>();
+        private int chunkRequests;
+        private RuntimeException failure;
+        private boolean omit;
+
+        @Override
+        public Map<Long, AccurateHeightChunk> sampleChunks(
+                Collection<Long> keys) {
+            chunkRequests++;
+            throw new AssertionError("最终校验只需请求真实缺失列");
+        }
+
+        @Override
+        public Map<Long, AccurateHeightSample> samplePositions(
+                Collection<BlockPos> positions) {
+            requests.add(List.copyOf(positions));
+            if (failure != null) throw failure;
+            if (omit) return Map.of();
+            var samples = new LinkedHashMap<Long,
+                    AccurateHeightSample>();
+            for (var position : positions) {
+                samples.put(AccurateHeightSample.key(
+                        position.getX(), position.getZ()),
+                        new AccurateHeightSample(64, 63, 64));
+            }
+            return samples;
+        }
+
+        @Override public String backendName() { return "validation-fixture"; }
+    }
+
 }

@@ -30,6 +30,11 @@ public record ProtectedGapMetrics(List<Range> ranges, double totalBlocks, double
     }
 
     public static ProtectedGapMetrics of(RoadData road) {
+        return of(road, i -> false);
+    }
+
+    /** 局修可排除明确允许的缺口，存档和连通性统计仍使用完整掩码。 */
+    static ProtectedGapMetrics of(RoadData road, java.util.function.IntPredicate excludedStation) {
         if (road == null || !road.hasProtectedGap()) return EMPTY;
         var stations = road.roadSegmentList();
         var masks = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
@@ -48,9 +53,9 @@ public record ProtectedGapMetrics(List<Range> ranges, double totalBlocks, double
         int radius = StructureAvoidanceService.ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS;
         // 施工掩码已按路层定位，反向、重叠和相邻跨度在此只计一次。
         for (int i = 0; i <= last; i++) {
-            if (!masks.protectedGapAt(i)) continue;
+            if (!masks.protectedGapAt(i) || excludedStation.test(i)) continue;
             int from = i;
-            while (i < last && masks.protectedGapAt(i + 1)) i++;
+            while (i < last && masks.protectedGapAt(i + 1) && !excludedStation.test(i + 1)) i++;
             double blocks = Math.max(1, distance[i] - distance[from]);
             boolean endpoint = (from != 0 || i != last)
                     && (distance[i] <= radius || distance[last] - distance[from] <= radius);

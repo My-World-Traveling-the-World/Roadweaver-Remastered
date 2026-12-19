@@ -171,6 +171,75 @@ class GeometryProtectionProductTest {
                 PathFinalizeOps.applyVerticalRepair(road, java.util.List.of(first.west(), second)));
     }
 
+    @Test
+    void exactStructureRepairAcceptsALongerClearDetour() {
+        var original = List.of(START, END);
+        var safe = List.of(START, START.north(6), END.north(6), END);
+        var replay = new StructureDetourReplay(List.of(safe), candidate -> candidate.equals(original));
+
+        assertSame(safe, PathFinalizeOps.repairStructureIntersections(original, CONNECTION, replay));
+        assertEquals(1, replay.attempts);
+        assertSame(safe, replay.refreshed);
+    }
+
+    @Test
+    void exactStructureRepairAcceptsDensificationOfTheSameClearGeometry() {
+        var original = List.of(START, END);
+        var dense = java.util.stream.IntStream.rangeClosed(0, 8).mapToObj(START::east).toList();
+        var replay = new StructureDetourReplay(List.of(dense), candidate -> candidate.size() == 2);
+
+        assertSame(dense, PathFinalizeOps.repairStructureIntersections(original, CONNECTION, replay));
+        assertEquals(1, replay.attempts);
+    }
+
+    @Test
+    void aLongerButStillBlockedCandidateContinuesToTheNextRadius() {
+        var original = List.of(START, END);
+        var partial = List.of(START, START.north(2), END.north(2), END);
+        var safe = List.of(START, START.north(6), END.north(6), END);
+        var replay = new StructureDetourReplay(List.of(partial, safe), candidate -> !candidate.equals(safe));
+
+        assertSame(safe, PathFinalizeOps.repairStructureIntersections(original, CONNECTION, replay));
+        assertEquals(2, replay.attempts);
+        assertEquals(partial, replay.inputs.get(1), "升级半径时须保留上一轮已接受的局部修复");
+    }
+
+    /** 回放生产半径升级流程，碰撞判据始终读取刚刷新的同一候选。 */
+    private static final class StructureDetourReplay implements PathFinalizeOps.StructureDetourAccess {
+        private final List<List<BlockPos>> candidates;
+        private final java.util.function.Predicate<List<BlockPos>> blocked;
+        private final List<List<BlockPos>> inputs = new java.util.ArrayList<>();
+        private List<BlockPos> refreshed;
+        private int attempts;
+
+        StructureDetourReplay(List<List<BlockPos>> candidates,
+                java.util.function.Predicate<List<BlockPos>> blocked) {
+            this.candidates = candidates;
+            this.blocked = blocked;
+        }
+
+        @Override
+        public void refresh(List<BlockPos> candidate) { refreshed = candidate; }
+
+        @Override
+        public net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome repair(
+                List<BlockPos> candidate, int radius) {
+            assertSame(refreshed, candidate);
+            inputs.add(candidate);
+            return new net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome(
+                    candidates.get(attempts++), null, -1, null);
+        }
+
+        @Override
+        public boolean intersects(List<BlockPos> candidate) {
+            assertSame(refreshed, candidate);
+            return blocked.test(candidate);
+        }
+
+        @Override
+        public boolean shouldDefer() { return false; }
+    }
+
     private static final BlockPos START = new BlockPos(0, 64, 0);
     private static final BlockPos END = new BlockPos(8, 64, 0);
     private static final BlockPos PROTECTED = new BlockPos(4, 64, 1);

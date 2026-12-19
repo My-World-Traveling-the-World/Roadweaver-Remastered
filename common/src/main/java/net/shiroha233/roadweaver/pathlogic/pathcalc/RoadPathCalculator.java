@@ -64,8 +64,6 @@ public final class RoadPathCalculator {
     static final int NETWORK_MERGE_INTERFACE_WINDOW = 24;
     /** 靠近端点的冲突允许在既定局部预算内升级半径，不放大成全路搜索。 */
     static final int ENDPOINT_APPROACH_STATIONS = 24;
-    /** 建筑局部绕行站数相对进入修复时的原站数上限，超限结束半径升级并保留保护缺口。 */
-    static final double LOCAL_DETOUR_MAX_LENGTH_RATIO = 1.6D;
     /** 重建成段前允许的最大相邻站点横向间距，与 RoadDataValidator.MAX_CENTER_STEP 对齐。 */
     static final int REBUILD_MAX_CENTER_STEP = 2;
     static final ConcurrentHashMap<net.shiroha233.roadweaver.core.model.PlannedPathKey, BlockPos>

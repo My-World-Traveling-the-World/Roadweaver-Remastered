@@ -12,14 +12,12 @@
   - 道路顶层施工特征注册在 `dev.streamsreflowing.compat.roadweaver.RoadWeaverPathFeature` 包名下，避免被河流模组的通用植被否决误拦。
 
 ### PlainCraft Great Wall（万里长城）
-- **状态**：🚧 部分兼容（施工保护已接线，规划期避让与城门协商待完成）
+- **状态**：✅ 群系范围停铺与墙体保护已接线，合装实机待 R7 核验
 - **机制**：
   - 开局等待 `GreatWallPrewarmCompat`（通过 `GreatWallReadinessApi`）确认长城预热与占地恢复完成。
-  - 地形压印阶段 `BeardifierMixin` 调用 `GreatWallRoadGuard.coarseBlocks(x, z)` 在长城走廊内抑制道路地形压印。
+  - 定稿按 `WallRoadApi.biomeExcludesRoad(...)` 查询实际长城群系范围，为完整路幅命中的站记录 `PROTECTED_GAP`。地形压印先粗筛，再按实际列、高度或群系范围停止压印。
   - 施工、清理、挖方、桥梁、浮标与装饰阶段通过 `GreatWallRoadGuard` → `WallRoadAdapter` 查询 `WallRoadApi.blocks(...)` / `blocksWithin(...)`，遇到墙体（含余量）自动止于墙脚或保留保护方块。
-- **已知边界**：
-  - ⚠️ **粗路径规划/选线阶段尚未调用 `WallRoadApi` 避让墙体**。
-  - ⚠️ **城门穿行/开口协商尚未接线**（对应 `TASKS.md` 中的 `L02`）。
+- **范围规则**：复用长城真实规划走廊的群系掩码，包含 64 格扩边及 4×4 群系单元边界。范围内道路停铺，范围外保留；修坡改线后重新补记缺口。门洞协商已按维护者要求取消。
 
 ### Tan's Huge Trees（巨树）
 - **状态**：✅ 已兼容

@@ -264,7 +264,9 @@ public final class Road {
             rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
             if (rd != beforeFinalFootprint) {
                 // 旁路会重抽跨度，给新增水列一次补桥涵的机会，再复核实际交付的路幅。
+                rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
                 rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
+                rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
                 if (rd == null) return null;
                 if (!RoadDataValidator.validateForPublication(rd).valid()
                         || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()) {
@@ -291,8 +293,11 @@ public final class Road {
                             var sample = sampler.cachedSample(x, z);
                             return sample == null ? Integer.MIN_VALUE : sampler.surfaceHeight(sample);
                         }, FinalRoadWaterValidator.probe(level, cache, streams),
-                        candidate -> publishable(connection, candidate, cache, streams));
+                        candidate -> publishable(connection,
+                                ProtectedGapEvaluator.retainWallBiomeGaps(candidate), cache, streams));
             }
+            // 村口接驳会插入新站，验收与持久化必须看到新路幅上的长城缺口。
+            rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
             if (!accept.test(rd) || !RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->
@@ -349,6 +354,7 @@ public final class Road {
         BlockPos rawEnd = connection.to();
         // 合路前后共用一次修高流程。仅当首轮无需修高且合路原样返回时，复用已核对的整幅施工结果。
         for (int pass = 0; pass < 2; pass++) {
+            rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
             var checked = rd;
             var repaired = RoadPathCalculator.repairFinalHeightConflict(rd, level, cache, connection);
             if (repaired == null) {
@@ -379,7 +385,7 @@ public final class Road {
         // 跨度整理可能暴露洞口、桥面或锁高接缝，再次收敛连续坡度后执行最终校验。
         rd = RoadDataValidator.repairFinalHeightSteps(rd, level, cache);
         // 水域、结构、路边建筑和存档都必须看到同一条最终道路，包括玩家指定的桥高与隧道。
-        rd = buildIntent.apply(rd);
+        rd = ProtectedGapEvaluator.retainWallBiomeGaps(buildIntent.apply(rd));
         if (!legacyProfile) rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
         // 接坡与手绘高程都可能改变挖填量，发布前以实际地形复检并使用原施工修复入口。
         if (!RoadPathCalculator.hasBuildableConstructionHeight(rd, level, cache)) {
@@ -401,10 +407,11 @@ public final class Road {
             RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
             return null;
         }
+        rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
         rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
         if (rd == null) return null;
         DetailedRoadGenerationStats.recordPlanningRepair(System.nanoTime() - planningRepairStartedAt);
-        return rd;
+        return ProtectedGapEvaluator.retainWallBiomeGaps(rd);
     }
 
     /** 在正式宽度站序上求初稿剖面，再补齐保护缺口与既有路网复用跨度。 */
@@ -449,7 +456,7 @@ public final class Road {
             ArrayList<RoadSpan> withGaps = new ArrayList<>(spans);
             withGaps.addAll(protectedGaps);
             spans = List.copyOf(withGaps);
-            LOGGER.warn("【建筑保护缺口已持久化】 " + "RoadWeaver persisted protected building gaps connection={}->{} count={}",
+            LOGGER.warn("【道路保护缺口已持久化】 " + "RoadWeaver persisted protected building gaps connection={}->{} count={}",
                     connection.from(), connection.to(), protectedGaps.size());
         }
         List<RoadSpan> plannedReuse = PlannedPathCache.plannedReuseSpans(level, connection, segments);

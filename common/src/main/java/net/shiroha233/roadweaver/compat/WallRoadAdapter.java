@@ -39,6 +39,14 @@ final class WallRoadAdapter {
         return local.plaincraft.greatwall.api.WallRoadApi.blocksWithin(x, y, z, radius);
     }
 
+    static boolean biomeExcludesRoad(int x, int z) {
+        return local.plaincraft.greatwall.api.WallRoadApi.biomeExcludesRoad(x, z);
+    }
+
+    static boolean biomeExcludesRoad(int x, int z, int radius) {
+        return local.plaincraft.greatwall.api.WallRoadApi.biomeExcludesRoad(x, z, radius);
+    }
+
     static boolean coarseMayAffect(int x, int z) {
         return local.plaincraft.greatwall.api.WallRoadApi.coarseMayAffect(x, z);
     }

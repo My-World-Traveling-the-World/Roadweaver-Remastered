@@ -56,7 +56,7 @@ public final class GreatWallRoadGuard {
     private static void firstHit() {
         if (blockedLogged) return;
         blockedLogged = true;
-        LOGGER.info("【检测到长城走廊，道路止于墙脚】 " + "Great Wall corridor detected; roads will stop at the wall foot");
+        LOGGER.info("【道路避让长城群系及实体净空】 ROAD_WALL_PROTECTED_VOLUME");
     }
 
     /** 世界会话结束时清除接触与跳过统计，避免下一存档沿用旧诊断。 */
@@ -70,11 +70,11 @@ public final class GreatWallRoadGuard {
 
     // ---------------- 对外 ----------------
 
-    /** 这一格是否被长城占用（含 2 格余量）。 */
+    /** 群系范围内整列停铺，其余位置按墙体三维占地及净空查询。 */
     public static boolean blocks(int x, int y, int z) {
         if (!active()) return false;
         try {
-            boolean stopped = WallRoadAdapter.blocks(x, y, z);
+            boolean stopped = WallRoadAdapter.biomeExcludesRoad(x, z) || WallRoadAdapter.blocks(x, y, z);
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
@@ -82,7 +82,17 @@ public final class GreatWallRoadGuard {
         }
     }
 
-    /** 粗筛也直接决定模板能否放置。查询故障时保留墙体，取消及致命错误交还调用方。 */
+    /** 已发布的长城群系范围不铺路，查询不依赖现场群系或区块加载。 */
+    public static boolean biomeExcludesRoad(int x, int z) {
+        if (!active()) return false;
+        try {
+            return WallRoadAdapter.biomeExcludesRoad(x, z);
+        } catch (Throwable failure) {
+            return protectOnFailure(failure);
+        }
+    }
+
+    /** 查询故障时保留墙体，取消及致命错误交还调用方。 */
     static boolean protectOnFailure(Throwable failure) {
         net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
         if (!failureLogged) {
@@ -96,7 +106,8 @@ public final class GreatWallRoadGuard {
     public static boolean blocksWithin(int x, int y, int z, int radius) {
         if (!active()) return false;
         try {
-            boolean stopped = WallRoadAdapter.blocksWithin(x, y, z, radius);
+            boolean stopped = WallRoadAdapter.biomeExcludesRoad(x, z, radius)
+                    || WallRoadAdapter.blocksWithin(x, y, z, radius);
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
@@ -125,12 +136,17 @@ public final class GreatWallRoadGuard {
     public static boolean coarseBlocks(int x, int z) {
         if (!active()) return false;
         try {
-            boolean hit = WallRoadAdapter.coarseMayAffect(x, z);
+            boolean hit = WallRoadAdapter.biomeExcludesRoad(x, z) || WallRoadAdapter.coarseMayAffect(x, z);
             if (hit) noteCoarseHit();
             return hit;
         } catch (Throwable failure) {
             return protectOnFailure(failure);
         }
+    }
+
+    /** 地形压印先粗筛，再核对实际保护列和高程，避免整块或整列误挡。 */
+    public static boolean densityBlocks(int x, int y, int z) {
+        return coarseBlocks(x, z) && blocksFor(Ch.DENSITY, x, y, z);
     }
 
     /** 只作命中量级诊断，并发更新允许少计。 */
@@ -139,7 +155,7 @@ public final class GreatWallRoadGuard {
     private static void noteCoarseHit() {
         long n = ++coarseHits;
         if ((n & 0xFFFFFL) == 0L) {
-            LOGGER.info("【长城走廊内已抑制道路地形压印】 " + "ROAD_GUARD_COARSE_SKIP hits={} (density channel: road terrain stamping suppressed here)", n);
+            LOGGER.info("【长城占地粗筛命中，继续按调用方复核】 " + "ROAD_GUARD_COARSE_HIT hits={}", n);
         }
     }
 

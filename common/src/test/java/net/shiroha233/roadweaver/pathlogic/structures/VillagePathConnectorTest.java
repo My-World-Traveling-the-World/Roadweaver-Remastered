@@ -72,6 +72,36 @@ class VillagePathConnectorTest {
     }
 
     @Test
+    void insertedVillageApproachKeepsItsWallBiomeGapThroughAcceptanceAndPersistence() {
+        java.util.function.BiPredicate<Integer, Integer> biome =
+                (x, z) -> x == PATH.getX() + 2 && z == PATH.getZ() + 4;
+        for (boolean reverse : List.of(false, true)) {
+            var original = road(5, reverse);
+            var accepted = new java.util.concurrent.atomic.AtomicBoolean();
+            var connected = VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                    (x, z) -> 68, (x, z) -> Water.dry(), candidate -> {
+                        var protectedCandidate = ProtectedGapEvaluator.retainWallBiomeGaps(candidate, biome);
+                        assertEquals(1, ConstructionSpanMasks.of(protectedCandidate, 0).protectedGapCount());
+                        accepted.set(true);
+                        return RoadDataValidator.validateForPublication(protectedCandidate).valid();
+                    });
+            var product = ProtectedGapEvaluator.retainWallBiomeGaps(connected, biome);
+            assertTrue(accepted.get());
+            assertEquals(19, product.roadSegmentList().size());
+            int gap = IntStream.range(0, product.roadSegmentList().size())
+                    .filter(i -> product.roadSegmentList().get(i).middlePos().getZ() == PATH.getZ() + 4)
+                    .findFirst().orElseThrow();
+            assertTrue(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap));
+            assertFalse(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap - 1));
+            assertFalse(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap + 1));
+            assertSame(product, ProtectedGapEvaluator.retainWallBiomeGaps(product, biome));
+            var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, product).getOrThrow();
+            var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+            assertTrue(ConstructionSpanMasks.of(reopened, 0).protectedGapAt(gap));
+        }
+    }
+
+    @Test
     void aBlockedOuterShoulderLeavesAContinuousVillageConnection() {
         var wall = PATH.south(4).east(2).above();
         var house = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(wall, wall),

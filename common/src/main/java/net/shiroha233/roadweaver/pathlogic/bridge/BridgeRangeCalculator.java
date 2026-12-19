@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.List;
 
@@ -69,6 +70,7 @@ public final class BridgeRangeCalculator {
         boolean[] isBridge = new boolean[n];
         boolean[] skipSegments = new boolean[n];
         List<int[]> bridgeRanges = new ArrayList<>();
+        BitSet protectedGaps = new BitSet(n);
 
         if (!settings.enabled()) {
             return new RangeResult(isBridge, List.of(), skipSegments);
@@ -80,13 +82,14 @@ public final class BridgeRangeCalculator {
             // 与施工掩码共用分层索引。重新定高后桥端仍在原列，按最近层找回实际甲板。
             var indexMap = RoadSpanStationIndex.lastMatch(middlePositions);
             for (RoadSpan sp : spans) {
-                if (sp.type() != SpanType.BRIDGE) continue;
+                if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.PROTECTED_GAP) continue;
                 Integer si = indexMap.find(sp.start());
                 Integer ei = indexMap.find(sp.end());
                 if (si == null || ei == null) continue;
                 int a = Math.max(0, Math.min(si, ei));
                 int b = Math.min(n - 1, Math.max(si, ei));
-                bridgeRanges.add(new int[]{a, b});
+                if (sp.type() == SpanType.PROTECTED_GAP) protectedGaps.set(a, b + 1);
+                else bridgeRanges.add(new int[]{a, b});
             }
         }
 
@@ -110,6 +113,8 @@ public final class BridgeRangeCalculator {
                 }
             }
             merged.add(cur);
+            // 保护缺口本身不施工。合并后再切开，防止短间隔规则重连缺口，并按两侧实际桥跨分别限长。
+            merged = splitAtProtectedGaps(merged, protectedGaps);
 
             List<int[]> filteredByMaxLen = new ArrayList<>();
             for (int[] r : merged) {
@@ -138,6 +143,22 @@ public final class BridgeRangeCalculator {
         }
 
         return new RangeResult(isBridge, bridgeRanges, skipSegments);
+    }
+
+    /** 只拆分明确的保护站区间，普通桥头间隔仍使用既有合并规则。 */
+    private static List<int[]> splitAtProtectedGaps(List<int[]> ranges, BitSet protectedGaps) {
+        if (protectedGaps.isEmpty()) return ranges;
+        List<int[]> result = new ArrayList<>();
+        for (int[] range : ranges) {
+            int from = protectedGaps.nextClearBit(range[0]);
+            while (from <= range[1]) {
+                int gap = protectedGaps.nextSetBit(from);
+                int to = gap < 0 ? range[1] : Math.min(range[1], gap - 1);
+                result.add(new int[]{from, to});
+                from = protectedGaps.nextClearBit(to + 1);
+            }
+        }
+        return result;
     }
 
     private static double endpointDistance(List<BlockPos> positions, int first, int second) {

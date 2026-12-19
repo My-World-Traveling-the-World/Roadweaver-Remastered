@@ -1,4 +1,4 @@
-/* 文件职责：按真实建筑占地和过路村庄生成保护区间，识别端点接入缺口。 */
+/* 文件职责：按建筑占地、过路村庄与长城群系路幅生成持久保护缺口。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.minecraft.core.BlockPos;
@@ -11,13 +11,18 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.LinkedHashSet;
+import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 
 
-/** 基于准备好的真实建筑占地生成保护缺口，并区分端点接入与中间受保护区间。 */
+/** 合并建筑快照与长城群系保护，保留缺口站序并区分需要修复的建筑断口。 */
 public final class ProtectedGapEvaluator {
     public static String describePreparedProtection(ServerLevel level, StructureConnection connection,
                                                       List<RoadSegmentPlacement> segments) {
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return "disabled";
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) {
+            return "buildings=disabled,gaps=" + protectedGapSpans(level, connection, segments).size();
+        }
         if (segments.size() < 2) return "no-product";
         try {
             // 沿用生产快照和判据；观察缺样时单列状态，不把未知保护区报成零缺口。
@@ -40,26 +45,79 @@ public final class ProtectedGapEvaluator {
         return false;
     }
 
-    /** 将完整道路上命中建筑占地及过路村庄的连续站点转为持久保护跨度。 */
+    /** 长城群系独立于建筑避让开关；逐列核对整幅道路并保留墙外两侧站点。 */
     public static List<RoadSpan> protectedGapSpans(ServerLevel level,
                                                     StructureConnection connection,
                                                     List<RoadSegmentPlacement> segments) {
-        if (level == null || connection == null || segments == null || segments.size() < 3) return List.of();
-        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        if (level == null || connection == null || segments == null || segments.size() < 2) return List.of();
+        boolean buildings = ConfigService.routeSettings().structureAvoidanceEnabled();
+        PlanningSnapshot snapshot = buildings
+                ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : PlanningSnapshot.EMPTY;
+        return protectedGapSpans(segments, snapshot, buildings, GreatWallRoadGuard::biomeExcludesRoad);
+    }
+
+    /** 保护查询只读取已发布索引；路肩进入群系时整站停铺，避免留下半幅路面。 */
+    static List<RoadSpan> protectedGapSpans(List<RoadSegmentPlacement> segments,
+            PlanningSnapshot snapshot, boolean buildings, BiPredicate<Integer, Integer> wallBiome) {
+        if (segments.size() < 2) return List.of();
         boolean[] collisions = new boolean[segments.size()];
         var centers = segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList();
-        // 非端点村庄按配置裁出保护区间，端点村庄由其接入规则处理。
-        boolean[] passThroughVillage = snapshot.passThroughVillageGapMask(centers);
+        boolean[] villages = buildings ? snapshot.passThroughVillageGapMask(centers) : new boolean[segments.size()];
+        boolean wallHit = false;
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
-            collisions[i] = segment != null
-                    && (snapshot.blocksSegmentFootprint(segment) || passThroughVillage[i]);
+            if (segment == null) continue;
+            boolean wall = wallBiomeHits(segment, wallBiome);
+            wallHit |= wall;
+            collisions[i] = wall || buildings && (snapshot.blocksSegmentFootprint(segment) || villages[i]);
         }
-        return protectedGapSpans(centers, collisions);
+        return protectedGapSpans(centers, collisions, wallHit);
+    }
+
+    private static boolean wallBiomeHits(RoadSegmentPlacement segment, BiPredicate<Integer, Integer> wallBiome) {
+        if (segment == null) return false;
+        if (segment.positions() != null && !segment.positions().isEmpty()) {
+            for (BlockPos column : segment.positions()) {
+                if (column != null && wallBiome.test(column.getX(), column.getZ())) return true;
+            }
+            return false;
+        }
+        BlockPos center = segment.middlePos();
+        return center != null && wallBiome.test(center.getX(), center.getZ());
+    }
+
+    /** 合路、换口和修坡可能改变路幅，发布前按当前几何幂等补齐长城缺口。 */
+    public static RoadData retainWallBiomeGaps(RoadData road) {
+        if (road == null || !GreatWallRoadGuard.isAvailable()) return road;
+        return retainWallBiomeGaps(road, GreatWallRoadGuard::biomeExcludesRoad);
+    }
+
+    static RoadData retainWallBiomeGaps(RoadData road, BiPredicate<Integer, Integer> wallBiome) {
+        var gaps = protectedGapSpans(road.roadSegmentList(), PlanningSnapshot.EMPTY, false, wallBiome);
+        if (gaps.isEmpty() || road.spans().containsAll(gaps)) return road;
+        var spans = new LinkedHashSet<>(road.spans());
+        spans.addAll(gaps);
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), List.copyOf(spans), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    /** 长城群系内允许断开，建筑局修只比较群系外仍可修复的缺口。 */
+    public static ProtectedGapMetrics repairableGapMetrics(RoadData road) {
+        if (!GreatWallRoadGuard.isAvailable()) return ProtectedGapMetrics.of(road);
+        return repairableGapMetrics(road, GreatWallRoadGuard::biomeExcludesRoad);
+    }
+
+    static ProtectedGapMetrics repairableGapMetrics(RoadData road, BiPredicate<Integer, Integer> wallBiome) {
+        return ProtectedGapMetrics.of(road, i -> wallBiomeHits(road.roadSegmentList().get(i), wallBiome));
     }
 
     /** 将连续受保护站转换为实际跨度；整路被占用时交回空结果。 */
     static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions) {
+        return protectedGapSpans(centers, collisions, false);
+    }
+
+    private static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions,
+                                                   boolean retainWholeGap) {
         double total = 0;
         for (int i = 1; i < centers.size(); i++) {
             var previous = centers.get(i - 1);
@@ -76,9 +134,8 @@ public final class ProtectedGapEvaluator {
             int start = i;
             while (i + 1 < collisions.length && collisions[i + 1]) i++;
             int end = i;
-            // 端点建筑允许接路，实物占用站点留空以停在建筑边缘；整条路均被建筑占用时仍不可用。
-
-            if (start == 0 && end == collisions.length - 1) return List.of();
+            // 建筑整路占用沿用原判据；长城群系覆盖整路时仍须保存完整缺口。
+            if (!retainWholeGap && start == 0 && end == collisions.length - 1) return List.of();
             BlockPos from = centers.get(start);
             BlockPos to = centers.get(end);
             if (from != null && to != null) result.add(new RoadSpan(from, to, SpanType.PROTECTED_GAP));
@@ -102,13 +159,13 @@ public final class ProtectedGapEvaluator {
         return crossings;
     }
 
-    /** 每个连续缺口必须完整落在同一侧接入段内，折返后靠近端点的内段仍须重试。 */
+    /** 长城群系缺口允许保留，其余连续缺口必须完整落在同一侧接入段内。 */
     public static boolean hasOnlyEndpointProtectedGaps(ServerLevel level,
                                                         StructureConnection connection,
                                                         RoadData road) {
         if (connection == null || road == null || road.roadSegmentList().size() < 2) return false;
-        var gaps = ProtectedGapMetrics.of(road);
-        return !gaps.ranges().isEmpty() && gaps.internalRuns() == 0;
+        var gaps = repairableGapMetrics(road);
+        return road.hasProtectedGap() && gaps.internalRuns() == 0;
     }
 
     /** 沿路径扫掠准备快照的建筑占地，站间按格插值，避免稀疏中心站漏查碰撞。 */

@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <p>离线可跑：{@code level == null}、{@code cache == null} 时提取器退回
  * {@code center.getY()} 当中心站地形高度（见 {@code centerTerrainHeights}），因此只要把
  * {@code middlePos.y} 填成**地形高度**、{@code targetY} 填成**规划路面高度**，就能复现真机的判据输入。
- * 这与真机唯一的差别是 footprint 采样被中心列代替，不影响判据本身。</p>
+ * 中心列夹具只验证纵向包络；路肩、洞壳和湿列用例另传完整横断面样本。</p>
  */
 class TunnelPipelineIntegrationTest {
 
@@ -350,6 +350,89 @@ class TunnelPipelineIntegrationTest {
             assertTrue(spans.stream().filter(span -> span.type() == SpanType.TUNNEL)
                     .allMatch(span -> span.start().getX() >= 20 * 8), "洞口外扩不能吞入缺采或湿边列");
         }
+    }
+
+    @Test
+    void everyRoadWidthSelectsATunnelOnlyPastTheTenBlockOpenCutLimit() {
+        var appearance = ConfigService.get().roadAppearance();
+        boolean saved = appearance.landTunnelEnabled();
+        try {
+            appearance.setLandTunnelEnabled(true);
+            for (int width : List.of(3, 5, 7, 9)) {
+                var stations = new ArrayList<RoadSegmentPlacement>();
+                for (int x = 0; x < 9; x++) {
+                    var center = new BlockPos(x, BASE, 0);
+                    var paving = new ArrayList<BlockPos>();
+                    for (int z = -width / 2; z <= width / 2; z++) paving.add(center.offset(0, 0, z));
+                    stations.add(new RoadSegmentPlacement(center, paving));
+                }
+                var profile = java.util.Collections.nCopies(stations.size(), BASE);
+                var columns = tunnelColumns(stations, profile);
+                columns.replaceAll((key, value) -> drySample(BASE));
+                for (int depth : List.of(9, 10, 11)) {
+                    for (int z : List.of(0, width / 2)) {
+                        long key = AccurateHeightSample.key(4, z);
+                        columns.put(key, drySample(BASE + depth));
+                        var spans = LandTunnelSpanExtractor.refineTunnelSpansWithSamples(
+                                List.of(), stations, profile, columns, offlineSampler(), false);
+                        assertEquals(depth > 10, hasTunnel(spans), "宽度=" + width + " 挖深=" + depth + " 横向列=" + z);
+                        if (depth > 10) {
+                            assertEquals(List.of(new RoadSpan(stations.get(3).middlePos(),
+                                    stations.get(5).middlePos(), SpanType.TUNNEL)), spans,
+                                    "单站深挖应保留平缓剖面并向两端各接一个地表洞口");
+                        }
+                        columns.put(key, drySample(BASE));
+                    }
+                }
+            }
+        } finally {
+            appearance.setLandTunnelEnabled(saved);
+        }
+    }
+
+    @Test
+    void surfaceMouthUsesInterpolatedShoulderCutInBothDirections() {
+        var centers = List.of(new BlockPos(0, BASE, 0), new BlockPos(1, BASE, 1),
+                new BlockPos(2, BASE + 1, 2));
+        var shoulder = new BlockPos(2, 0, 1);
+        for (boolean reverse : List.of(false, true)) {
+            var ordered = reverse ? centers.reversed() : centers;
+            var middle = new RoadSegmentPlacement(ordered.get(1), List.of(ordered.get(1), shoulder));
+            var stations = List.of(new RoadSegmentPlacement(ordered.getFirst(), List.of(ordered.getFirst())),
+                    middle, new RoadSegmentPlacement(ordered.getLast(), List.of(ordered.getLast())));
+            var profile = ordered.stream().map(BlockPos::getY).toList();
+            var columns = new HashMap<Long, AccurateHeightSample>();
+            columns.put(AccurateHeightSample.key(1, 1), drySample(BASE));
+            columns.put(AccurateHeightSample.key(2, 1), drySample(BASE + 11));
+            var footprint = new TunnelFootprintSampler(stations, ordered, profile, columns,
+                    offlineSampler(), new SurfaceGradeLimits(10, 2, 10, 2, 7, 3));
+            var section = PlannedSectionBuilder.plannedSection(middle, 1, ordered,
+                    profile.stream().mapToInt(Integer::intValue).toArray(), 1);
+            assertEquals(BASE + 1, section.road().getLast().getY(), "斜向肩列实际高一格");
+            assertTrue(footprint.fullWidthSurfaceConnected(1), "肩列只明挖十格，可在此接入地表");
+            columns.put(AccurateHeightSample.key(2, 1), drySample(BASE - 2));
+            assertFalse(footprint.fullWidthSurfaceConnected(1), "肩列实际填三格，不能借中心高程放行两格预算");
+        }
+    }
+
+    @Test
+    void surfaceMouthRejectsUnknownAndWetPavingColumns() {
+        var centers = List.of(new BlockPos(0, BASE, 0), new BlockPos(1, BASE, 0),
+                new BlockPos(2, BASE, 0));
+        var stations = centers.stream().map(center -> new RoadSegmentPlacement(center,
+                List.of(center, center.offset(0, 0, 1)))).toList();
+        var columns = new HashMap<Long, AccurateHeightSample>();
+        columns.put(AccurateHeightSample.key(1, 0), drySample(BASE));
+        var footprint = new TunnelFootprintSampler(stations, centers, java.util.Collections.nCopies(3, BASE),
+                columns, offlineSampler(), new SurfaceGradeLimits(10, 2, 10, 2, 7, 3));
+        assertFalse(footprint.fullWidthSurfaceConnected(1), "缺采的路肩不能按中心高程取消隧道候选");
+        assertFalse(new TunnelFootprintSampler(stations, centers, java.util.Collections.nCopies(3, BASE),
+                Map.of(), offlineSampler(), footprint.limits()).fullWidthSurfaceConnected(1),
+                "实服采样零命中时不能退回离线中心地形夹具");
+        columns.put(AccurateHeightSample.key(1, 1), new AccurateHeightSample(BASE + 1, BASE, BASE + 1));
+        assertFalse(footprint.fullWidthSurfaceConnected(1), "湿路肩应交回水体规划");
+        columns.put(AccurateHeightSample.key(1, 1), drySample(BASE));
+        assertTrue(footprint.fullWidthSurfaceConnected(1), "采齐的平地仍可作为洞口");
     }
 
     private static boolean hasTunnel(List<RoadSpan> spans) {

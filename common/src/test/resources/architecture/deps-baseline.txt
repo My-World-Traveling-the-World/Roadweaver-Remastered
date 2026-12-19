@@ -49,7 +49,7 @@ generation -> config 29
 generation -> core 92
 generation -> map 5
 generation -> pathfinding 7
-generation -> pathlogic 30
+generation -> pathlogic 32
 generation -> persistence 48
 generation -> planning 45
 generation -> route 7
@@ -85,11 +85,11 @@ pathfinding -> compat 3
 pathfinding -> config 17
 pathfinding -> core 40
 pathfinding -> generation 6
-pathfinding -> pathlogic 13
+pathfinding -> pathlogic 14
 pathfinding -> persistence 2
 pathfinding -> runtime 14
 pathfinding -> util 3
-pathlogic -> compat 23
+pathlogic -> compat 24
 pathlogic -> config 89
 pathlogic -> core 353
 pathlogic -> decoration 26

@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidato
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 
@@ -63,6 +64,7 @@ final class InitialFinalRoadProcessor {
     /** 合并改写先完成施工修复，再按实际剖面重整跨度，已精修实例沿用既有结果。 */
     private RoadData repairMergedRoad(RoadData road, RoadData original, RoadData connectedRoad,
             Set<Long> refinedRoadFingerprints) {
+        road = ProtectedGapEvaluator.retainWallBiomeGaps(road);
         // 原路已经通过正式验收。合并结果与自身相同只证明去重没有修改，不能免掉复验。
         boolean alreadyRefined = road == connectedRoad && refinedRoadFingerprints.contains(
                 RoadShardStorage.computeFingerprint(connectedRoad));
@@ -106,6 +108,7 @@ final class InitialFinalRoadProcessor {
     }
 
     private RoadData publicationCandidate(RoadData road, PublicationChecks publication) {
+        road = ProtectedGapEvaluator.retainWallBiomeGaps(road);
         RoadDataValidator.ValidationResult validation = publication.validate(road);
         if (!validation.valid() && RoadDataValidator.isRepairableHeightStep(validation)) {
             int repairedIndex = validation.index();

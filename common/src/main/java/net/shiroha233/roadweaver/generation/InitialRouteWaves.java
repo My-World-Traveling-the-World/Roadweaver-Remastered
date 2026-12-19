@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapMetrics;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -79,7 +80,7 @@ final class InitialRouteWaves {
             next.add(task);
             return result == null ? "PENDING(no result)" : "PENDING(retry)";
         }
-        var gaps = ProtectedGapMetrics.of(result.road());
+        var gaps = ProtectedGapEvaluator.repairableGapMetrics(result.road());
         if (gaps.internalRuns() == 0) {
             routes.resolved.put(result.originalKey(), result);
             return gaps.ranges().isEmpty() ? "COMPLETED" : "COMPLETED(endpoint-only gap)";

@@ -299,12 +299,41 @@ public final class PathFinalizeOps {
             return null;
         }
 
-        // 局部绕行使用用户所选精度；首轮半径搜索会准备当前路径快照。
+        return repairStructureIntersections(path, connection, new StructureDetourAccess() {
+            @Override
+            public void refresh(List<BlockPos> candidate) {
+                refreshPlanningSnapshot(level, connection, candidate);
+            }
 
+            @Override
+            public ExactStructureRepairOutcome repair(List<BlockPos> candidate, int radius) {
+                return StructureRepair.repairStructureIntersectionsAtExactClearanceDetailed(
+                        candidate, level, accurate, pathCfg, connection, radius);
+            }
+
+            @Override
+            public boolean intersects(List<BlockPos> candidate) {
+                return ProtectedGapEvaluator.intersectsPreparedPath(level, connection, candidate);
+            }
+
+            @Override
+            public boolean shouldDefer() {
+                return !InitialGenManager.isActive() && RuntimeLoadPolicy.isGameplayForegroundProtected();
+            }
+        });
+    }
+
+    /** 半径升级只依赖本轮修复与最新走廊证据，便于离线重放实际候选接纳流程。 */
+    interface StructureDetourAccess {
+        void refresh(List<BlockPos> path);
+        ExactStructureRepairOutcome repair(List<BlockPos> path, int radius);
+        boolean intersects(List<BlockPos> path);
+        boolean shouldDefer();
+    }
+
+    static List<BlockPos> repairStructureIntersections(List<BlockPos> path, StructureConnection connection,
+                                                      StructureDetourAccess access) {
         List<BlockPos> working = List.copyOf(path);
-        // 长度闸门的基准 —— 进入修复那一刻的原长。后续每一轮都用它比对，
-        // 避免「以上一轮绕行结果为基准」导致闸门本身也被逐级放大而失效。
-        final int detourBaselineStations = Math.max(1, working.size());
         try {
             BlockPos previousRejectedCenter = null;
             int previousRejectedRadius = -1;
@@ -314,31 +343,20 @@ public final class PathFinalizeOps {
                         360, "road_structure_local_detour_" + localRepairRadius);
                 RoadPathCalculator.LOGGER.info("【开始单处建筑的精细局部修复】 " + "RoadWeaver starting single building local repair radius={} fine-precision connection={}->{}",
                         localRepairRadius, connection.from(), connection.to());
-                refreshPlanningSnapshot(level, connection, working);
-                ExactStructureRepairOutcome outcome =
-                        StructureRepair.repairStructureIntersectionsAtExactClearanceDetailed(
-                                working, level, accurate, pathCfg, connection, localRepairRadius);
+                access.refresh(working);
+                ExactStructureRepairOutcome outcome = access.repair(working, localRepairRadius);
                 List<BlockPos> exact = outcome.path();
                 if (exact != null && !exact.isEmpty()) {
-                    // 按进入修复时的原长限制绕行增长，超限后保留原路并交由保护缺口处理。
-                    if (exact.size() > detourBaselineStations * RoadPathCalculator.LOCAL_DETOUR_MAX_LENGTH_RATIO) {
-                        RoadPathCalculator.LOGGER.warn("【建筑绕行增长超限，保留建筑保护缺口】 " + "RoadWeaver building local detour stopped early: detour would grow route "
-                                        + "beyond {}x baseline ({} -> {} stations, ratio={}) at radius={}; "
-                                        + "retaining route with building protection gap connection={}->{}",
-                                RoadPathCalculator.LOCAL_DETOUR_MAX_LENGTH_RATIO, detourBaselineStations, exact.size(),
-                                String.format("%.2f", exact.size() / (double) detourBaselineStations),
-                                localRepairRadius, connection.from(), connection.to());
-                        break;
-                    }
-                    refreshPlanningSnapshot(level, connection, exact);
-                    if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, exact)) {
+                    // 局部搜索已有半径、状态和时间预算。安全候选按实际净空接纳，站数密化或绕远不能恢复建筑缺口。
+                    access.refresh(exact);
+                    if (!access.intersects(exact)) {
                         RoadPathCalculator.LOGGER.info("【单处建筑精细局部修复已接受】 " + "RoadWeaver accepted single building local repair radius={} fine-precision connection={}->{}",
                                 localRepairRadius, connection.from(), connection.to());
                         return exact;
                     }
                     working = List.copyOf(exact);
                 }
-                if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, working)) {
+                if (!access.intersects(working)) {
                     RoadPathCalculator.LOGGER.info("【建筑局部修复后保留已确认的保护缺口】 " + "RoadWeaver accepted verified structure protection gap after building radius={} connection={}->{}",
                             localRepairRadius, connection.from(), connection.to());
                     return working;
@@ -371,8 +389,7 @@ public final class PathFinalizeOps {
                 previousRejectedRadius = localRepairRadius;
                 // 玩家移动造成游戏负载时让出扩大绕行的预算；加载屏幕中的开局规划继续执行。
 
-                if (!InitialGenManager.isActive()
-                        && RuntimeLoadPolicy.isGameplayForegroundProtected()) {
+                if (access.shouldDefer()) {
                     RoadPathCalculator.LOGGER.info("【游玩负载较高，延后扩大建筑局部绕行范围】 " + "RoadWeaver deferred building local detour escalation under gameplay pressure "
                                     + "completedRadius={} connection={}->{}",
                             localRepairRadius, connection.from(), connection.to());

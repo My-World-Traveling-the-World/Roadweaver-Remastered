@@ -67,13 +67,12 @@ public class BeardifierMixin implements RoadBeardifierAccess {
                                            CallbackInfoReturnable<Double> cir) {
         RoadChunkPlan plan = roadweaver$roadChunkPlan;
         if (plan == null || plan.densityStamp().isEmpty()) return;
-        // 长城走廊内不参与道路的挖填（粗筛，<1ns；精确过滤在 RoadBlockPlacer）
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.coarseBlocks(ctx.blockX(), ctx.blockZ())) return;
-
         double road = plan.densityStamp().density(ctx.blockX(), ctx.blockY(), ctx.blockZ());
-        if (road != 0.0) {
-            cir.setReturnValue(cir.getReturnValue() + road);
-        }
+        if (road == 0.0) return;
+        // 整块命中只是粗筛；按实际列和高度复核，允许墙外及有净空的上下穿挖填。
+        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.densityBlocks(
+                ctx.blockX(), ctx.blockY(), ctx.blockZ())) return;
+        cir.setReturnValue(cir.getReturnValue() + road);
     }
 
     @Unique

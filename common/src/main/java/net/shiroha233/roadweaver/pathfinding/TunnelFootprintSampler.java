@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathfinding;
 
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -176,21 +177,27 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
         return new Cover(minimum, deepCut);
     }
 
-    /** 合法明挖路堑也能接入洞口，整幅各列均须满足求坡时的挖填限制。 */
+    /** 洞口逐列沿用施工投影核对挖填，缺采和湿列保留给后续补采或水体规划。 */
     boolean fullWidthSurfaceConnected(int index) {
         int cutLimit = limits.cut(false);
         int fillLimit = limits.fill(false);
-        if (accurate == null || samples == null || samples.isEmpty()) {
+        if (accurate == null && (samples == null || samples.isEmpty())) {
             int fallbackOverburden = overburden(index);
             return fallbackOverburden <= cutLimit
                     && fallbackOverburden >= -fillLimit;
         }
+        if (accurate == null || samples == null) return false;
         RoadSegmentPlacement segment = segments.get(index);
         if (segment == null || segment.positions() == null || segment.positions().isEmpty()) return false;
-        int roadY = targetY.get(index);
+        // 洞口沿用洞身施工的逐列插值，弯道路肩不能用本站中心高度代替。
         for (BlockPos position : segment.positions()) {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
-            int terrainY = sample != null ? accurate.surfaceHeight(sample) : centers.get(index).getY();
+            if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return false;
+            var projection = RoadHeightInterpolator.pavingProjection(position, index, centers);
+            int firstY = targetY.get(projection.segmentIndex());
+            int roadY = (int) Math.round(firstY + projection.t()
+                    * (targetY.get(projection.segmentIndex() + 1) - firstY));
+            int terrainY = accurate.surfaceHeight(sample);
             if (terrainY - roadY > cutLimit
                     || roadY - terrainY > fillLimit) return false;
         }

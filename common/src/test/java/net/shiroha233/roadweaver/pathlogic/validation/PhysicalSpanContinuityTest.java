@@ -116,6 +116,24 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void waterAndTunnelSpanReconstructionKeepsTheIntentionalProtectedGap() {
+        var gap = span(4, 5, SpanType.PROTECTED_GAP);
+        var input = road(List.of(gap));
+        for (SpanType physical : List.of(SpanType.TUNNEL, SpanType.BRIDGE, SpanType.CULVERT)) {
+            var rebuilt = RoadPlanConsistencyService.mergeRecomputedSpans(input, List.of(span(2, 7, physical)));
+            assertTrue(rebuilt.spans().contains(gap));
+            var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, rebuilt).getOrThrow();
+            var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+            var masks = ConstructionSpanMasks.of(reopened, 0);
+            assertEquals(2, masks.protectedGapCount());
+            assertTrue(masks.protectedGapAt(4));
+            assertTrue(masks.protectedGapAt(5));
+            assertFalse(masks.protectedGapAt(3));
+            assertFalse(masks.protectedGapAt(6));
+        }
+    }
+
+    @Test
     void resamplingDoesNotBuildABridgeOverAnExplicitCulvert() {
         var culvert = span(2, 5, SpanType.CULVERT);
         var result = RoadPlanConsistencyService.mergeRecomputedSpans(road(List.of(culvert)),

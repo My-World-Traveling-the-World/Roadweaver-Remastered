@@ -49,7 +49,7 @@ sequenceDiagram
 
 ## 2. 长城只读守卫（`GreatWallRoadGuard`）的当前消费点
 
-虽然长城预热在开局阶段已严格先于道路执行，但**道路侧对长城的占地查询目前仅覆盖施工与最终结构验证通道**，具体通道枚举（`GreatWallRoadGuard.Ch`）如下：
+道路定稿读取长城已发布的实际群系范围，以完整路幅裁出保护缺口，修坡改线后再次补入。施工阶段继续查询墙体保护与群系停铺范围，具体通道枚举（`GreatWallRoadGuard.Ch`）如下：
 
 - `SURFACE`：路面铺装、桥面与洞口安全校验（`RoadBlockPlacer`、`SegmentPaver`、`BridgeBuilder`、`BridgeSegmentPlannerNew`、`PortalSafetyRules`）
 - `CLEAR`：上方净空清理（`AboveColumnClearer`）
@@ -57,6 +57,6 @@ sequenceDiagram
 - `BRIDGE`：程序桥结构放置（`ProceduralBridgeConstruction`）
 - `BUOY`：水面浮标放置（`BuoyBuilder`）
 - `DECO`：路灯/路标/路旁装饰放置（`Decoration`、`DecorationExecutor`，使用带余量的 `blocksWithinFor(..., 3)`）
-- `DENSITY`：世界生成地形压印抑制（`BeardifierMixin` 调用 `coarseBlocks(x, z)`）
+- `DENSITY`：世界生成地形压印抑制，粗筛后复核实际高度与群系范围
 
-> **注意**：`PlanningBlockReads` 也在施工安全检查中查询 `GreatWallRoadGuard.blocks(...)`，但**粗寻路网格（`BandPathfinder`）与开局拓扑规划目前尚未读取 `WallRoadApi`**，且 **穿墙门洞协商（`L02`）尚未实现**。
+> 群系停铺与实际四格群系写入使用同一边界。长城范围内允许保留保护缺口，范围外继续铺设；维护者已取消门洞协商。

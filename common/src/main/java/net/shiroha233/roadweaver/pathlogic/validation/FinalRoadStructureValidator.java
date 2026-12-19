@@ -110,7 +110,7 @@ public final class FinalRoadStructureValidator {
     }
 
     /** 从共享地形缓存补齐最终体积校验所缺的列。 */
-    private static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
+    static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
             RoadData road, AccurateHeightSampler sampler) {
         if (road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return Map.of();
         List<BlockPos> positions = validationColumns(
@@ -137,52 +137,17 @@ public final class FinalRoadStructureValidator {
         if (DetailedRoadGenerationStats.routeTiming() != null) {
             DetailedRoadGenerationStats.routeTiming().addMissingColumns(positions.size(), missing.size());
         }
-        // 按区块聚合缺样列，密集请求复用整块CPU缓存，稀疏请求沿用逐列采样；两者均使用同一噪声采样定义。
-
-        java.util.Map<Long, List<BlockPos>> byChunk = new java.util.LinkedHashMap<>();
-        java.util.Map<Long, Integer> footprintByChunk = new java.util.LinkedHashMap<>();
-        List<BlockPos> sparse = new ArrayList<>();
-        for (BlockPos position : positions) {
-            long footprintChunkKey = net.minecraft.world.level.ChunkPos.asLong(
-                    Math.floorDiv(position.getX(), 16), Math.floorDiv(position.getZ(), 16));
-            footprintByChunk.merge(footprintChunkKey, 1, Integer::sum);
-        }
-        for (BlockPos position : missing) {
-            long chunkKey = net.minecraft.world.level.ChunkPos.asLong(
-                    Math.floorDiv(position.getX(), 16), Math.floorDiv(position.getZ(), 16));
-            byChunk.computeIfAbsent(chunkKey, ignored -> new ArrayList<>()).add(position);
-        }
-        java.util.Set<Long> wholeChunks = new java.util.LinkedHashSet<>();
-        int wholeChunkColumns = 0;
-        for (java.util.Map.Entry<Long, List<BlockPos>> entry : byChunk.entrySet()) {
-            // 整块预取的判据：缺列 >=4，或"这条路的足迹在这个 chunk 里有一半以上缺列"。
-            // 后者覆盖"宽路沿 chunk 边界穿过"的形态：只差 2~3 列也会整块取，
-            // 让 volume walk 与后续同区块的路全部命中共享缓存。
-            int missingInChunk = entry.getValue().size();
-            int footprintInChunk = footprintByChunk.getOrDefault(entry.getKey(), missingInChunk);
-            if (useWholeChunk(missingInChunk, footprintInChunk)) {
-                wholeChunks.add(entry.getKey());
-                wholeChunkColumns += missingInChunk;
-            } else {
-                sparse.addAll(entry.getValue());
-            }
-        }
-        var samples = sampler.sampleSelectedColumns(cached, missing, wholeChunks, sparse);
-        // 缺列来源：命中缓存（未进 missing）/ 整块预取（按 chunk 一次取整块）/ 逐列采样。
+        // CPU 逐列入口内部已按区块合并，并沿用相同的执行预算、缓存和并发认领。
+        // 这里只补实际缺失列，不能因四列路幅就预取整块的 256 列。
+        var samples = sampler.sampleSelectedColumns(cached, missing, List.of(), missing);
         if (DetailedRoadGenerationStats.routeTiming() != null) {
             DetailedRoadGenerationStats.routeTiming().addColumnSource(
-                    positions.size() - missing.size(), wholeChunkColumns, sparse.size());
-        }
-        if (!wholeChunks.isEmpty()) {
-            LOGGER.info("【最终校验整块预取和稀疏补样规模】 " + "RoadWeaver final validation chunk prefetch: roadId={} totalColumns={} wholeChunks={} coveredColumns={} "
-                            + "sparseColumns={} cachedChunks={} cachedColumns={} backend={}",
-                    roadId, positions.size(), wholeChunks.size(), wholeChunkColumns, sparse.size(),
-                    sampler.cachedChunkCount(), sampler.cachedColumnCount(), sampler.backendName());
+                    positions.size() - missing.size(), 0, missing.size());
         }
         return samples;
     }
 
-    /** 分子和分母必须是同一组 X/Z 列；同一站的桥面、路幅和地形高度不各算一列。 */
+    /** 按完整施工占地去重 X/Z 列，同一站的桥面、路幅和地形高度只采一次。 */
     static List<BlockPos> validationColumns(List<BlockPos> volume, List<RoadSegmentPlacement> segments) {
         var unique = new Long2ObjectLinkedOpenHashMap<BlockPos>();
         for (BlockPos position : volume) addColumn(unique, position);
@@ -198,11 +163,6 @@ public final class FinalRoadStructureValidator {
 
     private static void addColumn(Long2ObjectLinkedOpenHashMap<BlockPos> unique, BlockPos pos) {
         if (pos != null) unique.putIfAbsent(AccurateHeightSample.key(pos.getX(), pos.getZ()), pos);
-    }
-
-    /** 稀疏边界只以真实占地列计数，重复列不能把应整块预取的批次误判为逐列。 */
-    static boolean useWholeChunk(int missingUnique, int footprintUnique) {
-        return missingUnique >= 4 || 2L * missingUnique >= footprintUnique;
     }
 
     static ValidationResult validate(PlanningSnapshot snapshot,

@@ -11,10 +11,13 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -215,6 +218,63 @@ final class BuildFrameTest {
 
     private static RoadSpan span(int from, int to, SpanType type) {
         return new RoadSpan(new BlockPos(from, 64, 0), new BlockPos(to, 64, 0), type);
+    }
+
+    @Test
+    void 保护缺口两侧桥跨各自符合限长时允许发布() {
+        var cfg = new ModConfig();
+        cfg.bridge().setMaxLengthBlocks(8);
+        cfg.bridge().setMergeGap(32);
+        cfg.bridge().setUseBuoysInstead(false);
+        var bridge = span(0, 20, SpanType.BRIDGE);
+        var gaps = List.of(bridge, span(8, 12, SpanType.PROTECTED_GAP));
+        var line = stations(21);
+        try (var ignored = ConfigService.useRouteSettings(cfg.snapshot())) {
+            // 连续二十格桥仍超过八格上限，缺口只终止自身覆盖的施工区间。
+            var continuous = new RoadData(1, 0, List.of(), List.of(), line, List.of(bridge),
+                    line.stream().map(s -> s.middlePos().getY()).toList(), 1L, 2L);
+            assertEquals("bridge-over-length-limit", RoadDataValidator.validateForPublication(continuous).reason());
+            for (var ordered : List.of(line, line.reversed())) {
+                var road = new RoadData(1, 0, List.of(), List.of(), ordered, gaps,
+                        ordered.stream().map(s -> s.middlePos().getY()).toList(), 1L, 2L);
+                assertTrue(RoadDataValidator.validateForPublication(road).valid(),
+                        "两侧各七格的实际桥跨应能发布");
+                var frame = BuildFrame.of(900L, ordered, gaps, cfg);
+                assertEquals(-1, frame.firstSkippedStation());
+                assertEquals(2, frame.mergedRanges().size(), "最大合并间距也不能重新跨过保护缺口");
+                for (int i = 0; i < ordered.size(); i++) {
+                    int x = ordered.get(i).middlePos().getX();
+                    assertEquals(x < 8 || x > 12, frame.isBridge()[i], "x=" + x);
+                }
+            }
+        }
+    }
+
+    @Test
+    void 缺口外的超长桥仍按各自区间拒建() {
+        var cfg = new ModConfig();
+        cfg.bridge().setMaxLengthBlocks(8);
+        cfg.bridge().setUseBuoysInstead(false);
+        var spans = List.of(span(0, 20, SpanType.BRIDGE), span(15, 14, SpanType.PROTECTED_GAP));
+        var result = BuildFrame.of(901L, stations(21), spans, cfg).copyForUser();
+        assertEquals(1, result.mergedRanges().size());
+        assertEquals(16, result.mergedRanges().getFirst()[0]);
+        assertEquals(20, result.mergedRanges().getFirst()[1]);
+        for (int i = 0; i <= 20; i++) {
+            assertEquals(i <= 13, result.skipSegments()[i], "超长左侧桥应独立拒建，station=" + i);
+            assertEquals(i >= 16, result.isBridge()[i], "合规右侧桥应独立保留，station=" + i);
+        }
+    }
+
+    @Test
+    void 全桥为缺口时不产生桥体也不产生限长拒建() {
+        var cfg = new ModConfig();
+        cfg.bridge().setMaxLengthBlocks(8);
+        var spans = List.of(span(0, 20, SpanType.BRIDGE), span(20, 0, SpanType.PROTECTED_GAP));
+        var result = BuildFrame.of(902L, stations(21), spans, cfg);
+        assertTrue(result.mergedRanges().isEmpty());
+        assertEquals(-1, result.firstSkippedStation());
+        for (boolean bridge : result.isBridge()) assertFalse(bridge);
     }
 
     @Test

@@ -147,6 +147,70 @@ final class AccurateHeightSamplerCacheTest {
     }
 
     @Test
+    void chunkPrefetchReusesStoredColumnsAfterReopeningTheSampler() {
+        var backend = new CountingBackend();
+        var store = new ColumnStore();
+        var points = List.of(new BlockPos(-15, 0, -1), new BlockPos(-14, 0, -1));
+        var previous = new AccurateHeightSampler(null, backend, store);
+        var expected = previous.samplePositions(points);
+        previous.clear();
+        var reopened = new AccurateHeightSampler(null, backend, store);
+        try {
+            assertEquals(expected, reopened.sampleByChunk(points));
+            assertEquals(0, backend.chunkCalls.get(), "磁盘列已齐全，不应启动整块后端");
+            assertEquals(2, backend.columnsRequested.get());
+        } finally {
+            reopened.clear();
+        }
+    }
+
+    @Test
+    void chunkPrefetchCombinesStoredAndMemoryColumnsBeforeFillingOneMissingColumn() {
+        var backend = new CountingBackend();
+        var store = new ColumnStore();
+        var stored = new BlockPos(2, 0, 3);
+        var memory = stored.east();
+        var missing = memory.east();
+        var savedSample = new AccurateHeightSample(92, 87, 92);
+        var memorySample = new AccurateHeightSample(91, 86, 91);
+        store.saveSamples(Map.of(AccurateHeightSample.key(stored.getX(), stored.getZ()), savedSample));
+        var sampler = new AccurateHeightSampler(null, backend, store);
+        sampler.putColumnCached(AccurateHeightSample.key(memory.getX(), memory.getZ()), memorySample);
+        try {
+            var points = List.of(stored, memory, missing, stored.above(), missing.below());
+            var result = sampler.sampleByChunk(points);
+            assertEquals(3, result.size());
+            assertEquals(savedSample, result.get(AccurateHeightSample.key(stored.getX(), stored.getZ())));
+            assertEquals(memorySample, result.get(AccurateHeightSample.key(memory.getX(), memory.getZ())));
+            assertEquals(0, backend.chunkCalls.get(), "内存和磁盘命中后只剩一列，不能扩大为整块");
+            assertEquals(1, backend.columnsRequested.get());
+            assertEquals(result, sampler.sampleByChunk(points));
+            assertEquals(1, backend.positionCalls.get(), "补齐结果应被后续请求复用");
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    /** 只持久化逐列记录，重开时不提供整块缓存，模拟正式网格和逐列采样的保存方式。 */
+    private static final class ColumnStore implements AccurateSampleStore {
+        private final Map<Long, AccurateHeightSample> samples = new LinkedHashMap<>();
+
+        @Override public Map<Long, AccurateHeightChunk> loadChunks(Collection<Long> keys) { return Map.of(); }
+
+        @Override public Map<Long, AccurateHeightSample> loadSamples(Collection<Long> keys) {
+            var result = new LinkedHashMap<Long, AccurateHeightSample>();
+            for (long key : keys) {
+                var sample = samples.get(key);
+                if (sample != null) result.put(key, sample);
+            }
+            return result;
+        }
+
+        @Override public void saveChunks(Map<Long, AccurateHeightChunk> chunks) {}
+        @Override public void saveSamples(Map<Long, AccurateHeightSample> values) { samples.putAll(values); }
+    }
+
+    @Test
     void identicalRequestHitsCacheWithoutResampling() {
         CountingBackend backend = new CountingBackend();
         AccurateHeightSampler sampler = sampler(backend);

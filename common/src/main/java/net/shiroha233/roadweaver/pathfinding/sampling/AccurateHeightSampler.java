@@ -245,10 +245,12 @@ public final class AccurateHeightSampler {
         return columnBatch.samplePositions(positions, progress, false);
     }
 
-    /** 同块至少缺两列才预取整块。网格和逐列入口已发布的高度可直接复用。 */
+    /** 先复用内存和磁盘已有列，同块仍缺两列时才预取整块。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
         ensureOpen();
+        // 规则网格和逐列补采保存的是列记录。重开后先批量读回，避免把两个已存列当成冷整块。
+        var known = cachedSamples(positions);
         var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(positions.size());
         var byChunk = new Long2ObjectLinkedOpenHashMap<List<BlockPos>>();
         for (BlockPos position : positions) {
@@ -256,7 +258,7 @@ public final class AccurateHeightSampler {
             long key = AccurateHeightSample.key(position.getX(), position.getZ());
             if (samples.containsKey(key)) continue;
             // 空值仅占位去重，同一列在不同高度多次经过也只统计一个缺口。
-            var cached = columnShard(key).get(key);
+            var cached = known.get(key);
             samples.put(key, cached);
             if (cached != null) {
                 AccurateSamplingStats.recordColumnCacheHit();
