@@ -1070,5 +1070,6 @@
   "config.roadweaver.unit.%": "%",
   "config.roadweaver.unit.0-1": "0-1",
   "config.roadweaver.unit.0-100": "0-100",
-  "config.roadweaver.unit.MiB": "MiB"
+  "config.roadweaver.unit.MiB": "MiB",
+  "gui.roadweaver.map.terrain_approximate": "此处地形尚未就绪，控制点暂沿用参考高度，可手动调整。"
 }

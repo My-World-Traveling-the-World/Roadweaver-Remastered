@@ -200,6 +200,8 @@ public class MapSnapshot {
             if (pos == null) continue;
             hash ^= pos.getX();
             hash *= 0x100000001b3L;
+            hash ^= pos.getY();
+            hash *= 0x100000001b3L;
             hash ^= pos.getZ();
             hash *= 0x100000001b3L;
         }

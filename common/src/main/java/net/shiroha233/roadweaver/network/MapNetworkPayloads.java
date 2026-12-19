@@ -20,11 +20,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class MapNetworkPayloads {
 
-    public static final CustomPacketPayload.Type<MapRequestRectPayload> REQ_RECT = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_request_rect"));
-    public static final CustomPacketPayload.Type<MapSnapshotPayload> SNAP = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot"));
-    public static final CustomPacketPayload.Type<MapPatchPayload> PATCH = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_patch"));
+    public static final CustomPacketPayload.Type<MapRequestRectPayload> REQ_RECT = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_request_rect_3d"));
+    public static final CustomPacketPayload.Type<MapSnapshotPayload> SNAP = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot_3d"));
+    public static final CustomPacketPayload.Type<MapPatchPayload> PATCH = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_patch_3d"));
     public static final CustomPacketPayload.Type<MapPartPayload> PART = new CustomPacketPayload.Type<>(
-            ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot_part"));
+            ResourceLocation.fromNamespaceAndPath("roadweaver", "map_snapshot_part_3d"));
     private static final AtomicLong NEXT_BATCH = new AtomicLong();
     public static final CustomPacketPayload.Type<MapTeleportPayload> TP_REQ = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_teleport"));
     public static final CustomPacketPayload.Type<MapTeleportAckPayload> TP_ACK = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_teleport_ack"));
@@ -32,7 +32,7 @@ public class MapNetworkPayloads {
     public static final CustomPacketPayload.Type<MapDeleteConnectionPayload> DELETE_REQ = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_delete_connection"));
     public static final CustomPacketPayload.Type<MapAccessSyncPayload> ACCESS_SYNC = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_access_sync"));
     public static final CustomPacketPayload.Type<MapSearchRequestPayload> SEARCH_REQ = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_search_request"));
-    public static final CustomPacketPayload.Type<MapSearchResponsePayload> SEARCH_RESP = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_search_response"));
+    public static final CustomPacketPayload.Type<MapSearchResponsePayload> SEARCH_RESP = new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_search_response_3d"));
 
     public record MapRequestRectPayload(int requestSeq,
                                         ResourceLocation dimension,
@@ -293,7 +293,7 @@ public class MapNetworkPayloads {
                     buf.writeVarInt(count);
                     for (int i = 0; i < count; i++) {
                         MapSearchResult result = value.results.get(i);
-                        buf.writeBlockPos(result.pos());
+                        MapSnapshotCodec.writePosition(buf, result.pos());
                         buf.writeUtf(result.structureId(), 256);
                         buf.writeVarInt(result.source() + 1);
                     }
@@ -309,7 +309,7 @@ public class MapNetworkPayloads {
                     ArrayList<MapSearchResult> results = new ArrayList<>(count);
                     for (int i = 0; i < count; i++) {
                         results.add(new MapSearchResult(
-                                buf.readBlockPos(),
+                                MapSnapshotCodec.readPosition(buf),
                                 buf.readUtf(256),
                                 buf.readVarInt() - 1));
                     }

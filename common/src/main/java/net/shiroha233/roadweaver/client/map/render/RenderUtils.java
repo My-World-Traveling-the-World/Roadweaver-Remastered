@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.client.map.render;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.core.BlockPos;
+import com.mojang.math.Axis;
 import net.shiroha233.roadweaver.client.map.MapView;
 import net.shiroha233.roadweaver.client.map.ui.Rect;
 
@@ -13,6 +15,15 @@ public record RenderUtils(GuiGraphics graphics, Rect bounds) {
 
     public int screenY(MapView view, int blockZ) {
         return view.toScreenY(blockZ, bounds.y(), 0, bounds.height());
+    }
+
+    /** 方块图标对齐块中心，旧俯视图保留原整数像素定位。 */
+    public int screenX(MapView view, BlockPos point) {
+        return view.toScreenX(point, bounds.x(), 0, bounds.width());
+    }
+
+    public int screenY(MapView view, BlockPos point) {
+        return view.toScreenY(point, bounds.y(), 0, bounds.height());
     }
 
     public void drawLine(int x1, int y1, int x2, int y2, int color) {
@@ -28,33 +39,37 @@ public record RenderUtils(GuiGraphics graphics, Rect bounds) {
     }
 
     void drawThickDashedLine(int x1, int y1, int x2, int y2, int color, int thickness, int dash, int gap) {
-        // 沿两个坐标轴对称扩展，偶数线宽也要保留中心像素。
-        int half = Math.max(1, thickness) / 2;
-        for (int ox = -half; ox <= half; ox++) {
-            for (int oy = -half; oy <= half; oy++) {
-                stroke(x1 + ox, y1 + oy, x2 + ox, y2 + oy, color, dash, gap);
-            }
-        }
+        stroke(x1, y1, x2, y2, color, Math.max(1, thickness), dash, gap);
     }
 
-    /** 周期为零时画实线。虚线从原端点计步，裁剪只影响落笔位置，平移视口时虚线相位稳定。 */
     private void stroke(int x1, int y1, int x2, int y2, int color, int dash, int gap) {
-        int steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
-        if (steps == 0) {
-            drawPoint(x1, y1, 1, color);
+        stroke(x1, y1, x2, y2, color, 1, dash, gap);
+    }
+
+    /** 每条实线提交一个旋转矩形，虚线按段提交，裁剪由本帧地图视口统一处理。 */
+    private void stroke(int x1, int y1, int x2, int y2, int color, int thickness, int dash, int gap) {
+        double length = Math.hypot((double) x2 - x1, (double) y2 - y1);
+        if (length == 0) {
+            drawPoint(x1, y1, thickness, color);
             return;
         }
-        float x = x1;
-        float y = y1;
-        float dx = (x2 - x1) / (float) steps;
-        float dy = (y2 - y1) / (float) steps;
-        int period = dash + gap;
-        for (int i = 0; i <= steps; i++) {
-            if (period == 0 || i % period < dash) {
-                drawPoint(Math.round(x), Math.round(y), 1, color);
+        var pose = graphics.pose();
+        pose.pushPose();
+        try {
+            pose.translate(x1, y1, 0);
+            pose.mulPose(Axis.ZP.rotation((float) Math.atan2((double) y2 - y1, (double) x2 - x1)));
+            int half = thickness / 2;
+            int end = (int) Math.ceil(length);
+            if (dash <= 0) {
+                graphics.fill(0, -half, end, thickness - half, color);
+            } else {
+                int period = Math.max(1, dash) + Math.max(1, gap);
+                for (int start = 0; start < end; start += period) {
+                    graphics.fill(start, -half, Math.min(end, start + dash), thickness - half, color);
+                }
             }
-            x += dx;
-            y += dy;
+        } finally {
+            pose.popPose();
         }
     }
 

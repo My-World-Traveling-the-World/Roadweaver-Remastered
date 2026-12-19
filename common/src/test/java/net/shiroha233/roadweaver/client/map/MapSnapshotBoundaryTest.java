@@ -94,4 +94,27 @@ class MapSnapshotBoundaryTest {
             buffer.release();
         }
     }
+
+    @Test void snapshotPreservesExtendedWorldHeightsAndStackedRoads() {
+        for (int height : new int[]{-64, 0, 2047, 2048, 3200, 5999}) {
+            var point = new BlockPos(-30_000_000, height, 30_000_000);
+            var ground = List.of(point, point.east());
+            var upper = List.of(point.above(20), point.above(20).east());
+            var snapshot = new MapSnapshot(List.of(point), List.of(new StructureConnection(point, point.east())),
+                    List.of(new StructureInfo(point, "minecraft:village")), List.of(ground, upper));
+            var payload = new MapSnapshotPayload(7, ResourceLocation.withDefaultNamespace("overworld"),
+                    MapLoadPhase.ROADS, 0, snapshot);
+            var buffer = new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                MapSnapshotPayload.CODEC.encode(buffer, payload);
+                var decoded = MapSnapshotPayload.CODEC.decode(buffer).snapshot();
+                assertEquals(snapshot.structures(), decoded.structures());
+                assertEquals(snapshot.connections(), decoded.connections());
+                assertEquals(snapshot.roadPolylines(), decoded.roadPolylines());
+                assertEquals(0, buffer.readableBytes());
+            } finally {
+                buffer.release();
+            }
+        }
+    }
 }

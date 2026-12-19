@@ -26,8 +26,8 @@ public final class MapRenderers {
         int size = Math.max(MapTheme.STRUCTURE_MARKER_SIZE, pointSize) + 2;
         for (BlockPos point : snapshot.structures()) {
             if (!view.isInViewWorld(point.getX(), point.getZ())) continue;
-            int x = canvas.screenX(view, point.getX());
-            int y = canvas.screenY(view, point.getZ());
+            int x = canvas.screenX(view, point);
+            int y = canvas.screenY(view, point);
             StructureIconRenderer.render(canvas, font, snapshot.structureName(point), x, y, size);
         }
     }
@@ -39,10 +39,10 @@ public final class MapRenderers {
             BlockPos from = connection.from();
             BlockPos to = connection.to();
             if (!view.segmentInViewWorld(from.getX(), from.getZ(), to.getX(), to.getZ())) continue;
-            int x1 = canvas.screenX(view, from.getX());
-            int y1 = canvas.screenY(view, from.getZ());
-            int x2 = canvas.screenX(view, to.getX());
-            int y2 = canvas.screenY(view, to.getZ());
+            int x1 = canvas.screenX(view, from);
+            int y1 = canvas.screenY(view, from);
+            int x2 = canvas.screenX(view, to);
+            int y2 = canvas.screenY(view, to);
             switch (connection.status()) {
                 case PLANNED -> canvas.drawThickLine(x1, y1, x2, y2, MapTheme.COLOR_PLANNED, thickness);
                 case GENERATING -> canvas.drawThickDashedLine(x1, y1, x2, y2, MapTheme.COLOR_GENERATING,
@@ -60,14 +60,24 @@ public final class MapRenderers {
         // 以横向约 16 像素为抽样间距，远景时步长最多为 160 格。
         float scale = (float) view.pxPerBlockX(canvas.bounds().width());
         int step = Math.max(1, Math.round(16 / Math.max(0.1f, scale)));
-        cache.forEachVisible(polylines, step, view::segmentInViewWorld, (x1, z1, x2, z2) ->
-                canvas.drawThickLine(canvas.screenX(view, x1), canvas.screenY(view, z1),
-                        canvas.screenX(view, x2), canvas.screenY(view, z2), MapTheme.COLOR_COMPLETED, thickness));
+        cache.forEachVisible3d(polylines, step, view::segmentInViewWorld, (x1, y1, z1, x2, y2, z2) -> {
+            double offset = view.projection().oblique() ? 0.5 : 0;
+            int sx1 = view.screenX(x1 + offset, z1 + offset, canvas.bounds().x(), 0, canvas.bounds().width());
+            int sy1 = view.screenY(x1 + offset, y1, z1 + offset, canvas.bounds().y(), 0, canvas.bounds().height());
+            int sx2 = view.screenX(x2 + offset, z2 + offset, canvas.bounds().x(), 0, canvas.bounds().width());
+            int sy2 = view.screenY(x2 + offset, y2, z2 + offset, canvas.bounds().y(), 0, canvas.bounds().height());
+            canvas.drawThickLine(sx1, sy1, sx2, sy2, MapTheme.COLOR_COMPLETED, thickness);
+        });
     }
 
     @FunctionalInterface
     public interface RoadLineConsumer {
         void draw(int x1, int z1, int x2, int z2);
+    }
+
+    @FunctionalInterface
+    public interface RoadLine3dConsumer {
+        void draw(int x1, int y1, int z1, int x2, int y2, int z2);
     }
 
     /** 屏幕会话内按不可变折线列表和实际抽样步长缓存世界坐标；平移每帧仍用当前视口。 */
@@ -78,6 +88,12 @@ public final class MapRenderers {
 
         public void forEachVisible(List<List<BlockPos>> polylines, int step, SegmentInView inView,
                                    RoadLineConsumer consumer) {
+            forEachVisible3d(polylines, step, inView,
+                    (x1, y1, z1, x2, y2, z2) -> consumer.draw(x1, z1, x2, z2));
+        }
+
+        public void forEachVisible3d(List<List<BlockPos>> polylines, int step, SegmentInView inView,
+                                     RoadLine3dConsumer consumer) {
             if (source != polylines) {
                 // 删路、切维度、更新快照和过滤列表都可能复用同一缩放档位。
                 source = polylines;
@@ -89,9 +105,11 @@ public final class MapRenderers {
                 if (lod.size() >= MAX_LOD_STEPS) lod.remove(lod.keySet().iterator().next());
                 lod.put(step, segments);
             }
-            for (int i = 0; i < segments.length; i += 4) {
-                int x1 = segments[i], z1 = segments[i + 1], x2 = segments[i + 2], z2 = segments[i + 3];
-                if (inView.test(x1, z1, x2, z2)) consumer.draw(x1, z1, x2, z2);
+            for (int i = 0; i < segments.length; i += 6) {
+                if (inView.test(segments[i], segments[i + 2], segments[i + 3], segments[i + 5])) {
+                    consumer.draw(segments[i], segments[i + 1], segments[i + 2],
+                            segments[i + 3], segments[i + 4], segments[i + 5]);
+                }
             }
         }
 
@@ -103,7 +121,8 @@ public final class MapRenderers {
                 BlockPos keep = pl.getFirst();
                 for (int i = 1; i < pl.size(); i++) {
                     BlockPos curr = pl.get(i);
-                    if (Math.abs(curr.getX() - keep.getX()) + Math.abs(curr.getZ() - keep.getZ()) < step) continue;
+                    if (Math.abs(curr.getX() - keep.getX()) + Math.abs(curr.getZ() - keep.getZ()) < step
+                            && curr.getY() == keep.getY()) continue;
                     append(segments, keep, curr);
                     keep = curr;
                 }
@@ -115,8 +134,10 @@ public final class MapRenderers {
 
         private static void append(IntArrayList segments, BlockPos from, BlockPos to) {
             segments.add(from.getX());
+            segments.add(from.getY());
             segments.add(from.getZ());
             segments.add(to.getX());
+            segments.add(to.getY());
             segments.add(to.getZ());
         }
     }

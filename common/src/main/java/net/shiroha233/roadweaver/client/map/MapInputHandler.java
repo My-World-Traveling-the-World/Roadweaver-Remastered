@@ -52,9 +52,8 @@ public final class MapInputHandler {
         int contentW = mapW - innerPad * 2;
         int contentH = mapH - innerPad * 2;
         double factor = delta > 0 ? 0.9 : 1.1;
-        double cx = view.screenToWorldX(mouseX, mapX, innerPad, contentW);
-        double cz = view.screenToWorldZ(mouseY, mapY, innerPad, contentH);
-        view.applyZoomAround(cx, cz, factor, contentW, contentH, MapTheme.GRID_TARGET_PX);
+        view.zoomAtScreen(mouseX - mapX - innerPad, mouseY - mapY - innerPad,
+                factor, contentW, contentH, MapTheme.GRID_TARGET_PX);
         
         state.scheduleZoomDebounce(MapTheme.ZOOM_DEBOUNCE_MS);
         state.closeContextMenu();
@@ -167,15 +166,15 @@ public final class MapInputHandler {
                 return true;
             }
             case GLFW.GLFW_KEY_EQUAL, GLFW.GLFW_KEY_KP_ADD -> {
-                double cx = (view.getMinX() + view.getMaxX()) / 2;
-                double cz = (view.getMinZ() + view.getMaxZ()) / 2;
+                double cx = view.centerU();
+                double cz = view.centerV();
                 view.applyZoomAround(cx, cz, 0.8, contentW, contentH, MapTheme.GRID_TARGET_PX);
                 callbacks.onRequestView();
                 return true;
             }
             case GLFW.GLFW_KEY_MINUS, GLFW.GLFW_KEY_KP_SUBTRACT -> {
-                double cx = (view.getMinX() + view.getMaxX()) / 2;
-                double cz = (view.getMinZ() + view.getMaxZ()) / 2;
+                double cx = view.centerU();
+                double cz = view.centerV();
                 view.applyZoomAround(cx, cz, 1.25, contentW, contentH, MapTheme.GRID_TARGET_PX);
                 callbacks.onRequestView();
                 return true;
@@ -219,8 +218,8 @@ public final class MapInputHandler {
         List<BlockPos> structures = snapshot.structures();
         for (BlockPos p : structures) {
             if (!view.isInViewWorld(p.getX(), p.getZ())) continue;
-            int x = view.toScreenX(p.getX(), mapX, innerPad, contentW);
-            int y = view.toScreenY(p.getZ(), mapY, innerPad, contentH);
+            int x = view.toScreenX(p, mapX, innerPad, contentW);
+            int y = view.toScreenY(p, mapY, innerPad, contentH);
             int dx = (int) Math.abs(x - mouseX);
             int dy = (int) Math.abs(y - mouseY);
             int d2 = dx * dx + dy * dy;

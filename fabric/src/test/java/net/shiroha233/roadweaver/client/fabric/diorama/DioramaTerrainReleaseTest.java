@@ -29,27 +29,30 @@ class DioramaTerrainReleaseTest {
         }
     }
 
-    @Test void remappedRoadPackageLinksOnlyToDioramasReadSide() throws Exception {
+    @Test void remappedRoadPackageUsesPublicViewportAndPickingWithoutOwningTheSharedMap() throws Exception {
         try (var road = new ZipFile(System.getProperty("roadJar"));
              var diorama = new ZipFile(System.getProperty("dioramaReleaseJar"))) {
             var calls = new HashSet<String>();
             for (var method : node(road, TERRAIN).methods) for (var insn : method.instructions) {
                 if (insn instanceof MethodInsnNode call && call.owner.startsWith("dev/diorama/")) {
                     assertTrue(node(diorama, call.owner).methods.stream()
-                            .anyMatch(m -> m.name.equals(call.name) && m.desc.equals(call.desc)), call.owner + "." + call.name);
+                            .anyMatch(m -> m.name.equals(call.name) && m.desc.equals(call.desc)
+                                    && (m.access & org.objectweb.asm.Opcodes.ACC_PUBLIC) != 0), call.owner + "." + call.name);
                     calls.add(call.owner + "." + call.name);
                 } else if (insn instanceof FieldInsnNode field && field.owner.startsWith("dev/diorama/")) {
                     assertTrue(node(diorama, field.owner).fields.stream()
                             .anyMatch(f -> f.name.equals(field.name) && f.desc.equals(field.desc)), field.name);
-                    assertEquals("dev/diorama/data/ChunkSnapshot.minSectionY", field.owner + "." + field.name);
+                    assertTrue(node(diorama, field.owner).fields.stream().anyMatch(f -> f.name.equals(field.name)
+                            && (f.access & org.objectweb.asm.Opcodes.ACC_PUBLIC) != 0));
                 }
             }
-            assertEquals(Set.of("dev/diorama/MapSession.get", "dev/diorama/MapSession.map",
+            assertTrue(calls.containsAll(Set.of("dev/diorama/MapSession.get", "dev/diorama/MapSession.map",
                     "dev/diorama/ServerRules.minimapAllowed", "dev/diorama/ServerRules.mapOff",
-                    "dev/diorama/render/MapLevel.roofless", "dev/diorama/render/MapLevel.worldChunk",
-                    "dev/diorama/render/MapLevel.fogOfWar", "dev/diorama/render/MapLevel.isSeen",
-                    "dev/diorama/data/ChunkSnapshot.surface", "dev/diorama/data/ChunkSnapshot.sectionCount",
-                    "dev/diorama/data/ChunkSnapshot.section"), calls);
+                    "dev/diorama/render/MapViewport.draw", "dev/diorama/render/MapViewport.close",
+                    "dev/diorama/render/MapLevel.savedSpot", "dev/diorama/bake/MapPick.pick",
+                    "dev/diorama/Projection.sin", "dev/diorama/Projection.cos")), calls.toString());
+            assertFalse(calls.stream().anyMatch(name -> name.endsWith("MapLevel.close") || name.endsWith("MapLevel.update")));
+
         }
     }
 

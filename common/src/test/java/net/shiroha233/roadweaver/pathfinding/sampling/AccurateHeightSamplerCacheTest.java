@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 以计数后端验证精确地形缓存复用，包括重复请求、分片容量竞争，以及同块多列只读整块一次。
+ * 以计数后端验证精确地形缓存复用，包括重复请求、分片容量竞争，以及稀疏缺列不扩大为整块。
  */
 final class AccurateHeightSamplerCacheTest {
 
@@ -54,7 +54,8 @@ final class AccurateHeightSamplerCacheTest {
                 int[] oceanFloor = new int[AccurateHeightChunk.COLUMN_COUNT];
                 int[] motionBlocking = new int[AccurateHeightChunk.COLUMN_COUNT];
                 for (int index = 0; index < AccurateHeightChunk.COLUMN_COUNT; index++) {
-                    int value = 64 + Math.floorMod(chunkX * 31 + chunkZ * 17 + index, 24);
+                    int value = 64 + Math.floorMod((chunkX * 16 + (index & 15)) * 31
+                            + (chunkZ * 16 + (index >> 4)) * 17, 24);
                     worldSurface[index] = value;
                     oceanFloor[index] = value - 4;
                     motionBlocking[index] = value;
@@ -141,7 +142,8 @@ final class AccurateHeightSamplerCacheTest {
         assertEquals(mixed, sampler.samplePositions(List.of(first, second, third)));
 
         var dense = sampler.sampleByChunk(List.of(first, third.east(), third.east(2)));
-        assertEquals(1, backend.chunkCalls.get(), "同块两个新缺口仍应合并预取");
+        assertEquals(0, backend.chunkCalls.get(), "同块两个新缺口不能扩大为 256 列");
+        assertEquals(5, backend.columnsRequested.get(), "已有三列应继续复用，仅补两列");
         assertEquals(3, dense.size());
         assertEquals(cached.get(AccurateHeightSample.key(-15, -1)), dense.get(AccurateHeightSample.key(-15, -1)));
     }
@@ -240,13 +242,12 @@ final class AccurateHeightSamplerCacheTest {
         assertTrue(sampler.cachedSample(target.getX(), target.getZ()) != null,
                 "target chunk column must be cached right after the first request");
 
-        // 制造 shard 竞争：访问数百个其它 chunk 的列（每 chunk 2 列，走整块路径）。
-        List<BlockPos> churn = new ArrayList<>();
+        // 显式预取数百个整块，验证整块分片竞争不会挤掉独立的逐列缓存。
+        List<Long> churn = new ArrayList<>();
         for (int index = 0; index < 300; index++) {
-            churn.add(new BlockPos(4096 + index * 16, 0, 4096));
-            churn.add(new BlockPos(4096 + index * 16 + 1, 0, 4096));
+            churn.add(ChunkPos.asLong(256 + index, 256));
         }
-        sampler.sampleByChunk(churn);
+        sampler.sampleChunks(churn);
         int callsAfterChurn = backend.chunkCalls.get();
         assertEquals(callsAfterTarget + 1, callsAfterChurn,
                 "churn request must be one batch call (no per-column fallback)");
@@ -262,10 +263,10 @@ final class AccurateHeightSamplerCacheTest {
     }
 
     @Test
-    void sampleByChunkFetchesEachChunkOnceAndResolvesEveryColumn() {
+    void sampleByChunkOnlyComputesTheRequestedSparseColumns() {
         CountingBackend backend = new CountingBackend();
         AccurateHeightSampler sampler = sampler(backend);
-        // 12 个 chunk，每个 chunk 取 6 列：整块路径应当每个 chunk 只调用一次。
+        // 12 个区块各需 6 列，应只补 72 列，不能扩大成 3072 列。
         List<BlockPos> positions = new ArrayList<>();
         for (int chunk = 0; chunk < 12; chunk++) {
             int baseX = chunk * 32;
@@ -277,9 +278,40 @@ final class AccurateHeightSamplerCacheTest {
         Map<Long, AccurateHeightSample> samples = sampler.sampleByChunk(positions);
 
         assertEquals(positions.size(), samples.size(), "every requested column must resolve");
-        assertEquals(1, backend.chunkCalls.get(), "all chunks must be fetched in one batch call");
-        assertEquals(0, backend.positionCalls.get(), "dense chunks must not use the sparse column path");
-        assertEquals(12, sampler.cachedChunkCount(), "each chunk must stay cached");
+        assertEquals(0, backend.chunkCalls.get(), "窄路采样不能隐式预取整块");
+        assertEquals(1, backend.positionCalls.get(), "所有缺列共用一个批次");
+        assertEquals(72, backend.columnsRequested.get());
+        assertEquals(samples, sampler.sampleByChunk(positions));
+        assertEquals(1, backend.positionCalls.get(), "复查应复用首次结果");
+        assertEquals(0, sampler.cachedChunkCount());
+    }
+
+    @Test
+    void sampleByChunkKeepsSparseDenseAndNegativeCoordinateResultsEquivalent() {
+        for (int count : new int[]{2, 127, 128, 255, 256}) {
+            var backend = new CountingBackend();
+            var sampler = sampler(backend);
+            var points = new ArrayList<BlockPos>();
+            for (int column = 0; column < count; column++) {
+                points.add(new BlockPos(-32 + (column & 15), 70, -16 + (column >> 4)));
+            }
+            try {
+                var result = sampler.sampleByChunk(points);
+                assertEquals(count, result.size());
+                for (var point : points) {
+                    int value = 64 + Math.floorMod(point.getX() * 31 + point.getZ() * 17, 24);
+                    assertEquals(new AccurateHeightSample(value, value - 4, value),
+                            result.get(AccurateHeightSample.key(point.getX(), point.getZ())));
+                }
+                assertEquals(count == 256 ? 1 : 0, backend.chunkCalls.get());
+                assertEquals(count == 256 ? 0 : count, backend.columnsRequested.get());
+                assertEquals(result, sampler.sampleByChunk(points));
+                assertEquals(count == 256 ? 1 : 0, backend.chunkCalls.get());
+                assertEquals(count == 256 ? 0 : 1, backend.positionCalls.get());
+            } finally {
+                sampler.clear();
+            }
+        }
     }
 
     @Test

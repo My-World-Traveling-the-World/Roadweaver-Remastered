@@ -134,6 +134,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(true);
 
         view.resetFromSnapshot(snapshot);
+        terrainBackground.prepare(view, mapBounds.width(), mapBounds.height());
 
         if (mc != null && mc.player != null) {
             view.calibrateInitialToPlayer(mc, mapBounds.width(), mapBounds.height(), MapTheme.GRID_TARGET_PX);
@@ -171,7 +172,9 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        terrainBackground.prepare(view, mapBounds.width(), mapBounds.height());
         view.lockAspect(mapBounds.width(), mapBounds.height());
+        view.limitZoom(mapBounds.width(), mapBounds.height());
         TerrainSamplingSessionSnapshot samplingSession = MapScreenQueries.terrainSamplingSession(minecraft);
         search.tick(System.currentTimeMillis(), currentDimensionId);
         snapshot = snapshotStore.snapshot();
@@ -182,19 +185,22 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
         RenderUtils canvas = new RenderUtils(g, mapBounds);
         g.fill(0, 0, width, height, MapTheme.COLOR_BACKGROUND);
-        if (!terrainBackground.render(g, view, mapBounds.width(), mapBounds.height())) {
-            xaeroBackground.render(canvas, minecraft, this, view, mouseX, mouseY, partialTick);
-        }
         // 描边随地图裁切，提示覆盖在状态栏上，两者共用同一帧的命中结果。
         boolean showHover = !contextMenu.isOpen() && !dockLayout.contains(mouseX, mouseY)
                 && !workspacePanel.contains(mouseX, mouseY, width, height, workspaceBottom);
         BlockPos hovered = showHover
                 ? MapInteraction.hoveredStructure(inputHandler, visibleSnapshot, mouseX, mouseY) : null;
-        g.enableScissor(mapBounds.x(), mapBounds.y(), mapBounds.right(), mapBounds.bottom());
-        try {
-            renderMapLayers(canvas, visibleSnapshot, hovered, mouseX, mouseY);
-        } finally {
-            g.disableScissor();
+        Runnable layers = () -> {
+            g.enableScissor(mapBounds.x(), mapBounds.y(), mapBounds.right(), mapBounds.bottom());
+            try {
+                renderMapLayers(canvas, visibleSnapshot, hovered, mouseX, mouseY);
+            } finally {
+                g.disableScissor();
+            }
+        };
+        if (!terrainBackground.render(g, view, mapBounds.width(), mapBounds.height(), layers)) {
+            xaeroBackground.render(canvas, minecraft, this, view, mouseX, mouseY, partialTick);
+            layers.run();
         }
 
         if (routeEditor.isActive()) renderRouteControls(g);
@@ -220,7 +226,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     private void renderMapLayers(RenderUtils canvas, MapSnapshot visible, BlockPos hovered, int mouseX, int mouseY) {
-        MapRenderers.renderGrid(canvas, font, view);
+        if (!view.projection().oblique()) MapRenderers.renderGrid(canvas, font, view);
         int thickness = computeThickness();
         MapRenderers.renderRoadPolylines(canvas, view, roadPolylineCache, visible.roadPolylines(), thickness);
         MapRenderers.renderStructures(canvas, font, view, visible, MapLayoutMetrics.pointSize(thickness));
@@ -552,7 +558,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private void selectSearchResult(MapSearchResult result) {
         if (result == null) return;
         BlockPos pos = result.pos();
-        view.centerOn(pos.getX(), pos.getZ(), mapBounds.width(), mapBounds.height());
+        view.centerOn(pos.getX(), pos.getY(), pos.getZ(), mapBounds.width(), mapBounds.height());
         workspacePanel.openDetails(pos);
         if (searchBox != null) searchBox.setFocused(false);
         onRequestView();
@@ -690,7 +696,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         BlockPos spawn = MapScreenQueries.resolveSpawn(mc);
         if (spawn == null) return;
 
-        view.centerOn(spawn.getX(), spawn.getZ(), mapBounds.width(), mapBounds.height());
+        view.centerOn(spawn.getX(), spawn.getY(), spawn.getZ(), mapBounds.width(), mapBounds.height());
         onRequestView();
     }
 

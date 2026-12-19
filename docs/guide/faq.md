@@ -27,7 +27,7 @@
 检查服务端是否通过 `/roadweaver mapaccess mode ops_only` 限制了地图权限。OP 可执行 `/roadweaver mapaccess info` 查看当前模式，并用 `/roadweaver mapaccess allow <玩家>` 授权或切回 `/roadweaver mapaccess mode all`。
 
 ### Q5：如何更换 H 地图的背景底图？
-无需手动切换开关：客户端会自动按优先级使用已安装的兼容模组底图——**Diorama `0.11.x+1.21/1.21.1` 俯视快照** → **Xaero's World Map 会话底图** → 道路自身采样底图。
+无需手动切换开关：客户端会自动按优先级使用已安装的兼容模组底图——**Diorama `0.11.x+1.21/1.21.1` 原生斜视地形** → **Xaero's World Map 会话底图** → 道路自身采样底图。
 
 ---
 

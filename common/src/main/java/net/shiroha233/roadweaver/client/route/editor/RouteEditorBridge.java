@@ -1,8 +1,4 @@
-/* 文件职责：把编辑器状态与地图界面接起来 —— 屏幕坐标↔世界坐标、命中检测、拖动语义。
- *
- * 单独成类是因为 RoadMapScreen 已 900+ 行；这里集中「转换逻辑」，
- * 屏幕只负责在合适的时机调用几个方法。
- */
+/* 文件职责：将地图投影、控制点拾取和拖动事件接入路线编辑器。 */
 package net.shiroha233.roadweaver.client.route.editor;
 
 import java.util.List;
@@ -16,20 +12,7 @@ import net.shiroha233.roadweaver.client.map.MapView;
 import net.shiroha233.roadweaver.route.PlayerRoute;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * 把 {@link RouteEditorState} 与地图界面的坐标/输入接起来。
- *
- * <h2>为什么单独一个类</h2>
- * {@code RoadMapScreen} 已经 900+ 行，直接往里塞编辑逻辑会让它更难维护。
- * 这里把「屏幕坐标 ↔ 世界坐标」「命中检测」「拖动语义」这些**转换逻辑**集中起来，
- * {@code RoadMapScreen} 只负责在合适的时机调用本类的几个方法。
- *
- * <h2>★ 拖动语义（与用户确认）</h2>
- * <pre>
- *   按下时命中控制点 → 拖动 = 挪那个点
- *   按下时在空白处   → 拖动 = 平移地图
- * </pre>
- */
+/** 控制点按下后可拖动位置，空白处拖动则平移地图。 */
 public final class RouteEditorBridge {
 
     private final RouteEditorState state = new RouteEditorState();
@@ -41,6 +24,7 @@ public final class RouteEditorBridge {
     private int mapX, mapY, innerPad;
 
     private final MapView view;
+    private CompletableFuture<BlockPos> pointPick;
 
     public RouteEditorBridge(MapView view) {
         this.view = view;
@@ -74,24 +58,10 @@ public final class RouteEditorBridge {
     // ─────────────────── 屏幕 → 世界 ───────────────────
 
     /**
-     * 屏幕坐标 → 世界方块坐标。
+     * 将鼠标位置还原为控制点。斜视地图优先拾取已有瓦片，未知处沿用当前参考高度。
+     * 俯视地图读取已加载地形，缺样时延续上一控制点的高度。
      *
-     * <h2>Y 不再硬编码 64</h2>
-     * 原实现一律返回 {@code Y=64}，问题是：
-     * <ul>
-     *   <li>对 {@link RouteKind#ROAD} 无所谓 —— 管线会重算贴地高度</li>
-     *   <li>但对 {@link RouteKind#BRIDGE} / {@link RouteKind#TUNNEL}，Y 就是**玩家
-     *       指定的桥面/隧道高度**，@64 是错的语义：在 y=100 的高原上画桥，
-     *       桥会被放到 64（比地面还低）。</li>
-     * </ul>
-     * 现在的策略：
-     * <ol>
-     *   <li>先试**真实地形采样**（主世界可用时）—— 桥/隧道也有个合理起点</li>
-     *   <li>取不到就退回**上一个控制点的高度**（延续玩家的最近意图）</li>
-     *   <li>再退回 64（海平面近似）</li>
-     * </ol>
-     *
-     * @return null 表示不在有效地图区域内
+     * @return 无有效视口时返回空值
      */
     @Nullable
     public BlockPos screenToBlock(double mouseX, double mouseY, int mapW, int mapH) {
@@ -103,10 +73,17 @@ public final class RouteEditorBridge {
         if (contentW <= 0 || contentH <= 0) {
             return null;
         }
-        double wx = view.screenToWorldX(mouseX, mapX, innerPad, contentW);
-        double wz = view.screenToWorldZ(mouseY, mapY, innerPad, contentH);
-        int bx = (int) Math.round(wx);
-        int bz = (int) Math.round(wz);
+        if (view.projection().oblique()) {
+            pointPick = view.pick(mouseX, mouseY, mapX, mapY, innerPad, contentW, contentH);
+            BlockPos picked = pointPick.getNow(null);
+            if (picked != null) return picked;
+            var route = state.route();
+            double y = route != null && !route.isEmpty() ? route.point(route.pointCount() - 1).pos().getY() : view.referenceY();
+            return BlockPos.containing(view.worldAt(mouseX, mouseY, y, mapX, mapY, innerPad, contentW, contentH));
+        }
+        var world = view.worldAt(mouseX, mouseY, view.referenceY(), mapX, mapY, innerPad, contentW, contentH);
+        int bx = (int) Math.round(world.x);
+        int bz = (int) Math.round(world.z);
 
         // ① 真实地形采样
         Integer ground = sampleGroundY(bx, bz);
@@ -181,6 +158,28 @@ public final class RouteEditorBridge {
                         applyGroundY(route, index, y);
                     }
                 }, mc::execute);
+    }
+
+    /** 已知瓦片异步返回时只补正仍未被玩家修改的同一个控制点。未知区域保留原高度平面。 */
+    private void snapPickedPoint(int index) {
+        PlayerRoute original = state.route();
+        var mc = Minecraft.getInstance();
+        var level = mc.level;
+        var screen = mc.screen;
+        pointPick.thenAcceptAsync(position -> {
+            if (mc.level != level || mc.screen != screen) return;
+            if (position != null) applyPickedPosition(original, index, position);
+            else if (mc.player != null) mc.player.displayClientMessage(net.minecraft.network.chat.Component
+                    .translatable("gui.roadweaver.map.terrain_approximate"), true);
+        }, mc::execute);
+    }
+
+    void applyPickedPosition(PlayerRoute original, int index, BlockPos position) {
+        var route = state.route();
+        if (original == null || route == null || !route.isEditable() || !route.id().equals(original.id())
+                || index < 0 || index >= route.pointCount() || route.point(index) != original.point(index)
+                || route.point(index).pos().equals(position)) return;
+        RouteEditorSession.get().update(route.replacePoint(index, route.point(index).withPos(position)));
     }
 
     // ─────────────────── 命中检测 ───────────────────
@@ -269,9 +268,7 @@ public final class RouteEditorBridge {
         }
 
         BlockPos world = screenToBlock(mouseX, mouseY, mapW, mapH);
-        if (world == null) {
-            return false;
-        }
+        if (world == null) return false;
 
         // 双击段中点 → 插入点；否则空白处追加一个点
         int seg = hitTestSegment(mouseX, mouseY);
@@ -282,7 +279,8 @@ public final class RouteEditorBridge {
             newIndex = state.appendPoint(world);
         }
         // ★ UX-13：新点若落在「已生成但未加载」的区块上，异步补正为真实地表高度
-        snapNewPointToGround(newIndex);
+        if (view.projection().oblique()) snapPickedPoint(newIndex);
+        else snapNewPointToGround(newIndex);
         // **保留选中**，不再 clearSelection()。
         //
         // 原先这里清掉选中，导致玩家放完点必须**再点一次**那个点才能
@@ -328,7 +326,16 @@ public final class RouteEditorBridge {
             return false;
         }
 
-        BlockPos world = screenToBlock(mouseX, mouseY, mapW, mapH);
+        var draggingRoute = state.route();
+        int draggingIndex = state.dragPointIndex();
+        BlockPos world = null;
+        if (draggingRoute != null && draggingIndex >= 0 && draggingIndex < draggingRoute.pointCount()) {
+            int y = draggingRoute.point(draggingIndex).pos().getY();
+            var point = view.worldAt(mouseX, mouseY, y, mapX, mapY, innerPad,
+                    mapW - innerPad * 2, mapH - innerPad * 2);
+            world = view.projection().oblique() ? BlockPos.containing(point)
+                    : new BlockPos((int) Math.round(point.x), y, (int) Math.round(point.z));
+        }
         if (world != null && state.dragPointIndex() >= 0) {
             int idx = state.dragPointIndex();
             var route = state.route();

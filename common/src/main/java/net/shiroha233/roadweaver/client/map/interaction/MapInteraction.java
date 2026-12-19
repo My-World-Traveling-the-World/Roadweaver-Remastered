@@ -22,8 +22,8 @@ public final class MapInteraction {
 
     public static void renderHoverHighlight(RenderUtils canvas, MapView view, BlockPos target) {
         if (target == null) return;
-        int x = canvas.screenX(view, target.getX());
-        int y = canvas.screenY(view, target.getZ());
+        int x = canvas.screenX(view, target);
+        int y = canvas.screenY(view, target);
         StructureIconRenderer.renderOutline(canvas, x, y, 14, 0xFFFFD54F);
     }
 
@@ -32,9 +32,10 @@ public final class MapInteraction {
         Component label;
         if (target == null) {
             Rect bounds = canvas.bounds();
-            int x = (int) Math.round(view.screenToWorldX(mouseX, bounds.x(), 0, bounds.width()));
-            int z = (int) Math.round(view.screenToWorldZ(mouseY, bounds.y(), 0, bounds.height()));
-            label = Component.translatable("gui.roadweaver.map.coord", x, z);
+            var point = view.worldAt(mouseX, mouseY, view.referenceY(), bounds.x(), bounds.y(), 0,
+                    bounds.width(), bounds.height());
+            label = Component.translatable("gui.roadweaver.map.coord", (int) Math.floor(point.x), (int) Math.floor(point.z));
+            if (view.projection().oblique()) label = Component.literal("≈ ").append(label);
         } else {
             String alias = ClientMapNotes.getAlias(target);
             String name = alias != null ? alias : snapshot.structureName(target);

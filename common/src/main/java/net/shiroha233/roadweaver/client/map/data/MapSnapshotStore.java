@@ -204,7 +204,7 @@ public final class MapSnapshotStore {
             if (pos == null) continue;
             BlockPos normalized = normalize(pos);
             long key = posKey(normalized);
-            structuresByPos.putIfAbsent(key, normalized);
+            structuresByPos.put(key, normalized);
             mergeStructureSource(key, snapshot.structureSource(pos));
             String name = snapshot.structureName(pos);
             mergeStructureName(key, name);
@@ -217,7 +217,7 @@ public final class MapSnapshotStore {
             if (info == null || info.pos() == null) continue;
             BlockPos normalized = normalize(info.pos());
             long key = posKey(normalized);
-            structuresByPos.putIfAbsent(key, normalized);
+            structuresByPos.put(key, normalized);
             int source = sources == null
                     ? MapStructureSource.UNKNOWN.id()
                     : sources.getOrDefault(normalized, MapStructureSource.UNKNOWN.id());
@@ -333,14 +333,14 @@ public final class MapSnapshotStore {
                 currentEdge = road.key();
                 currentPart = 0;
             }
-            roadsByKey.put(road.key(), flatten(road));
+            roadsByKey.put(road.key(), freezeRoad(road));
         }
     }
 
-    /** 网络折线通常已经投影到地图平面。只有带高度或可变坐标的输入才需要另存副本。 */
-    private static MapSnapshotPatch.RoadPolylinePatch flatten(MapSnapshotPatch.RoadPolylinePatch road) {
+    /** 快照保留世界高度，仅可变坐标需要冻结副本。 */
+    private static MapSnapshotPatch.RoadPolylinePatch freezeRoad(MapSnapshotPatch.RoadPolylinePatch road) {
         for (var point : road.points()) {
-            if (point.getY() != 0 || point instanceof BlockPos.MutableBlockPos) {
+            if (point instanceof BlockPos.MutableBlockPos) {
                 return new MapSnapshotPatch.RoadPolylinePatch(road.key(),
                         road.points().stream().map(MapSnapshotStore::normalize).toList());
             }
@@ -349,7 +349,7 @@ public final class MapSnapshotStore {
     }
 
     private static BlockPos normalize(BlockPos pos) {
-        return new BlockPos(pos.getX(), 0, pos.getZ());
+        return pos.immutable();
     }
 
     private static StructureConnection normalize(StructureConnection connection) {

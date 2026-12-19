@@ -81,7 +81,7 @@ final class MapRoadPolylineCacheTest {
         store.clearRoadLayer();
         assertEquals(List.of(), store.snapshot().roadPolylines());
         assertEquals(List.of(), store.loadedRects(MapLoadPhase.ROADS));
-        assertEquals(List.of(at(0, 0).atY(0)), store.snapshot().structures());
+        assertEquals(List.of(at(0, 0)), store.snapshot().structures());
         assertEquals(List.of(rect), store.loadedRects(MapLoadPhase.STRUCTURES));
     }
 

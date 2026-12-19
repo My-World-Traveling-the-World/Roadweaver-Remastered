@@ -245,7 +245,7 @@ public final class AccurateHeightSampler {
         return columnBatch.samplePositions(positions, progress, false);
     }
 
-    /** 先复用内存和磁盘已有列，同块仍缺两列时才预取整块。 */
+    /** 先复用已有样本，只补请求缺列；整块全部缺失时才走整块批量入口。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
         ensureOpen();
@@ -276,10 +276,10 @@ public final class AccurateHeightSampler {
             if (cached != null) {
                 AccurateSamplingStats.recordCacheHit();
                 copyChunkColumns(samples, cached, entry.getValue());
-            } else if (entry.getValue().size() >= 2) {
+            } else if (entry.getValue().size() == AccurateHeightChunk.COLUMN_COUNT) {
                 wholeChunks.add(chunkKey);
             } else {
-                sparse.add(entry.getValue().getFirst());
+                sparse.addAll(entry.getValue());
             }
         }
         if (!wholeChunks.isEmpty()) {

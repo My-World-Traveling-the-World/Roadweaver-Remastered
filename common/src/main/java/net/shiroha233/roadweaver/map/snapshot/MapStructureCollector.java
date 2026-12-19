@@ -46,7 +46,7 @@ public final class MapStructureCollector {
             if (info == null || info.pos() == null) continue;
             mergeBestStructureInfo(bestInfoByPos, info);
             BlockPos p = info.pos();
-            BlockPos normalized = new BlockPos(p.getX(), 0, p.getZ());
+            BlockPos normalized = p.immutable();
             structuresSet.add(normalized);
             sourcesByPos.put(normalized, storageSnapshot.sourceAt(p));
         }
@@ -62,13 +62,13 @@ public final class MapStructureCollector {
         long key = (((long) x) << 32) ^ (z & 0xffffffffL);
         StructureInfo prev = out.get(key);
         if (prev == null) {
-            out.put(key, new StructureInfo(new BlockPos(x, 0, z), info.structureId()));
+            out.put(key, new StructureInfo(p.immutable(), info.structureId()));
             return;
         }
         String prevId = prev.structureId();
         String nextId = info.structureId();
         if (!StructureInfo.isKnownId(prevId) && StructureInfo.isKnownId(nextId)) {
-            out.put(key, new StructureInfo(new BlockPos(x, 0, z), nextId));
+            out.put(key, new StructureInfo(p.immutable(), nextId));
         }
     }
 

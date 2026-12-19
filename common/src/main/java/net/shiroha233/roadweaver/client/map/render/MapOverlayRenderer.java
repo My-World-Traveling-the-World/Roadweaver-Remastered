@@ -23,8 +23,8 @@ public final class MapOverlayRenderer {
         BlockPos selected = state.getSelectedA();
         if (selected == null || !view.isInViewWorld(selected.getX(), selected.getZ())) return;
 
-        int startX = canvas.screenX(view, selected.getX());
-        int startY = canvas.screenY(view, selected.getZ());
+        int startX = canvas.screenX(view, selected);
+        int startY = canvas.screenY(view, selected);
         boolean deleting = state.isDeleteConnectionMode();
         int selectedSize = MapLayoutMetrics.pointSize(thickness) * 2 + 4;
         StructureIconRenderer.renderOutline(canvas, startX, startY, selectedSize,
@@ -36,8 +36,8 @@ public final class MapOverlayRenderer {
         int endY = mouseY;
         BlockPos hover = inputHandler.findNearestStructure(snapshot, mouseX, mouseY);
         if (hover != null && view.isInViewWorld(hover.getX(), hover.getZ())) {
-            endX = canvas.screenX(view, hover.getX());
-            endY = canvas.screenY(view, hover.getZ());
+            endX = canvas.screenX(view, hover);
+            endY = canvas.screenY(view, hover);
         }
         int color = deleting ? MapTheme.COLOR_FAILED : MapTheme.COLOR_PREVIEW_LINE;
         canvas.drawThickDashedLine(startX, startY, endX, endY, color, thickness, MapTheme.DASH_LENGTH, MapTheme.DASH_GAP);
@@ -45,21 +45,26 @@ public final class MapOverlayRenderer {
 
     public static void renderPlayer(RenderUtils canvas, Minecraft mc, MapInputHandler inputHandler, MapView view) {
         if (mc == null || mc.player == null) return;
-        int x = canvas.screenX(view, (int) Math.round(mc.player.getX()));
-        int y = canvas.screenY(view, (int) Math.round(mc.player.getZ()));
+        int x = view.screenX(mc.player.getX(), mc.player.getZ(), canvas.bounds().x(), 0, canvas.bounds().width());
+        int y = view.screenY(mc.player.getX(), mc.player.getY(), mc.player.getZ(), canvas.bounds().y(), 0, canvas.bounds().height());
         if (!inputHandler.insideMap(x, y)) return;
 
         ResourceLocation skin = mc.player.getSkin().texture();
         if (skin == null) return;
-        drawDirection(canvas, x, y, mc.player.getYRot());
+        drawDirection(canvas, view, x, y, mc.player.getYRot());
         drawPlayerAvatar(canvas, skin, x, y);
     }
 
     /** 朝向零度指向屏幕下方。先沿四个方向偏移一像素描边，再覆盖箭头主体。 */
-    private static void drawDirection(RenderUtils canvas, int x, int y, float yaw) {
+    private static void drawDirection(RenderUtils canvas, MapView view, int x, int y, float yaw) {
         double radians = Math.toRadians(yaw);
-        double dx = -Math.sin(radians);
-        double dy = Math.cos(radians);
+        double wx = -Math.sin(radians);
+        double wz = Math.cos(radians);
+        double dx = view.projection().u(wx, wz);
+        double dy = view.projection().v(wx, 0, wz);
+        double length = Math.hypot(dx, dy);
+        dx /= length;
+        dy /= length;
         int tipX = (int) Math.round(x + dx * MapTheme.PLAYER_DIRECTION_TIP_LEN);
         int tipY = (int) Math.round(y + dy * MapTheme.PLAYER_DIRECTION_TIP_LEN);
         double baseX = x + dx * MapTheme.PLAYER_DIRECTION_BASE_OFFSET;

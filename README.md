@@ -30,7 +30,7 @@
 | **跨路并行共桥协商** | 🧪 实验性 | `bridge.shareRadius`（默认 `24` 格）在粗规划阶段协商共享过河点；施工前仍会核对实际桥面之后再复用。 |
 | **陆地与水下/海底隧道** | ✅ 已实现 | 支持陆地高地隧道、干封防水衬砌、山腰半开放断面与跨海海底隧道转换，以及路面突起削平控制。 |
 | **路旁设施与路边聚落** | ✅ 已实现 | 随路生成路灯、路标、路旁小型结构与路旁村庄，并提供 2 项路面踏足进度（`初识道路` / `踏上铺装道路`）。 |
-| **H 路网地图与双底图兼容** | ✅ 已实现 | 按 **H** 打开全屏道路地图，支持结构搜索、筛选、传送、权限控制（`/roadweaver mapaccess`）、玩家笔记，以及 **Diorama** 俯视快照底图与 **Xaero 世界地图** 兼容底图。 |
+| **H 路网地图与双底图兼容** | ✅ 已实现 | 按 **H** 打开全屏道路地图，支持结构搜索、筛选、传送、权限控制（`/roadweaver mapaccess`）、玩家笔记，以及 **Diorama** 原生斜视地形底图与 **Xaero 世界地图** 兼容底图。 |
 | **J 键 3D 手绘路线编辑器** | ✅ 已实现 | 支持地图内画线与世界内 **J** 键实时 3D 拖拽编辑，共提供 **17 个可自定义键位**（含分段切换为路/桥/隧道、施工预览与区块预加载）。 |
 | **OpenCL GPU 粗采样与 CPU 回退** | ✅ 已实现 | 粗地形高度批量采样支持 OpenCL GPU 加速并自动回退至 CPU；精确地形采样固定运行于 CPU，游玩期默认回落 CPU 避免抢占渲染。 |
 | **长高差山地远端接坡 / 多层桥隧核查** | 🚧 开发中 | 离线回放与局部修坡已持续推进，长距离大高差整网落盘（`A104`）、路幅与多层桥隧断面（`A109`）、缺样恢复（`A110`）及预热耗时优化（`A112`）仍在迭代中。 |
@@ -50,7 +50,7 @@
 | **必需前置** | [PlainCraft Worldgen API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)（`roadweaver_api`） | `>=1.3.0` | 独立公共契约模组（主包已校验不内嵌该 API） |
 | **可选内置** | Cloth Config API（`cloth-config2`） | `15.0.130` | 构建产物已随主包内嵌（`include`），同时在依赖中声明 |
 | **可选联动** | Streams Reflowing / PlainCraft Great Wall / Tan's Huge Trees | 兼容版本 | 河流、长城与巨树占地保护及顺序启动 |
-| **可选底图** | Diorama（`0.11.x+1.21/1.21.1`） / Xaero's World Map（`xaeroworldmap`） | 对应兼容版本 | 为 H 道路地图提供实时俯视底图（未安装也可正常使用） |
+| **可选底图** | Diorama（`0.11.x+1.21/1.21.1`） / Xaero's World Map（`xaeroworldmap`） | 对应兼容版本 | 为 H 道路地图提供原生斜视地形或俯视底图（未安装也可正常使用） |
 
 ---
 
@@ -72,7 +72,7 @@ flowchart LR
   - ✅ **已接入**：在 **施工与最终结构验证** 阶段，通过 `GreatWallRoadGuard` → `WallRoadAdapter`（`WallRoadApi`）拦截撞墙写块、挖方、清理、桥梁、浮标、装饰与地形压印，使道路在墙脚停止。
   - 长城群系范围内停止铺路，范围外道路继续生成。门洞协商已取消，联合实机核对归入 `L02`。
 - **Tan's Huge Trees**：通过 `ApiBackendImpl` / `HugeTreeReservation` 在树干投影写方块前预留精确占用列，道路规划避让并于区块道路施工完成后释放。
-- **Diorama 与 Xaero 世界地图**：优先检测受支持的 Diorama `0.11.x+1.21/1.21.1` 只读地表快照（`DioramaBackgroundCompat`），若未安装或不可用可由 `XaeroMapBackgroundRenderer` 复用 Xaero 世界地图会话作为底图；两者均为只读借用，不修改原地图存档与标记。
+- **Diorama 与 Xaero 世界地图**：优先检测受支持的 Diorama `0.11.x+1.21/1.21.1` 原生斜视视口（`DioramaBackgroundCompat`），若未安装或不可用可由 `XaeroMapBackgroundRenderer` 复用 Xaero 世界地图会话作为底图；两者均为只读借用，不修改原地图存档与标记。
 - **Chunky AutoGen / HyperSpeed**：通过 `RoadLoadSignalsRegistry`（`LoadSignalBridge`）接入多源负载信号，在玩家高速移动或区块预生成独占期间自动降载让路。
 
 ---

@@ -51,7 +51,7 @@ class MapPatchServiceTest {
 
         var patch = batch.patch(null);
         assertEquals(List.of(original, interim), patch.removedConnections());
-        assertEquals(List.of(new StructureConnection(b, a, ConnectionStatus.COMPLETED)), patch.connections());
+        assertEquals(List.of(new StructureConnection(b.above(), a.above(), ConnectionStatus.COMPLETED)), patch.connections());
     }
 
     @Test void reroutedEdgesFollowTheCommittedWinnerAndKeepReusedOrigins() {

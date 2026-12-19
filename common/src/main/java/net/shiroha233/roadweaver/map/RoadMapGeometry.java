@@ -40,14 +40,14 @@ public final class RoadMapGeometry {
                 appendRun(result, run);
                 continue;
             }
-            BlockPos a = first.middlePos();
-            BlockPos b = second.middlePos();
-            if (run.isEmpty()) run.add(flatten(a));
-            else if (!run.get(run.size() - 1).equals(flatten(a))) {
+            BlockPos a = surfacePoint(road, i - 1);
+            BlockPos b = surfacePoint(road, i);
+            if (run.isEmpty()) run.add(a);
+            else if (!run.get(run.size() - 1).equals(a)) {
                 appendRun(result, run);
-                run.add(flatten(a));
+                run.add(a);
             }
-            run.add(flatten(b));
+            run.add(b);
         }
         appendRun(result, run);
         return List.copyOf(result);
@@ -58,7 +58,9 @@ public final class RoadMapGeometry {
         run.clear();
     }
 
-    private static BlockPos flatten(BlockPos pos) {
-        return new BlockPos(pos.getX(), 0, pos.getZ());
+    private static BlockPos surfacePoint(RoadData road, int station) {
+        BlockPos pos = road.roadSegmentList().get(station).middlePos();
+        int y = station < road.targetY().size() ? road.targetY().get(station) : pos.getY();
+        return new BlockPos(pos.getX(), y, pos.getZ());
     }
 }

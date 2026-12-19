@@ -1070,5 +1070,6 @@
   "config.roadweaver.unit.%": "%",
   "config.roadweaver.unit.0-1": "fraction",
   "config.roadweaver.unit.0-100": "0-100",
-  "config.roadweaver.unit.MiB": "MiB"
+  "config.roadweaver.unit.MiB": "MiB",
+  "gui.roadweaver.map.terrain_approximate": "Terrain is not available here yet. The control point uses the reference height and can be adjusted."
 }

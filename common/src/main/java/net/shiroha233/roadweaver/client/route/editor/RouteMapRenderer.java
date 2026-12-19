@@ -55,19 +55,19 @@ public final class RouteMapRenderer {
         int[] sy = new int[n];
         for (int i = 0; i < n; i++) {
             BlockPos p = pts.get(i).pos();
-            sx[i] = canvas.screenX(view, p.getX());
-            sy[i] = canvas.screenY(view, p.getZ());
+            sx[i] = canvas.screenX(view, p);
+            sy[i] = canvas.screenY(view, p);
             screenXY.add(sx[i]);
             screenXY.add(sy[i]);
         }
-        drawSegments(canvas, pts, sx, sy, state.currentKind(), mouseX, mouseY);
+        drawSegments(canvas, view, pts, sx, sy, state.currentKind(), mouseX, mouseY);
         drawHandles(canvas, sx, sy, state.selectedPointIndex());
         drawLabels(canvas, pts, sx, sy, state.selectedPointIndex(), showHeights);
         drawFailedChunkMarkers(canvas, state, view);
         return screenXY;
     }
 
-    private static void drawSegments(RenderUtils canvas, List<RoutePoint> pts, int[] sx, int[] sy,
+    private static void drawSegments(RenderUtils canvas, MapView view, List<RoutePoint> pts, int[] sx, int[] sy,
                                      RouteKind currentKind, int mouseX, int mouseY) {
         int n = pts.size();
         // 先画虚线骨架和鼠标预览，再叠加按类型上色的曲线与切换标记。
@@ -83,7 +83,7 @@ public final class RouteMapRenderer {
                     previewColor, DASH_LEN + 1, DASH_GAP);
         }
         for (int i = 0; i + 1 < n; i++) {
-            drawSmoothSegment(canvas, sx, sy, i, pts.get(i).kind().editorColor());
+            drawSmoothSegment(canvas, view, pts, i, 0xFF000000 | pts.get(i).kind().editorColor());
         }
         for (int i = 1; i < n; i++) {
             if (pts.get(i - 1).kind() != pts.get(i).kind()) {
@@ -151,8 +151,6 @@ public final class RouteMapRenderer {
 
     /** 标记当前路线预加载失败的区块，轮廓至少占两个像素。 */
     private static void drawFailedChunkMarkers(RenderUtils canvas, RouteEditorState state, MapView view) {
-        var g = canvas.graphics();
-        var bounds = canvas.bounds();
         try {
             var mc = net.minecraft.client.Minecraft.getInstance();
             var server = mc.getSingleplayerServer();
@@ -177,16 +175,14 @@ public final class RouteMapRenderer {
                 int bz0 = cp.getMinBlockZ();
                 int bx1 = cp.getMaxBlockX();
                 int bz1 = cp.getMaxBlockZ();
-                int x0 = canvas.screenX(view, bx0);
-                int z0 = canvas.screenY(view, bz0);
-                int x1 = canvas.screenX(view, bx1);
-                int z1 = canvas.screenY(view, bz1);
-                if (x1 < bounds.x() || x0 > bounds.right() || z1 < bounds.y() || z0 > bounds.bottom()) {
-                    continue;   // 不在视野内
+                int y = (int) Math.round(view.referenceY());
+                BlockPos[] corners = {new BlockPos(bx0, y, bz0), new BlockPos(bx1, y, bz0),
+                        new BlockPos(bx1, y, bz1), new BlockPos(bx0, y, bz1)};
+                for (int edge = 0; edge < corners.length; edge++) {
+                    BlockPos from = corners[edge], to = corners[(edge + 1) % corners.length];
+                    canvas.drawLine(canvas.screenX(view, from), canvas.screenY(view, from),
+                            canvas.screenX(view, to), canvas.screenY(view, to), 0xCCFF4444);
                 }
-                g.renderOutline(x0, z0, Math.max(2, x1 - x0), Math.max(2, z1 - z0), 0xCCFF4444);
-                g.fill(x0, z0, x1, z0 + 1, 0xCCFF4444);
-                g.fill(x0, z1 - 1, x1, z1, 0xCCFF4444);
             }
         } catch (RuntimeException | LinkageError ignored) {
             // 世界切换期间可能已失去预加载状态。
@@ -202,20 +198,24 @@ public final class RouteMapRenderer {
     }
 
     /** 首尾段以端点本身补齐四点插值所需的相邻控制点。 */
-    private static void drawSmoothSegment(RenderUtils canvas, int[] sx, int[] sy, int i, int color) {
-        int before = Math.max(0, i - 1);
-        int after = Math.min(i + 2, sx.length - 1);
-        int prevX = sx[i];
-        int prevY = sy[i];
-        for (int s = 1; s <= CURVE_STEPS; s++) {
-            float t = (float) s / CURVE_STEPS;
-            double cx = RouteSmoother.catmullRom(sx[before], sx[i], sx[i + 1], sx[after], t);
-            double cy = RouteSmoother.catmullRom(sy[before], sy[i], sy[i + 1], sy[after], t);
-            int ix = (int) Math.round(cx);
-            int iy = (int) Math.round(cy);
-            canvas.drawLine(prevX, prevY, ix, iy, color);
-            prevX = ix;
-            prevY = iy;
+    private static void drawSmoothSegment(RenderUtils canvas, MapView view, List<RoutePoint> points, int i, int color) {
+        BlockPos before = points.get(Math.max(0, i - 1)).pos();
+        BlockPos first = points.get(i).pos();
+        BlockPos second = points.get(i + 1).pos();
+        BlockPos after = points.get(Math.min(i + 2, points.size() - 1)).pos();
+        int prevX = canvas.screenX(view, first);
+        int prevY = canvas.screenY(view, first);
+        double offset = view.projection().oblique() ? 0.5 : 0;
+        for (int step = 1; step <= CURVE_STEPS; step++) {
+            float t = (float) step / CURVE_STEPS;
+            double x = RouteSmoother.catmullRom(before.getX(), first.getX(), second.getX(), after.getX(), t) + offset;
+            double y = RouteSmoother.catmullRom(before.getY(), first.getY(), second.getY(), after.getY(), t);
+            double z = RouteSmoother.catmullRom(before.getZ(), first.getZ(), second.getZ(), after.getZ(), t) + offset;
+            int screenX = view.screenX(x, z, canvas.bounds().x(), 0, canvas.bounds().width());
+            int screenY = view.screenY(x, y, z, canvas.bounds().y(), 0, canvas.bounds().height());
+            canvas.drawLine(prevX, prevY, screenX, screenY, color);
+            prevX = screenX;
+            prevY = screenY;
         }
     }
 

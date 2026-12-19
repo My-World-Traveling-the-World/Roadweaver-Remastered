@@ -43,14 +43,14 @@ public final class MapPatchService {
 
         public void remove(StructureConnection connection) {
             var old = normalize(connection);
-            var key = PlannedPathKey.of(old);
+            var key = mapEdgeKey(old);
             updated.remove(key);
             removed.put(key, old);
         }
 
         public void add(StructureConnection connection) {
             var next = normalize(connection);
-            updated.put(PlannedPathKey.of(next), next);
+            updated.put(mapEdgeKey(next), next);
         }
 
         /** 改线可能与已有道路合并，也可能在同批互换端点。只回填本批涉及的平面边，状态沿用落盘结果。 */
@@ -60,7 +60,7 @@ public final class MapPatchService {
             updated.clear();
             for (var edge : saved) {
                 var flat = normalize(edge);
-                var key = PlannedPathKey.of(flat);
+                var key = mapEdgeKey(flat);
                 if (affected.contains(key)) updated.put(key, flat);
             }
         }
@@ -235,9 +235,14 @@ public final class MapPatchService {
         int z = endpoint.getZ();
         for (StructureInfo info : StructureFileStorage.queryRect(level, x, z, x, z)) {
             if (info == null || info.pos() == null || !StructureInfo.isKnownId(info.structureId())) continue;
-            out.add(new StructureInfo(new BlockPos(x, 0, z), info.structureId()));
+            out.add(new StructureInfo(info.pos().immutable(), info.structureId()));
             return;
         }
+    }
+
+    /** 连接表按平面端点标识逻辑边，输出仍携带本次提交的真实高度。 */
+    private static PlannedPathKey mapEdgeKey(StructureConnection edge) {
+        return PlannedPathKey.of(edge.from().atY(0), edge.to().atY(0));
     }
 
     private static StructureConnection normalize(StructureConnection connection) {
@@ -248,7 +253,7 @@ public final class MapPatchService {
     }
 
     private static BlockPos normalize(BlockPos pos) {
-        return new BlockPos(pos.getX(), 0, pos.getZ());
+        return pos.immutable();
     }
 
     private static boolean isOverworld(ServerLevel level) {

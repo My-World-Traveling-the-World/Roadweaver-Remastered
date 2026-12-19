@@ -61,6 +61,22 @@ class RouteEditorWorldResetTest {
         assertEquals(Integer.MIN_VALUE, state.lastSubmitResult());
     }
 
+    @Test void lateObliquePickReplacesOnlyAnUneditedPointOfTheOriginalDraft() {
+        var bridge = new RouteEditorBridge(null);
+        var original = draw("斜视拾取");
+        var picked = new BlockPos(-20, 150, 80);
+        bridge.applyPickedPosition(original, 1, picked);
+        assertEquals(picked, session.current().point(1).pos());
+        bridge.applyPickedPosition(original, 1, picked.above());
+        assertEquals(picked, session.current().point(1).pos());
+        bridge.state().setPointY(2, 81);
+        bridge.applyPickedPosition(original, 2, picked);
+        assertEquals(81, session.current().point(2).pos().getY());
+        var other = draw("新草稿");
+        bridge.applyPickedPosition(original, 0, picked);
+        assertSame(other, session.current());
+    }
+
     private void expireFeedback() throws Exception {
         var feedback = session.submitFeedback();
         set(session, "submitFeedback", new RouteEditorSession.SubmitFeedback(

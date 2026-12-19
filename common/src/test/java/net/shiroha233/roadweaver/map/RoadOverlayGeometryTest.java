@@ -37,8 +37,8 @@ class RoadOverlayGeometryTest {
         var road = road(List.of(span(0, 2, SpanType.BRIDGE), shiftedGap, span(7, 8, SpanType.NETWORK_REUSE)));
         var runs = RoadMapGeometry.visiblePolylines(road);
         assertEquals(List.of(
-                List.of(new BlockPos(0, 0, 0), new BlockPos(1, 0, 0), new BlockPos(2, 0, 0)),
-                List.of(new BlockPos(5, 0, 0), new BlockPos(6, 0, 0))), runs);
+                List.of(new BlockPos(0, 90, 0), new BlockPos(1, 91, 0), new BlockPos(2, 92, 0)),
+                List.of(new BlockPos(5, 95, 0), new BlockPos(6, 96, 0))), runs);
         assertEquals(List.of(), RoadMapGeometry.visiblePolylines(road(List.of(span(0, 8, SpanType.PROTECTED_GAP)))));
     }
 

@@ -2,13 +2,30 @@
 package net.shiroha233.roadweaver.client.map;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.core.BlockPos;
+import java.util.concurrent.CompletableFuture;
 
-/** 可选底图只负责绘制，路线、点击和存档仍归道路地图。 */
+/** 可选底图提供相机参数与地形拾取，道路地图负责路线和编辑状态。 */
 public interface MapTerrainBackground {
     MapTerrainBackground NONE = (graphics, view, width, height) -> false;
 
     /** 能绘制有效底图才返回 true，让未安装或未探索时的现有底图仍可用。 */
     boolean render(GuiGraphics graphics, MapView view, int width, int height);
+
+    /** 原生视口可将道路层安排在迷雾下，其他底图沿用画完底图再画道路的顺序。 */
+    default boolean render(GuiGraphics graphics, MapView view, int width, int height, Runnable layers) {
+        if (!render(graphics, view, width, height)) return false;
+        layers.run();
+        return true;
+    }
+
+    /** 在初次定位、发出快照请求前同步相机状态。 */
+    default void prepare(MapView view, int width, int height) {}
+
+    /** 返回已探索地形上的落脚点，未知区域返回空值，不触发服务端生成。 */
+    default CompletableFuture<BlockPos> pick(double u, double v) {
+        return CompletableFuture.completedFuture(null);
+    }
 
     default void reset() {}
 }

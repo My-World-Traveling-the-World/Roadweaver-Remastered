@@ -81,14 +81,11 @@ public final class MapRoadCollector {
                 : RoadShardStorage.computeFingerprint(road);
     }
 
-    private record EdgeKey(int ax, int az, int bx, int bz) {
+    /** 相同平面投影的桥、地面和隧道仍是独立物理路层。 */
+    private record EdgeKey(BlockPos first, BlockPos second) {
         private static EdgeKey of(BlockPos first, BlockPos second) {
-            int ax = first.getX();
-            int az = first.getZ();
-            int bx = second.getX();
-            int bz = second.getZ();
-            if (ax < bx || (ax == bx && az <= bz)) return new EdgeKey(ax, az, bx, bz);
-            return new EdgeKey(bx, bz, ax, az);
+            return first.compareTo(second) <= 0 ? new EdgeKey(first.immutable(), second.immutable())
+                    : new EdgeKey(second.immutable(), first.immutable());
         }
     }
 }
