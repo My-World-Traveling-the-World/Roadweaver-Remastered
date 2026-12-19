@@ -27,5 +27,11 @@ public interface MapTerrainBackground {
         return CompletableFuture.completedFuture(null);
     }
 
+    /** 俯视底图没有深度时，整条线直接绘制，不逐像素尝试遮挡。 */
+    default boolean hasSurfaceDepth() { return false; }
+
+    /** 已缓存表面的相机深度，未知返回 NaN；调用不得同步加载世界。 */
+    default double surfaceDepth(double u, double v) { return Double.NaN; }
+
     default void reset() {}
 }

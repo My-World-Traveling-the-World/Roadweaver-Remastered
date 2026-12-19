@@ -20,6 +20,14 @@ public final class MapView {
     private double[] worldBounds;
 
     public MapProjection projection() { return projection; }
+    public boolean hasSurfaceDepth() { return terrain.hasSurfaceDepth(); }
+
+    /** 半格铺面略抬深度偏置，避免底图像素边缘把同一铺面自遮挡。 */
+    public boolean terrainOccludes(double x, double y, double z) {
+        double near = terrain.surfaceDepth(projection.u(x, z), projection.v(x, y, z));
+        return Double.isFinite(near) && projection.depth(x, y, z) > near + 0.5;
+    }
+
     public double referenceY() { return referenceY; }
     public double centerU() { return (minX + maxX) * 0.5; }
     public double centerV() { return (minZ + maxZ) * 0.5; }

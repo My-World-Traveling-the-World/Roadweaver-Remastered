@@ -156,6 +156,31 @@ class ConstructionStationWorkTest {
         assertTrue(fixture.events.contains("sign:15"), "须实际继续走到当前区块的末站");
     }
 
+    @Test void failedBuoyDecorationDoesNotStopTheFollowingRoadStation() {
+        for (int mode : new int[]{1, 2}) {
+            var fixture = new Fixture(mode);
+            fixture.allowSuccess = true;
+            fixture.throwInBuoy = true;
+            fixture.state.cursor().runAll(fixture.work());
+            assertTrue(fixture.state.completed());
+            assertTrue(fixture.refusals.isEmpty());
+            assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("buoy:")));
+            assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("pave:15:")));
+        }
+    }
+
+    @Test void buoyCancellationStillStopsTheConstructionCursor() {
+        var fixture = new Fixture(2);
+        fixture.cancelInBuoy = true;
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> fixture.state.cursor().runAll(fixture.work()));
+        assertFalse(fixture.state.completed());
+    }
+
+    @Test void nullBuoyCoordinatesAreIgnoredBeforeAnyGuardQuery() {
+        assertDoesNotThrow(() -> BuoyBuilder.placeBuoy(null, null, 63, null, null));
+    }
+
     @Test void rejectedTunnelKeepsItsGradeAndNeverPavesOnTheSurface() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;
@@ -331,6 +356,8 @@ class ConstructionStationWorkTest {
         final ConstructionStationAccess access;
         boolean throwAfterPave;
         boolean throwInDecoration;
+        boolean throwInBuoy;
+        boolean cancelInBuoy;
         boolean allowSuccess;
         boolean rejectTunnel;
         boolean protectTunnel;
@@ -379,7 +406,12 @@ class ConstructionStationWorkTest {
                     case "seaLevel": events.add("sea");return 63;
                     case "height": events.add("height:"+args[0]+":"+args[1]+":"+args[2]);return 70+events.size()%4;
                     case "terrain": events.add("terrain:"+args[0]);return 93;
-                    case "buoy": events.add("buoy:"+args[0]+":"+random.nextInt());return null;
+                    case "buoy": {
+                        events.add("buoy:" + args[0] + ":" + random.nextInt());
+                        if (cancelInBuoy) throw new java.util.concurrent.CancellationException("模拟停止施工");
+                        if (throwInBuoy) throw new IllegalStateException("模拟浮标放置失败");
+                        return null;
+                    }
                     case "templateBridge": {
                         var request = (PlacementRequest) args[0];
                         int i = request.middle().getX();

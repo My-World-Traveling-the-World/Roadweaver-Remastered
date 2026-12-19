@@ -30,6 +30,11 @@ public record MapProjection(int turns, double sin, double cos) {
         return turnedZ(x, z) * sin - y * cos;
     }
 
+    /** 与底图表面相同的相机深度，数值越小越靠近观察者。 */
+    public double depth(double x, double y, double z) {
+        return -(y * sin + turnedZ(x, z) * cos);
+    }
+
     /** 已知高度平面的反投影用于拖动控制点，避免贴地拾取改变其原高度而造成视差。 */
     public Vec3 atHeight(double u, double v, double y) {
         double z = (v + y * cos) / sin;

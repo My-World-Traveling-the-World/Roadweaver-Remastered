@@ -160,7 +160,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         if (skipped != null && i >= 0 && i < skipped.length && skipped[i]) {
             boolean[] markers = inputs.buoyMarkersForSkipped();
             if (centerOwned && inputs.useBuoysWhenSkipped() && markers != null && i < markers.length && markers[i]) {
-                access.buoy(middle, access.seaLevel(), random, inputs.cfg());
+                placeBuoy(i, middle);
             }
             return true;
         }
@@ -168,11 +168,21 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         if (inputs.useBuoysInstead() && bridges != null && i >= 0 && i < bridges.length && bridges[i]) {
             boolean[] markers = inputs.buoyMarkersForBridge();
             if (centerOwned && markers != null && i < markers.length && markers[i]) {
-                access.buoy(middle, access.seaLevel(), random, inputs.cfg());
+                placeBuoy(i, middle);
             }
             return true;
         }
         return false;
+    }
+
+    /** 浮标属于跳过段的提示装饰，放置失败仍须让游标继续处理后续道路站。 */
+    private void placeBuoy(int station, BlockPos middle) {
+        try {
+            access.buoy(middle, access.seaLevel(), random, inputs.cfg());
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【跳过浮标装饰】 road={} station={}", inputs.roadFingerprint(), station, failure);
+        }
     }
 
     /** 模板缺甲板时转程序桥，明确拒建则保留缺口；共桥台账只记录实际建成的站。 */

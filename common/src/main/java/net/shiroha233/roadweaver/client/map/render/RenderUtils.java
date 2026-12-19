@@ -48,6 +48,15 @@ public record RenderUtils(GuiGraphics graphics, Rect bounds) {
 
     /** 每条实线提交一个旋转矩形，虚线按段提交，裁剪由本帧地图视口统一处理。 */
     private void stroke(int x1, int y1, int x2, int y2, int color, int thickness, int dash, int gap) {
+        stroke(x1, y1, x2, y2, color, thickness, dash, gap, 0);
+    }
+
+    /** 裁剪或地形遮挡不会把隧道虚线重新从实段开始。 */
+    void drawPhasedDashedLine(int x1, int y1, int x2, int y2, int color, int thickness, double phase) {
+        stroke(x1, y1, x2, y2, color, thickness, 6, 4, phase);
+    }
+
+    private void stroke(int x1, int y1, int x2, int y2, int color, int thickness, int dash, int gap, double phase) {
         double length = Math.hypot((double) x2 - x1, (double) y2 - y1);
         if (length == 0) {
             drawPoint(x1, y1, thickness, color);
@@ -64,8 +73,9 @@ public record RenderUtils(GuiGraphics graphics, Rect bounds) {
                 graphics.fill(0, -half, end, thickness - half, color);
             } else {
                 int period = Math.max(1, dash) + Math.max(1, gap);
-                for (int start = 0; start < end; start += period) {
-                    graphics.fill(start, -half, Math.min(end, start + dash), thickness - half, color);
+                for (int start = -(int) (phase % period); start < end; start += period) {
+                    int left = Math.max(0, start), right = Math.min(end, start + dash);
+                    if (left < right) graphics.fill(left, -half, right, thickness - half, color);
                 }
             }
         } finally {

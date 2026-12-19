@@ -43,36 +43,29 @@ public final class MapRoadCollector {
             if (segs == null || segs.isEmpty()) continue;
             long key = stableRoadKey(rd);
             int part = 0;
-            for (List<BlockPos> visible : RoadMapGeometry.visiblePolylines(rd)) {
-                ArrayList<BlockPos> run = new ArrayList<>();
-                for (BlockPos point : visible) {
-                    if (run.isEmpty()) {
-                        run.add(point);
-                        continue;
-                    }
-                    EdgeKey edge = EdgeKey.of(run.get(run.size() - 1), point);
+            for (var patch : RoadMapGeometry.visiblePatches(rd, key)) {
+                var visible = patch.points();
+                int start = 0;
+                for (int i = 1; i < visible.size(); i++) {
+                    EdgeKey edge = EdgeKey.of(visible.get(i - 1), patch.surface(i - 1), visible.get(i), patch.surface(i));
                     if (!emittedEdges.add(edge)) {
-                        part = appendVisibleRun(roads, run, key, part);
-                        run.clear();
-                        run.add(point);
-                    } else {
-                        run.add(point);
+                        part = appendVisibleRun(roads, patch, start, i, key, part);
+                        start = i;
                     }
                 }
-                part = appendVisibleRun(roads, run, key, part);
+                part = appendVisibleRun(roads, patch, start, visible.size(), key, part);
             }
         }
         return roads;
     }
 
     private static int appendVisibleRun(List<MapSnapshotPatch.RoadPolylinePatch> output,
-                                        List<BlockPos> run, long key, int part) {
-        if (run != null && run.size() >= 2) {
-            long patchKey = MapSnapshotPatch.RoadPolylinePatch.partKey(key, part);
-            output.add(new MapSnapshotPatch.RoadPolylinePatch(patchKey, List.copyOf(run)));
-            return part + 1;
-        }
-        return part;
+            MapSnapshotPatch.RoadPolylinePatch patch, int start, int end, long key, int part) {
+        if (end - start < 2) return part;
+        var slice = patch.slice(start, end);
+        output.add(new MapSnapshotPatch.RoadPolylinePatch(MapSnapshotPatch.RoadPolylinePatch.partKey(key, part),
+                slice.points(), slice.surfaces()));
+        return part + 1;
     }
 
     private static long stableRoadKey(RoadData road) {
@@ -82,10 +75,12 @@ public final class MapRoadCollector {
     }
 
     /** 相同平面投影的桥、地面和隧道仍是独立物理路层。 */
-    private record EdgeKey(BlockPos first, BlockPos second) {
-        private static EdgeKey of(BlockPos first, BlockPos second) {
-            return first.compareTo(second) <= 0 ? new EdgeKey(first.immutable(), second.immutable())
-                    : new EdgeKey(second.immutable(), first.immutable());
+    private record EdgeKey(BlockPos first, int firstHalf, BlockPos second, int secondHalf) {
+        private static EdgeKey of(BlockPos first, MapRoadSurface a, BlockPos second, MapRoadSurface b) {
+            int compare = first.compareTo(second);
+            return compare < 0 || compare == 0 && a.halfOffset() <= b.halfOffset()
+                    ? new EdgeKey(first.immutable(), a.halfOffset(), second.immutable(), b.halfOffset())
+                    : new EdgeKey(second.immutable(), b.halfOffset(), first.immutable(), a.halfOffset());
         }
     }
 }

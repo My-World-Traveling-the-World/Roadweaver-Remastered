@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.client.map.MapView;
 
 /** 独占本屏幕的雾纹理，共享 Diorama 管理的地图数据和瓦片缓存。 */
 final class DioramaTerrainBackground implements MapTerrainBackground {
+    private final DioramaSurfaceDepth depth = new DioramaSurfaceDepth();
     private MapViewport viewport;
     private ClientLevel level;
     private MapLevel map;
@@ -65,7 +66,10 @@ final class DioramaTerrainBackground implements MapTerrainBackground {
         if (map == null || width <= 0 || height <= 0) return false;
         view.limitZoom(width, height);
         viewport.draw(graphics, map, new MapViewport.View(0, 0, width, height,
-                view.centerU(), view.centerV(), view.pxPerBlockX(width), TileKey.SURFACE), 0, false, layers);
+                view.centerU(), view.centerV(), view.pxPerBlockX(width), TileKey.SURFACE), 0, false, () -> {
+                    depth.beginFrame(map);
+                    if (layers != null) layers.run();
+                });
         return true;
     }
 
@@ -92,8 +96,17 @@ final class DioramaTerrainBackground implements MapTerrainBackground {
     }
 
     @Override
+    public boolean hasSurfaceDepth() { return map != null; }
+
+    @Override
+    public double surfaceDepth(double u, double v) {
+        return map == null ? Double.NaN : depth.near(u, v);
+    }
+
+    @Override
     public void reset() {
         epoch++;
+        depth.reset();
         if (viewport != null) viewport.close();
         viewport = null;
         level = null;

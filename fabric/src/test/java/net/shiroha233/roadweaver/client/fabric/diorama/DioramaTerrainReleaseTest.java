@@ -33,7 +33,8 @@ class DioramaTerrainReleaseTest {
         try (var road = new ZipFile(System.getProperty("roadJar"));
              var diorama = new ZipFile(System.getProperty("dioramaReleaseJar"))) {
             var calls = new HashSet<String>();
-            for (var method : node(road, TERRAIN).methods) for (var insn : method.instructions) {
+            for (String owner : new String[] {TERRAIN, CLIENT + "diorama/DioramaSurfaceDepth"})
+            for (var method : node(road, owner).methods) for (var insn : method.instructions) {
                 if (insn instanceof MethodInsnNode call && call.owner.startsWith("dev/diorama/")) {
                     assertTrue(node(diorama, call.owner).methods.stream()
                             .anyMatch(m -> m.name.equals(call.name) && m.desc.equals(call.desc)
@@ -50,7 +51,8 @@ class DioramaTerrainReleaseTest {
                     "dev/diorama/ServerRules.minimapAllowed", "dev/diorama/ServerRules.mapOff",
                     "dev/diorama/render/MapViewport.draw", "dev/diorama/render/MapViewport.close",
                     "dev/diorama/render/MapLevel.savedSpot", "dev/diorama/bake/MapPick.pick",
-                    "dev/diorama/Projection.sin", "dev/diorama/Projection.cos")), calls.toString());
+                    "dev/diorama/Projection.sin", "dev/diorama/Projection.cos",
+                    "dev/diorama/render/MapLevel.surfaces", "dev/diorama/bake/SurfaceArea.near")), calls.toString());
             assertFalse(calls.stream().anyMatch(name -> name.endsWith("MapLevel.close") || name.endsWith("MapLevel.update")));
 
         }

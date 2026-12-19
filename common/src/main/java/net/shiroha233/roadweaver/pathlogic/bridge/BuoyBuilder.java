@@ -7,6 +7,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 
 /**
@@ -24,12 +25,16 @@ public final class BuoyBuilder {
                                 int seaLevel,
                                 RandomSource random,
                                 ModConfig cfg) {
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BUOY, center.getX(), center.getY(), center.getZ())) return;
         if (world == null || center == null) return;
         BlockPos basePos = new BlockPos(center.getX(), seaLevel, center.getZ());
         BlockPos postPos = basePos.above();
         BlockPos lightPos = basePos.above(2);
 
+        // 浮标实际在海平面落块，不能拿采样中心的 Y 代替三层构件的保护范围。
+        for (BlockPos position : java.util.List.of(basePos, postPos, lightPos)) {
+            if (GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.BUOY,
+                    position.getX(), position.getY(), position.getZ())) return;
+        }
         world.setBlock(basePos, BASE, 3);
         world.setBlock(postPos, POST, 3);
         world.setBlock(lightPos, LIGHT, 3);

@@ -66,9 +66,28 @@ public record MapSnapshotPatch(
                 && loadedRects.isEmpty() && removedConnections.isEmpty() && removedRoadKeys.isEmpty();
     }
 
-    public record RoadPolylinePatch(long key, List<BlockPos> points) {
+    public record RoadPolylinePatch(long key, List<BlockPos> points, List<MapRoadSurface> surfaces) {
         public RoadPolylinePatch {
             points = points != null ? List.copyOf(points) : List.of();
+            surfaces = surfaces != null ? List.copyOf(surfaces) : List.of();
+            if (!surfaces.isEmpty() && surfaces.size() != points.size()) {
+                throw new IllegalArgumentException("地图铺面数量须与站点一致");
+            }
+            // 旧调用者省略的普通整格铺面与网络解码结果采用同一表示。
+            if (surfaces.stream().allMatch(surface -> surface == MapRoadSurface.ROAD)) surfaces = List.of();
+        }
+
+        public RoadPolylinePatch(long key, List<BlockPos> points) {
+            this(key, points, List.of());
+        }
+
+        public MapRoadSurface surface(int index) {
+            return surfaces.isEmpty() ? MapRoadSurface.ROAD : surfaces.get(index);
+        }
+
+        public RoadPolylinePatch slice(int start, int end) {
+            return new RoadPolylinePatch(key, points.subList(start, end),
+                    surfaces.isEmpty() ? List.of() : surfaces.subList(start, end));
         }
 
         /** 快照、改线和删路共用既有分段键。第一段沿用连接键。 */
@@ -153,6 +172,7 @@ public record MapSnapshotPatch(
             var removedConnections = new ArrayList<StructureConnection>();
             var removedKeys = new ArrayList<Long>();
             ArrayList<BlockPos> continued = null;
+            ArrayList<MapRoadSurface> continuedSurfaces = null;
             long continuedKey = 0;
             for (int i = 0; i < parts.length; i++) {
                 Part part = parts[i];
@@ -171,13 +191,16 @@ public record MapSnapshotPatch(
                     if (j == 0 && part.continuesRoad) {
                         if (continued == null || continuedKey != road.key) return null;
                         continued.addAll(road.points);
+                        for (int k = 0; k < road.points.size(); k++) continuedSurfaces.add(road.surface(k));
                         if (!more) {
-                            roads.add(new RoadPolylinePatch(continuedKey, continued));
+                            roads.add(new RoadPolylinePatch(continuedKey, continued, continuedSurfaces));
                             continued = null;
                         }
                     } else if (more) {
                         continuedKey = road.key;
                         continued = new ArrayList<>(road.points);
+                        continuedSurfaces = new ArrayList<>();
+                        for (int k = 0; k < road.points.size(); k++) continuedSurfaces.add(road.surface(k));
                     } else {
                         roads.add(road);
                     }

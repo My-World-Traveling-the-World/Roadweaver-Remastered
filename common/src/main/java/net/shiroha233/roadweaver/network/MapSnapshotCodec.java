@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
+import net.shiroha233.roadweaver.map.snapshot.MapRoadSurface;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
@@ -31,6 +32,7 @@ public final class MapSnapshotCodec {
     // 为自定义载荷头与压缩开销留出余量，完整消息仍须装入 21 位帧。
     static final int MAX_PACKET_BYTES = 1 << 20;
     private static final int POSITION_BYTES = 3 * Integer.BYTES;
+    private static final int ROAD_POINT_BYTES = POSITION_BYTES + 1;
 
     /** 地图保留整合包扩展高度，不能使用仅容纳 12 位 Y 的原版 BlockPos 压缩格式。 */
     static void writePosition(FriendlyByteBuf buf, BlockPos point) {
@@ -68,7 +70,7 @@ public final class MapSnapshotCodec {
     }
 
     private static int roadBytes(int count) {
-        return Long.BYTES + VarInt.getByteSize(count) + POSITION_BYTES * count;
+        return Long.BYTES + VarInt.getByteSize(count) + ROAD_POINT_BYTES * count;
     }
 
     /** 小包直接使用既有载荷，大包依次传输删除项、替换项和覆盖范围。 */
@@ -104,21 +106,23 @@ public final class MapSnapshotCodec {
             while (deleted && roads < patch.roads().size() && lines.size() < MapSnapshotPatch.MAX_ROADS) {
                 var road = patch.roads().get(roads);
                 int remaining = road.points().size() - offset;
-                int limit = Math.min(pointsLeft, (space.bytes - Long.BYTES - 5) / POSITION_BYTES);
+                int limit = Math.min(pointsLeft, (space.bytes - Long.BYTES - 5) / ROAD_POINT_BYTES);
                 // 能整条放入下一包的折线不在包尾切开。
                 if (remaining > limit && space.bytes != budget) break;
                 int count = Math.min(remaining, limit);
                 if (remaining > count && !multipart) {
                     // 非分片接收方按键覆盖，单路超长时等距取点，保留两端和原键。
                     var sampled = new ArrayList<BlockPos>(count);
+                    var surfaces = new ArrayList<MapRoadSurface>(count);
                     for (int i = 0; i < count; i++) {
-                        sampled.add(road.points().get((int) ((long) i * (remaining - 1) / (count - 1))));
+                        int station = (int) ((long) i * (remaining - 1) / (count - 1));
+                        sampled.add(road.points().get(station));
+                        surfaces.add(road.surface(station));
                     }
-                    lines.add(new MapSnapshotPatch.RoadPolylinePatch(road.key(), sampled));
+                    lines.add(new MapSnapshotPatch.RoadPolylinePatch(road.key(), sampled, surfaces));
                     roads++;
                 } else {
-                    lines.add(count == road.points().size() ? road : new MapSnapshotPatch.RoadPolylinePatch(
-                            road.key(), road.points().subList(offset, offset + count)));
+                    lines.add(count == road.points().size() ? road : road.slice(offset, offset + count));
                     offset += count;
                     if (offset == road.points().size()) {
                         roads++;
@@ -212,12 +216,7 @@ public final class MapSnapshotCodec {
         List<MapSnapshotPatch.RoadPolylinePatch> roads = s.roadPatches();
         buf.writeVarInt(roads.size());
         for (MapSnapshotPatch.RoadPolylinePatch road : roads) {
-            buf.writeLong(road.key());
-            List<BlockPos> pl = road.points();
-            buf.writeVarInt(pl.size());
-            for (BlockPos p : pl) {
-                writePosition(buf, p);
-            }
+            writeRoad(buf, road);
         }
     }
 
@@ -257,11 +256,7 @@ public final class MapSnapshotCodec {
             long key = buf.readLong();
             int pc = readCount(buf, remainingRoadPoints, "road points");
             remainingRoadPoints -= pc;
-            List<BlockPos> poly = new ArrayList<>(pc);
-            for (int j = 0; j < pc; j++) {
-                poly.add(readPosition(buf));
-            }
-            roads.add(new MapSnapshotPatch.RoadPolylinePatch(key, poly));
+            roads.add(readRoad(buf, key, pc));
         }
 
         return MapSnapshot.withRoadPatches(structures, conns, infos, roads, sourceBuilder);
@@ -288,11 +283,7 @@ public final class MapSnapshotCodec {
 
         buf.writeVarInt(patch.roads().size());
         for (MapSnapshotPatch.RoadPolylinePatch road : patch.roads()) {
-            buf.writeLong(road.key());
-            buf.writeVarInt(road.points().size());
-            for (BlockPos pos : road.points()) {
-                writePosition(buf, pos);
-            }
+            writeRoad(buf, road);
         }
 
         buf.writeVarInt(patch.loadedRects().size());
@@ -350,11 +341,7 @@ public final class MapSnapshotCodec {
             long key = buf.readLong();
             int pc = readCount(buf, remainingRoadPoints, "patch road points");
             remainingRoadPoints -= pc;
-            ArrayList<BlockPos> points = new ArrayList<>(pc);
-            for (int j = 0; j < pc; j++) {
-                points.add(readPosition(buf));
-            }
-            roads.add(new MapSnapshotPatch.RoadPolylinePatch(key, points));
+            roads.add(readRoad(buf, key, pc));
         }
 
         int lc = readCount(buf, MapSnapshotPatch.MAX_RECTS, "loaded rects");
@@ -383,6 +370,29 @@ public final class MapSnapshotCodec {
 
         return new MapSnapshotPatch(structures, structureSources, connections, roads, loadedRects,
                 removedConnections, removedRoadKeys);
+    }
+
+    private static void writeRoad(FriendlyByteBuf buf, MapSnapshotPatch.RoadPolylinePatch road) {
+        buf.writeLong(road.key());
+        buf.writeVarInt(road.points().size());
+        for (int i = 0; i < road.points().size(); i++) {
+            writePosition(buf, road.points().get(i));
+            buf.writeByte(road.surface(i).wireId());
+        }
+    }
+
+    private static MapSnapshotPatch.RoadPolylinePatch readRoad(FriendlyByteBuf buf, long key, int count) {
+        var points = new ArrayList<BlockPos>(count);
+        var surfaces = new ArrayList<MapRoadSurface>(count);
+        for (int i = 0; i < count; i++) {
+            points.add(readPosition(buf));
+            try {
+                surfaces.add(MapRoadSurface.fromWire(buf.readUnsignedByte()));
+            } catch (IllegalArgumentException invalid) {
+                throw new DecoderException(invalid);
+            }
+        }
+        return new MapSnapshotPatch.RoadPolylinePatch(key, points, surfaces);
     }
 
     private static int readCount(FriendlyByteBuf buf, int max, String label) {

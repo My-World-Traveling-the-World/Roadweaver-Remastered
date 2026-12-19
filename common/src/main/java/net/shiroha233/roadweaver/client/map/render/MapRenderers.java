@@ -1,7 +1,13 @@
 /* 文件职责：绘制地图网格、结构和道路，按缩放档位缓存道路折线。 */
 package net.shiroha233.roadweaver.client.map.render;
 
-import it.unimi.dsi.fastutil.ints.IntArrayList;
+import java.util.ArrayList;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Consumer;
+import net.minecraft.world.phys.Vec3;
+import net.shiroha233.roadweaver.map.snapshot.MapRoadSurface;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch.RoadPolylinePatch;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,65 +86,75 @@ public final class MapRenderers {
         void draw(int x1, int y1, int z1, int x2, int y2, int z2);
     }
 
-    /** 屏幕会话内按不可变折线列表和实际抽样步长缓存世界坐标；平移每帧仍用当前视口。 */
-    public static final class RoadPolylineCache {
-        private static final int MAX_LOD_STEPS = 2;
-        private List<List<BlockPos>> source;
-        private final Map<Integer, int[]> lod = new LinkedHashMap<>(4, 0.75F, true);
+    /** 端点以计划脚面高度缓存，线型边界在相邻站中点拆开，单站桥隧也有可见线段。 */
+    public record RoadLine(Vec3 from, Vec3 to, MapRoadSurface.Kind kind) {}
 
-        public void forEachVisible(List<List<BlockPos>> polylines, int step, SegmentInView inView,
-                                   RoadLineConsumer consumer) {
-            forEachVisible3d(polylines, step, inView,
-                    (x1, y1, z1, x2, y2, z2) -> consumer.draw(x1, z1, x2, z2));
+    /** 平移不重采样，缩放最多缓存两档；高度和线型转折两侧都保留。 */
+    public static final class RoadPolylineCache {
+        private Object source;
+        private final Map<Integer, List<RoadLine>> lod = new LinkedHashMap<>(4, 0.75F, true);
+
+        public void forEachVisible(List<List<BlockPos>> lines, int step, SegmentInView inView, RoadLineConsumer draw) {
+            forEachVisible3d(lines, step, inView, (x1, y1, z1, x2, y2, z2) -> draw.draw(x1, z1, x2, z2));
         }
 
-        public void forEachVisible3d(List<List<BlockPos>> polylines, int step, SegmentInView inView,
-                                     RoadLine3dConsumer consumer) {
-            if (source != polylines) {
-                // 删路、切维度、更新快照和过滤列表都可能复用同一缩放档位。
-                source = polylines;
-                lod.clear();
-            }
-            int[] segments = lod.get(step);
+        public void forEachVisible3d(List<List<BlockPos>> lines, int step, SegmentInView inView, RoadLine3dConsumer draw) {
+            visit(lines, step, inView, Function.identity(), (line, i) -> MapRoadSurface.ROAD, line ->
+                    draw.draw((int) line.from.x, (int) line.from.y, (int) line.from.z,
+                            (int) line.to.x, (int) line.to.y, (int) line.to.z));
+        }
+
+        public void forEachSurface(List<RoadPolylinePatch> roads, int step, SegmentInView inView, Consumer<RoadLine> draw) {
+            visit(roads, step, inView, RoadPolylinePatch::points, RoadPolylinePatch::surface, draw);
+        }
+
+        private <T> void visit(List<T> lines, int step, SegmentInView inView,
+                Function<T, List<BlockPos>> points, BiFunction<T, Integer, MapRoadSurface> surface,
+                Consumer<RoadLine> draw) {
+            if (source != lines) { source = lines; lod.clear(); }
+            var segments = lod.get(step);
             if (segments == null) {
-                segments = compile(polylines, step);
-                if (lod.size() >= MAX_LOD_STEPS) lod.remove(lod.keySet().iterator().next());
+                segments = compile(lines, step, points, surface);
+                if (lod.size() >= 2) lod.remove(lod.keySet().iterator().next());
                 lod.put(step, segments);
             }
-            for (int i = 0; i < segments.length; i += 6) {
-                if (inView.test(segments[i], segments[i + 2], segments[i + 3], segments[i + 5])) {
-                    consumer.draw(segments[i], segments[i + 1], segments[i + 2],
-                            segments[i + 3], segments[i + 4], segments[i + 5]);
-                }
+            for (var line : segments) {
+                if (inView.test((int) line.from.x, (int) line.from.z, (int) line.to.x, (int) line.to.z)) draw.accept(line);
             }
         }
 
-        private static int[] compile(List<List<BlockPos>> polylines, int step) {
-            // 每档只存整数端点，按道路和站点的原顺序抽样，末段不足步长也要保留。
-            IntArrayList segments = new IntArrayList();
-            for (List<BlockPos> pl : polylines) {
+        private static <T> List<RoadLine> compile(List<T> lines, int step, Function<T, List<BlockPos>> points,
+                BiFunction<T, Integer, MapRoadSurface> surface) {
+            var result = new ArrayList<RoadLine>();
+            for (T line : lines) {
+                var pl = points.apply(line);
                 if (pl == null || pl.size() < 2) continue;
-                BlockPos keep = pl.getFirst();
+                int keep = 0;
                 for (int i = 1; i < pl.size(); i++) {
-                    BlockPos curr = pl.get(i);
-                    if (Math.abs(curr.getX() - keep.getX()) + Math.abs(curr.getZ() - keep.getZ()) < step
-                            && curr.getY() == keep.getY()) continue;
-                    append(segments, keep, curr);
-                    keep = curr;
+                    var a = pl.get(keep);
+                    var b = pl.get(i);
+                    var sa = surface.apply(line, keep);
+                    var sb = surface.apply(line, i);
+                    boolean sameHeight = a.getY() == b.getY() && sa.halfOffset() == sb.halfOffset();
+                    boolean sameNext = i + 1 < pl.size() && surface.apply(line, i + 1) == sb
+                            && pl.get(i + 1).getY() == b.getY();
+                    if (i + 1 < pl.size() && sameHeight && sa == sb && sameNext
+                            && Math.abs((long) b.getX() - a.getX()) + Math.abs((long) b.getZ() - a.getZ()) < step) continue;
+                    Vec3 from = point(a, sa), to = point(b, sb);
+                    if (sa.kind() == sb.kind()) result.add(new RoadLine(from, to, sa.kind()));
+                    else {
+                        Vec3 middle = from.lerp(to, 0.5);
+                        result.add(new RoadLine(from, middle, sa.kind()));
+                        result.add(new RoadLine(middle, to, sb.kind()));
+                    }
+                    keep = i;
                 }
-                BlockPos tail = pl.getLast();
-                if (tail != keep) append(segments, keep, tail);
             }
-            return segments.toIntArray();
+            return List.copyOf(result);
         }
 
-        private static void append(IntArrayList segments, BlockPos from, BlockPos to) {
-            segments.add(from.getX());
-            segments.add(from.getY());
-            segments.add(from.getZ());
-            segments.add(to.getX());
-            segments.add(to.getY());
-            segments.add(to.getZ());
+        private static Vec3 point(BlockPos point, MapRoadSurface surface) {
+            return new Vec3(point.getX(), point.getY() + surface.offset(), point.getZ());
         }
     }
 }

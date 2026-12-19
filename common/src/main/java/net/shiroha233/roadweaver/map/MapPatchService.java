@@ -216,12 +216,7 @@ public final class MapPatchService {
     }
 
     private static void appendRoad(List<MapSnapshotPatch.RoadPolylinePatch> roads, RoadData road, long edgeKey) {
-        int part = 0;
-        for (var polyline : RoadMapGeometry.visiblePolylines(road)) {
-            if (polyline.size() < 2) continue;
-            roads.add(new MapSnapshotPatch.RoadPolylinePatch(MapSnapshotPatch.RoadPolylinePatch.partKey(edgeKey, part), polyline));
-            part++;
-        }
+        roads.addAll(RoadMapGeometry.visiblePatches(road, edgeKey));
     }
 
     private static void removeOldParts(List<Long> keys, long edgeKey) {

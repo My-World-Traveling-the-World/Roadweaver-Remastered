@@ -342,7 +342,7 @@ public final class MapSnapshotStore {
         for (var point : road.points()) {
             if (point instanceof BlockPos.MutableBlockPos) {
                 return new MapSnapshotPatch.RoadPolylinePatch(road.key(),
-                        road.points().stream().map(MapSnapshotStore::normalize).toList());
+                        road.points().stream().map(MapSnapshotStore::normalize).toList(), road.surfaces());
             }
         }
         return road;

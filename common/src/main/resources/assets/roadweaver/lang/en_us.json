@@ -433,6 +433,8 @@
   "gui.roadweaver.map.grid.scale.blocks": "Per cell: %s blocks",
   "gui.roadweaver.map.grid.scale.chunks_blocks": "Per cell: %s chunks (%s blocks)",
   "gui.roadweaver.map.legend.completed": "Completed",
+  "gui.roadweaver.map.legend.bridge": "Bridge",
+  "gui.roadweaver.map.legend.tunnel": "Tunnel",
   "gui.roadweaver.map.legend.failed": "Failed",
   "gui.roadweaver.map.legend.generating": "Generating",
   "gui.roadweaver.map.legend.planned": "Planned",

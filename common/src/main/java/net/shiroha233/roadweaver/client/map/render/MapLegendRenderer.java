@@ -38,7 +38,7 @@ public final class MapLegendRenderer {
         int labelX = swatchX + SWATCH_WIDTH + SWATCH_LABEL_GAP;
         int right = x + width - PADDING_X;
         for (LegendEntry entry : entries) {
-            String count = fitText(font, Integer.toString(entry.count()),
+            String count = fitText(font, countText(entry),
                     Math.max(0, right - labelX));
             int countX = right - font.width(count);
             int labelWidth = Math.max(0, countX - labelX - LABEL_COUNT_GAP);
@@ -60,7 +60,7 @@ public final class MapLegendRenderer {
             textWidth = Math.max(textWidth,
                     font.width(entry.label())
                             + LABEL_COUNT_GAP
-                            + font.width(Integer.toString(entry.count())));
+                            + font.width(countText(entry)));
         }
         return PADDING_X * 2 + SWATCH_WIDTH + SWATCH_LABEL_GAP + textWidth;
     }
@@ -81,8 +81,14 @@ public final class MapLegendRenderer {
                 new LegendEntry(label("completed"),
                         snapshot.completedCount(), MapTheme.COLOR_COMPLETED, false, false),
                 new LegendEntry(label("failed"),
-                        snapshot.failedCount(), MapTheme.COLOR_FAILED, false, false)
+                        snapshot.failedCount(), MapTheme.COLOR_FAILED, false, false),
+                new LegendEntry(label("bridge"), null, MapRoadLineRenderer.BRIDGE_COLOR, false, false),
+                new LegendEntry(label("tunnel"), null, MapRoadLineRenderer.TUNNEL_COLOR, false, true)
         };
+    }
+
+    private static String countText(LegendEntry entry) {
+        return entry.count() == null ? "" : Integer.toString(entry.count());
     }
 
     private static Component label(String key) {
@@ -133,7 +139,7 @@ public final class MapLegendRenderer {
     }
 
     private record LegendEntry(Component label,
-                               int count,
+                               Integer count,
                                int color,
                                boolean structure,
                                boolean dashed) {}

@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.client.map.render.MapDockRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapLegendRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapOverlayRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapRenderers;
+import net.shiroha233.roadweaver.client.map.render.MapRoadLineRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapStatusRenderer;
 import net.shiroha233.roadweaver.client.map.render.RenderUtils;
 import net.shiroha233.roadweaver.client.map.ui.ContextMenu;
@@ -228,7 +229,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private void renderMapLayers(RenderUtils canvas, MapSnapshot visible, BlockPos hovered, int mouseX, int mouseY) {
         if (!view.projection().oblique()) MapRenderers.renderGrid(canvas, font, view);
         int thickness = computeThickness();
-        MapRenderers.renderRoadPolylines(canvas, view, roadPolylineCache, visible.roadPolylines(), thickness);
+        MapRoadLineRenderer.render(
+                canvas, view, roadPolylineCache, visible.roadPatches(), thickness);
         MapRenderers.renderStructures(canvas, font, view, visible, MapLayoutMetrics.pointSize(thickness));
 
         // 保护缺口只保留状态。已有实际折线时，隐藏已完成道路的端点直线。

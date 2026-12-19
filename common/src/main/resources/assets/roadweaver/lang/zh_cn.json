@@ -435,6 +435,8 @@
   "gui.roadweaver.map.grid.scale.blocks": "每格：%s 方块",
   "gui.roadweaver.map.grid.scale.chunks_blocks": "每格：%s 区块（%s 方块）",
   "gui.roadweaver.map.legend.completed": "已成功",
+  "gui.roadweaver.map.legend.bridge": "桥梁",
+  "gui.roadweaver.map.legend.tunnel": "隧道",
   "gui.roadweaver.map.legend.failed": "已失败",
   "gui.roadweaver.map.legend.generating": "生成中",
   "gui.roadweaver.map.legend.planned": "计划中",
