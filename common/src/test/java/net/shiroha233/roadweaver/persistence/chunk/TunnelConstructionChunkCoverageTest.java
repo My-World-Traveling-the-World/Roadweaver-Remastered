@@ -125,6 +125,25 @@ final class TunnelConstructionChunkCoverageTest {
     }
 
     @Test
+    void geometryReuseKeepsRebuiltHeightsAndProtectedGapsIndependent() {
+        var original = straight(0);
+        var geometry = TunnelConstructionFootprint.of(original);
+        assertSame(geometry, TunnelConstructionFootprint.of(original), "同一冻结道路不应逐块重建索引");
+        var raised = new RoadData(original.width(), original.roadType(), original.materials(), original.slabMaterials(),
+                original.roadSegmentList(), original.spans(), original.targetY().stream().map(y -> y + 8).toList(),
+                original.ownerA2dKey(), original.ownerB2dKey());
+        var raisedGeometry = TunnelConstructionFootprint.of(raised);
+        assertNotSame(geometry, raisedGeometry);
+        assertEquals(geometry.section(4, false).road().stream().map(p -> p.above(8)).toList(),
+                raisedGeometry.section(4, false).road(), "站位和所有者相同也必须使用新版高程");
+        var spans = new ArrayList<>(original.spans());
+        spans.add(span(original.roadSegmentList(), 4, 4, SpanType.PROTECTED_GAP));
+        var gapped = road(original.roadSegmentList(), spans);
+        assertNull(TunnelConstructionFootprint.of(gapped).section(4, true));
+        assertNotNull(geometry.section(4, false), "新增缺口不能污染旧版只读索引");
+    }
+
+    @Test
     void onlyActualTunnelStationsContributeShellBeyondTheOrdinaryFootprint() {
         var original = straight(0);
         var stations = original.roadSegmentList();

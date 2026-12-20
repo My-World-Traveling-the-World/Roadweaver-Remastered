@@ -69,12 +69,34 @@ final class LocalRouteSearch {
         }
     }
 
-    /** 同一窗口的陆路比选与含水搜索共用状态和墙钟额度。 */
+    /** 同一窗口共用状态额度，验收期间的新搜索继承当前窗口剩余墙钟。 */
     private static final class SearchBudget {
+        private static final ThreadLocal<SearchBudget> ACCEPTANCE = new ThreadLocal<>();
         final long duration = SearchBudgetPolicy.repairWindowBudgetNanos();
-        final long deadline = System.nanoTime() + duration;
+        final long startedAt = System.nanoTime();
+        final long deadline;
+        final int depth;
         int stateLimit;
         int expanded;
+
+        SearchBudget() {
+            var parent = ACCEPTANCE.get();
+            deadline = parent == null ? startedAt + duration : Math.min(startedAt + duration, parent.deadline);
+            depth = parent == null ? 0 : parent.depth + 1;
+        }
+
+        /** 验收可继续修复其它路段；嵌套搜索沿用剩余时间，完整通过的候选照常交付。 */
+        boolean accepts(Predicate<List<BlockPos>> accept, List<BlockPos> route) {
+            if (accept == null) return true;
+            var previous = ACCEPTANCE.get();
+            ACCEPTANCE.set(this);
+            try {
+                return accept.test(route);
+            } finally {
+                if (previous == null) ACCEPTANCE.remove();
+                else ACCEPTANCE.set(previous);
+            }
+        }
 
         int remainingStates(int requestedLimit) {
             if (stateLimit == 0) stateLimit = requestedLimit;
@@ -91,6 +113,8 @@ final class LocalRouteSearch {
     List<BlockPos> findLocalRoute(Constraints constraints, Predicate<List<BlockPos>> accept) {
         TaskFailures.throwIfInterrupted();
         var budget = new SearchBudget();
+        // 已到期的嵌套调用直接沿用搜索停止诊断，避免在水域检查时再次采样。
+        if (System.nanoTime() >= budget.deadline) return searchLocalRoute(constraints, false, accept, budget);
         var deferred = new ArrayList<List<BlockPos>>();
         // 绕行倍率决定陆路优先级。含水搜索失败后仍可使用超过优先预算的旱路。
         double gateFactor = Math.max(0.0D, Math.min(10.0D,
@@ -132,7 +156,7 @@ final class LocalRouteSearch {
         if (mixed != null) return mixed;
         for (var candidate : deferred) {
             TaskFailures.throwIfInterrupted();
-            boolean accepted = accept == null || accept.test(candidate);
+            boolean accepted = budget.accepts(accept, candidate);
             TaskFailures.throwIfInterrupted();
             if (accepted) {
                 AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
@@ -177,7 +201,7 @@ final class LocalRouteSearch {
         if (System.nanoTime() >= budget.deadline) {
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
             SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, Math.max(0, budget.stateLimit - budget.expanded),
-                    budget.deadline - budget.duration, 0, Outcome.WALL_TIMEOUT);
+                    budget.startedAt, 0, Outcome.WALL_TIMEOUT);
             return null;
         }
         var search = new Search(constraints, wetBlocked, accept, budget);
@@ -254,9 +278,9 @@ final class LocalRouteSearch {
                 expandedStateLimit = Math.min(expandedStateLimit, budget.stateLimit / 4);
                 searchDeadlineNanos = Math.min(searchDeadlineNanos, searchStartedAt + budget.duration / 4L);
             }
-            if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
+            if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={} nestedDepth={}",
                     SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
-                    step, allowTunnel, localStructureDetour, wetBlocked, columns);
+                    step, allowTunnel, localStructureDetour, wetBlocked, columns, budget.depth);
             chord = SearchBudgetPolicy.chordLength(original);
             originalLength = AccurateGradeRepairPlanner.routeLength(original);
             // 仅限制搜索展开范围。已找到的绕行线按坡度和实际冲突决定能否接回。
@@ -376,11 +400,13 @@ final class LocalRouteSearch {
             TaskFailures.throwIfInterrupted();
             if (accept != null) {
                 if (rejectedPaths.contains(route)) return null;
-                boolean accepted = accept.test(route);
+                long acceptanceStartedAt = System.nanoTime();
+                boolean accepted = budget.accepts(accept, route);
                 TaskFailures.throwIfInterrupted();
-                AccurateGradeRepairPlanner.LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={}",
+                AccurateGradeRepairPlanner.LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={} validationMs={} nestedDepth={}",
                         rejectedPaths.size() + 1, frontiers.objective(), allowTunnel, roadWidth, route.size(),
-                        AccurateGradeRepairPlanner.routeLength(route), current.cost(), expanded, accepted);
+                        AccurateGradeRepairPlanner.routeLength(route), current.cost(), expanded, accepted,
+                        (System.nanoTime() - acceptanceStartedAt) / 1_000_000L, budget.depth);
                 if (!accepted) {
                     rejectedPaths.add(List.copyOf(route));
                     frontiers.rejected(expanded, System.nanoTime());

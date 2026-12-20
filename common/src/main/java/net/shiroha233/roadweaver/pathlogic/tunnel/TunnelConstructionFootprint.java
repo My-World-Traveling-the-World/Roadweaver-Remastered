@@ -11,9 +11,12 @@ import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.util.WeakIdentityCache;
 
 /** 只读持久化几何，不查询世界、覆土或现场洞口角色。 */
 public final class TunnelConstructionFootprint {
+    // 只缓存冻结几何，值持有站列而不持有道路，允许弱键随施工计划回收。
+    private static final WeakIdentityCache<RoadData, TunnelConstructionFootprint> CACHE = new WeakIdentityCache<>(128);
     private final List<RoadSegmentPlacement> stations;
     private final List<BlockPos> centers;
     private final int[] heights;
@@ -42,7 +45,12 @@ public final class TunnelConstructionFootprint {
     }
 
     public static TunnelConstructionFootprint of(RoadData road) {
-        return new TunnelConstructionFootprint(road);
+        var cached = CACHE.get(road);
+        if (cached != null) return cached;
+        // 冷计算放锁外，不让长隧道的跨度定位阻塞其他道路的热读取。
+        var footprint = new TunnelConstructionFootprint(road);
+        CACHE.put(road, footprint);
+        return footprint;
     }
 
     public boolean stationTouchesChunk(int station, ChunkPos chunk) {

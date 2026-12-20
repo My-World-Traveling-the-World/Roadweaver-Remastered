@@ -107,6 +107,45 @@ class JunctionSelectionCoreTest {
     }
 
     @Test
+    void stackedPrimaryRetainsBothConstructionLayersAtTheActualJunction() {
+        var centers = new ArrayList<BlockPos>();
+        for (int x = 0; x <= 20; x++) centers.add(new BlockPos(x, 64, 0));
+        for (int z = 1; z <= 56; z++) centers.add(new BlockPos(20, 64 + z / 7, z));
+        for (int x = 21; x <= 40; x++) centers.add(new BlockPos(x, 72, 56));
+        for (int z = 55; z >= 0; z--) centers.add(new BlockPos(40, 72 + (56 - z) / 7, z));
+        for (int x = 39; x >= 0; x--) centers.add(new BlockPos(x, 80, 0));
+        // 真实盘山路回到同一列的高层，后遍历到的高程不能覆盖低层路口。
+        var primary = new RoadData(1, 0, List.of(), List.of(), centers.stream()
+                .map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(), List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 1, 2);
+        assertTrue(RoadDataValidator.validateFinalRoad(primary).valid());
+        for (int y : new int[]{64, 80}) {
+            for (boolean reverse : new boolean[]{false, true}) {
+                var points = java.util.stream.IntStream.rangeClosed(-20, 20)
+                        .mapToObj(z -> new BlockPos(10, y, z)).toList();
+                var ordered = reverse ? points.reversed() : points;
+                var branch = new RoadData(1, 0, List.of(), List.of(), ordered.stream()
+                        .map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(), List.of(),
+                        java.util.Collections.nCopies(ordered.size(), y), reverse ? 2 : 3, reverse ? 3 : 2);
+                var joined = ExistingRoadJunctionService.trimRoadDataToRoad(primary, branch);
+                assertNotNull(joined, "同列存在真实同层铺面时应能接入，高程 " + y);
+                assertEquals(21, joined.roadSegmentList().size());
+                var contact = reverse ? joined.roadSegmentList().getFirst() : joined.roadSegmentList().getLast();
+                assertEquals(new BlockPos(10, y, 0), contact.middlePos());
+                assertTrue(RoadDataValidator.validateFinalRoad(joined).valid());
+                assertTrue(NetworkJunctionDependencies.supports(primary, joined));
+            }
+        }
+        var separated = java.util.stream.IntStream.rangeClosed(-20, 20)
+                .mapToObj(z -> new BlockPos(10, 72, z)).toList();
+        var middleLayer = new RoadData(1, 0, List.of(), List.of(), separated.stream()
+                .map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(), List.of(),
+                java.util.Collections.nCopies(separated.size(), 72), 3, 2);
+        assertNull(ExistingRoadJunctionService.trimRoadDataToRoad(primary, middleLayer),
+                "上下两层都不接触的中间高度不能被连通");
+    }
+
+    @Test
     void 施工长度为空不能代替合法性判断() {
         assertEquals(Double.POSITIVE_INFINITY, JunctionTrimOps.ordinaryConstructionLength(null));
         var empty = road(0, 0, 0);

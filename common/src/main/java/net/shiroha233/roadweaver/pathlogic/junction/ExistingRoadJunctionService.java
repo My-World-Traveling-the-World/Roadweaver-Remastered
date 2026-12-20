@@ -315,8 +315,7 @@ public final class ExistingRoadJunctionService {
         if (primarySegments == null || secondarySegments == null
                 || primarySegments.size() < 5 || secondarySegments.size() < 6) return null;
 
-        Map<Long, Integer> primaryHeights = new HashMap<>();
-        Set<Long> primaryFootprint = new HashSet<>();
+        Map<Long, Set<Integer>> primaryHeights = new HashMap<>();
         // 两种端点语义共用同一道路快照的站号表，避免重复扫描主路。
         JunctionSpanIndex primaryIndex = new JunctionSpanIndex(primary);
         boolean[] primarySpecial = primaryIndex.blocked();
@@ -325,7 +324,7 @@ public final class ExistingRoadJunctionService {
             if (primarySearchExcluded[i] || primarySpecial[i]) continue;
             RoadSegmentPlacement segment = primarySegments.get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            putFootprint(segment, targetAt(primary, i), primaryFootprint, primaryHeights);
+            putFootprint(segment, targetAt(primary, i), primaryHeights);
         }
 
         boolean joinsStart = primary.containsOwner(secondary.ownerA2dKey());
@@ -333,8 +332,8 @@ public final class ExistingRoadJunctionService {
         if (!joinsStart && !joinsEnd) return null;
         boolean[] secondarySpecial = lateralJunctionBlockedMask(secondary);
         int intersection = joinsEnd
-                ? firstIntersection(secondary, primaryFootprint, primaryHeights, secondarySpecial)
-                : lastIntersection(secondary, primaryFootprint, primaryHeights, secondarySpecial);
+                ? firstIntersection(secondary, primaryHeights, secondarySpecial)
+                : lastIntersection(secondary, primaryHeights, secondarySpecial);
         if (intersection <= 0 || intersection >= secondarySegments.size() - 1) return null;
         int primaryIntersection = findIntersectingPrimaryIndex(
                 primary, secondarySegments.get(intersection), targetAt(secondary, intersection), primarySpecial);
@@ -393,17 +392,15 @@ public final class ExistingRoadJunctionService {
 
     static void putFootprint(RoadSegmentPlacement segment,
                                      int y,
-                                     Set<Long> footprint,
-                                     Map<Long, Integer> heights) {
+                                     Map<Long, Set<Integer>> heights) {
         long middleKey = key(segment.middlePos().getX(), segment.middlePos().getZ());
-        footprint.add(middleKey);
-        heights.put(middleKey, y);
+        // 同一列可能有上下两层盘山路，保留每层铺面，交点再按支路高度匹配。
+        heights.computeIfAbsent(middleKey, ignored -> new HashSet<>()).add(y);
         if (segment.positions() == null) return;
         for (BlockPos pos : segment.positions()) {
             if (pos == null) continue;
             long footprintKey = key(pos.getX(), pos.getZ());
-            footprint.add(footprintKey);
-            heights.put(footprintKey, y);
+            heights.computeIfAbsent(footprintKey, ignored -> new HashSet<>()).add(y);
         }
     }
 
@@ -489,43 +486,43 @@ public final class ExistingRoadJunctionService {
     }
 
     static int firstIntersection(RoadData road,
-                                         Set<Long> footprint,
-                                         Map<Long, Integer> heights,
+                                         Map<Long, Set<Integer>> heights,
                                          boolean[] excluded) {
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         for (int i = 0; i < segments.size(); i++) {
             if (excluded != null && i < excluded.length && excluded[i]) continue;
-            if (intersects(segments.get(i), targetAt(road, i), footprint, heights)) return i;
+            if (intersects(segments.get(i), targetAt(road, i), heights)) return i;
         }
         return -1;
     }
 
     static int lastIntersection(RoadData road,
-                                        Set<Long> footprint,
-                                        Map<Long, Integer> heights,
+                                        Map<Long, Set<Integer>> heights,
                                         boolean[] excluded) {
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         for (int i = segments.size() - 1; i >= 0; i--) {
             if (excluded != null && i < excluded.length && excluded[i]) continue;
-            if (intersects(segments.get(i), targetAt(road, i), footprint, heights)) return i;
+            if (intersects(segments.get(i), targetAt(road, i), heights)) return i;
         }
         return -1;
     }
 
     static boolean intersects(RoadSegmentPlacement segment,
                                       int y,
-                                      Set<Long> footprint,
-                                      Map<Long, Integer> heights) {
+                                      Map<Long, Set<Integer>> heights) {
         if (segment == null || segment.middlePos() == null) return false;
         if (segment.positions() != null) {
             for (BlockPos pos : segment.positions()) {
-                if (pos == null || !footprint.contains(key(pos.getX(), pos.getZ()))) continue;
-                Integer existingY = heights.get(key(pos.getX(), pos.getZ()));
-                if (existingY != null && Math.abs(existingY - y) <= 1) return true;
+                if (pos != null && matchesHeight(heights.get(key(pos.getX(), pos.getZ())), y)) return true;
             }
         }
-        Integer existingY = heights.get(key(segment.middlePos().getX(), segment.middlePos().getZ()));
-        return existingY != null && Math.abs(existingY - y) <= 1;
+        return matchesHeight(heights.get(key(segment.middlePos().getX(), segment.middlePos().getZ())), y);
+    }
+
+    private static boolean matchesHeight(Set<Integer> heights, int y) {
+        if (heights == null) return false;
+        for (int height : heights) if (Math.abs((long) height - y) <= 1) return true;
+        return false;
     }
 
     /** 特殊跨度采用完整闭区间，保留原入口供已有调用方使用。 */

@@ -7,7 +7,13 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
+import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.AbstractList;
@@ -95,6 +101,42 @@ class VillageEndpointFilterTest {
         assertFalse(safe.stream().anyMatch(snapshot::blocksEndpointBuildingSegmentFootprint));
         assertEquals(wide.getFirst().positions().size() - 1, safe.getFirst().positions().size());
         assertEquals(safe.reversed(), snapshot.stopAtVillageBuilding(connection, wide.reversed()));
+    }
+
+    @Test
+    void savedFortShoulderStaysOutsideTheWallWhenTwoApproachesShareTheirEntrance() {
+        var snapshot = FootprintStructureFixture.fortEntrance();
+        var village = new BlockPos(1840, 0, 464);
+        var entry = new BlockPos(1862, 171, 403);
+        var primaryCenters = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 8; i++) primaryCenters.add(entry.north(i));
+        for (int i = 1; i <= 28; i++) primaryCenters.add(entry.north(8).east(i));
+        var secondaryCenters = java.util.stream.IntStream.rangeClosed(0, 36).mapToObj(entry::north).toList();
+        var primary = fortApproach(snapshot, village, primaryCenters);
+        var secondary = fortApproach(snapshot, village, secondaryCenters);
+        assertEquals(primary.roadSegmentList().getFirst(), secondary.roadSegmentList().getFirst());
+        var merged = ExistingRoadJunctionService.connectPlannedBatchDetailed(null, List.of(primary, secondary));
+        assertEquals(2, merged.roads().size());
+        assertNotSame(secondary, merged.roads().getLast());
+        assertTrue(JunctionTrimOps.networkReuseStationCount(merged.roads().getLast()) > 0);
+        var pavement = new RoadPavementConnectivity();
+        for (var road : merged.roads()) {
+            assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
+            assertFalse(road.roadSegmentList().stream().anyMatch(snapshot::blocksEndpointBuildingSegmentFootprint),
+                    "合路不能把已裁掉的实物墙脚重新铺回路肩");
+            pavement.add(road);
+        }
+        assertTrue(pavement.connects(entry, primaryCenters.getLast()));
+        assertTrue(pavement.connects(entry, secondaryCenters.getLast()));
+    }
+
+    private static RoadData fortApproach(PlanningSnapshot snapshot,
+            BlockPos village, List<BlockPos> centers) {
+        var connection = new StructureConnection(village, centers.getLast());
+        var safe = snapshot.stopAtVillageBuilding(connection, PathPostProcessor.rasterizeStations(centers, 5));
+        return new RoadData(5, 0, List.of(), List.of(), safe, List.of(),
+                safe.stream().map(s -> s.middlePos().getY()).toList(),
+                CoordKeys.blockXz(village), CoordKeys.blockXz(centers.getLast()));
     }
 
     @Test

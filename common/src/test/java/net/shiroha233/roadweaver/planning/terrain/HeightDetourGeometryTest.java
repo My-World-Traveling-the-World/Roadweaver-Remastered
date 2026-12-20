@@ -386,6 +386,97 @@ final class HeightDetourGeometryTest {
     }
 
     @Test
+    void nestedCandidateSearchesInheritTheSameDeadlineAndRestoreTheParentScope() throws ReflectiveOperationException {
+        var probe = new AcceptanceBudgetProbe();
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0));
+        var sampler = sampledTunnelTerrain((x, z) -> 64);
+        var window = new LocalRouteSearch.Window(4, 2, null, null);
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> false, false, 0,
+                Integer.MIN_VALUE, false, 0, -1);
+        assertNotNull(LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, outer -> {
+            var parent = probe.current();
+            assertNotNull(parent);
+            assertNotNull(LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, inner -> {
+                assertNotEquals(parent, probe.current());
+                assertEquals(probe.deadline(parent), probe.deadline(probe.current()),
+                        "整路验收再开启局搜时沿用外层剩余时间");
+                return true;
+            }));
+            assertSame(parent, probe.current(), "嵌套验收返回后应恢复外层窗口");
+            return true;
+        }));
+        assertNull(probe.current(), "后续独立路线不应继承上一条的截止时间");
+        sampler.clear();
+    }
+
+    @Test
+    void anExpiredAcceptanceStillDeliversItsCompletedCandidateWithoutRestartingNestedSearch() throws ReflectiveOperationException {
+        var probe = new AcceptanceBudgetProbe();
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0));
+        var sampler = sampledTunnelTerrain((x, z) -> 64);
+        var neverSampled = sampledTunnelTerrain((x, z) -> { throw new AssertionError("已到期的嵌套窗口不应重复采样"); });
+        var window = new LocalRouteSearch.Window(4, 2, null, null);
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> false, false, 0,
+                Integer.MIN_VALUE, false, 0, -1);
+        assertNotNull(LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, outer -> {
+            probe.expire();
+            assertNull(LocalRouteSearch.findLocalRoute(path, neverSampled, new PathfindingCostConfig(), window, constraints,
+                    inner -> { throw new AssertionError("到期后不应再验收新的嵌套候选"); }));
+            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=wall_timeout"));
+            return true;
+        }), "已经完整通过的候选即使在验收中达到截止时间也应交付");
+        assertNull(probe.current());
+        assertNotNull(LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, inner -> true));
+        sampler.clear();
+        neverSampled.clear();
+    }
+
+    @Test
+    void acceptanceFailureRestoresTheWindowScopeForTheNextRoad() throws ReflectiveOperationException {
+        var probe = new AcceptanceBudgetProbe();
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0));
+        var sampler = sampledTunnelTerrain((x, z) -> 64);
+        var window = new LocalRouteSearch.Window(4, 2, null, null);
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> false, false, 0,
+                Integer.MIN_VALUE, false, 0, -1);
+        var failure = new IllegalStateException("候选验收失败");
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> LocalRouteSearch.findLocalRoute(
+                path, sampler, new PathfindingCostConfig(), window, constraints, outer -> {
+                    throw failure;
+                })));
+        assertNull(probe.current());
+        assertNotNull(LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, inner -> true));
+        sampler.clear();
+    }
+
+    /** 直接推进真实预算对象，避免让测试依赖机器快慢或等待配置超时。 */
+    private static final class AcceptanceBudgetProbe {
+        private final ThreadLocal<?> scope;
+        private final java.lang.reflect.Field deadline;
+
+        AcceptanceBudgetProbe() throws ReflectiveOperationException {
+            var type = Class.forName(LocalRouteSearch.class.getName() + "$SearchBudget");
+            var field = type.getDeclaredField("ACCEPTANCE");
+            field.setAccessible(true);
+            scope = (ThreadLocal<?>) field.get(null);
+            deadline = type.getDeclaredField("deadline");
+            deadline.setAccessible(true);
+        }
+
+        Object current() { return scope.get(); }
+
+        long deadline(Object budget) {
+            try { return deadline.getLong(budget); }
+            catch (IllegalAccessException failure) { throw new AssertionError(failure); }
+        }
+
+        void expire() {
+            try { deadline.setLong(current(), System.nanoTime() - 1); }
+            catch (IllegalAccessException failure) { throw new AssertionError(failure); }
+        }
+    }
+
+    @Test
     void duplicateRoutesAreNotSubmittedAgainWithinTheSharedBudget() throws ReflectiveOperationException {
         Boolean previous = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
         try {
