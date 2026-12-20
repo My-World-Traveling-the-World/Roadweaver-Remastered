@@ -1,5 +1,13 @@
 # RoadWeaver 当前交接
 
+## 2026-12-20 离线续批与全量回归
+
+道路官方 `verify.ps1` 全量通过：`RoadJUnitRegressionSuite` `3613` 项、Fabric 测试 `7` 项，GameTest 源码编译成功，失败、跳过和中止均为 `0`。独立 Python 验证 `33/33` 通过。旧版契约核验覆盖 API `25` 份、资源 `82` 项，错误 `0`；源码规模检查 `1461` 份维护文件，最大有效行数 `993`。
+
+机器日志位于 `build/verification-offline-next-20261220.log`、`build/verification-python-parity-20261220.log`、`build/verification-python-evidence-20261220.log`、`build/verification-legacy-contract-20261220.log` 和 `build/verification-source-sizes-20261220.log`。
+
+重新核对 A104 后，现存仓内证据仍不足以重建同一条完整真实路线及对应地形快照。历史 `SLOPE_WINDOW` 拒绝继续列为未验证，不以合成地形回放代替。整轮预热、首块施工与真实峰值内存依赖生产运行测量，保持在 R7 待办。本批没有修改道路生产代码、重新打包道路 JAR 或部署客户端。隔离服和 GameTest runtime 保持暂停。
+
 ## 2026-12-20 A91/A112/A111 与长城 W21/W25 续批
 
 本批官方道路验证通过：`verify.ps1` 的 Fabric 测试、GameTest 源码编译及道路回归全部成功，`RoadJUnitRegressionSuite` 为 `3613` 项通过、跳过/中止/失败均为 `0`。Python 套件 `33/33`、旧版契约核验（API `25` 份、资源 `82` 项、错误 `0`）、验证门槛 `18` 组及重试 `3` 组也全部通过。长城严格离线全量测试为 `1276` 项通过、`227` 份 XML，失败/错误/跳过均为 `0`；客户端、服务端烟测、GameTest 源码、`interopJar` 与正式 `remapJar` 均构建成功。GameTest runtime 和隔离服未启动。
