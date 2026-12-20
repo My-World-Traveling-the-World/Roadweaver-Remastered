@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -34,6 +35,13 @@ public final class ComponentConnector {
                                                                int maxJoinLenBlocks,
                                                                double minAngleDeg,
                                                                int degreeCap) {
+        return connectComponents(points, base, maxJoinLenBlocks, minAngleDeg, degreeCap, edge -> true, edge -> true);
+    }
+
+    /** 只创建穿过本区的补边，玩家禁用的边也不参与合并。 */
+    static List<StructureConnection> connectComponents(List<BlockPos> points, List<StructureConnection> base,
+            int maxJoinLenBlocks, double minAngleDeg, int degreeCap, Predicate<StructureConnection> touchesCore,
+            Predicate<StructureConnection> allowed) {
         int n = points != null ? points.size() : 0;
         if (n < 2) return List.of();
         long maxD2 = maxJoinLenBlocks > 0 ? (long) maxJoinLenBlocks * (long) maxJoinLenBlocks : Long.MAX_VALUE;
@@ -45,7 +53,9 @@ public final class ComponentConnector {
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
         java.util.HashMap<Long, Integer> index = new java.util.HashMap<>(n * 2);
-        for (int i = 0; i < n; i++) index.put(PlanningUtils.pos2dKey(points.get(i)), i);
+        for (int i = 0; i < n; i++) {
+            index.put(PlanningUtils.pos2dKey(points.get(i)), i);
+        }
 
         java.util.function.IntUnaryOperator find = new java.util.function.IntUnaryOperator() {
             @Override public int applyAsInt(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
@@ -56,32 +66,33 @@ public final class ComponentConnector {
             if (ra != rb) parent[rb] = ra;
         };
 
-        Set<Long> keys = new HashSet<>();
+        Set<Long> unavailable = new HashSet<>();
         if (base != null) {
             for (StructureConnection c : base) {
-                if (c.status() == ConnectionStatus.FILTERED || c.status() == ConnectionStatus.FAILED) continue;
                 Integer ia = index.get(PlanningUtils.pos2dKey(c.from()));
                 Integer ib = index.get(PlanningUtils.pos2dKey(c.to()));
                 if (ia == null || ib == null) continue;
-                int a = Math.min(ia, ib);
-                int b = Math.max(ia, ib);
-                long key = (((long) a) << 32) ^ (long) b;
-                keys.add(key);
-                // 缺口原边仍占用连接键。重选原边会在发布时被去重，还会提前挤掉其他绕行候选。
-                if (c.status() == ConnectionStatus.PROTECTED_GAP) continue;
+                // 发布时按二维端点去重。失效边仍占键，不能用来证明连通，也不能再次选中。
+                if (c.status() == ConnectionStatus.PROTECTED_GAP || c.status() == ConnectionStatus.FILTERED
+                        || c.status() == ConnectionStatus.FAILED) {
+                    unavailable.add(pairKey(Math.min(ia, ib), Math.max(ia, ib)));
+                    continue;
+                }
                 unite.accept(ia, ib);
                 adj.get(ia).add(ib);
                 adj.get(ib).add(ia);
             }
         }
 
-        class Pair { int a, b; long d2; Pair(int a, int b, long d2){this.a=a;this.b=b;this.d2=d2;} }
+        record Pair(int a, int b, long d2, StructureConnection edge) {}
         List<Pair> cand = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             for (int j = i + 1; j < n; j++) {
                 if (find.applyAsInt(i) == find.applyAsInt(j)) continue;
                 long d2 = dist2(points.get(i), points.get(j));
-                if (d2 <= maxD2) cand.add(new Pair(i, j, d2));
+                if (d2 > maxD2 || unavailable.contains(pairKey(i, j))) continue;
+                var edge = new StructureConnection(points.get(i), points.get(j));
+                if (touchesCore.test(edge)) cand.add(new Pair(i, j, d2, edge));
             }
         }
         cand.sort((p, q) -> Long.compare(p.d2, q.d2));
@@ -94,17 +105,17 @@ public final class ComponentConnector {
             if (adj.get(p.a).size() >= degreeCap || adj.get(p.b).size() >= degreeCap) continue;
             if (!angleOk(points, adj.get(p.a), p.a, p.b, minCos)) continue;
             if (!angleOk(points, adj.get(p.b), p.b, p.a, minCos)) continue;
-            int a = Math.min(p.a, p.b);
-            int b = Math.max(p.a, p.b);
-            long key = (((long) a) << 32) ^ (long) b;
-            if (keys.add(key)) {
-                added.add(new StructureConnection(points.get(a), points.get(b)));
-                adj.get(p.a).add(p.b);
-                adj.get(p.b).add(p.a);
-                unite.accept(p.a, p.b);
-            }
+            if (!allowed.test(p.edge)) continue;
+            added.add(p.edge);
+            adj.get(p.a).add(p.b);
+            adj.get(p.b).add(p.a);
+            unite.accept(p.a, p.b);
         }
         return added;
+    }
+
+    private static long pairKey(int lower, int upper) {
+        return (long) lower << 32 | upper;
     }
 
     private static long dist2(BlockPos a, BlockPos b) {

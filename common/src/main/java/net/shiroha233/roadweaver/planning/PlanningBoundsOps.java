@@ -64,9 +64,36 @@ public final class PlanningBoundsOps {
             int minBlockZ,
             int maxBlockX,
             int maxBlockZ) {
-        return connection != null && (inRect2d(
-                connection.from(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)
-                || inRect2d(connection.to(), minBlockX, minBlockZ, maxBlockX, maxBlockZ));
+        if (connection == null) return false;
+        double x = connection.from().getX();
+        double z = connection.from().getZ();
+        double dx = (double) connection.to().getX() - x;
+        double dz = (double) connection.to().getZ() - z;
+        double enter = 0;
+        double exit = 1;
+        if (dx == 0) {
+            if (x < minBlockX || x > maxBlockX) return false;
+        } else {
+            double first = (minBlockX - x) / dx;
+            double second = (maxBlockX - x) / dx;
+            if (first > second) {
+                double swap = first;
+                first = second;
+                second = swap;
+            }
+            enter = Math.max(enter, first);
+            exit = Math.min(exit, second);
+            if (enter > exit) return false;
+        }
+        if (dz == 0) return z >= minBlockZ && z <= maxBlockZ;
+        double first = (minBlockZ - z) / dz;
+        double second = (maxBlockZ - z) / dz;
+        if (first > second) {
+            double swap = first;
+            first = second;
+            second = swap;
+        }
+        return Math.max(enter, first) <= Math.min(exit, second);
     }
 
     public static int[] boundsIncludingConnections(

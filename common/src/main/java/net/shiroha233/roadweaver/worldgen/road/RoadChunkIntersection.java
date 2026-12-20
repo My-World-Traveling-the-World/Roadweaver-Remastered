@@ -39,6 +39,8 @@ final class RoadChunkIntersection {
     private static final int MIN_SPREAD = 96;
 
     static final class GeometryCache {
+        // 同一世界只记最近一组相邻区块的道路。换组直接替换，旧组仅供已进入的编译读取。
+        volatile RoadChunkPlanCompiler.CompilationGroup latest;
         // 每个世界独立，弱引用按不可变站列的身份比较；索引只存四个整数一组，不持有道路或配置。
         private final com.google.common.cache.Cache<List<RoadSegmentPlacement>, RoadStationBounds> ready =
                 CacheBuilder.newBuilder().weakKeys().maximumSize(128).build();

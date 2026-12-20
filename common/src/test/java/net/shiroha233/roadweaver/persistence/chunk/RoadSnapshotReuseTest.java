@@ -6,6 +6,18 @@ import net.shiroha233.roadweaver.core.model.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class RoadSnapshotReuseTest {
+    @Test void sparseRectanglesKeepFrozenOrderAndTheWholeSharedChunk() {
+        var east = road(new BlockPos(18, 70, 1), new BlockPos(19, 70, 1));
+        var west = road(new BlockPos(-16, 64, 1), new BlockPos(-15, 64, 1));
+        var upper = road(new BlockPos(-16, 90, 7), new BlockPos(-15, 90, 7));
+        var snapshot = RoadSnapshot.from(List.of(east, west, upper));
+        assertEquals(List.of(west, upper), snapshot.queryRect(-1, 10, -2, 9));
+        assertEquals(List.of(east), snapshot.queryRect(31, 7, 0, 10));
+        assertEquals(List.of(east, west, upper), snapshot.queryRect(-16, 0, 31, 10));
+        assertSame(snapshot.all().getFirst(), snapshot.queryRect(0, 10, 31, 7).getFirst());
+        assertThrows(UnsupportedOperationException.class, snapshot.queryRect(-1, 10, -2, 9)::clear);
+    }
+
     @Test void previewNeverOpensAnUnloadedStore(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var path=root.resolve("roads");var store=new RoadChunkStore(path);
         assertNull(store.peekSnapshot());assertFalse(java.nio.file.Files.exists(path));

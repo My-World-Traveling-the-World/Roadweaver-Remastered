@@ -56,7 +56,7 @@ class ConstructionBudgetWiringTest {
         for(String call:List.of("networkReuseAt(i)","protectedGapAt(i)","preserveGradeAt(i)","directCrossingAt(i)","tunnelAt(i)"))
             assertTrue(body.contains("spanMasks."+call) || body.contains("inputs.spanMasks()."+call),"生产必须实际消费掩码: "+call);
         assertTrue(body.contains("buildFrame.copyForUser()"),"运行期桥晋级必须持有独立可变副本");
-        assertTrue(body.contains("targetY.stream().mapToInt(Integer::intValue).toArray()"),"铺装使用片段自有高程，不能跨区块共享可变数组");
+        assertTrue(body.contains("geometry.copyProfile()"),"铺装使用片段自有高程，不能跨区块共享可变数组");
     }
 
     @Test void liveConstructionSharesStationOrderAndKeepsFinalizationOutsideIt() throws Exception {

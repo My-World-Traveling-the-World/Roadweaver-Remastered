@@ -2,11 +2,9 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.HashSet;
 import java.util.function.BiConsumer;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
@@ -94,7 +92,7 @@ final class RoadProfileRecovery {
                 ProfileCandidateScope.registerLegacy(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
             }
             return new ProfileRecoverySession(width, profiles, landing, search, failureOutput, heightBudget)
-                    .solve(segments, MAX_FOOTPRINT_REPAIRS, null, steepApproach, deferInitialFootprint);
+                    .solve(segments, MAX_FOOTPRINT_REPAIRS, steepApproach, deferInitialFootprint);
         });
     }
 
@@ -131,7 +129,8 @@ final class RoadProfileRecovery {
         }
         RetainedProfileConstraints.apply(original, before, candidate, previous, heights, fixed, wholeStepPairs);
         return new RetainedSolve(before, candidate, previous, heights, fixed, wholeStepPairs,
-                !ProfileCandidateGeometry.sameGeometry(original, candidate), null).run(solve, continuation);
+                !ProfileCandidateGeometry.sameGeometry(original, candidate), null)
+                .run(solve, continuation, RetainedProfileConstraints.retainedAnchors(before));
     }
 
     static Profile solveCorridorCandidate(Profile before, List<RoadSegmentPlacement> candidate,
@@ -164,7 +163,7 @@ final class RoadProfileRecovery {
                     : ProfileCandidateScope.vertical(centers, reference, () -> solve.apply(line));
         };
         return new RetainedSolve(before, candidate, previous, heights, fixed, pairs, true, null)
-                .run(proposed, continuation);
+                .run(proposed, continuation, anchors);
     }
 
     static Profile solveRetainingPlatform(Profile before, int first, int last, int platformY,
@@ -205,7 +204,7 @@ final class RoadProfileRecovery {
         }
         // 新容器让正式重算入口看到同走廊候选，同时原站对象保留路幅、保护及已获准的整格标记。
         return new RetainedSolve(before, new ArrayList<>(before.segments()), previous,
-                heights, fixed, wholePairs, true, trial).run(solve, continuation);
+                heights, fixed, wholePairs, true, trial).run(solve, continuation, anchors);
     }
 
     /** 单个候选的锁高与来源映射共用状态，外层平台继承和失败重试分别处理。 */
@@ -256,14 +255,14 @@ final class RoadProfileRecovery {
             }
         }
 
-        Profile run(Function<List<RoadSegmentPlacement>, Profile> solve, Function<Profile, Profile> continuation) {
+        Profile run(Function<List<RoadSegmentPlacement>, Profile> solve, Function<Profile, Profile> continuation,
+                    boolean[] anchors) {
             var enclosing = RETAINED_HEIGHTS.get();
             var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
             inherit(enclosing, centers);
             var approved = ProfileCandidateScope.approvedGradePairs(centers);
             if (approved != null) for (int i = 0; i < wholeStepPairs.length; i++) wholeStepPairs[i] |= approved[i];
             // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
-            boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
             boolean[] soft = new boolean[fixed.length];
             for (int i = 0; i < fixed.length; i++) {
                 soft[i] = mayExtend && fixed[i] && previous[i] >= 0 && !anchors[previous[i]]
@@ -362,17 +361,16 @@ final class RoadProfileRecovery {
 
     static RoadDataValidator.FootprintClash localFootprintClash(Profile before, Profile candidate,
             int width, BlockPos conflict) {
-        var previous = new HashMap<BlockPos, Set<Integer>>();
+        // 按实际路面三维坐标保留同列的每一层，普通单层道路无需为每站另建高度集合。
+        var previous = HashSet.<BlockPos>newHashSet(before.segments().size());
         for (int i = 0; i < before.segments().size(); i++) {
-            previous.computeIfAbsent(before.segments().get(i).middlePos().atY(0), ignored -> new HashSet<>())
-                    .add(before.heights().get(i));
+            previous.add(before.segments().get(i).middlePos().atY(before.heights().get(i)));
         }
         // 新占地、改高列和本次冲突邻域都必须已安全，不能用远处未修的旧冲突否决修复进展。
         // 中心携带原地形Y，局部搜索携带定稿Y，比较身份须用XZ及各层真实路面高。
         return clashAtNewFootprint(before.segments(), candidate, width, i -> {
             var center = candidate.segments().get(i).middlePos();
-            Set<Integer> oldY = previous.get(center.atY(0));
-            return oldY == null || !oldY.contains(candidate.heights().get(i))
+            return !previous.contains(center.atY(candidate.heights().get(i)))
                     || conflict != null && Math.max(Math.abs((long) center.getX() - conflict.getX()),
                             Math.abs((long) center.getZ() - conflict.getZ())) <= width + 4;
         });
@@ -415,16 +413,18 @@ final class RoadProfileRecovery {
     }
 
     static Profile checkedProfile(Profile profile, int width) {
-        TaskFailures.throwIfInterrupted();
         // 首稿同样可能是紧折返，不能只验改线新增的列，让施工再互相挖掉两条路腿的路底。
         var clash = clashAtNewFootprint(List.of(), profile, width);
-        TaskFailures.throwIfInterrupted();
-        if (clash == null) return profile;
+        if (clash != null) throw footprintRejection(profile, clash);
+        return profile;
+    }
+
+    static ProfileConflict.Rejected footprintRejection(Profile profile, RoadDataValidator.FootprintClash clash) {
         Road.LOGGER.info("【定稿完整路幅争用净空，交回规划比选】 [ROAD-PROFILE-FOOTPRINT] pos={} stations={}/{} profileY={}/{} centers={}/{} pavementConflict={}",
                 clash.column(), clash.earlier(), clash.later(), profile.heights().get(clash.earlier()),
                 profile.heights().get(clash.later()), profile.segments().get(clash.earlier()).middlePos(),
                 profile.segments().get(clash.later()).middlePos(), clash.pavementConflict());
-        throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+        return new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
                 clash.later(), clash.earlier(), profile.heights().get(clash.later()),
                 profile.heights().get(clash.earlier()), clash.column()));
     }
@@ -554,7 +554,10 @@ final class RoadProfileRecovery {
     static RoadDataValidator.FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width,
             java.util.function.IntPredicate heightChanged) {
         // 薄剖面没有材料列表，真实铺面模式仍须进入终验，不能因“空材料”漏掉共列净空争用。
-        return RoadDataValidator.findFootprintClash(candidate.geometry(width), before, heightChanged, candidate.pavementMode());
+        TaskFailures.throwIfInterrupted();
+        var clash = RoadDataValidator.findFootprintClash(candidate.geometry(width), before, heightChanged, candidate.pavementMode());
+        TaskFailures.throwIfInterrupted();
+        return clash;
     }
 
 }

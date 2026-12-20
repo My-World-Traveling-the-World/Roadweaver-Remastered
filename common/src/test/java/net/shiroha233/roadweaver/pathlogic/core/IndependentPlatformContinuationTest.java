@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -89,6 +90,26 @@ final class IndependentPlatformContinuationTest {
         assertEquals(before.heights().getLast(), result.heights().getLast());
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
         assertScopeCleared(before);
+    }
+
+    @Test
+    void localCheckKeepsEveryPavementLevelOnRepeatedColumns() throws Exception {
+        var candidate = before();
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), candidate, 5);
+        assertNotNull(clash);
+        // 原始中心携带地形高，平台按定稿高程对照。同列上层即使相差 4096 格，也不能代替下层。
+        var upper = candidate.heights().stream().map(height -> height + 4096).toList();
+        var upperOnly = new RoadProfileRecovery.Profile(candidate.segments(), candidate.spans(), upper);
+        assertEquals(clash, RoadProfileRecovery.localFootprintClash(upperOnly, candidate, 5, null));
+
+        var stations = new ArrayList<>(candidate.segments());
+        stations.addAll(candidate.segments());
+        var heights = new ArrayList<>(candidate.heights());
+        heights.addAll(upper);
+        var bothLevels = new RoadProfileRecovery.Profile(stations, candidate.spans(), heights);
+        assertNull(RoadProfileRecovery.localFootprintClash(bothLevels, candidate, 5, null));
+        assertEquals(clash, RoadProfileRecovery.localFootprintClash(bothLevels, candidate, 5, clash.column()),
+                "同列高度均已存在，当前冲突邻域仍须检查");
     }
 
     @Test

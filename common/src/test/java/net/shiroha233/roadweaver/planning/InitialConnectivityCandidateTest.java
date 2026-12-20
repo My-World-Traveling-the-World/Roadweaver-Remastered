@@ -6,10 +6,45 @@ import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialNetworkConnectivity;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class InitialConnectivityCandidateTest {
+    @Test
+    void aSideOrRearDetourCanReconnectTheFirstVillageToTheConfirmedSpawnComponent() {
+        var spawn = BlockPos.ZERO;
+        var village = spawn.east(1500);
+        var failed = new StructureConnection(spawn, village, ConnectionStatus.FAILED);
+        for (var bypass : List.of(village.south(1040), village.east(30).south(1040))) {
+            var existing = List.of(failed, new StructureConnection(spawn, bypass, ConnectionStatus.COMPLETED));
+            var choice = ConnectionFallbackService.rankCandidates(failed, List.of(), Set.of(),
+                    existing, List.of(), true, 1300);
+            assertEquals(List.of(new StructureConnection(village, bypass)), choice);
+            var graph = InitialNetworkConnectivity.from(existing);
+            assertFalse(graph.connected(spawn, village));
+            graph.join(choice.getFirst());
+            assertTrue(graph.connected(spawn, village));
+            assertTrue(ConnectionFallbackService.rankCandidates(failed, List.of(), Set.of(),
+                    existing, List.of(), true, 1024).isEmpty());
+            assertTrue(ConnectionFallbackService.rankCandidates(failed, List.of(), Set.of(),
+                    existing, List.of(), false, 1300).isEmpty());
+        }
+    }
+
+    @Test
+    void theOriginalDirectionWinsBeforeTheShorterRearDetour() {
+        var spawn = BlockPos.ZERO;
+        var village = spawn.east(256);
+        var failed = new StructureConnection(spawn, village, ConnectionStatus.FAILED);
+        var forward = village.west(128);
+        var rear = village.east(32);
+        var existing = List.of(new StructureConnection(spawn, rear, ConnectionStatus.COMPLETED),
+                new StructureConnection(spawn, forward, ConnectionStatus.COMPLETED));
+        assertEquals(List.of(new StructureConnection(village, forward)), ConnectionFallbackService.rankCandidates(
+                failed, List.of(), Set.of(), existing, List.of(), true, 256));
+    }
+
     @Test void excludedFirstCandidateLeavesOneEligibleReplacement() {
         var anchor = BlockPos.ZERO;
         var loose = anchor.east(300);

@@ -37,6 +37,8 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 
 final class RoadSliceConstruction {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final com.google.common.cache.Cache<RoadData, PreparedGeometry> GEOMETRY_CACHE =
+            com.google.common.cache.CacheBuilder.newBuilder().weakKeys().maximumSize(128).build();
     private final WorldGenLevel world;
     private final ServerLevel server;
     private final ChunkPos currentChunk;
@@ -46,6 +48,48 @@ final class RoadSliceConstruction {
     private final Set<ProcessedSegment> processedSegments = new HashSet<>();
     private final Set<Decoration> decorations = new HashSet<>();
     private final Map<Long, RefusalAccumulator> refusals = new LinkedHashMap<>();
+
+    /** 预热与区块施工共享定稿道路几何，弱键避免道路切换后长期保留旧存档对象。 */
+    static void prepareGeometry(RoadData road, BuildFrame.Frames frame, ModConfig config) {
+        PreparedGeometry.of(road, frame, config);
+    }
+
+    /** 桥面曲线、接坡与模板避让列由已定稿道路计算一次，区块线程只读取独立剖面副本。 */
+    static final class PreparedGeometry {
+        private final BuildFrame.Frames frame;
+        private final int roadClear;
+        private final int tunnelClear;
+        private final int ramps;
+        private final int[] profile;
+        private final BridgeSegment bridge;
+
+        private PreparedGeometry(RoadData road, BuildFrame.Frames frame, ModConfig config) {
+            this.frame = frame;
+            roadClear = config.roadClearHeight();
+            tunnelClear = config.tunnelClearHeight();
+            ramps = config.bridgeRampSegments();
+            profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+            var bridges = frame.isBridge();
+            bridge = new BridgeSegment(bridges, road.roadSegmentList(), profile,
+                    BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame));
+        }
+
+        static PreparedGeometry of(RoadData road, BuildFrame.Frames frame, ModConfig config) {
+            var cached = GEOMETRY_CACHE.getIfPresent(road);
+            if (cached != null && cached.frame == frame && cached.roadClear == config.roadClearHeight()
+                    && cached.tunnelClear == config.tunnelClearHeight()
+                    && cached.ramps == config.bridgeRampSegments()) {
+                return cached;
+            }
+            var geometry = new PreparedGeometry(road, frame, config);
+            GEOMETRY_CACHE.put(road, geometry);
+            return geometry;
+        }
+
+        int[] copyProfile() { return profile.clone(); }
+
+        BridgeSegment bridge() { return bridge; }
+    }
 
     RoadSliceConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
             RandomSource random, ModConfig cfg) {
@@ -110,14 +154,13 @@ final class RoadSliceConstruction {
                 i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
                 i -> processedSegments.remove(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
-        boolean usePersisted = prepared.usePersisted();
         boolean useBuoysInstead = inputs.useBuoysInstead();
         var bridgeRanges = inputs.bridgeRanges();
         var spanMasks = inputs.spanMasks();
         var bridgeSegment = inputs.bridgeSegment();
-        boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
+        boolean stableBridge = sharedBridges != null && bridgeEnabled
                 && !useBuoysInstead && !bridgeRanges.isEmpty();
-        boolean finishLanding = bridgeEnabled && usePersisted
+        boolean finishLanding = bridgeEnabled
                 && !useBuoysInstead && bridgeSegment.hasLandingPavement();
         var built = stableBridge || finishLanding ? new BitSet() : null;
         if (built != null) work.recordBuiltBridgeStations(built);
@@ -158,11 +201,12 @@ final class RoadSliceConstruction {
         boolean completed = state.completed()
                 && refusalSink.stations().values().stream().noneMatch(RoadSliceConstruction::mustRemainUnbuilt);
         if (sharedBridges != null && completed) sharedBridges.recordCompleted(data, inputs.bridgeRanges(), spanMasks, built);
-        LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
+        if (LOGGER.isDebugEnabled()) {
+            LOGGER.debug("【道路区块片段施工结果】 RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
                         + "reuse={} gap={} completed={}",
-                roadFingerprint, currentChunk, slice.segmentCount(),
-                countMask(isBridge), spanMasks.tunnelCount(),
-                spanMasks.networkReuseCount(), spanMasks.protectedGapCount(), completed);
+                    roadFingerprint, currentChunk, slice.segmentCount(), countMask(isBridge), spanMasks.tunnelCount(),
+                    spanMasks.networkReuseCount(), spanMasks.protectedGapCount(), completed);
+        }
         if (!completed) {
             int tunnelStations = 0;
             int tunnelJunctionStations = 0;
@@ -186,9 +230,7 @@ final class RoadSliceConstruction {
         List<BlockState> materials = data.materials();
         List<BlockState> slabMaterials = data.slabMaterials();
         var segments = data.roadSegmentList();
-        // 中心线与规划期桥范围对同一条路恒定不变（compute 是纯函数、RoadData 不可变），
-        // 按「内容指纹 + 配置」缓存一次，避免每个区块都 O(站数) 重扫全条路。
-        // copyForUser() 会深拷贝掩码 —— 区块生成会就地改掩码，共享同一份数组会串味。
+        // 各区块拥有独立的桥段掩码，曲线、模板避让和桥头踏步只读共享。
         BuildFrame.Frames buildFrame = BuildFrame.of(slice.fingerprint(), segments, data.spans(), cfg);
         List<BlockPos> middlePositions = buildFrame.middlePositions();
         // 区块施工只读取已发布跨度，现场新增水体按拒建记账，不能另选桥端或改高。
@@ -211,30 +253,12 @@ final class RoadSliceConstruction {
                 ? BuoyMarkerPlanner.markersForMask(middlePositions, skipSegments, intervalBlocks)
                 : null);
 
-        var targetY = data.targetY();
-        boolean slopeLimitEnabled = cfg.slopeLimitEnabled();
-        HeightProfileService.HeightProfile hp = HeightProfileService.build(
-                world,
-                middlePositions,
-                currentChunk,
-                averagingRadius,
-                slopeLimitEnabled,
-                cfg.maxSlopeStepPerTwoSegments(),
-                targetY);
-        boolean usePersisted = hp.usePersisted();
-        int[] smoothedYArr = hp.smoothedY();
-        int[] baseYArr;
-        if (usePersisted && targetY != null && targetY.size() == middlePositions.size()) {
-            baseYArr = targetY.stream().mapToInt(Integer::intValue).toArray();
-        } else {
-            baseYArr = smoothedYArr;
-        }
-        BridgeSegment bridgeSegment = new BridgeSegment(isBridge, segments, baseYArr,
-                BridgeApproachVolumes.forRoad(data, isBridge, baseYArr, cfg, buildFrame));
-        // 只有直接消费定稿时，两侧才共享完整的桥梁跨度和高程，可按落列归属施工。
+        // 无高程的兼容输入已在进入本方法前用整路原始地形补齐。
+        var geometry = PreparedGeometry.of(data, buildFrame, cfg);
+        BridgeSegment bridgeSegment = geometry.bridge();
         BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(
                 currentChunk, segments, bridgeSegment, slice.segmentCount(), slice::segmentIndexAt,
-                usePersisted,
+                true,
                 BridgeConstructionWater.originalTerrain(server));
 
         // 请求共用同一配置、掩码与桥段，高程副本由本切片的施工状态独立持有。
@@ -244,10 +268,10 @@ final class RoadSliceConstruction {
                 spanMasks, useBuoysInstead, useBuoysWhenSkipped, buoyMarkersForBridge, buoyMarkersForSkipped,
                 bridgeSegment, bridgeCtx, buildFrame);
 
-        return new PreparedSlice(inputs, baseYArr, usePersisted);
+        return new PreparedSlice(inputs, geometry.copyProfile());
     }
 
-    private record PreparedSlice(ConstructionStationWork.Inputs inputs, int[] profile, boolean usePersisted) {}
+    private record PreparedSlice(ConstructionStationWork.Inputs inputs, int[] profile) {}
 
     static boolean mustRemainUnbuilt(String reason) {
         if (reason == null || reason.isBlank()) return false;

@@ -108,62 +108,19 @@ final class AdaptivePlanningSession {
             if (startupProgress) {
                 SamplingTelemetry.beginCoarseTopology(points.size());
             }
-            if (points.size() < 2) {
-                if (startupProgress) {
-                    SamplingTelemetry.completePlanningSnapshots(
-                            "structure_topology_ready");
-                }
-                return new PlannedRegionResult(List.of());
-            }
-
             ModConfig cfg0 = ConfigService.routeSettings();
-            ArrayList<StructureConnection> existingInRect = new ArrayList<>();
-            var existingCandidates = new LinkedHashSet<StructureConnection>();
-            for (StructureConnection c : existingSnapshot) {
-                if (PlanningBoundsOps.inRect2d(c.from(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3]) &&
-                        PlanningBoundsOps.inRect2d(c.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
-                    existingInRect.add(c);
-                    if (PlanningBoundsOps.edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
-                            && (c.status() == null || c.status().requiresPlannedPath())) {
-                        existingCandidates.add(c);
-                    }
-                }
+            var existing = knownEdges(candidateBounds);
+            var incoming = new ArrayList<>(existing.pending());
+            if (points.size() >= 2) {
+                var primary = RoadPlanningService.planPrimaryEdges(level, points, cfg0);
+                incoming.addAll(selectNewConnections(points, existing.local(), primary, cfg0));
             }
-
-            List<StructureConnection> primaryEdges = RoadPlanningService.planPrimaryEdges(level, points, cfg0);
-            if (primaryEdges.isEmpty() && existingInRect.isEmpty()) return new PlannedRegionResult(List.of());
-
-            primaryEdges = primaryEdges.stream()
-                    .filter(connection -> PlanningBoundsOps.edgeTouchesRect(
-                            connection, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]))
-                    .toList();
-
-            List<StructureConnection> filteredPrimary =
-                    ConnectionTopologyReconciler.reconcile(level, existingSnapshot, primaryEdges).added();
-
-            ArrayList<StructureConnection> base = new ArrayList<>(existingInRect);
-            base.addAll(filteredPrimary);
-            ArrayList<BlockPos> componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, filteredPrimary);
-            List<StructureConnection> bridges = ComponentConnector.connectComponents(
-                    componentPoints, base,
-                    cfg0.planning().bridgeJoinLenBlocks(),
-                    cfg0.planning().componentMinAngleDeg(),
-                    cfg0.planning().componentDegreeCap()
-            );
-            bridges = bridges.stream()
-                    .filter(connection -> PlanningBoundsOps.edgeTouchesRect(
-                            connection, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]))
-                    .toList();
-
-            var incoming = new ArrayList<>(existingCandidates);
-            incoming.addAll(filteredPrimary);
-            incoming.addAll(bridges);
             var allowed = StructureFileStorage.filterSuppressedConnections(level, incoming);
             var region = selectTerrainTasks(new PlannedRegionResult(state.connectionsNeedingPaths(allowed)));
-            if (!existingCandidates.isEmpty()) {
+            if (!existing.pending().isEmpty()) {
                 var reader = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
                         cfg0.pathfindingCost());
-                region = region.needingDrafts(existingCandidates, reader);
+                region = region.needingDrafts(existing.pending(), reader);
             }
             timing.connectionCount = region.incoming().size();
             if (startupProgress) {
@@ -175,6 +132,51 @@ final class AdaptivePlanningSession {
             // 多轮耗时累加到同一会话，单轮失败也保留本轮已用时间。
             timing.topologyNanos += System.nanoTime() - phaseStartedAt;
         }
+    }
+
+    record KnownEdges(List<StructureConnection> local, Set<StructureConnection> pending) {}
+
+    KnownEdges knownEdges(int[] candidateBounds) {
+        var local = new ArrayList<StructureConnection>();
+        var pending = new LinkedHashSet<StructureConnection>();
+        for (var edge : existingSnapshot) {
+            if ((edge.status() == null || edge.status().requiresPlannedPath()) && touchesCore(edge)) {
+                pending.add(edge);
+            }
+            if (PlanningBoundsOps.inRect2d(edge.from(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])
+                    && PlanningBoundsOps.inRect2d(edge.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
+                local.add(edge);
+            }
+        }
+        return new KnownEdges(local, pending);
+    }
+
+    /** 主树和补边各用自己的长度上限。只有能在本轮发布的边才能占用分量和接点。 */
+    List<StructureConnection> selectNewConnections(List<BlockPos> points, List<StructureConnection> existingInRect,
+            List<StructureConnection> primaryEdges, ModConfig config) {
+        var candidates = primaryEdges.stream()
+                .filter(this::touchesCore)
+                .filter(this::allowed).toList();
+        var primary = ConnectionTopologyReconciler.reconcile(level, existingSnapshot, candidates).added();
+        var base = new ArrayList<>(existingInRect);
+        base.addAll(primary);
+        var componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, primary);
+        var planning = config.planning();
+        var bridges = ComponentConnector.connectComponents(componentPoints, base, planning.bridgeJoinLenBlocks(),
+                planning.componentMinAngleDeg(), planning.componentDegreeCap(), this::touchesCore, this::allowed);
+        if (bridges.isEmpty()) return primary;
+        var selected = new ArrayList<>(primary);
+        selected.addAll(bridges);
+        return selected;
+    }
+
+    private boolean touchesCore(StructureConnection edge) {
+        return PlanningBoundsOps.edgeTouchesRect(
+                edge, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]);
+    }
+
+    private boolean allowed(StructureConnection edge) {
+        return !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to());
     }
 
     /** 扩围时保留已有粗稿及前轮已接纳的路段参与选路，本轮只为缺稿的首批连接准备快照。 */

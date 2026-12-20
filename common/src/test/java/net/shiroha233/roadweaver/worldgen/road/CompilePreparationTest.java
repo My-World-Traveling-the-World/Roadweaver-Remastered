@@ -8,6 +8,42 @@ import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class CompilePreparationTest {
+    @Test void neighboringChunksShareOnlyTheSameOrderedRoadsAndReadCurrentStorageVersions() {
+        var first = rangeRoad(512, false);
+        var second = road(-128, -20, 70, 3);
+        var cache = new RoadChunkIntersection.GeometryCache();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.UnaryOperator<List<RoadData>> normalize = roads -> {
+            calls.incrementAndGet();
+            return RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads);
+        };
+        var originals = List.of(first, second);
+        for (int i = 0; i < 4; i++) {
+            var version = new Object();
+            var chunk = new ChunkPos(-8 + i, -2);
+            var actual = RoadChunkPlanCompiler.compile(chunk, originals, i % 2 == 0, 4 + i, i, cache,
+                    normalize, key -> new RoadChunkSlice.Source(first, version));
+            var expected = RoadChunkPlanCompiler.compile(chunk, originals, i % 2 == 0, 4 + i, i);
+            same(expected, actual);
+            assertFalse(actual.slices().isEmpty());
+            for (var slice : actual.slices()) assertSame(version, slice.source().version());
+        }
+        assertEquals(1, calls.get(), "相邻四块共享一次整组归属计算");
+        var chunk = new ChunkPos(-8, -2);
+        RoadChunkPlanCompiler.compile(chunk, List.of(second, first), false, 4, 5, cache, normalize);
+        assertEquals(2, calls.get(), "重新排序后必须重新核对同序归属");
+        var raised = new RoadData(first.width(), first.roadType(), first.materials(), first.slabMaterials(),
+                first.roadSegmentList(), first.spans(), Collections.nCopies(512, 83), first.ownerA2dKey(), first.ownerB2dKey());
+        assertEquals(RoadFingerprint.compute(first), RoadFingerprint.compute(raised));
+        var updated = List.of(second, raised);
+        var plan = RoadChunkPlanCompiler.compile(chunk, updated, false, 4, 6, cache, normalize);
+        assertEquals(3, calls.get());
+        same(RoadChunkPlanCompiler.compile(chunk, updated, false, 4, 6), plan);
+        assertEquals(83, plan.densityStamp().targetY(5, 8));
+        RoadChunkPlanCompiler.compile(chunk, List.of(raised), false, 4, 7, cache, normalize);
+        assertEquals(4, calls.get(), "移除参照道路后要收回失去支撑的借道");
+    }
+
     @Test void emptyChunkSkipsNormalizationButTouchedChunkKeepsTheWholeGroup() {
         var roads = List.of(road(0, 0, 64, 1), road(0, 400, 64, 2));
         var empty = new ChunkPos(0, 60);

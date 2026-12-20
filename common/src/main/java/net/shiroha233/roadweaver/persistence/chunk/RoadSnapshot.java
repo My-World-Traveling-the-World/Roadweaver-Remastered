@@ -134,9 +134,15 @@ public final class RoadSnapshot {
         int firstChunkZ = Math.floorDiv(minZ, 16);
         int lastChunkZ = Math.floorDiv(maxZ, 16);
 
+        // 单块引用在创建快照时已按全网顺序写入。跨块只命中一条路时也无需再扫描整张表。
+        if (firstChunkX == lastChunkX && firstChunkZ == lastChunkZ) return queryChunk(firstChunkX, firstChunkZ);
         Set<Long> candidateFingerprints = candidateFingerprints(
                 firstChunkX, firstChunkZ, lastChunkX, lastChunkZ);
         if (candidateFingerprints.isEmpty()) return List.of();
+        if (candidateFingerprints.size() == 1) {
+            Entry only = entries.get(candidateFingerprints.iterator().next());
+            return only == null ? List.of() : List.of(only.road());
+        }
 
         ArrayList<RoadData> roads = new ArrayList<>(candidateFingerprints.size());
         for (Map.Entry<Long, Entry> orderedEntry : entries.entrySet()) {
@@ -204,12 +210,9 @@ public final class RoadSnapshot {
         return entries;
     }
 
-    /** 返回桥隧派生列也已纳入的真实施工区块键，供开局整网回填复用。 */
+    /** 倒排表已经按道路顺序合并桥隧派生列，只将去重后的键转为世界区块坐标。 */
     public Set<Long> constructionChunkKeys() {
-        if (entries.isEmpty()) return Set.of();
-        LinkedHashSet<Long> result = new LinkedHashSet<>();
-        for (Entry entry : entries.values()) result.addAll(entry.footprint().worldChunkKeys());
-        return result.isEmpty() ? Set.of() : Collections.unmodifiableSet(result);
+        return RoadFootprint.toWorldKeys(chunkReferences.keySet());
     }
 
     Map<Long, long[]> chunkReferences() {

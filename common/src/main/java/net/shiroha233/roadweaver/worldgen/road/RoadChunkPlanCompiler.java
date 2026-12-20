@@ -22,10 +22,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.LongFunction;
+import java.util.function.UnaryOperator;
 
 /** 每次编译一个区块，按道路顺序收集施工切片、占地和地形填挖数据。 */
 public final class RoadChunkPlanCompiler {
+    static final UnaryOperator<List<RoadData>> PHYSICAL_NORMALIZER =
+            RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps;
     /** 读端口归属编译领域，门面只转发查询，避免为离线注入增加新的跨层类型依赖。 */
     @FunctionalInterface
     interface Rectangle { List<RoadData> read(int minX, int minZ, int maxX, int maxZ); }
@@ -112,19 +116,19 @@ public final class RoadChunkPlanCompiler {
     static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
                                  int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry) {
         return compile(chunkPos, roads, includeBridgeSegments, clearHeight, revision, geometry,
-                RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps);
+                PHYSICAL_NORMALIZER);
     }
 
     static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
                                  int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry,
-                                 java.util.function.UnaryOperator<List<RoadData>> normalize) {
+                                 UnaryOperator<List<RoadData>> normalize) {
         return compile(chunkPos, roads, includeBridgeSegments, clearHeight, revision, geometry, normalize,
                 ignored -> null);
     }
 
     static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
                                  int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry,
-                                 java.util.function.UnaryOperator<List<RoadData>> normalize,
+                                 UnaryOperator<List<RoadData>> normalize,
                                  LongFunction<RoadChunkSlice.Source> source) {
         if (chunkPos == null) {
             throw new IllegalArgumentException("chunkPos must not be null");
@@ -135,18 +139,53 @@ public final class RoadChunkPlanCompiler {
         if (!touchesAnyRoad(candidates, chunkPos, geometry)) {
             return RoadChunkPlan.empty(chunkPos, safeClearHeight, revision);
         }
-        List<RoadData> normalized = normalize.apply(candidates);
+        CompilationGroup group = geometry == null ? null : geometry.latest;
+        if (group == null || !group.matches(candidates, normalize)) {
+            group = new CompilationGroup(candidates, normalize);
+            if (geometry != null) geometry.latest = group;
+        }
         var compiler = new RoadChunkPlanCompiler(chunkPos, includeBridgeSegments, source);
-        compiler.collectRoads(normalized, geometry);
+        compiler.collectRoads(group, geometry);
         return compiler.finish(safeClearHeight, revision);
     }
 
-    private void collectRoads(List<RoadData> roads, RoadChunkIntersection.GeometryCache geometry) {
-        // 同次编译按归一化后的实例准备，不能跨道路集合缓存物理归属。
-        var spanInputs = new java.util.IdentityHashMap<RoadData, ExactSpans>();
-        for (RoadData road : roads) spanInputs.put(road, new ExactSpans(road.roadSegmentList(), road.spans()));
-        List<JunctionMarker> tunnelJunctions = collectTunnelJunctions(roads, spanInputs);
-        for (RoadData road : roads) {
+    /** 归属和外部洞口依赖整组有序道路，区块版本、配置及存档凭据仍在每次编译时读取。 */
+    static final class CompilationGroup {
+        private final List<RoadData> originals;
+        private final UnaryOperator<List<RoadData>> normalizer;
+        private final List<RoadData> roads;
+        private final List<JunctionMarker> junctions;
+        private final AtomicReferenceArray<StationMasks> masks;
+
+        CompilationGroup(List<RoadData> candidates, UnaryOperator<List<RoadData>> normalize) {
+            originals = candidates;
+            normalizer = normalize;
+            roads = normalize.apply(candidates);
+            junctions = collectTunnelJunctions(roads);
+            masks = new AtomicReferenceArray<>(roads.size());
+        }
+
+        boolean matches(List<RoadData> candidates, UnaryOperator<List<RoadData>> normalize) {
+            if (normalize != normalizer || originals.size() != candidates.size()) return false;
+            // 同指纹仍可改高、裁肩或新增保护缺口，必须是同一批冻结实例。
+            for (int i = 0; i < originals.size(); i++) {
+                if (originals.get(i) != candidates.get(i)) return false;
+            }
+            return true;
+        }
+
+        StationMasks masks(int index) {
+            var ready = masks.get(index);
+            if (ready != null) return ready;
+            // 只展开碰到施工区块的道路。并发冷读允许重复纯计算，发布后各区块只读。
+            var built = new StationMasks(roads.get(index), junctions);
+            return masks.compareAndSet(index, null, built) ? built : masks.get(index);
+        }
+    }
+
+    private void collectRoads(CompilationGroup group, RoadChunkIntersection.GeometryCache geometry) {
+        for (int i = 0; i < group.roads.size(); i++) {
+            RoadData road = group.roads.get(i);
             List<RoadSegmentPlacement> placements = road.roadSegmentList();
             if (placements == null || placements.size() < 2) continue;
 
@@ -157,7 +196,7 @@ public final class RoadChunkPlanCompiler {
             if (!RoadChunkIntersection.roadTouchesChunk(placements, chunkPos, margin,
                     bridgeColumnMargin(road), selection)) continue;
 
-            var masks = new StationMasks(road, spanInputs.get(road), tunnelJunctions);
+            var masks = group.masks(i);
             collectSlice(road, halfWidth, selection, masks);
             // 只有边坡伸进区块时也需要填挖，不能以切片为空跳过。
             collectTerrainEdges(road, halfWidth, selection, masks);
@@ -166,6 +205,7 @@ public final class RoadChunkPlanCompiler {
 
     /** 仅为预筛命中的道路展开掩码，切片和填挖共用本路与邻路合并后的洞内路口。 */
     private static final class StationMasks {
+        final long fingerprint;
         final boolean[] bridge;
         final boolean[] bridgeCoverage;
         final boolean[] crossing;
@@ -177,7 +217,9 @@ public final class RoadChunkPlanCompiler {
         final int[] junctionIndices;
         final boolean[] junction;
 
-        StationMasks(RoadData road, ExactSpans spans, List<JunctionMarker> markers) {
+        StationMasks(RoadData road, List<JunctionMarker> markers) {
+            fingerprint = RoadFingerprint.compute(road);
+            var spans = new ExactSpans(road.roadSegmentList(), road.spans());
             bridge = spans.mask(SpanType.BRIDGE);
             bridgeCoverage = spans.bridgeCoverage(bridge);
             crossing = spans.mask(SpanType.ROAD_CROSSING);
@@ -219,7 +261,7 @@ public final class RoadChunkPlanCompiler {
         addNeighborIndices(localIndices, placements.size(), masks.reuse);
         localIndices.sort(Comparator.naturalOrder());
         // 临时共用跨度不会改变指纹，用本次编译拿到的同一份索引找原施工输入。
-        long fingerprint = RoadFingerprint.compute(road);
+        long fingerprint = masks.fingerprint;
         slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), masks.junctionIndices,
                 source.apply(fingerprint), fingerprint));
     }
@@ -249,7 +291,7 @@ public final class RoadChunkPlanCompiler {
         LOGGER.debug("【区块计划编译未产生局部站点，记录掩码与相交判据】 RoadWeaver compile chunk={},{} road={} produced 0 localIndices; "
                         + "placements={} spans={} maskHits(reuse={},gap={},junction={},tunnel={},bridge={},crossing={}) "
                         + "chunkIntersects={}",
-                chunkPos.x, chunkPos.z, RoadFingerprint.compute(road), placements.size(),
+                chunkPos.x, chunkPos.z, masks.fingerprint, placements.size(),
                 road.spans() == null ? 0 : road.spans().size(),
                 RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.reuse),
                 RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.gap),
@@ -463,12 +505,11 @@ public final class RoadChunkPlanCompiler {
     }
 
 
-    private static List<JunctionMarker> collectTunnelJunctions(List<RoadData> roads,
-            Map<RoadData, ExactSpans> spanInputs) {
+    private static List<JunctionMarker> collectTunnelJunctions(List<RoadData> roads) {
         List<JunctionMarker> markers = new ArrayList<>();
         for (RoadData road : roads) {
             List<RoadSegmentPlacement> placements = road.roadSegmentList();
-            boolean[] mask = spanInputs.get(road).mask(SpanType.TUNNEL_JUNCTION);
+            boolean[] mask = buildSpanMask(placements, road.spans(), SpanType.TUNNEL_JUNCTION);
             if (mask == null) continue;
             for (int i = 0; i < placements.size(); i++) {
                 if (!mask[i]) continue;

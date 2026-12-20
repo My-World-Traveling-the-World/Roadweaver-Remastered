@@ -78,11 +78,14 @@ public final class RoadWorldgenPlanCache {
         }
     }
 
-    private static void prepareInputs(RoadChunkPlan plan, ModConfig config) {
+    static void prepareInputs(RoadChunkPlan plan, ModConfig config) {
         for (var slice : plan.slices()) {
             var road = slice.road();
-            BuildFrame.of(slice.fingerprint(), road.roadSegmentList(), road.spans(), config);
+            var frame = BuildFrame.of(slice.fingerprint(), road.roadSegmentList(), road.spans(), config);
             ConstructionSpanMasks.of(road, config.bridgeRampSegments());
+            if (road.targetY().size() == road.roadSegmentList().size()) {
+                RoadSliceConstruction.prepareGeometry(road, frame, config);
+            }
         }
     }
 
@@ -151,7 +154,7 @@ public final class RoadWorldgenPlanCache {
             var roads = query.rectangle().read(minX, minZ, maxX, maxZ);
             RoadChunkPlan plan = RoadChunkPlanCompiler.compile(chunkPos, roads,
                     !config.bridgeEnabled(), config.clearHeight(), revision, geometry,
-                    RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps, query.source());
+                    RoadChunkPlanCompiler.PHYSICAL_NORMALIZER, query.source());
             // 大矩形协调为空而本区块仍有道路分片时，按本区块精确分片重编译，防止附近主路的共用归属误抑制实际施工。
 
             if (plan.slices().isEmpty()) {
@@ -159,13 +162,13 @@ public final class RoadWorldgenPlanCache {
                 if (shardRoads != null && !shardRoads.isEmpty()) {
                     RoadChunkPlan shardPlan = RoadChunkPlanCompiler.compile(chunkPos, shardRoads,
                             !config.bridgeEnabled(), config.clearHeight(), revision, geometry,
-                            RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps, query.source());
+                            RoadChunkPlanCompiler.PHYSICAL_NORMALIZER, query.source());
                     if (!shardPlan.slices().isEmpty()) {
                         plan = shardPlan;
                     }
                 }
             }
-            if (roads != null && !roads.isEmpty()) {
+            if (LOGGER.isDebugEnabled() && roads != null && !roads.isEmpty()) {
                 RoadDensityStamp stamp = plan.densityStamp();
                 int carveColumns = 0;
                 if (stamp != null) {
@@ -175,12 +178,11 @@ public final class RoadWorldgenPlanCache {
                         }
                     }
                 }
-                LOGGER.info("【区块世界生成计划编译结果】 " + "RoadWeaver worldgen plan chunk={},{} roads={} slices={} revision={}",
+                LOGGER.debug("【区块世界生成计划编译结果】 RoadWeaver worldgen plan chunk={},{} roads={} slices={} revision={}",
                         chunkPos.x, chunkPos.z, roads.size(), plan.slices().size(), revision);
                 if (!plan.slices().isEmpty() && carveColumns == 0) {
-                    // 桥、隧道、共用段和缺口可使密度开挖为零，逐站施工仍可有铺面，这种情况按信息级别记录。
-
-                    LOGGER.info("【区块无需地形雕刻，桥隧及其他跨度仍按站点施工】 " + "RoadWeaver chunk={},{} has {} slice(s) but 0 carve column(s); "
+                    // 桥、隧道、共用段和缺口可使密度开挖为零，逐站施工仍可有铺面。
+                    LOGGER.debug("【区块无需地形雕刻，桥隧及其他跨度仍按站点施工】 RoadWeaver chunk={},{} has {} slice(s) but 0 carve column(s); "
                                     + "expected when all stations are tunnel/bridge/reuse/gap spans, "
                                     + "paving is station-based and unaffected",
                             chunkPos.x, chunkPos.z, plan.slices().size());
@@ -207,7 +209,7 @@ public final class RoadWorldgenPlanCache {
         Session(RoadConstructionPrewarm prewarm) { this.prewarm = prewarm; }
         private final Object cacheLock = new Object();
         private final ChunkPlanVersions versions = new ChunkPlanVersions();
-        // 只复用不可变的站位边界，版本变化后的高度、跨度和占用仍按本次道路数据重新编译。
+        // 相邻区块可复用同一组冻结道路的归属与跨度，版本凭据、局部切片及地形密度按块生成。
         private final RoadChunkIntersection.GeometryCache geometry = new RoadChunkIntersection.GeometryCache();
         // 配置或版本不同的编译不能互相等候；表项只活到真实编译退出，不保留历史。
         private final Map<ChunkPlanFlight.Key, ChunkPlanFlight> flights = new java.util.HashMap<>();
@@ -357,6 +359,7 @@ public final class RoadWorldgenPlanCache {
 
         void invalidate() {
             synchronized (cacheLock) {
+                geometry.latest = null;
                 nonEmptyPlans.clear();
                 emptyPlans.clear();
                 failures.clear();

@@ -12,6 +12,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,6 +27,43 @@ class RoadConstructionPrewarmTest {
     private static final RoadWorldgenPlanCache.Compiler EMPTY =
             (chunk, config, revision) -> RoadChunkPlan.empty(chunk, config.clearHeight(), revision);
     private static final java.util.Map<String, Thread> INITIALIZED_ON = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Test void preparedBridgeKeepsPerChunkHeightsAndRebuildsAfterConfigOrProfileChanges() {
+        var base = CompilePreparationTest.rangeRoad(512, false);
+        var stations = base.roadSegmentList();
+        var span = new RoadSpan(stations.get(3).middlePos(), stations.get(99).middlePos(), SpanType.BRIDGE);
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(span), base.targetY(), 1, 2);
+        var config = new ModConfig();
+        config.bridge().setMaxLengthBlocks(0);
+        config.roadAppearance().setRoadClearHeight(3);
+        var plan = RoadChunkPlanCompiler.compile(new ChunkPos(-8, -2), List.of(road), false, 3, 1);
+        RoadWorldgenPlanCache.prepareInputs(plan, config);
+        var slice = plan.slices().getFirst();
+        assertSame(road, slice.road());
+        var frame = BuildFrame.of(slice.fingerprint(), stations, road.spans(), config);
+        var geometry = RoadSliceConstruction.PreparedGeometry.of(road, frame, config);
+        var line = geometry.bridge().getLine(25);
+        assertNotNull(line);
+        var copy = geometry.copyProfile();
+        copy[25] = 900;
+        var next = RoadSliceConstruction.PreparedGeometry.of(road, frame, config.snapshot());
+        assertSame(line, next.bridge().getLine(25));
+        assertEquals(64, next.copyProfile()[25], "一个区块的高度修正不得污染邻块");
+        var shoulder = stations.getFirst().middlePos().above(5);
+        assertFalse(line.isApproachVolume(shoulder));
+        config.roadAppearance().setRoadClearHeight(6);
+        var changed = RoadSliceConstruction.PreparedGeometry.of(road, frame, config);
+        assertTrue(changed.bridge().getLine(25).isApproachVolume(shoulder));
+        assertFalse(line.isApproachVolume(shoulder));
+        var raised = new RoadData(5, 0, List.of(), List.of(), stations, List.of(span),
+                java.util.Collections.nCopies(stations.size(), 82), 1, 2);
+        var higher = RoadSliceConstruction.PreparedGeometry.of(raised, frame, config);
+        assertEquals(82, higher.copyProfile()[25]);
+        assertFalse(higher.bridge().getLine(25).isApproachVolume(shoulder));
+        config.bridge().setMaxLengthBlocks(10);
+        var shorter = BuildFrame.of(slice.fingerprint(), stations, road.spans(), config);
+        assertNull(RoadSliceConstruction.PreparedGeometry.of(road, shorter, config).bridge().getLine(25));
+    }
 
     @Test void preparationRunsRootAndNestedStaticInitializersOnTheWorkerExactlyOnce() throws Exception {
         assertTrue(INITIALIZED_ON.isEmpty());

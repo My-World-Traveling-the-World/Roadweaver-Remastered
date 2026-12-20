@@ -157,9 +157,8 @@ public final class ConnectionFallbackService {
 
             int priority = candidatePriority(candidateKey, anchorComponent, graph);
             int sidePriority = directionSidePriority(failed, looseEndpoint, candidate);
-            // 候补保持在原失败边的目标侧，减少与反向活跃路线形成循环依赖的机会。
-
-            if (sidePriority >= 2) continue;
+            // 开局只接已验收的对侧分量，允许最后从侧后方绕回。运行期避开反向活跃路线的循环依赖。
+            if (!requireAnchorComponent && sidePriority >= 2) continue;
             var replacement = new StructureConnection(looseEndpoint, candidate);
             long distance = horizontalDistanceSquared(looseEndpoint, candidate);
             if (distance > (long) radius * radius || occupied.contains(PlanningUtils.topologyKey(replacement))) continue;
@@ -219,8 +218,6 @@ public final class ConnectionFallbackService {
                                              BlockPos candidate) {
         if (failed == null || looseEndpoint == null || candidate == null) return 2;
         BlockPos anchor = same2d(looseEndpoint, failed.from()) ? failed.to() : failed.from();
-        // 候补朝向原目标一侧选择，例如3接1失败时可转接附近2，排除背向的4。
-
         long routeDx = (long) anchor.getX() - looseEndpoint.getX();
         long routeDz = (long) anchor.getZ() - looseEndpoint.getZ();
         long candidateDx = (long) candidate.getX() - looseEndpoint.getX();
@@ -237,7 +234,7 @@ public final class ConnectionFallbackService {
                                                  boolean confirmedOnly) {
         int fromDegree = viableDegree(failed.from(), failed, existing, confirmedOnly);
         int toDegree = viableDegree(failed.to(), failed, existing, confirmedOnly);
-        // 距离相同时以连接终点作为可替换端点。
+        // 有效连接数相同时以连接终点作为可替换端点。
         return toDegree <= fromDegree ? flat(failed.to()) : flat(failed.from());
     }
 

@@ -48,11 +48,12 @@ final class RetainedProfileConstraints {
     static boolean[] retainedAnchors(RoadProfileRecovery.Profile before) {
         var anchors = new boolean[before.segments().size()];
         anchors[0] = anchors[anchors.length - 1] = true;
-        var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        List<BlockPos> centers = null;
         for (var span : before.spans()) {
             // before 尚未全幅终验，洞身和桥跨只是本轮方案，要跟随接坡重排高度。
             // 真正固定的接点、保护元数据在此保留，覆土及桥面下界每轮由正式求解重建。
             if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
+            if (centers == null) centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
             int start = centers.indexOf(span.start()), end = centers.indexOf(span.end());
             if (start < 0 || end < 0) {
                 // 元数据未能定位时保守保留全部高程，由原终验决定是否拒绝该候选。

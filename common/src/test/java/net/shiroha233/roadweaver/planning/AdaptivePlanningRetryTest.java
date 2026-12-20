@@ -39,6 +39,113 @@ class AdaptivePlanningRetryTest {
     private static final List<StructureConnection> CONNECTIONS = List.of(FIRST, SECOND);
 
     @Test
+    void aKnownPendingLinkAcrossTheFirstSearchBoundaryCanRequestItsMissingDraft() {
+        var spawn = BlockPos.ZERO;
+        var village = spawn.east(1200);
+        var pending = new StructureConnection(village, spawn);
+        var confirmed = new StructureConnection(village.south(), spawn, ConnectionStatus.COMPLETED);
+        var remote = new StructureConnection(village, village.north());
+        int[] core = {0, 0, 64, 64};
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                ThreadPoolManager.TaskRole.COORDINATOR, true, List.of(pending, confirmed, remote));
+        var first = session.knownEdges(AdaptiveCandidateBounds.boundsWithMargin(core, 512).toArray());
+        assertTrue(first.local().isEmpty());
+        assertEquals(Set.of(pending), first.pending());
+        var region = new AdaptivePlanningSession.PlannedRegionResult(List.copyOf(first.pending()));
+        assertEquals(List.of(pending), region.needingDrafts(first.pending(), edge -> List.of()).terrainTasks());
+        assertTrue(region.needingDrafts(first.pending(), AdaptivePlanningRetryTest::path).terrainTasks().isEmpty());
+        var expanded = session.knownEdges(AdaptiveCandidateBounds.boundsWithMargin(core, 2048).toArray());
+        assertEquals(List.of(pending, confirmed, remote), expanded.local());
+        assertEquals(first.pending(), expanded.pending());
+    }
+
+    @Test
+    void aPendingLinkWithBothEndpointsOutsideTheCoreStillRequestsItsDraft() {
+        var from = new BlockPos(-128, 0, 32);
+        var to = new BlockPos(128, 0, 32);
+        var pending = new StructureConnection(from, to);
+        int[] core = {0, 0, 64, 64};
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                ThreadPoolManager.TaskRole.COORDINATOR, true, List.of(pending));
+        var bounds = AdaptiveCandidateBounds.boundsWithMargin(core, 512).toArray();
+
+        var edges = session.knownEdges(bounds);
+
+        assertEquals(List.of(pending), edges.local());
+        assertEquals(Set.of(pending), edges.pending());
+    }
+
+    @Test
+    void aPendingLinkOutsideTheExpandedBoundsStillRequestsItsMissingDraft() {
+        var spawn = BlockPos.ZERO;
+        var village = spawn.east(1200);
+        var pending = new StructureConnection(village, spawn);
+        int[] core = {0, 0, 64, 64};
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                ThreadPoolManager.TaskRole.COORDINATOR, true, List.of(pending));
+        var bounds = AdaptiveCandidateBounds.boundsWithMargin(core, 512).toArray();
+
+        var edges = session.knownEdges(bounds);
+
+        assertTrue(edges.local().isEmpty());
+        assertEquals(Set.of(pending), edges.pending());
+    }
+
+    @Test
+    void aPeripheralLinkOnlyTouchesTheCoreWhenItsLineActuallyCrossesIt() {
+        var through = new StructureConnection(new BlockPos(-64, 0, 32), new BlockPos(128, 0, 32));
+        var around = new StructureConnection(new BlockPos(-2, 0, 1), new BlockPos(1, 0, -2));
+
+        assertTrue(PlanningBoundsOps.edgeTouchesRect(through, 0, 0, 64, 64));
+        assertFalse(PlanningBoundsOps.edgeTouchesRect(around, 0, 0, 3, 3));
+    }
+
+    @Test
+    void aPairBeyondThePrimaryLimitStillUsesTheConfiguredJoinRange() {
+        var config = ConfigService.get().snapshot();
+        config.planning().setPlanMaxEdgeLenBlocks(128);
+        config.planning().setBridgeJoinLenBlocks(192);
+        var session = session(ThreadPoolManager.TaskRole.INITIAL, false);
+        var spawn = BlockPos.ZERO;
+        var village = spawn.east(192);
+        // 主树无边时，两个孤立点仍可按独立的跨分量长度上限补连。
+        assertEquals(List.of(new StructureConnection(spawn, village)), session.selectNewConnections(
+                List.of(spawn, village), List.of(), List.of(), config));
+        assertTrue(session.selectNewConnections(List.of(spawn, village.east()), List.of(), List.of(), config).isEmpty());
+    }
+
+    @Test
+    void aShorterEdgeOutsideTheCoreCannotConsumeTheOnlyPublishableJoin() {
+        var config = ConfigService.get().snapshot();
+        config.planning().setBridgeJoinLenBlocks(192);
+        config.planning().setComponentMinAngleDeg(24);
+        var spawn = BlockPos.ZERO;
+        var outside = spawn.east(128);
+        var village = outside.south(100);
+        var completed = List.of(new StructureConnection(spawn, outside, ConnectionStatus.COMPLETED));
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), new int[]{0, 0, 64, 64},
+                ThreadPoolManager.TaskRole.INITIAL, false, completed);
+        var additions = session.selectNewConnections(List.of(spawn, outside, village), completed,
+                List.of(new StructureConnection(outside, village)), config);
+        assertEquals(List.of(new StructureConnection(spawn, village)),
+                ConnectionTopologyReconciler.reconcile(completed, additions).added());
+    }
+
+    @Test
+    void aPeripheralPairCrossingTheCoreCanBePublishedAsAJoin() {
+        var left = new BlockPos(-64, 0, 32);
+        var right = new BlockPos(128, 0, 32);
+        int[] core = {0, 0, 64, 64};
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                ThreadPoolManager.TaskRole.INITIAL, false, List.of());
+
+        var additions = session.selectNewConnections(List.of(left, right), List.of(), List.of(),
+                ConfigService.get().snapshot());
+
+        assertEquals(List.of(new StructureConnection(left, right)), additions);
+    }
+
+    @Test
     void wideningRetriesOnlyTheConnectionWhosePathIsMissing() {
         var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
         state.absorb(AdaptivePlanningSession.AdaptiveRound.of(CONNECTIONS, Map.of(FIRST, path(FIRST)), 512));
