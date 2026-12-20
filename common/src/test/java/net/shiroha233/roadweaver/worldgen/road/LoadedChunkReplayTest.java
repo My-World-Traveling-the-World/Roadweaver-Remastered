@@ -24,6 +24,22 @@ final class LoadedChunkReplayTest {
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
 
     @Test
+    void slicePreparationDistinguishesDisabledFromMalformedInput() {
+        var disabled = RoadSliceConstruction.SliceWork.disabled();
+        var malformed = RoadSliceConstruction.SliceWork.malformed();
+        var ready = new RoadSliceConstruction.SliceWork(
+                new net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState(0, 0, i -> i),
+                ignored -> {}, () -> true);
+
+        assertEquals(RoadSliceConstruction.SliceWork.Status.DISABLED, disabled.status());
+        assertEquals(RoadSliceConstruction.SliceWork.Status.MALFORMED, malformed.status());
+        assertEquals(RoadSliceConstruction.SliceWork.Status.READY, ready.status());
+        assertNull(disabled.state());
+        assertNull(malformed.state());
+        assertNotNull(ready.state());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void unfinishedRefusedAndSupersededSlicesKeepTheTreeUntilSettlement() throws Exception {
         var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");

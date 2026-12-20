@@ -79,6 +79,14 @@ class ConstructionBudgetWiringTest {
         var chunk=methods("worldgen/road/RoadChunkConstruction.java");
         assertTrue(chunk.get("loadedCursor").getFirst().contains("ConstructionTransactionCursor.observed(this,"));
         assertTrue(chunk.get("isCurrent").getFirst().contains("RoadWorldgenPlanCache.peek(server, currentChunk, cfg) == plan"));
+        var processSlice = chunk.get("processSlice").getFirst();
+        assertTrue(processSlice.contains("SliceWork.Status.DISABLED")
+                        && processSlice.contains("SliceWork.Status.MALFORMED")
+                        && processSlice.contains("malformedRoads.add(fingerprint)"),
+                "关闭铺路与格式错误必须进入不同结案状态");
+        assertTrue(chunk.get("finish").getFirst().contains("malformedRoads")
+                        && chunk.get("finish").getFirst().contains("RoadConstructionLedger.markAbandoned("),
+                "格式错误片段结案为未施工后不能无限重试，也不能报成完工");
         var replay = methods("worldgen/road/PathFeature.java").get("advance").getFirst();
         assertTrue(replay.contains(".loadedCursor()") && replay.contains(".advanceUntil(expired)"),
                 "已加载区块必须通过带时间预算的游标推进");
@@ -150,7 +158,14 @@ class ConstructionBudgetWiringTest {
         same.accept("process", "{while(!processSlice(plan)) {}}");
         var paint = compact(live.get("processSlice").getFirst());
         assertTrue(paint.contains("sliceConstruction.processRoadSlice(slice,sharedBridges)"));
-        assertTrue(paint.contains("if(activeSlice!=null&&!activeSlice.advance(incremental))returnfalse;"));
+        assertTrue(paint.contains("SliceWork.Status.DISABLED")
+                        && paint.contains("returnnextSlice(slices.size())"),
+                "关闭铺路时只跳过当前切片，不能把关闭误标为施工完成");
+        assertTrue(paint.contains("SliceWork.Status.MALFORMED")
+                        && paint.contains("malformedRoads.add(fingerprint)")
+                        && paint.contains("incompleteRoads.add(fingerprint)"),
+                "格式错误切片进入未施工结案，不应进入正常站点循环");
+        assertTrue(paint.contains("if(!activeSlice.advance(incremental))returnfalse;"));
         assertTrue(paint.contains("activeSlice.finish().getAsBoolean()"));
         var repair=(IfTree)statements.get(13);
         same.accept("repairRefusals","{RefusalRepair result=persistConstructionRefusalGaps(server,refusals);"
@@ -174,7 +189,8 @@ class ConstructionBudgetWiringTest {
         var finish = compact(live.get("finish").getFirst());
         assertFalse(finish.contains("WorldgenPreviewApi.completed("));
         // 结案须受写盘结果与本道路是否完成约束。拒建分类由正式回填的落块测试验收。
-        assertTrue(finish.contains(compact("if(!refusalWriteFailed&&!refusals.isEmpty())")));
+        assertTrue(finish.contains(compact(
+                "if(!refusalWriteFailed&&(!refusals.isEmpty()||!malformedRoads.isEmpty()))")));
         assertTrue(finish.contains(compact("incompleteRoads.contains(roadFingerprint)")));
         assertTrue(finish.contains(compact("markCurrentConstruction(roadFingerprint,"
                 +"()->RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint));")));

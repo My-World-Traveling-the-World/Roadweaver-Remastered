@@ -290,9 +290,9 @@ public final class Road {
                 var sampler = cache.getAccurateSampler(level);
                 rd = VillagePathConnector.connect(rd, connection, fixedEnd,
                         StructureAvoidanceService.requirePlanningSnapshot(level, connection), (x, z) -> {
-                            // 水体探针已补齐干地列，复用同一列高程，避免再次采整块。
+                            // 已采列直接复用，村口新增列按当前生成器补采。
                             var sample = sampler.cachedSample(x, z);
-                            return sample == null ? Integer.MIN_VALUE : sampler.surfaceHeight(sample);
+                            return sample == null ? sampler.constructionSurface(x, z) : sampler.surfaceHeight(sample);
                         }, FinalRoadWaterValidator.probe(level, cache, streams),
                         candidate -> publishable(connection,
                                 ProtectedGapEvaluator.retainWallBiomeGaps(candidate), cache, streams));

@@ -2,12 +2,12 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -41,13 +41,14 @@ public final class VillagePathConnector {
             if (Math.abs(dx) + Math.abs(dz) != 1 || ConstructionSpanMasks.of(road, 0).fixedGradeAt(index)) return road;
 
             int radius = road.width() / 2;
-            int distance = pathDistance(village, entry, dx, dz, radius);
-            if (distance < 2) return road;
+            VillagePath path = villagePath(village, entry, dx, dz, radius);
+            if (path == null || path.distance() < 2) return road;
             var strips = new ArrayList<RoadSegmentPlacement>();
-            for (int step = 1; step < distance; step++) {
+            var terrainHeights = new ArrayList<Integer>();
+            for (int step = 1; step < path.distance(); step++) {
                 var center = entry.offset(dx * step, 0, dz * step);
-                // 外肩遇障碍或干地高差时就地收边，中心三列必须连续，窄路保留原宽。
-                if (blocked(center, false) || !dryAndLevel(center)) return road;
+                int terrainY = surface.applyAsInt(center.getX(), center.getZ());
+                if (terrainY == Integer.MIN_VALUE || blocked(center.atY(terrainY), false) || !dry(center)) return road;
                 var cells = new ArrayList<BlockPos>();
                 cells.add(center.atY(0));
                 for (int side = -1; side <= 1; side += 2) {
@@ -58,7 +59,9 @@ public final class VillagePathConnector {
                             break;
                         }
                         if (!dry(cell)) return road;
-                        if (!level(cell)) {
+                        int shoulderY = surface.applyAsInt(cell.getX(), cell.getZ());
+                        if (shoulderY == Integer.MIN_VALUE) return road;
+                        if (shoulderY != terrainY) {
                             if (offset == 1) return road;
                             break;
                         }
@@ -66,13 +69,21 @@ public final class VillagePathConnector {
                     }
                 }
                 strips.add(new RoadSegmentPlacement(center, cells));
+                terrainHeights.add(terrainY);
             }
             // 村道可偏在路幅一侧。只有最后一排确实铺到了相邻列，才算接通。
             for (var cell : strips.getLast().positions()) {
-                var target = cell.atY(entry.getY()).offset(dx, 0, dz);
-                if (!isPath(village, target.below()) || blocked(target, true) || !dryAndLevel(target)) continue;
-                RoadData candidate = splice(road, index, strips);
-                return candidate != road && acceptable.test(candidate) ? candidate : road;
+                var target = cell.atY(path.targetY()).offset(dx, 0, dz);
+                if (!path.floor().equals(target.below()) || blocked(target, true) || !dry(target)) continue;
+                var surfaceProfile = new ArrayList<>(terrainHeights);
+                surfaceProfile.set(surfaceProfile.size() - 1, path.targetY());
+                RoadData candidate = accepted(road, index, strips, surfaceProfile, acceptable);
+                if (candidate != road) return candidate;
+                var rampProfile = rampProfile(entry.getY(), path.targetY(), strips.size());
+                if (!rampProfile.equals(surfaceProfile)) {
+                    candidate = accepted(road, index, strips, rampProfile, acceptable);
+                    if (candidate != road) return candidate;
+                }
             }
             return road;
         }
@@ -84,28 +95,50 @@ public final class VillagePathConnector {
                     y + StructureAvoidanceService.CONSTRUCTION_ABOVE, existingPath ? y : y - 1) != null;
         }
 
-        private boolean dryAndLevel(BlockPos station) {
-            return dry(station) && level(station);
-        }
-
         private boolean dry(BlockPos station) {
             var column = water.at(station.getX(), station.getZ());
             return column.available() && !column.water();
         }
 
-        private boolean level(BlockPos station) {
-            return surface.applyAsInt(station.getX(), station.getZ()) == station.getY();
+        private RoadData accepted(RoadData road, int index, List<RoadSegmentPlacement> strips,
+                                  List<Integer> heights, Predicate<RoadData> acceptable) {
+            RoadData candidate = splice(road, index, strips, heights);
+            return candidate != road && acceptable.test(candidate) ? candidate : road;
         }
     }
 
-    private static int pathDistance(List<OwnedStructureBox> village, BlockPos entry, int dx, int dz, int radius) {
+    private record VillagePath(int distance, int targetY, BlockPos floor) {}
+
+    private static VillagePath villagePath(List<OwnedStructureBox> village, BlockPos entry,
+                                           int dx, int dz, int radius) {
+        var mode = GradeCap.current();
         for (int distance = 1; distance <= SEARCH_DISTANCE; distance++) {
-            var floor = entry.offset(dx * distance, -1, dz * distance);
+            int maxRise = GradeCap.maxRise(distance - 1, mode);
             for (int offset = -radius; offset <= radius; offset++) {
-                if (isPath(village, floor.offset(-dz * offset, 0, dx * offset))) return distance;
+                for (int rise = 0; rise <= maxRise; rise++) {
+                    int[] heights = rise == 0
+                            ? new int[]{entry.getY() - 1}
+                            : new int[]{entry.getY() - 1 + rise, entry.getY() - 1 - rise};
+                    for (int floorY : heights) {
+                        var floor = entry.offset(dx * distance, floorY - entry.getY(), dz * distance)
+                                .offset(-dz * offset, 0, dx * offset);
+                        if (isPath(village, floor)) return new VillagePath(distance, floorY + 1, floor);
+                    }
+                }
             }
         }
-        return 0;
+        return null;
+    }
+
+    private static List<Integer> rampProfile(int startY, int endY, int stations) {
+        int difference = endY - startY;
+        int distance = Math.max(1, stations);
+        var profile = new ArrayList<Integer>(stations);
+        for (int station = 1; station <= stations; station++) {
+            int rise = (int) ((long) Math.abs(difference) * station / distance);
+            profile.add(startY + Integer.signum(difference) * rise);
+        }
+        return profile;
     }
 
     private static boolean isPath(List<OwnedStructureBox> village, BlockPos floor) {
@@ -116,7 +149,8 @@ public final class VillagePathConnector {
         return false;
     }
 
-    private static RoadData splice(RoadData road, int index, List<RoadSegmentPlacement> strips) {
+    private static RoadData splice(RoadData road, int index, List<RoadSegmentPlacement> strips,
+                                   List<Integer> stripHeights) {
         var added = new HashSet<BlockPos>();
         for (var strip : strips) added.addAll(strip.positions());
         var segments = new ArrayList<>(road.roadSegmentList());
@@ -131,8 +165,13 @@ public final class VillagePathConnector {
         }
         var heights = new ArrayList<>(road.targetY());
         int insertion = index == 0 ? 0 : segments.size();
-        segments.addAll(insertion, index == 0 ? strips.reversed() : strips);
-        heights.addAll(insertion, Collections.nCopies(strips.size(), heights.get(index)));
+        if (index == 0) {
+            segments.addAll(insertion, strips.reversed());
+            heights.addAll(insertion, stripHeights.reversed());
+        } else {
+            segments.addAll(insertion, strips);
+            heights.addAll(insertion, stripHeights);
+        }
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 segments, road.spans(), heights, road.ownerA2dKey(), road.ownerB2dKey());
     }

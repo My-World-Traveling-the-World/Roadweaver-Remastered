@@ -105,7 +105,21 @@ final class RoadSliceConstruction {
     Map<Long, RefusalAccumulator> refusals() { return refusals; }
 
     /** 站序、随机源和共桥证据随片段保留，桥头收尾只在最后一站返回后执行一次。 */
-    record SliceWork(ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
+    record SliceWork(Status status, ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
+        enum Status { READY, DISABLED, MALFORMED }
+
+        SliceWork(ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
+            this(Status.READY, state, station, finish);
+        }
+
+        static SliceWork disabled() {
+            return new SliceWork(Status.DISABLED, null, null, null);
+        }
+
+        static SliceWork malformed() {
+            return new SliceWork(Status.MALFORMED, null, null, null);
+        }
+
         boolean advance(boolean incremental) {
             if (incremental) {
                 if (state.cursor().advance(1, () -> true, station) > 0) return false;
@@ -118,32 +132,32 @@ final class RoadSliceConstruction {
 
     SliceWork processRoadSlice(RoadChunkSlice slice, SharedBridgeConstruction sharedBridges) {
         if (!cfg.roadAppearance().roadsEnabled()) {
-            return null;
+            return SliceWork.disabled();
         }
 
-        // 正常旧NBT已由存储层归一；直接传入空target_y的兼容调用也须给各块同一整路剖面。
-        RoadData data = slice.road().targetY().size() == slice.road().roadSegmentList().size() ? slice.road()
-                : constructionProfile(slice.road(), cfg, averagingRadius,
-                        OriginalConstructionTerrain.source(server));
         long roadFingerprint = slice.fingerprint();
-        RefusalAccumulator refusalSink = refusals.computeIfAbsent(roadFingerprint,
-                ignored -> new RefusalAccumulator(slice.source().road(), roadFingerprint));
-
-        boolean bridgeEnabled = cfg.bridgeEnabled();
-        int roadType = data.roadType();
+        RoadData source = slice.road();
+        int roadType = source.roadType();
         if (roadType != 0 && roadType != 1) {
             LOGGER.warn("【道路类型不支持，拒绝无效施工片段】 " + "RoadWeaver rejected malformed road slice with unsupported roadType={} chunk={} road={}",
                     roadType, currentChunk, roadFingerprint);
-            return null;
+            return SliceWork.malformed();
         }
 
-        List<RoadSegmentPlacement> segments = data.roadSegmentList();
+        List<RoadSegmentPlacement> segments = source.roadSegmentList();
         if (segments == null || segments.size() < 5) {
             LOGGER.warn("【站点数不足，拒绝无效施工片段】 " + "RoadWeaver rejected malformed road slice with too few segments chunk={} road={} segments={}",
                     currentChunk, roadFingerprint, segments == null ? 0 : segments.size());
-            return null;
+            return SliceWork.malformed();
         }
 
+        // 正常旧NBT已由存储层归一；直接传入空target_y的兼容调用也须给各块同一整路剖面。
+        RoadData data = source.targetY().size() == segments.size() ? source
+                : constructionProfile(source, cfg, averagingRadius,
+                        OriginalConstructionTerrain.source(server));
+        boolean bridgeEnabled = cfg.bridgeEnabled();
+        RefusalAccumulator refusalSink = refusals.computeIfAbsent(roadFingerprint,
+                ignored -> new RefusalAccumulator(slice.source().road(), roadFingerprint));
         var prepared = prepare(data, slice);
         var inputs = prepared.inputs();
         RoadsideClearance.clear(world, inputs, prepared.profile());

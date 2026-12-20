@@ -53,19 +53,7 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
             ServerLevel level,
             TerrainSamplingCache cache) {
         if (segments == null || level == null || cache == null) return Map.of();
-        List<BlockPos> positions = new ArrayList<>();
-        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
-        for (int i = 0; i < segments.size(); i++) {
-            var segment = segments.get(i);
-            if (segment == null) continue;
-            // 铺面可能漏掉中心列，单独采入才能区分山体高度和规划路面高度。
-            if (segment.middlePos() != null) positions.add(segment.middlePos());
-            if (segment.positions() == null) continue;
-            positions.addAll(segment.positions());
-            // 新低位洞身按施工净空和侧壁验覆土，不能只采铺面后凭中心列推断整幅岩顶。
-            var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
-            if (section != null) positions.addAll(section.shell());
-        }
+        List<BlockPos> positions = footprintSamplePositions(segments, centers, targetY);
         if (positions.isEmpty()) return Map.of();
         var samples = cache.getAccurateSampler(level).samplePositions(positions);
         var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids
@@ -83,6 +71,25 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
             }
         }
         return result;
+    }
+
+    /** 一次采齐铺面投影与洞壳两组列，避免后续验断面时出现未请求列。 */
+    static List<BlockPos> footprintSamplePositions(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
+                                                   List<Integer> targetY) {
+        if (segments == null || centers == null || targetY == null) return List.of();
+        List<BlockPos> positions = new ArrayList<>();
+        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
+        for (int i = 0; i < segments.size(); i++) {
+            var segment = segments.get(i);
+            if (segment == null) continue;
+            if (segment.middlePos() != null) positions.add(segment.middlePos());
+            if (segment.positions() != null) positions.addAll(segment.positions());
+            var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
+            if (section == null) continue;
+            positions.addAll(section.road());
+            positions.addAll(section.shell());
+        }
+        return positions;
     }
 
     /** 有采样时读取中心地表，缺列时沿用中心高程估计山体包络。 */

@@ -146,6 +146,45 @@ class VillagePathConnectorTest {
     }
 
     @Test
+    void elevatedAndLowerVillagePathsConnectAcrossGradeLimitedApproaches() {
+        for (int delta : List.of(-1, 1)) {
+            var pathFloor = PATH.above(delta);
+            var terminator = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(pathFloor, pathFloor.above()),
+                    Map.of(pathFloor, Blocks.DIRT_PATH.defaultBlockState()));
+            var snapshot = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, terminator));
+            for (boolean reverse : List.of(false, true)) {
+                var connected = VillagePathConnector.connect(road(5, reverse), ROUTE, false, snapshot,
+                        (x, z) -> z <= PATH.getZ() + 1 ? 68 + delta : 68,
+                        (x, z) -> Water.dry(), r -> RoadDataValidator.validateForPublication(r).valid());
+                int approach = IntStream.range(0, connected.roadSegmentList().size())
+                        .filter(i -> connected.roadSegmentList().get(i).middlePos().getX() == PATH.getX()
+                                && connected.roadSegmentList().get(i).middlePos().getZ() == PATH.getZ() + 1)
+                        .findFirst().orElseThrow();
+                assertEquals(68 + delta, connected.targetY().get(approach));
+                assertTrue(RoadDataValidator.validateForPublication(connected).valid());
+            }
+        }
+    }
+
+    @Test
+    void twoBlockVillageRiseUsesTheAvailableFifteenBlockRun() {
+        var pathFloor = PATH.above(2).north(8);
+        var terminator = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(pathFloor, pathFloor.above()),
+                Map.of(pathFloor, Blocks.DIRT_PATH.defaultBlockState()));
+        var bounds = new OwnedStructureBox(OWNER,
+                new BoundingBox(972, 67, -1280, 1091, 79, -1151));
+        var snapshot = PlanningSnapshot.forRoute(ROUTE, List.of(bounds, terminator));
+        var connected = VillagePathConnector.connect(road(3, false), ROUTE, false, snapshot,
+                (x, z) -> z <= pathFloor.getZ() + 1 ? 70 : 68,
+                (x, z) -> Water.dry(), r -> RoadDataValidator.validateForPublication(r).valid());
+
+        assertEquals(27, connected.roadSegmentList().size());
+        assertEquals(70, connected.targetY().getFirst());
+        assertEquals(68, connected.targetY().getLast());
+        assertTrue(RoadDataValidator.validateForPublication(connected).valid());
+    }
+
+    @Test
     void wallInsideTheWalkableStripOrOverExistingPathKeepsTheMainRoad() {
         var original = road(5, false);
         for (var wall : List.of(PATH.above(), PATH.south(4).east(1).above(), PATH.south(4))) {
@@ -171,7 +210,7 @@ class VillagePathConnectorTest {
     }
 
     @Test
-    void missingPathFixedJunctionWaterUnevenTerrainAndRejectedExtensionKeepOriginalRoad() {
+    void missingPathFixedJunctionWaterAndRejectedExtensionKeepOriginalRoad() {
         var original = road(5, true);
         var missing = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS));
         assertSame(original, VillagePathConnector.connect(original, ROUTE, false, missing,
@@ -180,8 +219,11 @@ class VillagePathConnectorTest {
                 (x, z) -> 68, (x, z) -> Water.dry(), candidate -> true));
         assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
                 (x, z) -> 68, (x, z) -> x == 1071 ? Water.wet(68, 67) : Water.dry(), candidate -> true));
-        assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
-                (x, z) -> z == -1154 ? 69 : 68, (x, z) -> Water.dry(), candidate -> true));
+        var uneven = VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                (x, z) -> z == -1154 ? 69 : 68, (x, z) -> Water.dry(),
+                candidate -> RoadDataValidator.validateForPublication(candidate).valid());
+        assertNotSame(original, uneven);
+        assertTrue(RoadDataValidator.validateForPublication(uneven).valid());
         assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
                 (x, z) -> 68, (x, z) -> Water.dry(), candidate -> false));
     }

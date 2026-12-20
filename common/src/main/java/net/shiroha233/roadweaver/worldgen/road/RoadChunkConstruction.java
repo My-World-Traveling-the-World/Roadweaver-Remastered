@@ -50,6 +50,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private final Map<Long, RefusalAccumulator> refusals;
     private final Set<Long> completedRoads = new HashSet<>();
     private final Set<Long> incompleteRoads = new HashSet<>();
+    private final Set<Long> malformedRoads = new HashSet<>();
     private final Map<Long, Object> constructionVersions = new HashMap<>();
     private boolean refusalWriteFailed;
     private boolean settled;
@@ -191,11 +192,16 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             throw new RoadChunkPlan.Deferred();
     }
     @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
-        // 有具体拒建原因且无法修复的道路片段持久记为未施工，防止重启后反复回填。
-        // 同区块各路独立结案，缺少拒建原因的失败片段继续等待重试。
+        // 无法施工的格式错误和已有拒建原因分别结案，其他失败仍保留重试资格。
         Set<Long> abandoned = Set.of();
-        if (!refusalWriteFailed && !refusals.isEmpty()) {
+        if (!refusalWriteFailed && (!refusals.isEmpty() || !malformedRoads.isEmpty())) {
             abandoned = new HashSet<>();
+            for (long roadFingerprint : malformedRoads) {
+                if (!incompleteRoads.contains(roadFingerprint)) continue;
+                markCurrentConstruction(roadFingerprint,
+                        () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
+                abandoned.add(roadFingerprint);
+            }
             for (var refusal : refusals.values()) {
                 long roadFingerprint = refusal.fingerprint();
                 // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
@@ -260,11 +266,21 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             if (RoadConstructionLedger.isSettled(server, currentChunk, fingerprint)) return nextSlice(slices.size());
             constructionVersions.put(fingerprint, slice.source().version());
             activeSlice = sliceConstruction.processRoadSlice(slice, sharedBridges);
+            if (activeSlice.status() == RoadSliceConstruction.SliceWork.Status.DISABLED) {
+                return nextSlice(slices.size());
+            }
+            if (activeSlice.status() == RoadSliceConstruction.SliceWork.Status.MALFORMED) {
+                incompleteRoads.add(fingerprint);
+                malformedRoads.add(fingerprint);
+                completedRoads.remove(fingerprint);
+                activeSlice = null;
+                return nextSlice(slices.size());
+            }
             // 片段准备本身也可能用尽额度，首站留给下一次推进。
-            if (incremental && activeSlice != null) return false;
+            if (incremental) return false;
         }
-        if (activeSlice != null && !activeSlice.advance(incremental)) return false;
-        if (activeSlice != null && activeSlice.finish().getAsBoolean()) {
+        if (!activeSlice.advance(incremental)) return false;
+        if (activeSlice.finish().getAsBoolean()) {
             completedRoads.add(fingerprint);
             incompleteRoads.remove(fingerprint);
         } else {

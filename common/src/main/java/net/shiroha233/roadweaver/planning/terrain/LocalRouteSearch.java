@@ -355,7 +355,7 @@ final class LocalRouteSearch {
                             : AccurateGradeRepairPlanner.heuristic(startX, startZ, goalX, goalZ) * searchHeuristicWeight, null);
             frontiers = new LocalCandidateFrontiers(first, goalX, goalZ, profilePerTwo >= 0 && accept != null,
                     expandedStateLimit, searchDeadlineNanos);
-            foldChecks = new FoldChecks(roadWidth, allowTunnel, heights, samples);
+            foldChecks = new FoldChecks(roadWidth, allowTunnel, heights, samples, startX, startZ);
             rejectedPaths = accept == null ? null : new HashSet<>();
             return true;
         }
@@ -602,7 +602,10 @@ final class LocalRouteSearch {
     }
 
     static boolean foldConflicts(Node current, int nextX, int nextY, int nextZ, int width, boolean tunnel) {
-        return new FoldChecks(width, tunnel, null, null).find(current, nextX, nextY, nextZ) != null;
+        Node first = current;
+        while (first.parent() != null) first = first.parent();
+        return new FoldChecks(width, tunnel, null, null, first.x(), first.z())
+                .find(current, nextX, nextY, nextZ) != null;
     }
 
     /** 同一趟复用地形和路幅，只有接近稳定回折段时才装配完整壳体。 */
@@ -612,18 +615,23 @@ final class LocalRouteSearch {
         private final PathMetricsOps.LocalFoldCache sections;
         private final PathMetricsOps.CandidateBuffer candidateBuffer;
         private final FoldCandidatePathBuffer candidatePath;
+        private final int startX, startZ;
         private int triggers;
 
-        FoldChecks(int width, boolean allowTunnel, Map<Long, Integer> heights, Map<Long, AccurateHeightSample> samples) {
+        FoldChecks(int width, boolean allowTunnel, Map<Long, Integer> heights, Map<Long, AccurateHeightSample> samples,
+                   int startX, int startZ) {
             this.width = width;
             this.allowTunnel = allowTunnel;
+            this.startX = startX;
+            this.startZ = startZ;
             sections = new PathMetricsOps.LocalFoldCache(width, samples, heights);
             candidateBuffer = sections.candidateBuffer();
             candidatePath = new FoldCandidatePathBuffer(allowTunnel);
         }
 
         private PathMetricsOps.LocalFoldClash find(Node current, int nextX, int nextY, int nextZ) {
-            if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, width, allowTunnel)) return null;
+            if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, startX, startZ, width, allowTunnel))
+                return null;
             triggers++;
             // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。
             if (candidatePath.prepareParent(current)) {
@@ -701,7 +709,7 @@ final class LocalRouteSearch {
     }
 
     private static boolean mayFoldNearStableSection(Node current, int nextX, int nextY, int nextZ,
-            int width, boolean tunnel) {
+            int startX, int startZ, int width, boolean tunnel) {
         int lowX = Math.min(current.x(), nextX), highX = Math.max(current.x(), nextX);
         int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
         int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
@@ -718,6 +726,9 @@ final class LocalRouteSearch {
         if (tail + added <= stableTail) return false;
         int reach = width + (tunnel ? 4 : 0) + stableTail;
         double length = current.length() + Math.hypot(nextX - current.x(), nextZ - current.z());
+        // 整段路线的折返量是任一子段折返量的上界，整段未达到阈值时无需扫描祖先。
+        if (length - Math.hypot(nextX - startX, nextZ - startZ) < width / 2.0D - 1.0e-9D)
+            return false;
         boolean nearBend = false;
         for (Node node = current.parent(); node != null; node = node.parent()) {
             Node before = node.parent() == null ? node : node.parent();

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.AbstractList;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -459,6 +460,32 @@ class TunnelPipelineIntegrationTest {
         assertFalse(footprint.fullWidthSurfaceConnected(1), "湿路肩应交回水体规划");
         columns.put(AccurateHeightSample.key(1, 1), drySample(BASE));
         assertTrue(footprint.fullWidthSurfaceConnected(1), "采齐的平地仍可作为洞口");
+    }
+
+    @Test
+    void tunnelSamplingIncludesEveryInterpolatedPavingAndShellColumn() {
+        var centers = List.of(new BlockPos(0, BASE, 0), new BlockPos(1, BASE, 1),
+                new BlockPos(2, BASE + 1, 2));
+        var middle = new RoadSegmentPlacement(centers.get(1),
+                List.of(centers.get(1), new BlockPos(2, 0, 1)));
+        var stations = List.of(new RoadSegmentPlacement(centers.getFirst(), List.of(centers.getFirst())),
+                middle, new RoadSegmentPlacement(centers.getLast(), List.of(centers.getLast())));
+        var profile = centers.stream().map(BlockPos::getY).toList();
+        var sampled = new HashSet<Long>();
+        for (var position : TunnelFootprintSampler.footprintSamplePositions(stations, centers, profile)) {
+            sampled.add(AccurateHeightSample.key(position.getX(), position.getZ()));
+        }
+
+        var section = PlannedSectionBuilder.plannedSection(middle, 1, centers,
+                profile.stream().mapToInt(Integer::intValue).toArray(), 1);
+        for (var position : section.road()) {
+            assertTrue(sampled.contains(AccurateHeightSample.key(position.getX(), position.getZ())),
+                    "施工投影列必须在隧道判定前采样 " + position);
+        }
+        for (var position : section.shell()) {
+            assertTrue(sampled.contains(AccurateHeightSample.key(position.getX(), position.getZ())),
+                    "洞壳列必须在覆土判断前采样 " + position);
+        }
     }
 
     private static boolean hasTunnel(List<RoadSpan> spans) {

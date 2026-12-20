@@ -830,6 +830,15 @@ final class HeightDetourGeometryTest {
         assertFalse(LocalRouteSearch.foldConflicts(upper, 2,84,2,5,true), "洞身之间已有足够净空时允许立体经过");
     }
 
+    @Test void longStraightLocalRouteKeepsTheNoFoldResult() {
+        var points = new int[2048][3];
+        for (int x = 0; x < points.length; x++) {
+            points[x][0] = x;
+            points[x][1] = 64;
+        }
+        assertFalse(LocalRouteSearch.foldConflicts(nodePath(points), 2048, 64, 0, 5, true));
+    }
+
     @Test void aRealMountainReturnChecksShellColumnsAndTheWholeContinuousApproach() {
         // E17 的 270..283 站。旧行程豁免为 7.828 <= 3.606+5，但共享列离中间中心达 5.831。
         int[][] points = {{1338,150,1521},{1338,149,1520},{1338,149,1519},{1338,148,1518},
