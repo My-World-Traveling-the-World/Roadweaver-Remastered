@@ -58,11 +58,7 @@ public final class DeferredInitialRoadConstructionService {
         Set<Long> chunkKeys = snapshot.constructionChunkKeys();
         if (chunkKeys.isEmpty()) return 0;
         State state = STATES.computeIfAbsent(level, ignored -> new State());
-        if (state.coverageQueuedAtNanos == 0L) {
-            state.coverageQueuedAtNanos = System.nanoTime();
-            state.coverageRoads = snapshot.entries().size();
-            state.coverageChunks = chunkKeys.size();
-        }
+        state.coverage.includeSnapshot(snapshot.entries().size(), chunkKeys.size(), System.nanoTime());
         enqueue(level, chunkKeys);
         LOGGER.info("【初始道路整网施工已入队】 [INITIAL-ROAD-COVERAGE-QUEUED] roads={} chunks={} pending={}",
                 snapshot.entries().size(), chunkKeys.size(), state.pending.size());
@@ -161,6 +157,7 @@ public final class DeferredInitialRoadConstructionService {
             long expected = state.pending.version(key);
             try {
                 resumed = LoadedChunkRoadBackfill.resume(level, budget);
+                recordFirstCoveragePlacement(state, resumed);
                 if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key, expected)) {
                     state.completed++;
                     logDrainedIfIdle(level, state, resumed, 1);
@@ -208,12 +205,7 @@ public final class DeferredInitialRoadConstructionService {
         }
         var attempted = new java.util.HashSet<Long>();
         int placed = LoadedChunkRoadBackfill.placeSelectedLoadedChunks(level, loadedForThisDrain, attempted);
-        if (placed > 0 && state.coverageQueuedAtNanos != 0L && state.firstCoveragePlacedAtNanos == 0L) {
-            state.firstCoveragePlacedAtNanos = System.nanoTime();
-            LOGGER.info("【初始道路首块施工完成】 [INITIAL-ROAD-FIRST-CHUNK] elapsedMs={} placed={} pending={}",
-                    (state.firstCoveragePlacedAtNanos - state.coverageQueuedAtNanos) / 1_000_000L,
-                    placed, state.pending.size());
-        }
+        recordFirstCoveragePlacement(state, placed);
         int settledNow = state.pending.settle(sample, attempted, key -> isComplete(level, key), selection.revision());
         state.completed += settledNow;
         state.cooldownTicks = cooldown(sample.size(), settledNow, budget.expired());
@@ -228,21 +220,25 @@ public final class DeferredInitialRoadConstructionService {
         return selected == DeferredChunkQueue.BUILD_LIMIT && settled > 0 && !expired ? 0 : DRAIN_INTERVAL_TICKS - 1;
     }
 
+    private static void recordFirstCoveragePlacement(State state, int placed) {
+        if (placed <= 0 || !state.coverage.active()) return;
+        long now = System.nanoTime();
+        if (state.coverage.recordFirstPlacement(placed, now)) {
+            LOGGER.info("【初始道路首块施工完成】 [INITIAL-ROAD-FIRST-CHUNK] elapsedMs={} placed={} pending={}",
+                    state.coverage.firstChunkMillis(), placed, state.pending.size());
+        }
+    }
+
     private static void logDrainedIfIdle(ServerLevel level, State state, int placed, int settled) {
         if (!state.pending.isEmpty() || state.total <= 0) return;
         LOGGER.info("【延迟施工队列已排空】 " + "RoadWeaver deferred initial construction queue is empty: settled={} lastPlaced={} lastSettled={}",
                 state.completed, placed, settled);
-        if (state.coverageQueuedAtNanos != 0L) {
+        if (state.coverage.active()) {
             long now = System.nanoTime();
-            long firstMs = state.firstCoveragePlacedAtNanos == 0L
-                    ? -1L : (state.firstCoveragePlacedAtNanos - state.coverageQueuedAtNanos) / 1_000_000L;
-            long drainMs = Math.max(0L, (now - state.coverageQueuedAtNanos) / 1_000_000L);
             LOGGER.info("【初始道路整网施工计时】 [INITIAL-ROAD-COVERAGE-TIMING] roads={} chunks={} firstChunkMs={} drainMs={}",
-                    state.coverageRoads, state.coverageChunks, firstMs, drainMs);
-            state.coverageQueuedAtNanos = 0L;
-            state.firstCoveragePlacedAtNanos = 0L;
-            state.coverageRoads = 0;
-            state.coverageChunks = 0;
+                    state.coverage.roads(), state.coverage.chunks(),
+                    state.coverage.firstChunkMillis(), state.coverage.drainMillis(now));
+            state.coverage.reset();
         }
         state.total = 0;
     }
@@ -318,10 +314,7 @@ public final class DeferredInitialRoadConstructionService {
         private int total;
         private boolean needsRecovery;
         /** 只对整网覆盖批次记录首块与排空耗时，普通运行期增量不混入开局指标。 */
-        private long coverageQueuedAtNanos;
-        private long firstCoveragePlacedAtNanos;
-        private int coverageRoads;
-        private int coverageChunks;
+        private final InitialRoadCoverageTiming coverage = new InitialRoadCoverageTiming();
 
         private State() {
             total = 0;
