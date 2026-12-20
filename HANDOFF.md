@@ -1,5 +1,24 @@
 # RoadWeaver 当前交接
 
+## 2026-12-21 A104地形再查与局修命中路径
+
+此前记录的“四份存档合并只覆盖 24 个中心线区块”是当时四份已定位存档的结果，不是仓内完整存档统计。重新遍历后找到 33 份种子为 `4012810801942395573`、世界生成设置相同且含区块数据的世界。`server-natural-09278` 和 `server-natural-09250` 的运行库 JAR 文件名与 SHA-256 集合和 A104 相同。
+
+另外检查了启动器的两份同种子存档 `20261129  1137` 与 `20261129  2206`。它们的 `WorldGenSettings` 使用原版多噪声群系源，A104 使用 Lithostitched 注入器包装的群系源。两份存档在缺失坐标附近存有区块，但与诊断期望值逐点核对没有提供新的匹配高度，因此不计入 A104 可复用地形来源。
+
+398 份纵坡失败诊断共有 7,198 个站点坐标。MCA 噪声阶段区块保存 `WORLD_SURFACE_WG`，完整区块保存后续表面高度图。两者不能直接混合作为采样器输入，因此此前“7,103 个可用、95 个缺失、涉及 9 个区块”的数字撤回，待按区块阶段重新建立一致的恢复口径。多个档案对部分坐标保存了不同值，反映区块后续改动，不能把拼接结果当作原世界完整地形快照。两处已知局修窗口的站点采样在同种子档案中有来源，位置约为 `(385..601, 110..320)`。A104 双向整路与周边改线仍缺一致输入。
+
+局修性能方面，A104 JFR 的热点包含 `LocalRouteSearch.FoldChecks.find`、`PathMetricsOps.findStableLocalFold` 和 `LocalFoldCache.find`。`PathMetricsOps.localSection` 已由 `computeIfAbsent` 改为命中先 `Map.get`、未命中再计算并写入，缓存命中路径不再传入捕获型回调。`LocalFoldCacheTest` 的完整分支、隧道邻站、缺采变化与增量候选对照均纳入本轮全量回归。此改动移除了命中路径的回调构造，端到端耗时收益尚无同输入数据。
+
+全量验证日志为 `build/verify-road-a104-localfold-20261221.stdout.log`，包含源码规模检查、Fabric 7 项、GameTest 源码编译和 `RoadJUnitRegressionSuite` 3623 项，失败、跳过和中止均为 0。正式打包日志为 `build/package-road-a104-localfold-20261221.stdout.log`。
+
+| 正式构件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | 8,373,022 字节 | `EDE9DD9C1D46DB0FB16D33CA9D54F19F19EB1A0E8D06908AAEA0E8456486D744` |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321-sources.jar` | 3,056,656 字节 | `BE1CC69C606B4DDE3BFA300931E2483FA63273C6633C4B50CE81D8AD270DDFFF` |
+
+隔离服、GameTest runtime 与客户端部署均保持暂停或未执行。本批继续离线工作，A104 完整同输入回放及复杂局修端到端性能仍待补齐地形证据和后续实测。
+
 ## 2026-12-20 村口高差、隧道缺列与施工切片续批
 
 村口连接现在沿结构边界搜索真实土径高度。接点高度按 `GradeCap` 对实际接驳长度筛选，站位会生成地表剖面和缓坡剖面，再交给整路发布检查；两种都不能通过时保留原路。道路宽度内的中心与肩部仍检查结构占位和水体。离线回归覆盖正反方向一格高差、两格高差和不平肩部。

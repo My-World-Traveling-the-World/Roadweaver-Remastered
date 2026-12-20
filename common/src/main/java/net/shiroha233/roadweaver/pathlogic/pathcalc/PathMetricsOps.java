@@ -738,25 +738,28 @@ public final class PathMetricsOps {
     private static LocalSection localSection(int station, List<BlockPos> centers, int[] profile,
             boolean[] tunnel, int width, Map<Integer, LocalSection> sections,
             Map<Long, AccurateHeightSample> samples, Map<Long, Integer> terrainHeights, LocalFoldCache cache) {
-        return sections.computeIfAbsent(station, index -> {
-            var geometry = cache == null ? sectionGeometry(index, centers, profile, tunnel[index], width)
-                    : cache.geometry(index, centers, tunnel[index]);
-            String reason = null;
-            if (tunnel[index] && (samples != null || terrainHeights != null)) {
-                reason = geometry.shell() == null ? "missing_section"
-                        : sampledTunnelEvidence(geometry.shell(), samples, terrainHeights);
-                if (reason == null && (index == 0 || index == centers.size() - 1)) reason = "core_endpoint";
-                // 低位洞身需要连续三站，孤立安全列不能提前授权一个尚未成立的洞壳。
-                for (int neighbor = index - 1; reason == null && neighbor <= index + 1; neighbor += 2) {
-                    if (!tunnel[neighbor]) { reason = "isolated_core"; break; }
-                    var adjacent = cache == null ? sectionGeometry(neighbor, centers, profile, true, width)
-                            : cache.geometry(neighbor, centers, true);
-                    reason = adjacent.shell() == null ? "missing_section"
-                            : sampledTunnelEvidence(adjacent.shell(), samples, terrainHeights);
-                }
+        var existing = sections.get(station);
+        if (existing != null) return existing;
+
+        var geometry = cache == null ? sectionGeometry(station, centers, profile, tunnel[station], width)
+                : cache.geometry(station, centers, tunnel[station]);
+        String reason = null;
+        if (tunnel[station] && (samples != null || terrainHeights != null)) {
+            reason = geometry.shell() == null ? "missing_section"
+                    : sampledTunnelEvidence(geometry.shell(), samples, terrainHeights);
+            if (reason == null && (station == 0 || station == centers.size() - 1)) reason = "core_endpoint";
+            // 低位洞身需要连续三站，孤立安全列不能提前授权一个尚未成立的洞壳。
+            for (int neighbor = station - 1; reason == null && neighbor <= station + 1; neighbor += 2) {
+                if (!tunnel[neighbor]) { reason = "isolated_core"; break; }
+                var adjacent = cache == null ? sectionGeometry(neighbor, centers, profile, true, width)
+                        : cache.geometry(neighbor, centers, true);
+                reason = adjacent.shell() == null ? "missing_section"
+                        : sampledTunnelEvidence(adjacent.shell(), samples, terrainHeights);
             }
-            return new LocalSection(geometry.heights(), reason);
-        });
+        }
+        var section = new LocalSection(geometry.heights(), reason);
+        sections.put(station, section);
+        return section;
     }
 
     private static LocalFoldCache.Geometry sectionGeometry(int station, List<BlockPos> centers,
