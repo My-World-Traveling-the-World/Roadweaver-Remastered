@@ -33,6 +33,22 @@ class RoadSnapshotReuseTest {
         assertNull(station.positions());assertEquals(List.of(),frozen.roadSegmentList().getFirst().positions());
     }
 
+    @Test void constructionChunkKeysCoverAllStoredRoadsAndDeduplicateSharedChunks() {
+        var first = road(new BlockPos(24, 64, 8), new BlockPos(40, 64, 8));
+        var second = road(new BlockPos(40, 64, 8), new BlockPos(56, 64, 8));
+        assertEquals(Set.of(net.minecraft.world.level.ChunkPos.asLong(1, 0),
+                        net.minecraft.world.level.ChunkPos.asLong(2, 0),
+                        net.minecraft.world.level.ChunkPos.asLong(3, 0)),
+                RoadSnapshot.from(List.of(first, second)).constructionChunkKeys());
+    }
+
+    private static RoadData road(BlockPos start, BlockPos end) {
+        return new RoadData(1, 0, List.of(), List.of(),
+                List.of(new RoadSegmentPlacement(start, List.of(start)),
+                        new RoadSegmentPlacement(end, List.of(end))),
+                List.of(), List.of(start.getY(), end.getY()), 1, 2);
+    }
+
     @Test void truncatedNbtHeaderIsQuarantinedWithoutAffectingFilesystemReadFailures(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var read = RoadSnapshotFiles.class.getDeclaredMethod("readRoadFile", java.nio.file.Path.class);

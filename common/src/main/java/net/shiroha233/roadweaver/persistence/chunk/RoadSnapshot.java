@@ -204,6 +204,14 @@ public final class RoadSnapshot {
         return entries;
     }
 
+    /** 返回桥隧派生列也已纳入的真实施工区块键，供开局整网回填复用。 */
+    public Set<Long> constructionChunkKeys() {
+        if (entries.isEmpty()) return Set.of();
+        LinkedHashSet<Long> result = new LinkedHashSet<>();
+        for (Entry entry : entries.values()) result.addAll(entry.footprint().worldChunkKeys());
+        return result.isEmpty() ? Set.of() : Collections.unmodifiableSet(result);
+    }
+
     Map<Long, long[]> chunkReferences() {
         return chunkReferences;
     }

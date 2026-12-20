@@ -133,6 +133,7 @@ public final class InitialPlanLifecycleOps {
     /** 只结束进服等待。整网覆盖和完成标记要等所有远端批次提交。 */
     static void releaseSpawn(ServerLevel level, int processed, int total) {
         RoadShardStorage.flushAll(level);
+        DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level);
         RoadPositionQuery.clearCache(level);
         InitialGenerationCheckpointStore.recordProgress(level, InitialGenerationStage.ROAD_GENERATION.name(), processed, total);
         InitialGenManager.active = false;
@@ -156,6 +157,7 @@ public final class InitialPlanLifecycleOps {
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
+        DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level);
         long flushMs = InitialRoutePersistOps.elapsedMs(startedAt);
         RoadPositionQuery.clearCache(level);
         RoadPlanningReadinessIndex.markInitialCoverageReady(level);

@@ -1,5 +1,20 @@
 # RoadWeaver 当前交接
 
+## 2026-12-20 开局整网施工覆盖与首块计时
+
+`RoadSnapshot.constructionChunkKeys()` 汇总持久化快照中每条道路的实际施工区块键，并去除共享区块重复项。它读取施工 footprint，因此桥梁、隧道等派生施工列也进入整网覆盖。`releaseSpawn` 与 `flushAndFinish` 都先刷盘再把快照区块加入 `DeferredInitialRoadConstructionService` 的现有延迟队列；出生点放行继续只负责入队，不等待远端道路实际落块。
+
+施工服务新增三条可用于下一次实机计时的日志：`INITIAL-ROAD-COVERAGE-QUEUED` 记录道路数、区块数和待处理数，`INITIAL-ROAD-FIRST-CHUNK` 记录入队到首个实际放置区块的耗时，`INITIAL-ROAD-COVERAGE-TIMING` 记录首块耗时与整个队列排空耗时。此处完成的是完整快照覆盖和计时接线，没有生产世界数据，不能据此宣称整轮预热或施工已提速。隔离服保持暂停，后续实机应分别比较冷缓存、首块和整网排空。
+
+新增 `RoadSnapshotReuseTest.constructionChunkKeysCoverAllStoredRoadsAndDeduplicateSharedChunks`。JDK 21 `verify.ps1` 全绿，主回归 3595 项、Fabric 测试 7 项、GameTest 源码编译通过；两个 Python 离线套件共 33 项全过。旧版契约检查返回错误 0，核对 API 25 份和资源 82 项；源码行数检查覆盖 1459 份维护文件，最大有效行 993。正式包与 sources JAR 已重映射。
+
+| 当前构件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| 道路正式 JAR | 8359123 字节 | `5E895A5281F5DA0FA567FD17C0FA029D4106DF43E3CF7CD50247AFF460EFE4BA` |
+| 道路 sources JAR | 2960678 字节 | `0402EEFA05E6ADD0BD8C0A1E8376E70598FFC8F3A276B2C284C7B8200D492E72` |
+
+运行顺序仍为河流 → 长城保护发布 → 道路。隔离服与 R7 保持暂停，本批未启动游戏或部署客户端。下一步恢复实机后采集上述三条日志并对照整轮预热与施工队列耗时，见[任务清单](TASKS.md)。
+
 ## 2026-12-20 真实建筑肩部、整网接点与施工几何复用
 
 `ExistingRoadJunctionService.trimRoadDataToRoad` 原来只保存每列最后出现的铺面高度，同列盘山路的上层会覆盖下层，导致存在同高接点的支路被丢弃。现在保存每列全部高度，匹配仍按既有一格容差。新增有效缓坡主路的上下层、正反方向接入回归，并保留悬空层排除。生产实现移除了重复占地集合。
