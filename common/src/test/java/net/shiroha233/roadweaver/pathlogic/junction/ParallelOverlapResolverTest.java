@@ -5,6 +5,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.meta.ConfigOption;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -41,18 +44,47 @@ class ParallelOverlapResolverTest {
         return new RoadData(4, 1, List.of(), List.of(), segments, List.of(), heights, 1L, 2L);
     }
 
-    @Test
-    void singleRoadCanRerouteAroundAPersistedRoadAndKeepsTheOriginalWhenSearchFails() {
-        var primary = straightRoad(0, 0, 121, 1);
-        var detour = straightRoad(-40, 44, 201, 1);
+    private static RoadData parallelApproach() {
         var stations = new ArrayList<RoadSegmentPlacement>();
         for (int x = -40; x <= 160; x++) {
             int z = Math.max(6, Math.max(4 - x, x - 116));
             var point = new BlockPos(x, 64, z);
             stations.add(new RoadSegmentPlacement(point, List.of(point)));
         }
-        var original = new RoadData(4, 1, List.of(), List.of(), stations, List.of(), detour.targetY(),
+        return new RoadData(4, 1, List.of(), List.of(), stations, List.of(),
+                java.util.Collections.nCopies(stations.size(), 64),
                 RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+    }
+
+    @Test
+    void overlapMenuSwitchOnlyAffectsNewlySubmittedRoutes() {
+        var edited = new ModConfig();
+        var option = ConfigOption.bind(edited).stream()
+                .filter(v -> v.id().equals("pathfindingCost.braidAllowParallelOverlap")).findFirst().orElseThrow();
+        var primary = List.of(straightRoad(0, 0, 121, 1));
+        var original = parallelApproach();
+        var batch = new ArrayList<>(List.of(original));
+        option.save(false);
+        var submitted = edited.snapshot();
+        option.save(true);
+        try (var scope = ConfigService.useRouteSettings(submitted)) {
+            var previous = ParallelOverlapResolver.resolveParallelOverlaps(batch, primary, null, ignored -> null);
+            assertEquals(1, previous.rejected(), "已提交的次路仍应尝试改道");
+        }
+        try (var scope = ConfigService.useRouteSettings(edited.snapshot())) {
+            var current = ParallelOverlapResolver.resolveParallelOverlaps(batch, primary, null, ignored -> {
+                throw new AssertionError("允许并行重叠后不应再发起整路重搜");
+            });
+            assertEquals(0, current.pairs());
+            assertEquals(List.of(original), batch);
+        }
+    }
+
+    @Test
+    void singleRoadCanRerouteAroundAPersistedRoadAndKeepsTheOriginalWhenSearchFails() {
+        var primary = straightRoad(0, 0, 121, 1);
+        var detour = straightRoad(-40, 44, 201, 1);
+        var original = parallelApproach();
         var replacement = new RoadData(4, 1, List.of(), List.of(), detour.roadSegmentList(), List.of(),
                 detour.targetY(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
         var batch = new ArrayList<>(List.of(original));

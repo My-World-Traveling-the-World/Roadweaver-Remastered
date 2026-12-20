@@ -24,7 +24,6 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
@@ -112,25 +111,10 @@ public final class RoadDataValidator {
             int last = PlannedSectionBuilder.indexOf(centers, span.end());
             if (first >= 0 && last >= 0) java.util.Arrays.fill(tunnel, Math.min(first, last), Math.max(first, last) + 1, true);
         }
-        var footprints = new ArrayList<List<BlockPos>>(centers.size());
-        for (int i = 0; i < centers.size(); i++) {
-            var station = candidate.roadSegmentList().get(i);
-            var section = tunnel[i] ? PlannedSectionBuilder.plannedSection(station, i, centers, profile, i) : null;
-            // 比较整幅洞身和侧壁，避免两条路腿只有路肩或衬砌撞在一起时漏检。
-            footprints.add(section == null ? station.positions() : section.shell());
-        }
-        var oldCenters = new LongOpenHashSet(before.size());
-        for (var station : before) oldCenters.add(CoordKeys.blockXz(station.middlePos()));
-        var newColumns = new LongOpenHashSet();
-        for (int i = 0; i < candidate.roadSegmentList().size(); i++) {
-            var station = candidate.roadSegmentList().get(i);
-            if (heightChanged.test(i) || !oldCenters.contains(CoordKeys.blockXz(station.middlePos()))) {
-                for (var column : footprints.get(i)) newColumns.add(CoordKeys.blockXz(column));
-            }
-        }
-        if (newColumns.isEmpty()) return null;
+        var columns = new FootprintColumns(candidate.roadSegmentList(), centers, profile, tunnel, before, heightChanged);
+        if (columns.empty()) return null;
         var pavement = new PavementClearance(candidate, centers, profile, pavementMode, tunnel, masks);
-        var visits = new Long2ObjectOpenHashMap<IntArrayList>(newColumns.size());
+        var visits = new Long2ObjectOpenHashMap<IntArrayList>(columns.expectedColumns());
         var distance = new double[centers.size()];
         for (int i = 1; i < centers.size(); i++) {
             distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(centers.get(i - 1), centers.get(i));
@@ -138,11 +122,11 @@ public final class RoadDataValidator {
         // 保留每次经过的站序，最高和最低不能区分正常接坡与真正折返。
         for (int i = 0; i < candidate.roadSegmentList().size(); i++) {
             if (masks.protectedGapAt(i)) continue;
-            for (var column : footprints.get(i)) {
+            for (var column : columns.at(i)) {
+                long key = CoordKeys.blockXz(column);
+                if (!columns.includes(key)) continue;
                 int y = tunnel[i] ? RoadHeightInterpolator.getInterpolatedYNear(
                         column.getX(), column.getZ(), centers, profile, i, 2) : profile[i];
-                long key = CoordKeys.blockXz(column);
-                if (!newColumns.contains(key)) continue;
                 var stations = visits.computeIfAbsent(key, ignored -> new IntArrayList(2));
                 for (int j = 0; j < stations.size(); j++) {
                     int earlier = stations.getInt(j);
@@ -181,7 +165,7 @@ public final class RoadDataValidator {
         private final SegmentPaver.PavementMode mode;
         private final boolean[] tunnel;
         private final int roadTop, tunnelTop;
-        private final boolean[] bridge, skippedBridge;
+        private final BuildFrame.Frames frame;
         private final List<Long2ObjectOpenHashMap<List<SegmentPaver.PavementCell>>> byStation;
 
         PavementClearance(RoadData road, List<BlockPos> centers, int[] profile, SegmentPaver.PavementMode mode,
@@ -195,9 +179,7 @@ public final class RoadDataValidator {
             this.masks = masks;
             roadTop = AboveColumnClearer.clearExtent(false, config.roadClearHeight()).topDy();
             tunnelTop = AboveColumnClearer.clearExtent(true, config.tunnelClearHeight()).topDy();
-            var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config).copyForUser();
-            bridge = frame.isBridge();
-            skippedBridge = frame.skipSegments();
+            frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config);
             byStation = new ArrayList<>(java.util.Collections.nCopies(centers.size(), null));
         }
 
@@ -222,7 +204,7 @@ public final class RoadDataValidator {
 
         private List<SegmentPaver.PavementCell> at(int station, BlockPos column) {
             // 真桥由独立甲板落块，不能用普通铺路器的列和净空替代其三维断面。
-            if (bridge[station] || skippedBridge[station]) return List.of();
+            if (frame.bridgeOrSkipped(station)) return List.of();
             var cells = byStation.get(station);
             if (cells == null) {
                 cells = new Long2ObjectOpenHashMap<>();

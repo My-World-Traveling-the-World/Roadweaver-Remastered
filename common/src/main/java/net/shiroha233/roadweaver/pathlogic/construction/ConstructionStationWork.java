@@ -148,10 +148,17 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     next, prev, middlePositions, inputs.roadWidth(), random,
                     inputs.buildFrame().stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
                     lampInterval, inputs.roadType() == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL));
-        } catch (RuntimeException exception) {
-            TaskFailures.rethrowIfCancelledOrFatal(exception);
-            LOGGER.warn("【跳过本站装饰】 road={} station={}", inputs.roadFingerprint(), i, exception);
+        } catch (RuntimeException failure) {
+            handleDecorationFailure(inputs, "本站装饰 station=" + i, failure);
         }
+    }
+
+    /** 装饰可以跳过，计划待补和任务中断必须交回区块调度器。 */
+    static void handleDecorationFailure(Inputs inputs, String action, RuntimeException failure) {
+        TaskFailures.rethrowIfCancelledOrFatal(failure);
+        if (TaskFailures.unwrap(failure) instanceof RoadChunkPlan.Deferred deferred) throw deferred;
+        LOGGER.warn("【跳过装饰操作】 road={} chunk={} action={}",
+                inputs.roadFingerprint(), inputs.currentChunk(), action, failure);
     }
 
     /** 跳过段和浮标桥只处理中心所属块，命中后结束本站实体施工。 */
@@ -180,8 +187,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         try {
             access.buoy(middle, access.seaLevel(), random, inputs.cfg());
         } catch (RuntimeException failure) {
-            TaskFailures.rethrowIfCancelledOrFatal(failure);
-            LOGGER.warn("【跳过浮标装饰】 road={} station={}", inputs.roadFingerprint(), station, failure);
+            handleDecorationFailure(inputs, "浮标 station=" + station, failure);
         }
     }
 

@@ -5,6 +5,7 @@ import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.*;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
@@ -17,6 +18,36 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ConstructionStationWorkTest {
+    @Test void failedOldDecorationScanStillAllowsTheWholePavingPass() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        var world = failingDecorationScan(new IllegalStateException("旧装饰扫描失败"));
+        RoadsideClearance.clear(world, fixture.inputs, fixture.state.profile());
+        fixture.state.cursor().runAll(fixture.work());
+        assertTrue(fixture.state.completed());
+        assertTrue(fixture.refusals.isEmpty());
+        assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("pave:15:")));
+    }
+
+    @Test void oldDecorationScanPreservesCancellationAndPlanDeferral() {
+        var fixture = new Fixture(0);
+        for (RuntimeException signal : List.of(new java.util.concurrent.CancellationException(), new RoadChunkPlan.Deferred())) {
+            var world = failingDecorationScan(signal);
+            assertSame(signal, assertThrows(RuntimeException.class,
+                    () -> RoadsideClearance.clear(world, fixture.inputs, fixture.state.profile())));
+        }
+    }
+
+    private WorldGenLevel failingDecorationScan(RuntimeException failure) {
+        return (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 320;
+                    case "getBlockState" -> throw failure;
+                    default -> throw new AssertionError("扫描失败后不能改写方块：" + method.getName());
+                });
+    }
+
     @Test void generationRegionClearsTheWhole1056LampBeforeRoadbedPreflight() {
         var fixture = new Fixture(0);
         var base = new BlockPos(12, 64, 0);
@@ -40,14 +71,17 @@ class ConstructionStationWorkTest {
         var unrelated = new BlockPos(11, 70, 1);
         blocks.put(unrelated, types.getLast().defaultBlockState()
                 .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.INVERTED, true));
+        var unreadable = new BlockPos(4, 70, 0);
+        blocks.put(unreadable, blocks.get(unrelated));
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
         var biome = net.minecraft.core.Holder.direct(new net.minecraft.world.level.biome.Biome.BiomeBuilder()
                 .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
                 .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
                         .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
                 .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY)
                 .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY).build());
-        var world = (net.minecraft.world.level.WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+        var world = (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "getLevel" -> null;
                     case "getMinBuildHeight" -> -64;
                     case "getMaxBuildHeight" -> 320;
@@ -57,8 +91,12 @@ class ConstructionStationWorkTest {
                     case "hasChunk" -> true;
                     case "getFluidState" -> blocks.getOrDefault(args[0],
                             net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()).getFluidState();
-                    case "getBlockState" -> blocks.getOrDefault(args[0],
-                            net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+                    case "getBlockState" -> {
+                        if (unreadable.equals(args[0]) && reads.incrementAndGet() == 2) {
+                            throw new IllegalStateException("候选扫描成功，识别单件装饰时读取失败");
+                        }
+                        yield blocks.getOrDefault(args[0], net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+                    }
                     case "setBlock" -> {
                         blocks.put(((BlockPos) args[0]).immutable(), (net.minecraft.world.level.block.state.BlockState) args[1]);
                         yield true;
@@ -82,6 +120,8 @@ class ConstructionStationWorkTest {
             assertTrue(preparation.ready(), "邻块旧灯不能使整幅预检提前拒建");
             assertTrue(blocks.get(base.above(6)).is(types.getLast()), "预检不提前删除邻块装饰");
             RoadsideClearance.clear(world, fixture.inputs, fixture.state.profile());
+            assertEquals(2, reads.get());
+            assertTrue(blocks.get(unreadable).is(types.getLast()), "归属不明的装饰应保留，继续清退后面的完整旧灯");
             for (int dy = 0; dy < types.size(); dy++) assertTrue(blocks.get(base.above(dy)).isAir());
             assertTrue(blocks.get(shade).isAir(), "灯罩和整柱一并让路");
             assertTrue(blocks.get(unrelated).is(types.getLast()), "独立红石装置不能被当作旧灯删除");

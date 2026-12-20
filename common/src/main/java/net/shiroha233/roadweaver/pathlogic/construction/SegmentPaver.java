@@ -172,9 +172,9 @@ public final class SegmentPaver {
         if (road == null) return List.of();
         var segment = road.roadSegmentList().get(station);
         var columns = segment.positions();
-        int[] heights = tunnel ? RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile)
-                : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, spans, segment, station);
         var diagonal = DiagonalPavement.transition(columns, station, centers, profile, spans, tunnel, tunnel);
+        int[] heights = tunnel ? RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile)
+                : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, columns, station, diagonal);
         boolean halfSteps = mode.halfSteps();
         var result = new ArrayList<PavementCell>(columns.size() * 2);
         for (int i = 0; i < columns.size(); i++) {

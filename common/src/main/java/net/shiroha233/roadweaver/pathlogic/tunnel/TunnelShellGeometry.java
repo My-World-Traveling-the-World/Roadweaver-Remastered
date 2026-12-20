@@ -14,6 +14,11 @@ public final class TunnelShellGeometry {
 
     public record Column(BlockPos position, int firstStation, int lastStation) {}
 
+    /** 从任一路面列到其外侧净空或衬墙的最远水平偏移，供局修筛选可能相交的断面。 */
+    public static int maxSideOffset() {
+        return Math.max(RoadTunnelBuilder.SIDE_CLEARANCE, RoadTunnelBuilder.WALL_OFFSET);
+    }
+
     /** 在求坡前收集支撑站。保留同列的所有来源，避免当前同高、末次修坡后分离。 */
     public static List<Column> projectedShell(RoadSegmentPlacement segment, int station, List<BlockPos> centers) {
         var columns = new ArrayList<Column>();

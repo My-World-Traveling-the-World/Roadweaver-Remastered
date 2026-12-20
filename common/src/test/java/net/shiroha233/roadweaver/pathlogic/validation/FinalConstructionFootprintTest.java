@@ -99,6 +99,34 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void localScanIncludesTheOtherLegWhenOnlyOuterTunnelWallsMeet() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(6, 64, 0), new BlockPos(12, 64, 0),
+                new BlockPos(12, 65, 3), new BlockPos(12, 66, 6), new BlockPos(6, 67, 6), new BlockPos(0, 67, 6));
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (var center : centers) stations.add(new RoadSegmentPlacement(center, List.of(center)));
+        // 两端中心列已经裁给其它道路，剩余路肩间隔四格，只有最外侧的衬墙共列。
+        stations.set(0, new RoadSegmentPlacement(centers.getFirst(), List.of(centers.getFirst().south())));
+        stations.set(6, new RoadSegmentPlacement(centers.getLast(), List.of(centers.getLast().north())));
+        var tunnel = new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL);
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(tunnel), heights,
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var full = RoadDataValidator.findFootprintClash(road, List.of(), i -> false);
+        assertNotNull(full);
+        assertEquals(0, full.earlier());
+        assertEquals(6, full.later());
+        assertEquals(new BlockPos(0, 67, 3), full.column());
+        assertEquals(full, RoadDataValidator.findFootprintClash(road, stations, i -> i == 0));
+        assertEquals(full, RoadDataValidator.findFootprintClash(road, stations, i -> i == 6));
+        assertNull(RoadDataValidator.findFootprintClash(road, stations, i -> i == 3));
+        stations.set(6, new RoadSegmentPlacement(centers.getLast(), stations.getLast().positions(), false, 1));
+        var open = new RoadData(3, 0, List.of(), List.of(), stations, List.of(tunnel), heights,
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        assertNull(RoadDataValidator.findFootprintClash(open, stations, i -> i == 0),
+                "单侧开洞撤去衬墙后，粗筛命中不能阻止通行");
+    }
+
+    @Test
     void aGapExcludesItsOwnPavementWithoutHidingAnotherSharedColumn() {
         var road = sharedWholeStepApproach(List.of());
         var first = road.roadSegmentList().getFirst().middlePos();

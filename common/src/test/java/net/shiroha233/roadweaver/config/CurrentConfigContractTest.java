@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.shiroha233.roadweaver.config.meta.ConfigKeyTable;
+import net.shiroha233.roadweaver.config.meta.ConfigOption;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -134,7 +135,7 @@ final class CurrentConfigContractTest {
         for (String key : List.of("finslerGradeWeight", "finslerObstacleWeight", "elasticBandStiffness")) {
             var original = new ModConfig();
             var before = payloads(original);
-            var option = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(original).stream()
+            var option = ConfigOption.bind(original).stream()
                     .filter(v -> v.id().equals("pathfindingCost." + key)).findFirst().orElseThrow();
             option.save(10.0D);
             original.sanitize();
@@ -147,7 +148,7 @@ final class CurrentConfigContractTest {
         var config = ConfigService.decodeCurrent(JsonParser.parseString("{\"planning\":{}}").getAsJsonObject());
         assertEquals(12, config.planning().shortCrossingMaxWidthBlocks());
         var before = payloads(config);
-        var option = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(config).stream()
+        var option = ConfigOption.bind(config).stream()
                 .filter(v -> v.id().equals("planning.shortCrossingMaxWidthBlocks")).findFirst().orElseThrow();
         option.save(16);
         assertEquals(16, config.snapshot().planning().shortCrossingMaxWidthBlocks());
@@ -180,7 +181,7 @@ final class CurrentConfigContractTest {
         var config = ConfigService.decodeCurrent(json);
         assertTrue(config.performance().spawnFirst());
         var before = payloads(config);
-        var option = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(config).stream()
+        var option = ConfigOption.bind(config).stream()
                 .filter(v -> v.id().equals("performance.spawnFirst")).findFirst().orElseThrow();
         option.save(false);
         assertFalse(config.snapshot().performance().spawnFirst());
@@ -239,6 +240,33 @@ final class CurrentConfigContractTest {
         before = payloads(config);
         config.roadAppearance().setCulvertMaxWaterDepth(4);
         assertBothChanged(before, payloads(config));
+    }
+
+    @Test
+    void savedRoutePoliciesInvalidateChunkyCoverageAsWellAsDrafts() throws Exception {
+        var defaults = ConfigService.decodeCurrent(new JsonObject());
+        var before = payloads(defaults);
+        Map<String, Object> controls = Map.of(
+                "pathfindingCost.braidAllowParallelOverlap", !defaults.pathfindingCost().braidAllowParallelOverlap(),
+                "pathfindingCost.headingFlipCost", 23.0D,
+                "roadAppearance.tunnelEnabled", !defaults.tunnelEnabled(),
+                "roadAppearance.landTunnelEnabled", !defaults.roadAppearance().landTunnelEnabled(),
+                "roadAppearance.roadClearHeight", 6,
+                "roadAppearance.tunnelClearHeight", 7,
+                "bridge.enabled", !defaults.bridgeEnabled(),
+                "bridge.rampSegments", 6,
+                "bridge.mergeGap", 11,
+                "bridge.maxLengthBlocks", 173);
+        for (var control : controls.entrySet()) {
+            var edited = defaults.snapshot();
+            var option = ConfigOption.bind(edited).stream()
+                    .filter(v -> v.id().equals(control.getKey())).findFirst().orElseThrow();
+            option.save(control.getValue());
+            var saved = ConfigService.decodeCurrent(GSON.toJsonTree(edited).getAsJsonObject());
+            var after = payloads(saved.snapshot());
+            assertNotEquals(before.getFirst(), after.getFirst(), control.getKey() + " 应更新路线草稿");
+            assertNotEquals(before.getLast(), after.getLast(), control.getKey() + " 应更新就绪覆盖");
+        }
     }
 
     @Test
@@ -316,7 +344,7 @@ final class CurrentConfigContractTest {
         assertFalse(Files.exists(ui.resolve("PlanningSection.java")), "不得保留第二套手写菜单");
         String screen = Files.readString(ui.resolve("MetadataConfigScreen.java"));
         assertTrue(screen.contains("ConfigOption.bind(draft)"));
-        var options = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(new ModConfig());
+        var options = ConfigOption.bind(new ModConfig());
         for (String key : ECONOMIC_AND_WATER) {
             assertTrue(options.stream().anyMatch(v -> v.id().equals("pathfindingCost." + key)),
                     key + " 必须仍有真实保存绑定");

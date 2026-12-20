@@ -120,15 +120,19 @@ public final class ConfigService {
         root.add("planning", GSON.toJsonTree(settings.planning()));
         // 绕行倍率改变候选路径，挖填与海底策略改变最终剖面；两类缓存均不能复用旧身份。
         root.add("terrainProfile", GSON.toJsonTree(settings.terrainProfile()));
-        // 冲突重试的缓存键已写入实际网格步长；调这档不应使首轮缓存或开局覆盖重算。
-        JsonObject pathfinding = GSON.toJsonTree(settings.pathfindingCost()).getAsJsonObject();
-        pathfinding.remove("localRepairGridStep");
-        root.add("pathfindingCost", pathfinding);
+        root.add("pathfindingCost", pathfindingInputs(settings));
         root.add("roadAppearance", GSON.toJsonTree(settings.roadAppearance()));
         root.add("bridge", GSON.toJsonTree(settings.bridge()));
         root.add("roadsideStructure", GSON.toJsonTree(settings.roadsideStructure()));
         root.add("roadsideVillage", GSON.toJsonTree(settings.roadsideVillage()));
         return GSON.toJson(root);
+    }
+
+    /** 草稿和就绪覆盖共用选线、盘山及合路参数。局修重试按实际步长另建缓存键。 */
+    private static JsonObject pathfindingInputs(ModConfig settings) {
+        JsonObject inputs = GSON.toJsonTree(settings.pathfindingCost()).getAsJsonObject();
+        inputs.remove("localRepairGridStep");
+        return inputs;
     }
 
     /** 仅用于开局两轮粗稿交接，也比较调用方覆盖的采样步长和成本。 */
@@ -147,6 +151,10 @@ public final class ConfigService {
         var appearance = INSTANCE.roadAppearance();
         var planning = INSTANCE.planning();
         root.addProperty("roadWidth", appearance.roadWidth());
+        root.addProperty("roadClearHeight", appearance.roadClearHeight());
+        root.addProperty("tunnelClearHeight", appearance.tunnelClearHeight());
+        root.addProperty("landTunnelEnabled", appearance.landTunnelEnabled());
+        root.addProperty("tunnelEnabled", appearance.tunnelEnabled());
         root.addProperty("slopeLimitEnabled", appearance.slopeLimitEnabled());
         root.addProperty("slopeByArcLength", appearance.slopeByArcLength());
         root.addProperty("maxSlopeStepPerTwoSegments", appearance.maxSlopeStepPerTwoSegments());
@@ -158,29 +166,17 @@ public final class ConfigService {
         root.addProperty("culvertEnabled", appearance.culvertEnabled());
         root.addProperty("culvertMaxStations", appearance.culvertMaxStations());
         root.addProperty("culvertMaxWaterDepth", appearance.culvertMaxWaterDepth());
+        root.addProperty("bridgeEnabled", INSTANCE.bridgeEnabled());
+        root.addProperty("bridgeMaxLengthBlocks", INSTANCE.bridgeMaxLengthBlocks());
+        root.addProperty("bridgeRampSegments", INSTANCE.bridgeRampSegments());
+        root.addProperty("bridgeMergeGap", INSTANCE.bridgeMergeGap());
         root.addProperty("bridgeDeckClearance", INSTANCE.bridgeDeckClearance());
         root.addProperty("bridgeMinWaterDepth", INSTANCE.bridgeMinWaterDepth());
         root.addProperty("bridgeShareRadius", INSTANCE.bridgeShareRadius());
         // 已完成覆盖也依赖地形策略；性能和界面配置仍不参与，避免无关调参重跑预热。
         root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));
         root.addProperty("pathfindingAlgorithm", INSTANCE.pathfindingCost().pathfindingAlgorithm().name());
-        root.addProperty("pathGridStep", INSTANCE.pathfindingCost().pathGridStep());
-        root.addProperty("orthoStepCost", INSTANCE.pathfindingCost().orthoStepCost());
-        root.addProperty("diagStepCost", INSTANCE.pathfindingCost().diagStepCost());
-        root.addProperty("heuristicWeight", INSTANCE.pathfindingCost().heuristicWeight());
-        root.addProperty("softGradeLimit", INSTANCE.pathfindingCost().softGradeLimit());
-        root.addProperty("hardGradeLimit", INSTANCE.pathfindingCost().hardGradeLimit());
-        root.addProperty("softGradePenalty", INSTANCE.pathfindingCost().softGradePenalty());
-        root.addProperty("hardGradePenalty", INSTANCE.pathfindingCost().hardGradePenalty());
-        root.addProperty("biomeCostWater", INSTANCE.pathfindingCost().biomeCostWater());
-        root.addProperty("biomeCostOther", INSTANCE.pathfindingCost().biomeCostOther());
-        // 局部修复仍读取高度与偏离权重；变化后必须使预热复用标识失效。
-        root.addProperty("elevationWeight", INSTANCE.pathfindingCost().elevationWeight());
-        root.addProperty("deviationWeight", INSTANCE.pathfindingCost().deviationWeight());
-        // 新度量和平滑参数参与真实几何，修改后不能沿用原配置的完成覆盖。
-        root.addProperty("finslerGradeWeight", INSTANCE.pathfindingCost().finslerGradeWeight());
-        root.addProperty("finslerObstacleWeight", INSTANCE.pathfindingCost().finslerObstacleWeight());
-        root.addProperty("elasticBandStiffness", INSTANCE.pathfindingCost().elasticBandStiffness());
+        root.add("pathfindingCost", pathfindingInputs(INSTANCE));
         return GSON.toJson(root);
     }
 

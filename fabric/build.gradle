@@ -191,11 +191,3 @@ components.java {
 		skip()
 	}
 }
-
-sourceSets {
-	main {
-		resources {
-			exclude 'pack.mcmeta'
-		}
-	}
-}

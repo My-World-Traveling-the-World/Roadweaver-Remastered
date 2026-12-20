@@ -478,10 +478,15 @@ public final class RoadConstructionVolumePlanner {
     /** 保护体积和填方预检共用逐列定稿高程与对角过渡，避免在两处推导不同的实际铺面。 */
     public static int[] ordinaryRoadHeights(List<BlockPos> centers, int[] profile,
             ConstructionSpanMasks.Masks pavementMasks, RoadSegmentPlacement segment, int index) {
-        List<BlockPos> positions = segment.positions();
+        var diagonal = DiagonalPavement.transition(segment.positions(), index, centers, profile, pavementMasks, false, false);
+        return ordinaryRoadHeights(centers, profile, segment.positions(), index, diagonal);
+    }
+
+    /** 铺面形状与逐列取高使用同一份对角过渡，避免对相同站序再投影一次。 */
+    static int[] ordinaryRoadHeights(List<BlockPos> centers, int[] profile, List<BlockPos> positions,
+            int index, int[] diagonal) {
         int[] heights = RoadHeightInterpolator.stationPavingHeights(positions, index, centers, profile);
         // 只重算对角接坡列，确保抬高或削低后的实际净空也受终验保护。
-        var diagonal = DiagonalPavement.transition(positions, index, centers, profile, pavementMasks, false, false);
         if (diagonal != null) {
             for (int i = 0; i < heights.length; i++) {
                 if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);

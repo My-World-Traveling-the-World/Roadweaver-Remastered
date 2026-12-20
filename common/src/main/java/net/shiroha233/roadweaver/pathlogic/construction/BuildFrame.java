@@ -103,6 +103,11 @@ public final class BuildFrame {
                          boolean[] skipSegments,
                          StationSpacing stationSpacing) {
 
+        /** 复核铺面时只读本站归属，桥面和跳过段均由独立施工流程处理。 */
+        public boolean bridgeOrSkipped(int station) {
+            return isBridge[station] || skipSegments[station];
+        }
+
         /** 发布前只需首个无法施工的位置，直接读取计划，避免为诊断复制整条路。 */
         public int firstSkippedStation() {
             for (int i = 0; i < skipSegments.length; i++) {
