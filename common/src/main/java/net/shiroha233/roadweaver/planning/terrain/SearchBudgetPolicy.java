@@ -48,15 +48,14 @@ final class SearchBudgetPolicy {
         return Math.max(worldFloor, localFloor);
     }
 
-    /** 窗口已超时或候选已用尽时，明确的停止原因优先于状态计数。 */
+    /** 窗口已超时时，明确的停止原因优先于状态计数。 */
     enum Outcome {
-        FOUND, NO_PATH, BUDGET_EXHAUSTED, WALL_TIMEOUT, CANDIDATE_LIMIT;
+        FOUND, NO_PATH, BUDGET_EXHAUSTED, WALL_TIMEOUT;
 
         String stopReason(int expanded, int limit) {
             return switch (this) {
                 case FOUND -> "found";
                 case WALL_TIMEOUT -> "wall_timeout";
-                case CANDIDATE_LIMIT -> "candidate_limit";
                 case NO_PATH -> expanded >= limit ? "state_limit" : "no_path";
                 case BUDGET_EXHAUSTED -> expanded >= limit ? "state_limit" : "wall_timeout";
             };

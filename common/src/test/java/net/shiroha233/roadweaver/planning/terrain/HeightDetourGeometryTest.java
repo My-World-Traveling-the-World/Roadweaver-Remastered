@@ -65,8 +65,8 @@ final class HeightDetourGeometryTest {
                 rejected.add(List.copyOf(candidate));
                 return false;
             }));
-            assertEquals(3, rejected.size());
-            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
+            assertTrue(rejected.size() > 3, "完整验收遭拒后仍应使用本窗口的剩余额度");
+            assertFalse(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
             assertEquals(113 + path.size(), requests.get() - before, "禁水和过水两趟只采一次半径十二的圆窗");
             var route = search.findLocalRoute(tunnel, candidate -> true);
             assertNotNull(route);
@@ -297,6 +297,66 @@ final class HeightDetourGeometryTest {
     }
 
     @Test
+    void threeRejectedCandidatesDoNotHideAnAcceptableFourthRoute() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        var seen = new java.util.ArrayList<List<BlockPos>>();
+        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                new LocalRouteSearch.Window(12, 2, null, null),
+                new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
+                candidate -> {
+                    assertFalse(seen.contains(candidate), "已拒绝的路线不能重复送入整路验收");
+                    seen.add(List.copyOf(candidate));
+                    return seen.size() == 4;
+                });
+        assertNotNull(route, "前三条被正式剖面或路幅拒绝后，剩余额度内的第四条仍应参与验收");
+        assertEquals(4, seen.size());
+        assertEquals(seen.getLast(), route);
+        assertEquals(path.getFirst(), route.getFirst());
+        assertEquals(path.getLast(), route.getLast());
+        assertOrdinaryUnitGrade(route);
+        assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=found"));
+    }
+
+    @Test
+    void rejectedAcceptanceCannotStartAnotherCandidateAfterTheDeadline() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        var owner = new LocalRouteSearch(path, sampledTunnelTerrain((x, z) -> 84),
+                new PathfindingCostConfig(), new LocalRouteSearch.Window(12, 2, null, null));
+        var budgetType = Class.forName(LocalRouteSearch.class.getName() + "$SearchBudget");
+        var budgetConstructor = budgetType.getDeclaredConstructor();
+        budgetConstructor.setAccessible(true);
+        var workerType = Class.forName(LocalRouteSearch.class.getName() + "$Search");
+        var deadline = workerType.getDeclaredField("searchDeadlineNanos");
+        deadline.setAccessible(true);
+        var worker = new Object[1];
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Predicate<List<BlockPos>> reject = candidate -> {
+            attempts.incrementAndGet();
+            try {
+                // 直接推进到预算到期，避免依赖机器速度或让测试等待真实超时。
+                deadline.setLong(worker[0], Long.MIN_VALUE);
+            } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+            }
+            return false;
+        };
+        var constructor = workerType.getDeclaredConstructor(LocalRouteSearch.class,
+                LocalRouteSearch.Constraints.class, boolean.class, java.util.function.Predicate.class, budgetType);
+        constructor.setAccessible(true);
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1);
+        worker[0] = constructor.newInstance(owner, constraints, false, reject, budgetConstructor.newInstance());
+        var prepare = workerType.getDeclaredMethod("prepareTerrain");
+        var run = workerType.getDeclaredMethod("run");
+        prepare.setAccessible(true);
+        run.setAccessible(true);
+        assertEquals(Boolean.TRUE, prepare.invoke(worker[0]));
+        assertNull(run.invoke(worker[0]));
+        assertEquals(1, attempts.get(), "验收返回时预算已过期，不能再启动后续候选验收");
+        assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=wall_timeout"));
+        AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+    }
+
+    @Test
     void lengthCandidatesUseTheSameProtectedEdgesAndOrdinaryGradeChecks() throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
         for (int step : new int[]{2, 4}) {
@@ -326,7 +386,7 @@ final class HeightDetourGeometryTest {
     }
 
     @Test
-    void duplicateRoutesDoNotConsumeTheThreeSharedFormalValidations() throws ReflectiveOperationException {
+    void duplicateRoutesAreNotSubmittedAgainWithinTheSharedBudget() throws ReflectiveOperationException {
         Boolean previous = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
         try {
             var seen = new java.util.ArrayList<List<BlockPos>>();
@@ -340,9 +400,9 @@ final class HeightDetourGeometryTest {
                         return false;
                     });
             assertNull(route);
-            assertEquals(3, seen.size());
-            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
-            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get());
+            assertTrue(seen.size() > 3);
+            assertEquals(seen.size(), new java.util.HashSet<>(seen).size());
+            assertFalse(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
         } finally {
             SearchBudgetPolicy.consumeLocalSearchDiag();
             if (previous == null) {
@@ -490,7 +550,7 @@ final class HeightDetourGeometryTest {
         assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=found"));
     }
 
-    @Test void rejectedLocalProfileCandidatesHaveTheirOwnStopReason() throws ReflectiveOperationException {
+    @Test void rejectedLocalProfileCandidatesRetainTheSearchStopReason() throws ReflectiveOperationException {
         Boolean previousExhausted = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
         try {
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
@@ -501,11 +561,13 @@ final class HeightDetourGeometryTest {
                     candidate -> { seen.add(List.copyOf(candidate)); return false; });
             String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
             assertNull(route);
-            assertEquals(3, seen.size(), diagnostic);
-            assertEquals(3, new java.util.HashSet<>(seen).size());
-            assertTrue(diagnostic.contains("stop=candidate_limit"), diagnostic);
-            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get(),
-                    "候选验收用尽额度仍未证明整个陆地搜索无解，不能因此放开水域");
+            assertTrue(seen.size() > 3, diagnostic);
+            assertEquals(seen.size(), new java.util.HashSet<>(seen).size());
+            assertTrue(diagnostic.contains("stop=no_path") || diagnostic.contains("stop=state_limit")
+                    || diagnostic.contains("stop=wall_timeout"), diagnostic);
+            assertEquals(diagnostic.contains("budget=exhausted"),
+                    AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get(),
+                    "停止原因应反映实际队列或额度，候选次数不再单独中止搜索");
         } finally {
             SearchBudgetPolicy.consumeLocalSearchDiag();
             if (previousExhausted == null) AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();

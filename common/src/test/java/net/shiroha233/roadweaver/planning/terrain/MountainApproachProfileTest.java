@@ -20,6 +20,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class MountainApproachProfileTest {
     @Test
+    void existingWaterApproachKeepsCapturedClearanceAcrossConfigChanges() {
+        int width = 5;
+        var line = IntStream.rangeClosed(0, 140).mapToObj(x -> new BlockPos(x, 64 + x / 7, 0)).toList();
+        var samples = new HashMap<Long, AccurateHeightSample>();
+        for (int x = -2; x <= 142; x++) {
+            int ground = 64 + Math.floorDiv(x, 7);
+            for (int z = -2; z <= 2; z++) {
+                samples.put(AccurateHeightSample.key(x, z), new AccurateHeightSample(ground, ground, ground));
+            }
+        }
+        // 已有低位过水段位于本次折返之前，四格净空可与后方缓坡接上，一格净空会压低整段上界。
+        samples.put(AccurateHeightSample.key(14, 0), new AccurateHeightSample(63, 61, 63));
+        var settings = new ModConfig();
+        settings.bridge().setDeckClearance(4);
+        PinnedMountainDetour.Terrain captured;
+        List<BlockPos> expected;
+        try (var ignored = ConfigService.useRouteSettings(settings)) {
+            captured = new PinnedMountainDetour.Terrain(96, width, points -> samples,
+                    AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+            expected = MountainApproachProfile.solve(line, 50, 7, 84, captured);
+            assertNotNull(expected);
+        }
+        var changed = settings.snapshot();
+        changed.bridge().setDeckClearance(1);
+        try (var ignored = ConfigService.useRouteSettings(changed)) {
+            assertEquals(expected, MountainApproachProfile.solve(line, 50, 7, 84, captured));
+            var next = new PinnedMountainDetour.Terrain(96, width, points -> samples,
+                    AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+            assertNull(MountainApproachProfile.solve(line, 50, 7, 84, next), "新候选应读取下一轮净空设置");
+        }
+    }
+
+    @Test
     void dryViaductDistinguishesShoulderCutWaterAndMissingSamples() {
         var line = IntStream.rangeClosed(0, 20).mapToObj(x -> new BlockPos(x, 80, 0)).toList();
         var samples = new HashMap<Long, AccurateHeightSample>();

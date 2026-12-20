@@ -18,8 +18,10 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
@@ -195,7 +197,7 @@ final class LocalRouteSearch {
         private final Bounds bounds;
         private int expandedStateLimit, startX, startZ, goalX, goalZ, startGridX, startGridZ, startY, goalY;
         private long searchStartedAt, searchDeadlineNanos;
-        private boolean offGridStart, offGridGoal, lengthBoundPrune, candidateLimitReached;
+        private boolean offGridStart, offGridGoal, lengthBoundPrune;
         private double chord, originalLength, lengthBound, lengthSlack, searchHeuristicWeight;
         private WaterCostModel.LocalCosts waterCosts;
         private Map<Long, AccurateHeightSample> samples;
@@ -204,7 +206,7 @@ final class LocalRouteSearch {
         private int riverDistanceGridW;
         private LocalCandidateFrontiers frontiers;
         private FoldChecks foldChecks;
-        private List<List<BlockPos>> rejectedPaths;
+        private Set<List<BlockPos>> rejectedPaths;
         private int expanded, footprintPruned, footprintDeferred, gradePruned, prunedByLength;
 
         Search(Constraints constraints, boolean wetBlocked, Predicate<List<BlockPos>> accept, SearchBudget budget) {
@@ -330,7 +332,7 @@ final class LocalRouteSearch {
             frontiers = new LocalCandidateFrontiers(first, goalX, goalZ, profilePerTwo >= 0 && accept != null,
                     expandedStateLimit, searchDeadlineNanos);
             foldChecks = new FoldChecks(roadWidth, allowTunnel, heights, samples);
-            rejectedPaths = accept == null ? null : new ArrayList<>(3);
+            rejectedPaths = accept == null ? null : new HashSet<>();
             return true;
         }
 
@@ -341,7 +343,7 @@ final class LocalRouteSearch {
                 if (!frontiers.current(current)) continue;
                 if (current.x() == goalX && current.z() == goalZ && (!pinnedEndpoints || current.y() == goalY)) {
                     var route = acceptCandidate(current);
-                    if (route != null || candidateLimitReached) return route;
+                    if (route != null) return route;
                     continue;
                 }
                 expand(current);
@@ -361,7 +363,7 @@ final class LocalRouteSearch {
             return null;
         }
 
-        /** 完整候选最多验收三次，拒绝后在原额度内继续比较不同父链。 */
+        /** 完整候选拒绝后沿用剩余状态和墙钟额度，重复路线只验收一次。 */
         private List<BlockPos> acceptCandidate(Node current) {
             List<BlockPos> route = AccurateGradeRepairPlanner.reconstruct(current);
             if (!pinnedEndpoints) {
@@ -381,17 +383,7 @@ final class LocalRouteSearch {
                         AccurateGradeRepairPlanner.routeLength(route), current.cost(), expanded, accepted);
                 if (!accepted) {
                     rejectedPaths.add(List.copyOf(route));
-                    // 正式候选仍共三次验收；首条拒绝后在原额度内预留一次不同目标父链。
-                    if (rejectedPaths.size() < 3) {
-                        frontiers.rejected(expanded, System.nanoTime());
-                        return null;
-                    }
-                    candidateLimitReached = true;
-                    frontiers.finish("candidate_limit", expanded);
-                    AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
-                    recordOutcome(Outcome.CANDIDATE_LIMIT);
-                    if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=candidate_limit",
-                            roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldChecks.triggers, footprintDeferred, roadWidth / 2.0D);
+                    frontiers.rejected(expanded, System.nanoTime());
                     return null;
                 }
             }

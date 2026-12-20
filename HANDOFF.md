@@ -1,5 +1,28 @@
 # RoadWeaver 当前交接
 
+## 2026-12-20 局修候选与山地配置快照
+
+河流已同步 main 提交 2313f9d，长城已同步 main 提交 46bd2cc9，随后完成本批道路离线修复。运行时继续按河流、长城保护发布、道路严格串行。隔离服保持暂停，客户端沿用当前启用包。
+
+LocalRouteSearch 原本在三条完整候选被拒后直接退出。新增同输入回归证明第四条候选因此无法进入验收，修复后第四条被接纳。当前搜索沿用既有状态和墙钟额度，拒绝路线用 HashSet 保存并去重，长度目标仍只占原额度的一部分。测试通过直接推进私有截止时间复现回调返回时预算到期，确认后续验收停止。
+
+完整验收仍是同步回调，其内部可以递归开启恢复窗口。单次回调可能超过外层截止时间，端到端截止时间传递与复杂候选性能继续作为待办。第四候选实验覆盖局部搜索行为，真实 A104 整网效果仍需独立对照。
+
+RW-16 复核确认河流失败会话会跳过可选水域改线，最终体积读取通过 PlanningSnapshotUnavailableException 传播采样待补。现有 PlanningBlockReadsTest.actualForWorldDoesNotTreatFailedRiverEvidenceAsDryGround 已覆盖真实 Context.forWorld 入口。前段提前抛异常会越过几何备选循环，本批保留现有行为。严格串行入口继续区分完成、禁用、未开始、处理中、失败和停止，会话换代也会结束旧等待。
+
+PinnedMountainDetour.Terrain 新增桥面净空快照，内部精采包装保留该值。生产入口从同一 RouteSettings 同时取得挖填和净空。回归捕获四格净空后切换为一格，已有候选结果保持，新对象按新值计算。仓外变异恢复实时读取后仅新增用例失败。正常已绑定 RouteScope 的规划线程原本已有线程快照，本次补齐地形对象跨作用域复用及独立入口的边界。
+
+JDK 21 强制重跑全部道路验证，主套件 3584 项、Fabric 7 项和 Python 33 项全部通过。25 份 API、82 项资源、1459 份维护源码检查通过，最大 993 行。GameTest 源码编译、正式包和 sources JAR 重映射通过。主日志为 build/verification-road-offline-20261220.log，机器结果为 common/build/reports/road-junit/summary.json。
+
+验证入口另有 18 组成功门槛及 3 组安全重试回归通过，分别由 scripts/audit/Test-VerifyGate.ps1 与 Test-VerifyRetry.ps1 执行。
+
+| 构件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| 道路正式 JAR | 8354229 字节 | 5E66AA60B16B0F7C79D8FBA41BBB0F933F06F915884B1AF4E83CE70C5B352438 |
+| 道路 sources JAR | 3049933 字节 | 1D8E9178C57BA7EB1EA3986E4BC511D2EB597524236E94DD8DCE2E4FDD6306CC |
+
+河流本批 126 项回归、正式包与计划契约包通过。长城 1257 项回归、客户端、服务端烟测和 GameTest 源码编译、interopJar 与正式包通过。长城验证使用 --offline --dependency-verification=off，原因是 Loom 派生映射归档摘要与当前校验元数据不一致，仓库校验配置保持原值。更大水域、缺证混合与结构扫描性能继续按各仓清单推进。
+
 ## 2026-12-19 离线串行批次
 
 跨仓离线任务按河流、长城、道路的顺序验收，未启动游戏、GameTest runtime 或隔离服，也未部署客户端。河流 119 项、长城 1252 项、道路 3581 项主回归和 Fabric 7 项通过；GameTest 仅编译。河流保留已保存的 `maxRiverPlanY=1`。公共 API 11 项预览契约、9 项确定性并发契约和生命周期构建通过。

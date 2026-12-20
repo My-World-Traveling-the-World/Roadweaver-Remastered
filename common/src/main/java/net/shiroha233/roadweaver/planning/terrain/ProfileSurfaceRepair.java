@@ -8,6 +8,7 @@ import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -77,8 +78,10 @@ public final class ProfileSurfaceRepair {
     private boolean tryMountainDetour(List<BlockPos> path, ProfileConflict conflict, int limit,
             Predicate<List<BlockPos>> accept) {
         var sampler = cache.getAccurateSampler(level);
-        var limits = SurfaceGradeLimits.capture(RouteProfileTendency.effectiveMode(connection));
-        var terrain = new PinnedMountainDetour.Terrain(limit, width, sampler::samplePositions, sampler::surfaceHeight, limits);
+        var settings = ConfigService.captureRouteSettings();
+        var limits = SurfaceGradeLimits.capture(settings, RouteProfileTendency.effectiveMode(connection));
+        var terrain = new PinnedMountainDetour.Terrain(limit, width, sampler::samplePositions, sampler::surfaceHeight,
+                limits, settings.bridgeDeckClearance());
         return PinnedMountainDetour.search(path, conflict, terrain,
                 candidate -> tryMountainCandidate(path, conflict, candidate, accept));
     }

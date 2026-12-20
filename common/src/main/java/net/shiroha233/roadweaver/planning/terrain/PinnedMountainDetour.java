@@ -26,9 +26,15 @@ public final class PinnedMountainDetour {
         public List<BlockPos> changed() { return path.subList(first, last + 1); }
     }
 
-    /** 同一轮候选共用精采缓存、路幅和坡度设置。 */
+    /** 同一轮候选共用精采缓存、路幅、挖填和桥面净空快照。 */
     public record Terrain(int radius, int width, Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
-                          ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {}
+                          ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits, int bridgeDeckClearance) {
+        /** 独立调用在准备地形时捕获净空，后续候选和精采缓存包装继续沿用该值。 */
+        public Terrain(int radius, int width, Function<Collection<BlockPos>, Map<Long, AccurateHeightSample>> sample,
+                ToIntFunction<AccurateHeightSample> height, SurfaceGradeLimits limits) {
+            this(radius, width, sample, height, limits, ConfigService.routeSettings().bridgeDeckClearance());
+        }
+    }
 
     private final Terrain terrain;
     private final List<BlockPos> uphill;
@@ -39,7 +45,8 @@ public final class PinnedMountainDetour {
 
     private PinnedMountainDetour(List<BlockPos> path, ProfileConflict conflict, Terrain terrain) {
         var samples = new MountainTerrainSamples(terrain.sample());
-        this.terrain = new Terrain(terrain.radius(), terrain.width(), samples::sample, terrain.height(), terrain.limits());
+        this.terrain = new Terrain(terrain.radius(), terrain.width(), samples::sample, terrain.height(), terrain.limits(),
+                terrain.bridgeDeckClearance());
         radius = terrain.radius();
         width = terrain.width();
         run = GradeCap.riseStations(GradeCap.current());

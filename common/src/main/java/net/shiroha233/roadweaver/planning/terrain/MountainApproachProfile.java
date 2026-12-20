@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -74,7 +73,7 @@ final class MountainApproachProfile {
         var samples = terrain.sample().apply(footprint(line, half));
         var stations = PathPostProcessor.rasterizeStations(line, terrain.width());
         var columns = new LongOpenHashSet();
-        int clearance = Math.max(1, ConfigService.routeSettings().bridgeDeckClearance());
+        int clearance = Math.max(1, terrain.bridgeDeckClearance());
         int fill = terrain.limits().mountainFill();
         int[] ground = new int[n];
         var window = new Bounds(ground);
