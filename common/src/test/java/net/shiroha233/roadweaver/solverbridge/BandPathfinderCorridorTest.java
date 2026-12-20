@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.solverbridge;
 
+import com.google.gson.JsonParser;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservationTest;
 
 import net.minecraft.SharedConstants;
@@ -11,6 +12,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
@@ -22,9 +24,14 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
+import net.shiroha233.roadweaver.tuning.SavedRouteProfileReplay;
+import net.shiroha233.roadweaver.tuning.SharedRouteObjectiveReplay;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -268,22 +275,69 @@ final class BandPathfinderCorridorTest {
     @Test
     void accurateShoulderRiskEncouragesDetoursWithoutClosingTheOnlyLane() {
         var solver = new BandPathfinder();
-        for (int height : new int[]{52, 64, 78}) {
+        // 中心高 64，侧切十格仍允许明挖，十一格起优先比较旁边的干地。
+        for (int height : new int[]{52, 64, 74, 75, 78}) {
             var terrain = new ShoulderTerrain(height, 16);
             var route = solver.findPath(START, END, 5, null, null, terrain, config());
             assertTrue(route.success());
-            if (height == 78) {
-                assertTrue(route.rawPath().stream().allMatch(p -> p.getZ() == 0), "可侧挖的上坡不按深填处罚");
+            if (height == 74) {
+                assertTrue(route.rawPath().stream().allMatch(p -> p.getZ() == 0), "可明挖的路肩应保留直线");
             } else {
                 assertTrue(route.rawPath().stream().filter(p -> Math.abs(p.getX()) <= 16)
                         .allMatch(p -> Math.abs(p.getZ() - 2) > 2),
-                        () -> "路肩深坎或积水应向干地绕行，侧列高 " + height + "，路径 " + route.rawPath());
+                        () -> "路肩深切、深填或积水应向干地绕行，侧列高 " + height + "，路径 " + route.rawPath());
             }
             var narrow = solver.findPath(START, END, 3, null, null, terrain, config());
             assertTrue(narrow.success());
             assertTrue(narrow.rawPath().stream().allMatch(p -> p.getZ() == 0), "三格路幅不触及第二列");
             var only = solver.findPath(START, END, 5, null, null, new ShoulderTerrain(height, 2), config());
             assertTrue(only.success(), "路肩风险不封闭唯一通路");
+        }
+    }
+
+    /** 同一份地形从选线送到断面回放，插站和修坡后仍触及侧壁的深切站必须进洞。 */
+    @Test
+    void shoulderDetourSurvivesFinalPavingInBothDirections(@TempDir Path directory) throws Exception {
+        var terrain = new ShoulderTerrain(78, 32);
+        var csv = directory.resolve("shoulder.csv");
+        try (var writer = Files.newBufferedWriter(csv)) {
+            writer.write("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+            for (int z = -32; z <= 32; z++) {
+                for (int x = -80; x <= 80; x++) {
+                    int y = terrain.height(x, z);
+                    writer.write(x + "," + z + "," + y + "," + y + ",false,0,minecraft:plains\n");
+                }
+            }
+        }
+        for (var start : List.of(START, END)) {
+            var end = start.equals(START) ? END : START;
+            var route = new BandPathfinder().findPath(start, end, 5, null, null, terrain, config());
+            assertTrue(route.success());
+            assertTrue(route.rawPath().stream().filter(p -> Math.abs(p.getX()) <= 16)
+                    .allMatch(p -> Math.abs(p.getZ() - 2) > 2), "粗选应让整幅道路避开侧壁主体");
+            var path = Files.write(directory.resolve("detour.txt"), route.rawPath().stream()
+                    .map(p -> "0 " + p.getX() + " " + p.getZ() + " " + p.getY()).toList());
+            var output = directory.resolve("from-" + start.getX());
+            SavedRouteProfileReplay.main(new String[]{csv.toString(), output.toString(), "--strict-endpoints",
+                    start.getX() + ",64,0", end.getX() + ",64,0", "--width", "5", path.toString()});
+            var report = JsonParser.parseString(Files.readString(output.resolve("summary.json")))
+                    .getAsJsonArray().get(0).getAsJsonObject();
+            assertEquals("offline-candidate-valid", report.get("result").getAsString());
+            var earthwork = report.getAsJsonObject("earthwork");
+            // 直线会让路肩连续 49 站深切，允许在绕行接边处用短隧道消化高差。
+            assertTrue(earthwork.get("deepStations").getAsInt() < 49);
+            assertEquals(0, earthwork.get("deepWithoutTunnel").getAsInt());
+            assertEquals(0, report.getAsJsonObject("pavement").get("centerColumnsMissing").getAsInt());
+            var road = SharedRouteObjectiveReplay.readRoad(output.resolve("detour.nbt"));
+            assertEquals(5, road.width());
+            assertTrue(road.spans().stream().allMatch(span -> span.type() == SpanType.TUNNEL));
+            var stations = road.roadSegmentList();
+            assertEquals(start, stations.getFirst().middlePos());
+            assertEquals(end, stations.getLast().middlePos());
+            for (int i = 1; i < stations.size(); i++) {
+                assertTrue(stations.get(i - 1).middlePos().distSqr(stations.get(i).middlePos()) <= 2,
+                        "平地绕行站点必须连续");
+            }
         }
     }
 

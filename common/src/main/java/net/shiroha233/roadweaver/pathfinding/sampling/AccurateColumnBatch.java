@@ -199,6 +199,20 @@ final class AccurateColumnBatch {
         if (positions == null || positions.isEmpty()) {
             return Map.of();
         }
+        var batch = lookup(positions, !cacheOnly);
+        if (cacheOnly) {
+            for (long key : batch.missing().keySet()) batch.samples().remove(key);
+        } else {
+            resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), progress, false);
+        }
+        return Collections.unmodifiableMap(batch.samples());
+    }
+
+    /** 保留首轮缺列和查缓存前的发布版本，供本次请求在选定整块或逐列后继续认领。 */
+    record Lookup(Long2ObjectLinkedOpenHashMap<AccurateHeightSample> samples,
+                  Long2ObjectLinkedOpenHashMap<BlockPos> missing, long observedVersion) {}
+
+    Lookup lookup(Collection<BlockPos> positions, boolean countMemoryAccess) {
         cache.ensureOpen();
         long observedVersion = publications.version();
 
@@ -212,21 +226,23 @@ final class AccurateColumnBatch {
             AccurateHeightSample cached = cache.get(key, position.getX(), position.getZ());
             result.put(key, cached);
             if (cached != null) {
-                if (!cacheOnly) AccurateSamplingStats.recordColumnCacheHit();
+                if (countMemoryAccess) AccurateSamplingStats.recordColumnCacheHit();
                 continue;
             }
-            if (!cacheOnly) AccurateSamplingStats.recordColumnCacheMiss();
+            if (countMemoryAccess) AccurateSamplingStats.recordColumnCacheMiss();
             unresolved.put(key, position);
         }
 
-        if (result.isEmpty()) return Map.of();
         observedVersion = resolveStoredColumns(unresolved, result, observedVersion);
-        if (cacheOnly) {
-            for (long key : unresolved.keySet()) result.remove(key);
-        } else {
-            resolveMisses(unresolved, result, observedVersion, progress, false);
-        }
-        return Collections.unmodifiableMap(result);
+        return new Lookup(result, unresolved, observedVersion);
+    }
+
+    /** 调用方已处理整块并从缺列中移除。若期间同瓦片发生发布，认领后仍按首次观察点重查。 */
+    void completeSparse(Lookup batch) {
+        if (batch.missing().isEmpty()) return;
+        cache.ensureOpen();
+        AccurateSamplingStats.recordTransientColumns(batch.missing().size());
+        resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), AccurateSamplingProgress.NONE, false);
     }
 
     private void resolveMisses(Map<Long, BlockPos> unresolved, Map<Long, AccurateHeightSample> result,

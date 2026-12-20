@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,14 +17,14 @@ final class CoarseSlopeShelf {
         var modes = profile.sketch().modes();
         if (line.size() < 5 || modes.length != line.size()) return null;
         int worst = -1;
-        int deficit = fillLimit;
+        int deficit = 0;
         for (int i = 2; i + 2 < line.size(); i++) {
             if (modes[i] != CoarseRouteSketch.ROAD) continue;
             var pos = line.get(i);
-            int sideFill = sideFill(dryHeight, pos, normal(line, i), radius);
-            if (sideFill > deficit && sideFill != Integer.MAX_VALUE) {
+            int excess = earthworkExcess(dryHeight, pos, normal(line, i), radius, fillLimit);
+            if (excess > deficit && excess != Integer.MAX_VALUE) {
                 worst = i;
-                deficit = sideFill;
+                deficit = excess;
             }
         }
         if (worst < 0) return null;
@@ -32,12 +33,14 @@ final class CoarseSlopeShelf {
         while (end + 2 < line.size() && end - worst < 8 && modes[end + 1] == CoarseRouteSketch.ROAD) end++;
         if (begin == worst || end == worst) return null;
         List<BlockPos> best = null;
-        int bestFill = deficit;
+        int bestExcess = deficit;
+        // 两端接入站固定，四个侧移候选共用相同的挖填约束。
+        int anchorExcess = Math.max(earthworkExcess(dryHeight, line.get(begin), normal(line, begin), radius, fillLimit),
+                earthworkExcess(dryHeight, line.get(end), normal(line, end), radius, fillLimit));
+        if (anchorExcess >= bestExcess) return null;
         for (int offset : new int[]{-step, step, -2 * step, 2 * step}) {
             var trial = new ArrayList<>(line);
-            // 评分也包含未移动的接入站，防止局部绕过一个侧坡却把断点推到两端。
-            int maxFill = Math.max(sideFill(dryHeight, line.get(begin), normal(line, begin), radius),
-                    sideFill(dryHeight, line.get(end), normal(line, end), radius));
+            int maxExcess = anchorExcess;
             for (int i = begin + 1; i < end; i++) {
                 double weight = i <= worst ? (double) (i - begin) / (worst - begin)
                         : (double) (end - i) / (end - worst);
@@ -45,30 +48,34 @@ final class CoarseSlopeShelf {
                 var pos = line.get(i).offset((int) Math.round(direction.x() * offset * weight), 0,
                         (int) Math.round(direction.z() * offset * weight));
                 // 两端和物理跨度不动。侧列缺数据或见水时由原桥隧规则处理，跳过这条旱地候选。
-                int fill = sideFill(dryHeight, pos, direction, radius);
-                maxFill = Math.max(maxFill, fill);
-                if (maxFill >= bestFill) break;
+                int excess = earthworkExcess(dryHeight, pos, direction, radius, fillLimit);
+                maxExcess = Math.max(maxExcess, excess);
+                if (maxExcess >= bestExcess) break;
                 trial.set(i, pos);
             }
-            if (maxFill < bestFill) {
-                bestFill = maxFill;
+            if (maxExcess < bestExcess) {
+                if (maxExcess == anchorExcess) return trial;
+                bestExcess = maxExcess;
                 best = trial;
             }
         }
         return best;
     }
 
-    private static int sideFill(IntBinaryOperator dryHeight, BlockPos pos, Normal direction, int radius) {
-        int low = Integer.MAX_VALUE;
-        // 粗选只读中心和两侧最外列，真正的整幅施工检查留给定稿。
-        for (int side = -radius; side <= radius; side += Math.max(1, radius)) {
+    /** 沿横断面逐格读取现有地形，比较最坏一列超出挖方或填方预算的格数。 */
+    private static int earthworkExcess(IntBinaryOperator dryHeight, BlockPos pos, Normal direction,
+                                       int radius, int fillLimit) {
+        int excess = 0;
+        for (int side = -radius; side <= radius; side++) {
             int x = pos.getX() + (int) Math.round(direction.x() * side);
             int z = pos.getZ() + (int) Math.round(direction.z() * side);
             int height = dryHeight.applyAsInt(x, z);
             if (height == Integer.MIN_VALUE) return Integer.MAX_VALUE;
-            low = Math.min(low, height);
+            int cut = height - pos.getY();
+            excess = Math.max(excess, Math.max(cut - RoadConstants.MAX_OPEN_CUT_DEPTH,
+                    -cut - fillLimit));
         }
-        return pos.getY() - low;
+        return excess;
     }
 
     private static Normal normal(List<BlockPos> line, int station) {

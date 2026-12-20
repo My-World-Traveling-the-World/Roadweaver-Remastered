@@ -566,13 +566,13 @@ final class RawPathSearch {
         }
     }
 
-    /** 先用粗横断面找有支撑的山腰候选，精采阶段再确认岩顶和切方。 */
+    /** 山腰挖填按铺面半宽取列。建筑避让另有净距，精采再确认岩顶和施工断面。 */
     private static void offerSlopeShelf(CoarseProfile profile, PathTerrainField terrain,
             PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams,
             int step, int fillLimit, CoarseRouteChoices choices) {
         var shelf = CoarseSlopeShelf.shift(profile, (x, z) ->
                 terrain.contains(x, z) && !terrain.isRoutingWater(x, z) ? terrain.height(x, z) : Integer.MIN_VALUE,
-                step, ObstacleJudge.planningRoadRadius(), fillLimit);
+                step, ConfigService.routeSettings().roadAppearance().roadWidth() / 2, fillLimit);
         if (shelf != null && allowedByCorridor(config, shelf)) {
             var candidate = CoarseTerrainProfilePlanner.applyHeightAwareModes(shelf, terrain, config, streams);
             if (!hasCoarseStructureConflict(candidate.stations(), terrain, step)) {

@@ -54,8 +54,13 @@ public final class AccurateSamplingStats {
     }
 
     public static void recordColumnCacheHit() {
-        totalRequests.incrementAndGet();
-        cacheHits.incrementAndGet();
+        recordColumnCacheHits(1);
+    }
+
+    static void recordColumnCacheHits(int count) {
+        if (count == 0) return;
+        totalRequests.addAndGet(count);
+        cacheHits.addAndGet(count);
     }
 
     public static void recordColumnCacheMiss() {

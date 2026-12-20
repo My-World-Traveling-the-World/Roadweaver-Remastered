@@ -29,7 +29,6 @@ import java.util.BitSet;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -116,35 +115,17 @@ public final class FinalRoadStructureValidator {
         List<BlockPos> positions = validationColumns(
                 RoadConstructionVolumePlanner.terrainSamplePositions(road), road.roadSegmentList());
         if (positions.isEmpty()) return Map.of();
-        // 批查询已经获得不可变的精确列值；直接交给同一次体积校验，避免丢掉后逐列再次查缓存。
-        Map<Long, AccurateHeightSample> cached = sampler.cachedSamples(positions);
-        Set<Long> known = cached.keySet();
-        List<BlockPos> missing = new ArrayList<>();
-        for (BlockPos position : positions) {
-            long key = AccurateHeightSample.key(position.getX(), position.getZ());
-            if (!known.contains(key)) missing.add(position);
-        }
-        if (missing.isEmpty()) {
-            if (DetailedRoadGenerationStats.routeTiming() != null) {
-                DetailedRoadGenerationStats.routeTiming().addMissingColumns(positions.size(), 0);
-                DetailedRoadGenerationStats.routeTiming().addColumnSource(positions.size(), 0, 0);
+        // 从首轮查盘结果直接补缺列，补采失败时仍记录缺口量，成功后才结算来源。
+        var timing = DetailedRoadGenerationStats.routeTiming();
+        var batch = sampler.sampleValidationColumns(positions, missing -> {
+            if (missing > 0) {
+                LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
+                        roadId(road), positions.size(), missing, sampler.backendName(), sampler.deviceName());
             }
-            return cached;
-        }
-        long roadId = roadId(road);
-        LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
-                roadId, positions.size(), missing.size(), sampler.backendName(), sampler.deviceName());
-        if (DetailedRoadGenerationStats.routeTiming() != null) {
-            DetailedRoadGenerationStats.routeTiming().addMissingColumns(positions.size(), missing.size());
-        }
-        // CPU 逐列入口内部已按区块合并，并沿用相同的执行预算、缓存和并发认领。
-        // 这里只补实际缺失列，不能因四列路幅就预取整块的 256 列。
-        var samples = sampler.sampleSelectedColumns(cached, missing, List.of(), missing);
-        if (DetailedRoadGenerationStats.routeTiming() != null) {
-            DetailedRoadGenerationStats.routeTiming().addColumnSource(
-                    positions.size() - missing.size(), 0, missing.size());
-        }
-        return samples;
+            if (timing != null) timing.addMissingColumns(positions.size(), missing);
+        });
+        if (timing != null) timing.addColumnSource(positions.size() - batch.missing(), 0, batch.missing());
+        return batch.samples();
     }
 
     /** 按完整施工占地去重 X/Z 列，同一站的桥面、路幅和地形高度只采一次。 */

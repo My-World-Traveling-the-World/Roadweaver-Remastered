@@ -3,7 +3,6 @@ package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -13,6 +12,7 @@ import net.shiroha233.roadweaver.persistence.files.FileBackedAccurateSampleStore
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntConsumer;
 
 /**
  * 精确高度采样统一门面。
@@ -194,33 +195,6 @@ public final class AccurateHeightSampler {
         return chunkBatch.sample(chunkKeys);
     }
 
-    /** 由调用方选择整块和逐列批次，采样器负责复用两种批次返回的精确高度。 */
-    public Map<Long, AccurateHeightSample> sampleSelectedColumns(Map<Long, AccurateHeightSample> cached,
-            List<BlockPos> missing, Collection<Long> wholeChunks, Collection<BlockPos> sparse) {
-        var chunks = wholeChunks.isEmpty() ? Map.<Long, AccurateHeightChunk>of() : sampleChunks(wholeChunks);
-        var columns = sparse.isEmpty() ? Map.<Long, AccurateHeightSample>of() : samplePositions(sparse);
-        return retainPrefetchedSamples(cached, missing, chunks, columns);
-    }
-
-    static Map<Long, AccurateHeightSample> retainPrefetchedSamples(Map<Long, AccurateHeightSample> cached,
-            List<BlockPos> missing, Map<Long, AccurateHeightChunk> chunks, Map<Long, AccurateHeightSample> columns) {
-        if (chunks.isEmpty() && columns.isEmpty()) return cached;
-        // 批采样返回的精确列只在本次校验持有，其他路线淘汰共享缓存也无需再查盘或读取实时区块。
-        var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(cached.size() + missing.size());
-        samples.putAll(cached);
-        for (BlockPos pos : missing) {
-            int x = pos.getX(), z = pos.getZ();
-            long key = AccurateHeightSample.key(x, z);
-            var sample = columns.get(key);
-            if (sample == null) {
-                var chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
-                if (chunk != null) sample = SamplerStatics.sampleFromChunk(chunk, x, z);
-            }
-            if (sample != null) samples.put(key, sample);
-        }
-        return samples;
-    }
-
     public List<BlockPos> samplePathHeights(List<BlockPos> path, int divisor) {
         if (path == null || path.isEmpty()) {
             return path;
@@ -245,31 +219,37 @@ public final class AccurateHeightSampler {
         return columnBatch.samplePositions(positions, progress, false);
     }
 
+    /** 缺列数按本次去重后的内存和磁盘查询统计，补采完成前通过回调报告工作量。 */
+    public record ValidationColumns(Map<Long, AccurateHeightSample> samples, int missing) {}
+
+    public ValidationColumns sampleValidationColumns(Collection<BlockPos> positions, IntConsumer onLookup) {
+        var batch = columnBatch.lookup(positions, false);
+        int missing = batch.missing().size();
+        onLookup.accept(missing);
+        columnBatch.completeSparse(batch);
+        return new ValidationColumns(Collections.unmodifiableMap(batch.samples()), missing);
+    }
+
     /** 先复用已有样本，只补请求缺列；整块全部缺失时才走整块批量入口。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
-        ensureOpen();
-        // 规则网格和逐列补采保存的是列记录。重开后先批量读回，避免把两个已存列当成冷整块。
-        var known = cachedSamples(positions);
-        var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(positions.size());
+        var batch = columnBatch.lookup(positions, false);
+        var samples = batch.samples();
+        if (samples.isEmpty()) return Map.of();
+        AccurateSamplingStats.recordColumnCacheHits(samples.size() - batch.missing().size());
+        if (batch.missing().isEmpty()) {
+            AccurateSamplingStats.recordChunkBatch(samples.size(), 0, 0);
+            return samples;
+        }
         var byChunk = new Long2ObjectLinkedOpenHashMap<List<BlockPos>>();
-        for (BlockPos position : positions) {
-            if (position == null) continue;
-            long key = AccurateHeightSample.key(position.getX(), position.getZ());
-            if (samples.containsKey(key)) continue;
-            // 空值仅占位去重，同一列在不同高度多次经过也只统计一个缺口。
-            var cached = known.get(key);
-            samples.put(key, cached);
-            if (cached != null) {
-                AccurateSamplingStats.recordColumnCacheHit();
-                continue;
-            }
+        for (BlockPos position : batch.missing().values()) {
             long chunkKey = ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4);
             byChunk.computeIfAbsent(chunkKey, ignored -> new ArrayList<>()).add(position);
         }
-        if (samples.isEmpty()) return Map.of();
+        // 按区块首次出现顺序重排稀疏请求，整块和已命中列不再参与逐列认领。
+        var sparse = batch.missing();
+        sparse.clear();
         LinkedHashSet<Long> wholeChunks = new LinkedHashSet<>();
-        List<BlockPos> sparse = new ArrayList<>();
         for (var entry : byChunk.long2ObjectEntrySet()) {
             long chunkKey = entry.getLongKey();
             var cached = getCached(chunkKey);
@@ -279,7 +259,9 @@ public final class AccurateHeightSampler {
             } else if (entry.getValue().size() == AccurateHeightChunk.COLUMN_COUNT) {
                 wholeChunks.add(chunkKey);
             } else {
-                sparse.addAll(entry.getValue());
+                for (BlockPos position : entry.getValue()) {
+                    sparse.put(AccurateHeightSample.key(position.getX(), position.getZ()), position);
+                }
             }
         }
         if (!wholeChunks.isEmpty()) {
@@ -288,13 +270,14 @@ public final class AccurateHeightSampler {
                 copyChunkColumns(samples, chunks.get(key), byChunk.get(key));
             }
         }
-        if (!sparse.isEmpty()) samples.putAll(samplePositions(sparse));
+        int sparseCount = sparse.size();
+        columnBatch.completeSparse(batch);
         AccurateSamplingStats.recordChunkBatch(samples.size(), wholeChunks.size(),
-                wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparse.size());
+                wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparseCount);
         return samples;
     }
 
-    private static void copyChunkColumns(Long2ObjectOpenHashMap<AccurateHeightSample> samples,
+    private static void copyChunkColumns(Long2ObjectLinkedOpenHashMap<AccurateHeightSample> samples,
                                          AccurateHeightChunk chunk, List<BlockPos> positions) {
         for (var position : positions) {
             int x = position.getX(), z = position.getZ();

@@ -188,6 +188,7 @@ final class AccurateHeightSamplerCacheTest {
             assertEquals(1, backend.columnsRequested.get());
             assertEquals(result, sampler.sampleByChunk(points));
             assertEquals(1, backend.positionCalls.get(), "补齐结果应被后续请求复用");
+            assertEquals(2, store.columnsRead, "首次只需查询一列磁盘命中与一列缺口，批内发布无需重查");
         } finally {
             sampler.clear();
         }
@@ -196,10 +197,12 @@ final class AccurateHeightSamplerCacheTest {
     /** 只持久化逐列记录，重开时不提供整块缓存，模拟正式网格和逐列采样的保存方式。 */
     private static final class ColumnStore implements AccurateSampleStore {
         private final Map<Long, AccurateHeightSample> samples = new LinkedHashMap<>();
+        private int columnsRead;
 
         @Override public Map<Long, AccurateHeightChunk> loadChunks(Collection<Long> keys) { return Map.of(); }
 
         @Override public Map<Long, AccurateHeightSample> loadSamples(Collection<Long> keys) {
+            columnsRead += keys.size();
             var result = new LinkedHashMap<Long, AccurateHeightSample>();
             for (long key : keys) {
                 var sample = samples.get(key);
@@ -265,7 +268,8 @@ final class AccurateHeightSamplerCacheTest {
     @Test
     void sampleByChunkOnlyComputesTheRequestedSparseColumns() {
         CountingBackend backend = new CountingBackend();
-        AccurateHeightSampler sampler = sampler(backend);
+        var store = new ColumnStore();
+        var sampler = new AccurateHeightSampler(null, backend, store);
         // 12 个区块各需 6 列，应只补 72 列，不能扩大成 3072 列。
         List<BlockPos> positions = new ArrayList<>();
         for (int chunk = 0; chunk < 12; chunk++) {
@@ -283,7 +287,58 @@ final class AccurateHeightSamplerCacheTest {
         assertEquals(72, backend.columnsRequested.get());
         assertEquals(samples, sampler.sampleByChunk(positions));
         assertEquals(1, backend.positionCalls.get(), "复查应复用首次结果");
+        assertEquals(72, store.columnsRead, "冷请求每列只查盘一次，暖请求命中内存");
         assertEquals(0, sampler.cachedChunkCount());
+    }
+
+    @Test
+    void validationReadsMissingColumnsOnceAndRechecksOnlyAfterAnotherPublication() {
+        var backend = new CountingBackend();
+        var store = new ColumnStore();
+        var sampler = new AccurateHeightSampler(null, backend, store);
+        var first = new BlockPos(-15, 0, -2);
+        var second = first.east();
+        var third = second.east();
+        try {
+            var cold = sampler.sampleValidationColumns(List.of(first, first.above()), count -> assertEquals(1, count));
+            assertEquals(1, cold.missing());
+            assertEquals(1, store.columnsRead);
+            var points = List.of(first, second, third, second.above());
+            var mixed = sampler.sampleValidationColumns(points, count -> {
+                assertEquals(2, count);
+                // 模拟另一批在查盘之后、认领之前完成一列。清掉持久记录，必须能复用刚发布的内存列。
+                sampler.samplePositions(List.of(second));
+                store.samples.clear();
+            });
+            assertEquals(2, mixed.missing(), "缺列统计采用首次快照");
+            assertEquals(3, mixed.samples().size());
+            assertEquals(3, backend.columnsRequested.get(), "并发发布的第二列不能计算两次");
+            assertEquals(5, store.columnsRead, "首批一列，次批两列，并发一列，复查仅剩一列");
+            assertEquals(mixed.samples(), sampler.sampleValidationColumns(points, count -> assertEquals(0, count)).samples());
+            assertEquals(5, store.columnsRead);
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    @Test
+    void wholeChunkAndSparseNeighborShareOneLookupWithoutDroppingColumns() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var points = new ArrayList<BlockPos>();
+        for (int i = 0; i < 256; i++) points.add(new BlockPos(i & 15, 0, i >> 4));
+        var neighbor = new BlockPos(16, 0, 0);
+        points.add(neighbor);
+        points.add(neighbor.above());
+        try {
+            var result = sampler.sampleByChunk(points);
+            assertEquals(257, result.size());
+            assertEquals(1, backend.chunkCalls.get());
+            assertEquals(1, backend.columnsRequested.get());
+            assertEquals(result, sampler.cachedSamples(points));
+        } finally {
+            sampler.clear();
+        }
     }
 
     @Test
@@ -320,16 +375,19 @@ final class AccurateHeightSamplerCacheTest {
         var sparse = new AccurateHeightSample(90, 89, 88);
         var xz = new BlockPos(-1, 300, -17);
         var sparsePos = new BlockPos(17, 0, 1);
-        var absent = new BlockPos(120, 0, -90);
         int[] surface = new int[256], floor = new int[256], motion = new int[256];
         // 负坐标的末列对应块内索引 255，必须保留三种不同高度而非只保留路面高度。
         surface[255] = -10; floor[255] = -23; motion[255] = -13;
         var chunk = new AccurateHeightChunk(-1, -2, surface, floor, motion);
         long denseKey = AccurateHeightSample.key(-1, -17);
         long sparseKey = AccurateHeightSample.key(17, 1);
-        var kept = AccurateHeightSampler.retainPrefetchedSamples(Map.of(0L, hit),
-                List.of(xz, sparsePos, absent), Map.of(chunk.chunkKey(), chunk),
-                Map.of(sparseKey, sparse));
+        var sampler = sampler(new CountingBackend());
+        sampler.putCached(chunk.chunkKey(), chunk);
+        sampler.putColumnCached(0L, hit);
+        sampler.putColumnCached(sparseKey, sparse);
+        var kept = sampler.sampleValidationColumns(List.of(BlockPos.ZERO, xz, sparsePos),
+                count -> assertEquals(0, count)).samples();
+        sampler.clear();
         assertEquals(3, kept.size());
         assertSame(hit, kept.get(0L));
         assertSame(sparse, kept.get(sparseKey));

@@ -117,7 +117,7 @@ pipeline -> metric 5
 pipeline -> topology 8
 planning -> compat 13
 planning -> config 72
-planning -> core 97
+planning -> core 98
 planning -> decoration 1
 planning -> generation 13
 planning -> map 2

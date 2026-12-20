@@ -38,6 +38,27 @@ final class CoarseRouteHandoffTest {
         else System.setProperty("roadweaver.profileSolver", previousProfileMode);
     }
 
+    @Test void shelfChecksInteriorColumnsAndKeepsTheOpenCutLimit() {
+        var path = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
+        var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);
+        var initial = new CoarseTerrainProfilePlanner.CoarseProfile(path, path, false, false, sketch);
+        // 七格宽的中心和最外两列均为平地，只有左侧第一列需要挖填。
+        for (int y : new int[]{75, 91}) {
+            var shifted = CoarseSlopeShelf.shift(initial, (x, z) -> x == 32 && z == -1 ? y : 80, 4, 3, 4);
+            assertNotNull(shifted, "中间列超出挖填预算时应提供侧移候选");
+            assertTrue(shifted.get(8).getZ() > 0);
+            assertEquals(path.getFirst(), shifted.getFirst());
+            assertEquals(path.getLast(), shifted.getLast());
+            var choices = new CoarseRouteChoices(initial);
+            choices.offer(new CoarseTerrainProfilePlanner.CoarseProfile(shifted, shifted, false, false, sketch));
+            var published = choices.publish(initial, sketch.plannedRoute(path));
+            assertEquals(path, published, "原稿继续留给隧道与精修比较");
+            assertEquals(List.of(shifted), PlannedRoute.alternativesOf(published));
+        }
+        assertNull(CoarseSlopeShelf.shift(initial, (x, z) -> x == 32 && z == -1 ? 90 : 80, 4, 3, 4),
+                "恰好十格可明挖，保留原始走廊");
+    }
+
     @Test void finerGridRetryFindsAPassageMissedByTheConfiguredGrid() {
         var start = new BlockPos(0, 64, 0);
         var end = new BlockPos(64, 64, 0);

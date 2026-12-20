@@ -199,7 +199,7 @@ public final class BandPathfinder implements Pathfinder {
     /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
     private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
                           Grid grid, Footprint footprint, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
-        private static final byte DRY = 0, WATER = 1, DEEP_FILL = 2;
+        private static final byte DRY = 0, WATER = 1, EXCESS_EARTHWORK = 2;
         private static final int SHALLOW_CUT = 2;
 
         private PathResult solve() {
@@ -315,8 +315,8 @@ public final class BandPathfinder implements Pathfinder {
                     if (fill > 0) scale += 5 * fill * fill;
                     scale += cut * cut;
                 }
-                // 已按路肩落差计价的深填列只取较大者，重复相乘会把路线推到远端山谷。
-                if (kind == DEEP_FILL) scale = floors == null ? 2 * scale : Math.max(2, scale);
+                // 侧坡挖填超限只提高选线代价。已有全幅接坡估价时取较大者，避免重复计价。
+                if (kind == EXCESS_EARTHWORK) scale = floors == null ? 2 * scale : Math.max(2, scale);
                 return scale * waterCost.scale(kind == WATER) * (hasAttract ? attract.factorAt(x, z) : 1.0);
             };
         }
@@ -366,11 +366,12 @@ public final class BandPathfinder implements Pathfinder {
             return new TerrainSamples(heights, outOfTerrain, surface, floors);
         }
 
-        /** 只按精采铺面列提示绕行。侧挖允许更深，缺采、临水和深填均不封死通路。 */
+        /** 复用精采路肩提示绕行，超过明挖上限的走廊仍可交给隧道规划。 */
         private byte shoulderRisk(int x, int z, int y, int[] floors, int index) {
             if (footprint.width() < 2 || !terrain.hasAccurateSample(x, z)) return DRY;
             int radius = footprint.width() / 2;
             int lower = y - RoadConstructionSafety.crossSectionFillLimit(0, 0);
+            int upper = y + RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH;
             byte risk = DRY;
             for (int dz = -radius; dz <= radius; dz++) {
                 for (int dx = -radius; dx <= radius; dx++) {
@@ -379,9 +380,9 @@ public final class BandPathfinder implements Pathfinder {
                     if (!terrain.hasAccurateSample(sx, sz)) continue;
                     int height = terrain.height(sx, sz);
                     if (floors != null) floors[index] = Math.min(floors[index], height);
-                    if (height < lower) {
-                        if (floors == null) return DEEP_FILL;
-                        risk = DEEP_FILL;
+                    if (height < lower || (height > upper && !terrain.isColumnWater(sx, sz))) {
+                        if (floors == null) return EXCESS_EARTHWORK;
+                        risk = EXCESS_EARTHWORK;
                     } else if (risk == DRY && waterCost.wet() > waterCost.dry() && terrain.isColumnWater(sx, sz)) {
                         risk = WATER;
                     }
