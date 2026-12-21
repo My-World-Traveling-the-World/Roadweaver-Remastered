@@ -293,6 +293,7 @@ public final class Road {
         TerrainSamplingCache cache = new TerrainSamplingCache();
         PathTerrainField terrain = null;
         RoadData publishedRoad = null;
+        RoadCandidateFinish finish = new RoadCandidateFinish();
         String stage = "profile_template";
         try {
             var profileTemplate = profileTemplate(ownerA2d, ownerB2d);
@@ -311,8 +312,8 @@ public final class Road {
                                 + " stations=" + (rawSegments == null ? 0 : rawSegments.size())
                                 + " width=" + width + " duration_us=" + (System.nanoTime() - stageStartedAt) / 1_000L);
             }
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (rawSegments == null || rawSegments.size() < 2) return null;
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return finish.reject("cancelled_after_geometry");
+            if (rawSegments == null || rawSegments.size() < 2) return finish.reject("empty_geometry");
 
             stageStartedAt = System.nanoTime();
             stage = "unit_station_normalization";
@@ -320,8 +321,8 @@ public final class Road {
             List<RoadSegmentPlacement> segments = automatic ? StructureRoadOffsetService.trimPathNearStructure(
                     level, rawSegments, rawStart, rawEnd, fixedEnd,
                     StructureAvoidanceService.requirePlanningSnapshot(level, connection)) : rawSegments;
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (segments == null) return null;
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return finish.reject("cancelled_after_normalization");
+            if (segments == null) return finish.reject("trim_removed_all_stations");
             var unitSegments = RoadUnitStations.normalize(segments, width);
             if (unitSegments != segments) {
                 LOGGER.info("【正式求坡前补齐单位施工站】 [ROAD-PROFILE-UNIT] stage=initial originalStations={} unitStations={} inserted={}",
@@ -329,14 +330,14 @@ public final class Road {
                 segments = unitSegments;
             }
             // 稀疏控制点不足五个时，补齐后的实际施工站仍可能足够。
-            if (segments.size() < RoadConstants.MIN_ROAD_STATIONS) return null;
+            if (segments.size() < RoadConstants.MIN_ROAD_STATIONS) return finish.reject("too_few_stations");
             if (RoadFlowDiagnostics.enabled()) {
                 RoadFlowDiagnostics.log("candidate.stage", rawStart + "->" + rawEnd,
                         "stage=unit_station_normalization outcome=ready stations=" + segments.size()
                                 + " duration_us=" + (System.nanoTime() - stageStartedAt) / 1_000L);
             }
             StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return finish.reject("cancelled_before_profile");
             // 开局发布道路任务前已等河流预热完毕，单路工人不能重复占用道路队列预热。
             if (InitialGenManager.isActive()) {
                 SamplingTelemetry.advanceCurrentRoadTask(420, "road_span_extraction");
@@ -345,7 +346,7 @@ public final class Road {
             stage = "profile_and_span_extraction";
             var preparation = prepareInitialRoadProfile(
                     segments, cache, terrain, streams, pavementMode, profileTemplate, legacyProfile);
-            if (preparation == null) return null;
+            if (preparation == null) return finish.reject("profile_or_span_rejected");
             segments = preparation.segments();
             var spans = RoadSpanProfileOps.applySpanWriteback(preparation.spans(), ownerA2d, ownerB2d, "main");
             if (RoadFlowDiagnostics.enabled()) {
@@ -365,7 +366,7 @@ public final class Road {
                         "stage=construction_profile_repair outcome=" + (rd == null ? "rejected" : "ready")
                                 + " duration_us=" + (System.nanoTime() - planningRepairStartedAt) / 1_000L);
             }
-            if (rd == null) return null;
+            if (rd == null) return finish.reject("construction_profile_rejected");
             // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             stageStartedAt = System.nanoTime();
             stage = "structure_and_footprint_finalization";
@@ -375,7 +376,7 @@ public final class Road {
                         "stage=structure_and_footprint_finalization outcome=" + (rd == null ? "rejected" : "ready")
                                 + " duration_us=" + (System.nanoTime() - stageStartedAt) / 1_000L);
             }
-            if (rd == null) return null;
+            if (rd == null) return finish.reject("structure_or_footprint_rejected");
             // 局部拉直只比较备选，失败会交回原路，旧版调坡同样可以使用。
             stageStartedAt = System.nanoTime();
             stage = "automatic_route_smoothing";
@@ -395,13 +396,13 @@ public final class Road {
                 rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
                 rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
                 rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
-                if (rd == null) return null;
+                if (rd == null) return finish.reject("postprocessed_footprint_rejected");
                 if (!RoadDataValidator.validateForPublication(rd).valid()
                         || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()) {
                     LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
                             rawStart, rawEnd);
                     RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
-                    return null;
+                    return finish.reject("postprocessed_footprint_recheck_rejected");
                 }
             }
             if (RoadFlowDiagnostics.enabled()) {
@@ -451,8 +452,9 @@ public final class Road {
                                 + " duration_us=" + (System.nanoTime() - stageStartedAt) / 1_000L);
             }
             stage = "candidate_acceptance";
-            if (!accept.test(rd)) return null;
-            if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            if (!accept.test(rd)) return finish.reject("caller_acceptance_rejected");
+            if (!RoadLifecycle.allowsWrites()) return finish.reject("road_writes_disabled");
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return finish.reject("connection_deleted_before_publish");
             stageStartedAt = System.nanoTime();
             stage = "persist";
             if (persistImmediately) {
@@ -468,12 +470,13 @@ public final class Road {
                                     + " spans=" + rd.spans().size()
                                     + " duration_us=" + (System.nanoTime() - stageStartedAt) / 1_000L);
                 }
-                if (!published) return null;
+                if (!published) return finish.reject("publish_rejected");
                 publishedRoad = rd;
-                if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+                if (ConnectionDeletionService.shouldAbort(level, connection)) return finish.reject("connection_deleted_after_publish");
                 PlannedPathCache.discard(level, connection);
             }
             completed = true;
+            finish.accept();
             // 规划通过仍未证明区块施工完成，后者由PathFeature单独发布结案。
             if (RoadBuildEvidence.enabled()) LOGGER.info("【路线终态校验通过；尚不代表方块竣工】 " + "{}", RoadBuildEvidence.validation(
                     level.dimension().location().toString(), level.getSeed(), rd, "validated", true, "accepted"));
@@ -482,6 +485,9 @@ public final class Road {
             RoadQualityMetrics.record(rd, rawStart, rawEnd);
             RoadBuildEvidence.logSpecIntegrity(rd, rawStart, rawEnd);
             return rd;
+        } catch (RuntimeException | Error failure) {
+            finish.fail(failure, RoadFlowDiagnostics.enabled());
+            throw failure;
         } finally {
             try {
                 if (!completed && publishedRoad != null) RoadShardStorage.deleteRoad(level, publishedRoad);
@@ -490,12 +496,8 @@ public final class Road {
                 cache.clear();
                 DetailedRoadGenerationStats.recordRoad(System.nanoTime() - roadStartedAt, completed);
                 DetailedRoadGenerationStats.logRouteTiming();
-                if (RoadFlowDiagnostics.enabled()) {
-                    RoadFlowDiagnostics.log("candidate.finish", rawStart + "->" + rawEnd,
-                            "outcome=" + (completed ? "accepted" : "not_accepted")
-                                    + " last_stage=" + stage
-                                    + " duration_us=" + (System.nanoTime() - roadStartedAt) / 1_000L);
-                }
+                finish.log(RoadFlowDiagnostics.enabled(), rawStart + "->" + rawEnd, stage,
+                        (System.nanoTime() - roadStartedAt) / 1_000L);
             }
         }
     }

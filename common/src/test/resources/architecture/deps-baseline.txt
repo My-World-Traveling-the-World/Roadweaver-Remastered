@@ -1,5 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
-# 2026-12-21：全链路按需诊断接入开局、规划、调度与区块施工入口。诊断记录器放在 util，避免规划子包新增 runtime 依赖。
+# 2026-12-21：全链路诊断终态字段由 pathlogic.core.RoadCandidateFinish 输出，复用既有 util 依赖边。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -102,7 +102,7 @@ pathlogic -> runtime 21
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 38
+pathlogic -> util 39
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38

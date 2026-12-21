@@ -43,7 +43,7 @@ class GeometryProtectionProductTest {
         assertTrue(finalGates.contains("RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null"));
         int rerun = finalGates.indexOf("rd = RoadWaterFinalizer.finish(");
         assertTrue(rerun > finalGates.indexOf("if (rd != beforeFinalFootprint)") && rerun > 0
-                && finalGates.indexOf("if (rd == null) return null;", rerun) > rerun
+                && finalGates.indexOf("finish.reject(\"postprocessed_footprint_rejected\")", rerun) > rerun
                 && finalGates.indexOf("RoadDataValidator.validateForPublication(rd)") > rerun,
                 "末次旁路改线后须重做水域修复，失败停止发布，成功再验新候选");
         assertTrue(finalGates.contains("FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()"));

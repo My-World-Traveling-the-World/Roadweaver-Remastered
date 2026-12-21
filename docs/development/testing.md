@@ -95,6 +95,7 @@ python scripts/evidence/summarize_backfill_timings.py <服务端日志路径>
 - `initial.*` 记录初始拓扑规划、河流预热、长城就绪等待、开局道路波次与恢复入口。
 - `route_batch.*` 记录候选过滤、首轮规划、局修、连通补边、保存、发布及整批结束，包含阶段耗时和实际数量。
 - `path.*`、`candidate.*` 使用连接端点关联寻路缓存命中、搜索、候选顺序、纵断面与跨度、施工高度修复、结构/路幅定稿、村口接驳和保存结果。坡度拒绝记录 `ProfileConflict` 的实际原因和站点。
+- `candidate.finish` 记录裁剪后无站、站数不足、求坡/净空拒绝、调用方验收、停写和发布失败等终态，并带上最后处理阶段；异常附带类型和原消息。
 - `runtime.generate.*`、`runtime.publish.*` 区分道路生成结果和服务端连接表接纳结果，记录取消、换代、删除、状态更新拒绝、异常和排队到发布耗时。
 - `readiness.region.end`、`worldgen.plan.compile` 记录 Chunky 区域就绪与区块施工计划的实际终态、重试原因和耗时。
 - `construction.prewarm.*` 记录安全施工类与区块计划预备的排队、去重/容量跳过、执行和失败耗时。
