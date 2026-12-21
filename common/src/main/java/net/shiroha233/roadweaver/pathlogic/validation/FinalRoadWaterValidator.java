@@ -344,7 +344,7 @@ public final class FinalRoadWaterValidator {
         boolean exists = spans.stream().anyMatch(span -> span != null
                 && span.type() == SpanType.PROTECTED_GAP
                 && point.equals(span.start()) && point.equals(span.end()));
-        if (!exists) spans.add(new RoadSpan(point, point, SpanType.PROTECTED_GAP));
+        if (!exists) spans.add(new RoadSpan(point, point, SpanType.PROTECTED_GAP, "fluid"));
         return new RoadData(road.width(), road.roadType(), road.materials(),
                 road.slabMaterials(), road.roadSegmentList(), List.copyOf(spans),
                 road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());

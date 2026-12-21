@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,101 @@ class PublishedTopologyTest {
     private static final List<StructureConnection> COMPLETED = List.of(
             new StructureConnection(SPAWN, MIDDLE, ConnectionStatus.COMPLETED),
             new StructureConnection(VILLAGE, MIDDLE, ConnectionStatus.COMPLETED));
+
+    @Test
+    void upperRoadReadFirstCannotTakeTheSpawnRoutesUnspecifiedJunction(@TempDir Path root) throws Exception {
+        var highExit = MIDDLE.east(72);
+        var high = new StructureConnection(MIDDLE.atY(0), highExit.atY(0), ConnectionStatus.COMPLETED);
+        var low = new StructureConnection(MIDDLE.atY(0), VILLAGE.atY(0), ConnectionStatus.COMPLETED);
+        var spawn = new StructureConnection(SPAWN.atY(0), MIDDLE.atY(0), ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(road(MIDDLE, highExit, 91),
+                    road(MIDDLE, VILLAGE, 68), road(SPAWN, MIDDLE, 68)));
+            for (var edges : List.of(List.of(high, low, spawn), List.of(spawn, low, high))) {
+                var view = PublishedPavement.planningView(level, edges);
+                var graph = InitialNetworkConnectivity.from(view);
+                assertTrue(graph.connected(SPAWN, VILLAGE), "实际下层通路不能被先读入的高架占掉");
+                assertFalse(graph.connected(SPAWN, highExit), "高架与地面在同一列，不能跨层借边");
+            }
+        });
+    }
+
+    @Test
+    void disconnectedCompletedEdgesCannotJoinDifferentPhysicalLayers(@TempDir Path root) throws Exception {
+        var first = SPAWN.east(320);
+        var junction = first.east(48);
+        var last = junction.east(48);
+        var highEdge = new StructureConnection(first.atY(0), junction.atY(0), ConnectionStatus.COMPLETED);
+        var lowEdge = new StructureConnection(junction.atY(0), last.atY(0), ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(road(first, junction, 90), road(junction, last, 68)));
+            var forward = PublishedPavement.planningView(level, List.of(highEdge, lowEdge));
+            var reversed = PublishedPavement.planningView(level, List.of(lowEdge, highEdge));
+
+            assertEquals(ConnectionStatus.COMPLETED, forward.getFirst().status());
+            assertEquals(ConnectionStatus.PROTECTED_GAP, forward.getLast().status());
+            assertEquals(ConnectionStatus.PROTECTED_GAP, reversed.getFirst().status());
+            assertEquals(ConnectionStatus.COMPLETED, reversed.getLast().status());
+            assertFalse(InitialNetworkConnectivity.from(forward).connected(first, last));
+            assertFalse(InitialNetworkConnectivity.from(reversed).connected(first, last));
+        });
+    }
+
+    @Test
+    void validUnanchoredSameLayerChainRemainsCompleted(@TempDir Path root) throws Exception {
+        var first = SPAWN.east(320);
+        var junction = first.east(48);
+        var last = junction.east(48);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(road(first, junction, 68), road(junction, last, 69)));
+            var edges = List.of(
+                    new StructureConnection(first.atY(0), junction.atY(0), ConnectionStatus.COMPLETED),
+                    new StructureConnection(junction.atY(0), last.atY(0), ConnectionStatus.COMPLETED));
+            var view = PublishedPavement.planningView(level, edges);
+
+            assertTrue(view.stream().allMatch(edge -> edge.status() == ConnectionStatus.COMPLETED));
+            assertTrue(InitialNetworkConnectivity.from(view).connected(first, last));
+        });
+    }
+
+    @Test
+    void brokenHigherRoadCannotProvideLayerEvidenceForLowerRoute(@TempDir Path root) throws Exception {
+        var first = SPAWN.east(320);
+        var last = first.east(48);
+        var end = last.east(48);
+        var lowRoad = road(first, last, 68);
+        var lowFingerprint = RoadFingerprint.compute(lowRoad);
+        var brokenHighRoad = brokenHighRoadWithLowerFingerprint(first, last, lowFingerprint);
+        var unspecified = new StructureConnection(first.atY(0), last.atY(0), ConnectionStatus.COMPLETED);
+        var downstream = new StructureConnection(last.atY(0), end.atY(0), ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(brokenHighRoad, lowRoad, road(last, end, 68)));
+            for (var edges : List.of(List.of(unspecified, downstream), List.of(downstream, unspecified))) {
+                var view = PublishedPavement.planningView(level, edges);
+                assertEquals(ConnectionStatus.COMPLETED, view.getFirst().status());
+                assertEquals(ConnectionStatus.COMPLETED, view.getLast().status());
+                assertTrue(InitialNetworkConnectivity.from(view).connected(first, end));
+            }
+        });
+    }
+
+    @Test
+    void duplicateOwnerLayersOnlyKeepThePhysicallyMatchedHeightAcrossInputOrder(@TempDir Path root) throws Exception {
+        var first = SPAWN.east(320);
+        var last = first.east(48);
+        var lowRoad = road(first, last, 68);
+        var low = new StructureConnection(first.atY(68), last.atY(68), ConnectionStatus.COMPLETED);
+        var high = new StructureConnection(first.atY(90), last.atY(90), ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoad(level, lowRoad);
+            var forward = PublishedPavement.planningView(level, List.of(low, high));
+            var reversed = PublishedPavement.planningView(level, List.of(high, low));
+            assertEquals(List.of(ConnectionStatus.COMPLETED, ConnectionStatus.PROTECTED_GAP),
+                    forward.stream().map(StructureConnection::status).toList());
+            assertEquals(List.of(ConnectionStatus.PROTECTED_GAP, ConnectionStatus.COMPLETED),
+                    reversed.stream().map(StructureConnection::status).toList());
+        });
+    }
 
     @Test
     void lateConstructionGapInvalidatesBothQueuesAcrossReopen(@TempDir Path root) throws Exception {
@@ -70,6 +166,9 @@ class PublishedTopologyTest {
             var village = new RoadData(3, 0, List.of(), List.of(), trimmed.roadSegmentList(), List.of(),
                     trimmed.targetY(), pos2dKey(MIDDLE), pos2dKey(VILLAGE));
             publish(level, List.of(missing, village));
+            var view = PublishedPavement.planningView(level, COMPLETED);
+            assertEquals(ConnectionStatus.PROTECTED_GAP, view.getFirst().status());
+            assertEquals(ConnectionStatus.COMPLETED, view.getLast().status(), "村界内合法收口仍算道路接通");
             assertTrue(RoadTaskExecutor.reachesOriginalEndpoints(level,
                     new StructureConnection(MIDDLE, VILLAGE.above()), village, List.of()));
             assertFalse(RoadTaskExecutor.reachesOriginalEndpoints(level,
@@ -218,5 +317,25 @@ class PublishedTopologyTest {
         }
         return new RoadData(3, 0, List.of(), List.of(), placements, List.of(),
                 Collections.nCopies(placements.size(), height), pos2dKey(start), pos2dKey(end));
+    }
+
+    private static RoadData brokenHighRoadWithLowerFingerprint(BlockPos start, BlockPos end, long fingerprintLimit) {
+        for (int height = 90; height <= 140; height++) {
+            var candidate = roadWithGap(start, end, height, 12, 20);
+            if (Long.compareUnsigned(RoadFingerprint.compute(candidate), fingerprintLimit) < 0) return candidate;
+        }
+        throw new IllegalStateException("测试夹具无法生成排序靠前的断裂高层道路");
+    }
+
+    private static RoadData roadWithGap(BlockPos start, BlockPos end, int height, int firstGap, int lastGap) {
+        var base = road(start, end, height);
+        var segments = new ArrayList<RoadSegmentPlacement>(base.roadSegmentList().size());
+        for (int index = 0; index < base.roadSegmentList().size(); index++) {
+            var segment = base.roadSegmentList().get(index);
+            var positions = index >= firstGap && index < lastGap ? List.<BlockPos>of() : segment.positions();
+            segments.add(new RoadSegmentPlacement(segment.middlePos(), positions));
+        }
+        return new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(), segments,
+                base.spans(), Collections.nCopies(segments.size(), height), base.ownerA2dKey(), base.ownerB2dKey());
     }
 }

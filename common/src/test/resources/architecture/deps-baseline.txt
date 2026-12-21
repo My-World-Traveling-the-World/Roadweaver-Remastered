@@ -50,7 +50,7 @@ features -> core 1
 generation -> api 1
 generation -> compat 5
 generation -> config 29
-generation -> core 92
+generation -> core 91
 generation -> map 5
 generation -> pathfinding 7
 generation -> pathlogic 32
@@ -95,7 +95,7 @@ pathfinding -> runtime 14
 pathfinding -> util 4
 pathlogic -> compat 25
 pathlogic -> config 92
-pathlogic -> core 366
+pathlogic -> core 369
 pathlogic -> decoration 30
 pathlogic -> generation 19
 pathlogic -> pathfinding 91

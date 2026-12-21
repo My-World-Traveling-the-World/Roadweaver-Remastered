@@ -12,6 +12,8 @@ import java.util.function.Function;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 public final class NetworkJunctionDependencies {
@@ -139,6 +141,60 @@ public final class NetworkJunctionDependencies {
             }
         }
         return List.copyOf(affected);
+    }
+
+    /** 返回主路更新后确实失去所有实体供体的借道站，保留仍由另一条路面支撑的站。 */
+    public static List<Integer> reuseStationsLosingSupport(RoadData before, RoadData after,
+                                                            RoadData branch, Collection<RoadData> roads) {
+        if (before == null || branch == null) return List.of();
+        var previous = surface(before);
+        var replacement = after == null ? Map.<Long, Set<Integer>>of() : surface(after);
+        var otherSurfaces = new java.util.IdentityHashMap<RoadData, Map<Long, Set<Integer>>>();
+        var mask = ConstructionSpanMasks.of(branch, 0);
+        var lost = new ArrayList<Integer>();
+        for (int station = 0; station < mask.size(); station++) {
+            if (!mask.networkReuseAt(station) || mask.protectedGapAt(station)
+                    || !matches(previous, branch, mask, station)) continue;
+            boolean supported = matches(replacement, branch, mask, station);
+            if (!supported) {
+                for (RoadData other : roads) {
+                    if (other == before || other == after || other == branch) continue;
+                    if (matches(otherSurfaces.computeIfAbsent(other, NetworkJunctionDependencies::surface),
+                            branch, mask, station)) {
+                        supported = true;
+                        break;
+                    }
+                }
+            }
+            if (!supported) lost.add(station);
+        }
+        return List.copyOf(lost);
+    }
+
+    /** 只给失去共桥借道支撑的站叠加本地缺口，其它路段继续施工。 */
+    public static RoadData retainLostReuseGaps(RoadData branch, List<Integer> stations) {
+        if (branch == null || stations.isEmpty()) return branch;
+        var mask = ConstructionSpanMasks.of(branch, 0);
+        var spans = new ArrayList<>(branch.spans());
+        int first = -1, last = -1;
+        for (int station : stations) {
+            if (mask.protectedGapAt(station)) continue;
+            if (first >= 0 && station != last + 1) {
+                spans.add(dependencyGap(branch, first, last));
+                first = -1;
+            }
+            if (first < 0) first = station;
+            last = station;
+        }
+        if (first >= 0) spans.add(dependencyGap(branch, first, last));
+        return spans.size() == branch.spans().size() ? branch
+                : new RoadData(branch.width(), branch.roadType(), branch.materials(), branch.slabMaterials(),
+                        branch.roadSegmentList(), spans, branch.targetY(), branch.ownerA2dKey(), branch.ownerB2dKey());
+    }
+
+    private static RoadSpan dependencyGap(RoadData branch, int first, int last) {
+        return new RoadSpan(branch.roadSegmentList().get(first).middlePos(),
+                branch.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP, "dependency-lost-support");
     }
 
     private static boolean matches(Map<Long, Set<Integer>> surface, RoadData branch,

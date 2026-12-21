@@ -219,7 +219,7 @@ final class FinalConstructionFootprintTest {
         var repaired = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, FLAT);
         assertNotNull(repaired, "确有占地碰撞，不应丢掉两侧的合法路面");
         var center = road.roadSegmentList().get(2).middlePos();
-        assertEquals(List.of(new RoadSpan(center, center, SpanType.PROTECTED_GAP)), repaired.spans());
+        assertEquals(List.of(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "building-protection")), repaired.spans());
         assertEquals(road.targetY(), repaired.targetY());
         var writtenStations = new java.util.TreeSet<Integer>();
         assertTrue(RoadConstructionVolumePlanner.visit(repaired, FLAT, volume -> {
@@ -248,7 +248,7 @@ final class FinalConstructionFootprintTest {
         assertNotNull(candidate);
         assertEquals(java.util.Set.of(2, 3), witnessed);
         var first = road.roadSegmentList().get(2).middlePos();
-        assertEquals(List.of(new RoadSpan(first, second, SpanType.PROTECTED_GAP)), candidate.spans());
+        assertEquals(List.of(new RoadSpan(first, second, SpanType.PROTECTED_GAP, "building-protection")), candidate.spans());
         assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, FLAT).safe());
         assertNull(FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT,
                 hit -> hit.segmentIndex() == 2), "只确认一处真实碰撞时不能忽略剩下的一处");

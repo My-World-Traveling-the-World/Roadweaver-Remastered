@@ -444,7 +444,7 @@ final class RoadProfileRecovery {
             int last = Math.min(current.roadSegmentList().size() - 1, clash.later() + radius);
             var spans = new ArrayList<>(current.spans());
             spans.add(new RoadSpan(current.roadSegmentList().get(first).middlePos(),
-                    current.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP));
+                    current.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP, "profile-conflict"));
             current = new RoadData(current.width(), current.roadType(), current.materials(), current.slabMaterials(),
                     current.roadSegmentList(), spans, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
             Road.LOGGER.warn("【局修未解路幅保留局部缺口，其余路段继续】 [ROAD-PROFILE-GAP] stations={}..{} conflict={}/{} pos={}",

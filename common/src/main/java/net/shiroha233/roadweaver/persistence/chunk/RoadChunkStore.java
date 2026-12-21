@@ -450,8 +450,10 @@ public final class RoadChunkStore implements AutoCloseable {
         try {
             ensureLoadedLocked();
             if (readOnlyDegraded) return new GapCommit(GapOutcome.FAILED, Set.of());
-            var replacements = new ArrayList<RoadReplacement>(reports.size());
             var current = snapshot.get();
+            var afterRoads = new LinkedHashMap<Long, RoadData>();
+            for (var entry : current.entries().entrySet()) afterRoads.put(entry.getKey(), entry.getValue().road());
+            var changes = new ArrayList<RoadChange>(reports.size());
             int retryReports = 0;
             for (var report : reports.entrySet()) {
                 long fingerprint = report.getKey();
@@ -464,7 +466,38 @@ public final class RoadChunkStore implements AutoCloseable {
                             fingerprint, updated == null ? "stale_plan" : "invalid_gap_record");
                     continue;
                 }
-                if (updated != road) replacements.add(new RoadReplacement(fingerprint, updated));
+                if (updated != road) {
+                    afterRoads.put(fingerprint, updated);
+                    changes.add(new RoadChange(road, updated));
+                }
+            }
+
+            // 同一事务把借道供体与失去支撑的分支一起改成可见缺口，避免重开后分支仍跳过施工。
+            for (int cursor = 0; cursor < changes.size(); cursor++) {
+                var change = changes.get(cursor);
+                var roads = List.copyOf(afterRoads.values());
+                for (var entry : new ArrayList<>(afterRoads.entrySet())) {
+                    long fingerprint = entry.getKey();
+                    RoadData branch = entry.getValue();
+                    if (branch == change.before() || branch == change.after()) continue;
+                    var lost = NetworkJunctionDependencies.reuseStationsLosingSupport(
+                            change.before(), change.after(), branch, roads);
+                    RoadData updated = NetworkJunctionDependencies.retainLostReuseGaps(branch, lost);
+                    if (updated == branch) continue;
+                    if (!RoadDataValidator.isValidFinalRoad(updated)) {
+                        LOGGER.warn("【共桥借道缺口无法原子发布】 [ROAD-GAP-DEPENDENCY] donor={} branch={} stations={} stop=invalid_gap_record",
+                                RoadFingerprint.compute(change.after()), fingerprint, lost);
+                        return new GapCommit(GapOutcome.FAILED, Set.of());
+                    }
+                    afterRoads.put(fingerprint, updated);
+                    changes.add(new RoadChange(branch, updated));
+                }
+            }
+
+            var replacements = new ArrayList<RoadReplacement>(afterRoads.size());
+            for (var entry : afterRoads.entrySet()) {
+                var old = current.byFingerprint(entry.getKey());
+                if (old != entry.getValue()) replacements.add(new RoadReplacement(entry.getKey(), entry.getValue()));
             }
             if (replacements.isEmpty()) return new GapCommit(retryReports == 0 ? GapOutcome.UNCHANGED : GapOutcome.FAILED, Set.of());
             var changed = replaceValidatedRoads(replacements, true).changed();
@@ -475,6 +508,8 @@ public final class RoadChunkStore implements AutoCloseable {
             mutationLock.unlock();
         }
     }
+
+    private record RoadChange(RoadData before, RoadData after) {}
 
     public enum GapOutcome { UNCHANGED, APPLIED, FAILED }
     public record GapCommit(GapOutcome outcome, Set<Long> changedChunks) {}

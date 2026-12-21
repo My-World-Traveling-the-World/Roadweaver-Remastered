@@ -200,6 +200,22 @@ class RoadUnitStationsTest {
     }
 
     @Test
+    void savedSpanWithExactFinalHeightCanIdentifyItsLayerEvenWhenCenterHintsCoincide() {
+        var source = stations(List.of(new BlockPos(0, 150, 0), new BlockPos(1, 150, 0),
+                new BlockPos(1, 150, 1), new BlockPos(0, 150, 1), new BlockPos(0, 150, 0)));
+        var upper = new BlockPos(0, 80, 0);
+        var input = road(source, List.of(new RoadSpan(source.get(3).middlePos(), upper, SpanType.TUNNEL),
+                new RoadSpan(upper, upper, SpanType.JUNCTION_ANCHOR)), List.of(64, 68, 72, 76, 80));
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, input).getOrThrow();
+        var normalized = RoadUnitStations.normalize(RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow());
+        assertEquals(64, normalized.roadSegmentList().getFirst().middlePos().getY());
+        assertEquals(upper, normalized.roadSegmentList().getLast().middlePos());
+        var mask = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(normalized, 0);
+        assertTrue(mask.tunnelAt(4) && mask.junctionAt(4));
+        assertFalse(mask.tunnelAt(0) || mask.junctionAt(0));
+    }
+
+    @Test
     void identicalActualLayerAndUnresolvableEncodedEndpointsAreRejected() {
         var source = stations(List.of(new BlockPos(0, 150, 0), new BlockPos(4, 150, 0),
                 new BlockPos(4, 150, 4), new BlockPos(2, 150, 4), new BlockPos(2, 150, 0)));

@@ -216,7 +216,7 @@ public final class LoadedFluidRoadRepair {
             if (end - first > continuousLimit) {
                 return rejectGap(road, "continuous_gap_budget_" + first + ".." + (end - 1), end - first, continuousLimit);
             }
-            spans.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.PROTECTED_GAP));
+            spans.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.PROTECTED_GAP, "fluid"));
             ranges.add(first + ".." + (end - 1));
             first = marked.nextSetBit(end);
         }
@@ -384,7 +384,7 @@ public final class LoadedFluidRoadRepair {
             } else {
                 var a = first < sampleStart || first > sampleEnd ? span.start() : slice.get(first - sampleStart);
                 var b = last < sampleStart || last > sampleEnd ? span.end() : slice.get(last - sampleStart);
-                spans.add(new RoadSpan(a, b, span.type()));
+                spans.add(new RoadSpan(a, b, span.type(), span.reason()));
             }
         }
         if (slice.stream().distinct().count() != slice.size()) return null;

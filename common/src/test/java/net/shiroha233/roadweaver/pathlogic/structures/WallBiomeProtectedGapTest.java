@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -15,6 +16,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WallBiomeProtectedGapTest {
+    @Test
+    void legacySpanWithoutReasonStillLoads() {
+        var legacy = new CompoundTag();
+        legacy.put("start", BlockPos.CODEC.encodeStart(NbtOps.INSTANCE, new BlockPos(1, 64, 2)).getOrThrow());
+        legacy.put("end", BlockPos.CODEC.encodeStart(NbtOps.INSTANCE, new BlockPos(3, 64, 2)).getOrThrow());
+        legacy.putString("type", SpanType.PROTECTED_GAP.name());
+        assertEquals("", RoadSpan.CODEC.parse(NbtOps.INSTANCE, legacy).getOrThrow().reason());
+    }
+
+    @Test
+    void savedWallStopRemainsIntentionalWhenTheLiveWallIndexIsUnavailable() {
+        var segments = stations(0, 160, 64);
+        var gaps = ProtectedGapEvaluator.protectedGapSpans(segments, null, false, (x, z) -> x >= 60 && x <= 70);
+        var encoded = RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road(segments, gaps)).getOrThrow();
+        var reopened = RoadData.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow();
+        assertEquals(1, ProtectedGapMetrics.of(reopened).internalRuns());
+        assertEquals("wall-biome", reopened.spans().getFirst().reason());
+        assertTrue(ProtectedGapEvaluator.repairableGapMetrics(reopened, (x, z) -> false).ranges().isEmpty());
+    }
+
     @Test
     void shoulderContactStopsTheWholeStationAndKeepsBothOutsideApproaches() {
         var segments = stations(-4, 12, 64);
@@ -39,7 +60,7 @@ class WallBiomeProtectedGapTest {
                 (x, z) -> x == 2);
         assertEquals(enabled, disabled);
         assertEquals(List.of(new RoadSpan(new BlockPos(2, 64, 0), new BlockPos(2, 64, 0),
-                SpanType.PROTECTED_GAP)), disabled);
+                SpanType.PROTECTED_GAP, "wall-biome")), disabled);
     }
 
     @Test
@@ -69,7 +90,7 @@ class WallBiomeProtectedGapTest {
         var segments = stations(0, 12, 64);
         var gaps = ProtectedGapEvaluator.protectedGapSpans(segments, null, false, (x, z) -> true);
         assertEquals(List.of(new RoadSpan(segments.getFirst().middlePos(), segments.getLast().middlePos(),
-                SpanType.PROTECTED_GAP)), gaps);
+                SpanType.PROTECTED_GAP, "wall-biome")), gaps);
         var road = road(segments, gaps);
         assertEquals(segments.size(), ConstructionSpanMasks.of(road, 0).protectedGapCount());
         assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
@@ -81,7 +102,7 @@ class WallBiomeProtectedGapTest {
         var second = first.east();
         var segments = List.of(new RoadSegmentPlacement(first, List.of()),
                 new RoadSegmentPlacement(second, List.of()));
-        assertEquals(List.of(new RoadSpan(first, second, SpanType.PROTECTED_GAP)),
+        assertEquals(List.of(new RoadSpan(first, second, SpanType.PROTECTED_GAP, "wall-biome")),
                 ProtectedGapEvaluator.protectedGapSpans(segments, null, false, (x, z) -> true));
     }
 

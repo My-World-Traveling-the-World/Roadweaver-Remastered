@@ -438,7 +438,8 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             // 所有真实断口均写入道路，供地图与借道读取；未施工原因另由事务保留到结案。
             var gapStations = List.copyOf(accumulator.stations().keySet());
             if (!gapStations.isEmpty()) {
-                var report = new ConstructionGapReport(accumulator.road(), gapStations);
+                var report = new ConstructionGapReport(accumulator.road(), gapStations,
+                        Map.copyOf(accumulator.stations()));
                 reports.put(accumulator.fingerprint(), report::mergeInto);
             }
         }

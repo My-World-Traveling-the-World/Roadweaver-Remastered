@@ -110,7 +110,8 @@ final class FinalRoadHeightRepair {
         int usable = 0;
         for (int i = 0; i < preferred.length; i++) {
             if (!partition.gaps()[i]) usable++;
-            else if (!gaps[i]) spans.add(new RoadSpan(centers.get(i), centers.get(i), SpanType.PROTECTED_GAP));
+            else if (!gaps[i]) spans.add(new RoadSpan(centers.get(i), centers.get(i),
+                    SpanType.PROTECTED_GAP, "profile-conflict"));
         }
         if (usable == 0) return road;
         var result = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),

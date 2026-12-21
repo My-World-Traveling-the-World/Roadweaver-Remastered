@@ -47,6 +47,11 @@ public final class RoadPavementConnectivity {
         return connects(from, to, true);
     }
 
+    /** 已知端点层时按实际高程检查，零层也不能当作未锁定。 */
+    public boolean connectsAtHeight(BlockPos from, BlockPos to) {
+        return connects(from, to, false);
+    }
+
     public boolean connectsEndsOf(RoadData original) {
         int last = original.roadSegmentList().size() - 1;
         if (last < 1) return false;

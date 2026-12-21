@@ -99,7 +99,8 @@ public final class StructureAvoidanceServiceTest {
         var internal = new boolean[20];
         Arrays.fill(internal, 5, 16, true);
         require(protectedGapSpans(path, internal).equals(
-                        List.of(new RoadSpan(path.get(5), path.get(15), SpanType.PROTECTED_GAP))),
+                        List.of(new RoadSpan(path.get(5), path.get(15), SpanType.PROTECTED_GAP,
+                                "building-protection"))),
                 "中间建筑占用段应转成真实保护跨度");
         require(protectedGapSpans(path, mask(20, 3, 4, 12, 13)).size() == 2,
                 "两段分离的建筑占用应分别保留");

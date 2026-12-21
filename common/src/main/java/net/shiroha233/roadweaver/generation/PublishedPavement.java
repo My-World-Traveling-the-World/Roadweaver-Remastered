@@ -8,7 +8,6 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
@@ -37,6 +36,7 @@ public final class PublishedPavement {
     private final BlockPos spawn;
     private final Set<Long> villages = new HashSet<>();
     private final Map<PlannedPathKey, StructureConnection> confirmed = new LinkedHashMap<>();
+    private final Map<PlannedPathKey, List<StructureConnection>> confirmedVariants = new LinkedHashMap<>();
     private final Map<Long, List<RoadSnapshot.Entry>> byOwner = new HashMap<>();
     private final RoadSnapshot snapshot;
     private final Map<RoadData, RoadSnapshot.Entry> eligible = new IdentityHashMap<>();
@@ -52,21 +52,23 @@ public final class PublishedPavement {
             }
         }
         villages.remove(pos2dKey(spawn));
-        var owners = new HashMap<PlannedPathKey, StructureConnection>();
+        var owners = new HashMap<PlannedPathKey, List<StructureConnection>>();
         for (var edge : connections) {
             if (edge != null && edge.status() == ConnectionStatus.COMPLETED && edge.from() != null && edge.to() != null) {
-                owners.put(PlanningUtils.topologyKey(edge), edge);
+                owners.computeIfAbsent(PlanningUtils.topologyKey(edge), ignored -> new ArrayList<>()).add(edge);
             }
         }
+        owners.values().forEach(edges -> edges.sort(PublishedPavement::compareConnections));
         snapshot = owners.isEmpty() ? null : RoadShardStorage.constructionSnapshot(level);
         if (snapshot == null) return;
         for (var entry : snapshot.entries().values()) {
             var road = entry.road();
-            if (!road.hasOwnerPair() || road.hasProtectedGap()) continue;
+            if (!road.hasOwnerPair()) continue;
             var key = InitialPlanLifecycleOps.ownerKey(road);
-            var edge = owners.get(key);
-            if (edge == null || InitialNetworkAttachment.suppressed(level, road)) continue;
-            confirmed.putIfAbsent(key, edge);
+            var edges = owners.get(key);
+            if (edges == null || InitialNetworkAttachment.suppressed(level, road)) continue;
+            confirmed.putIfAbsent(key, edges.getFirst());
+            confirmedVariants.putIfAbsent(key, List.copyOf(edges));
             eligible.put(road, entry);
             byOwner.computeIfAbsent(road.ownerA2dKey(), ignored -> new ArrayList<>()).add(entry);
             byOwner.computeIfAbsent(road.ownerB2dKey(), ignored -> new ArrayList<>()).add(entry);
@@ -75,7 +77,7 @@ public final class PublishedPavement {
 
     Set<Long> villages() { return villages; }
 
-    /** 无缺口的完成边可参与候选排序，最终替代待建边前还须核对实际通路。 */
+    /** 完成边可参与候选排序，最终替代待建边前仍须核对缺口外的实际通路。 */
     List<StructureConnection> confirmed() { return List.copyOf(confirmed.values()); }
 
     /** 仅修正本次规划所见的连通依据。施工可能晚于连接表发布，同一归属也可能另有完整道路。 */
@@ -88,30 +90,36 @@ public final class PublishedPavement {
 
     public List<StructureConnection> planningView(List<StructureConnection> connections) {
         var intact = new HashSet<PlannedPathKey>();
-        // 结构点可能只保存 X/Z。同列的二维路口只沿一个可迈步的层扩展，同归属任一整路接通即可。
+        // 结构点可能只保存 X/Z。先确认道路实际接到出生点所在路层，再登记同列高度。
         var heights = new HashMap<Long, Integer>();
         heights.put(pos2dKey(spawn), spawn.getY());
-        for (var candidate : confirmed.entrySet()) {
-            var edge = candidate.getValue();
-            for (var entry : byOwner.get(pos2dKey(edge.from()))) {
-                var road = entry.road();
-                if (!road.containsOwner(pos2dKey(edge.to()))) continue;
-                var first = RoadTaskExecutor.nearestEnd(edge.from(), road);
-                var last = RoadTaskExecutor.nearestEnd(edge.to(), road);
-                if (!matchesLayer(heights, edge.from(), first) || !matchesLayer(heights, edge.to(), last)) continue;
-                // 端点偏移可能是正常村界收口，也可能是旧路缺段。只有真实铺面能区分两者。
-                if ((!atEndpoint(edge.from(), first) || !atEndpoint(edge.to(), last)
-                        || road.spans().stream().anyMatch(s -> s.type() == SpanType.NETWORK_REUSE))
-                        && !connects(edge.from(), edge.to())) continue;
-                if (first != null) heights.putIfAbsent(pos2dKey(first), first.getY());
-                if (last != null) heights.putIfAbsent(pos2dKey(last), last.getY());
-                intact.add(candidate.getKey());
-                break;
+        var pending = new ArrayList<>(confirmed.entrySet());
+        pending.sort((left, right) -> compareTopologyKeys(left.getKey(), right.getKey()));
+        propagateKnownLayers(heights, pending, intact);
+
+        // 出生点之外的路网也按真实铺面起层，再只接受同层相接的后续边。
+        while (true) {
+            Map.Entry<PlannedPathKey, StructureConnection> seed = null;
+            ConnectedRoad seedRoad = null;
+            for (var candidate : pending) {
+                if (hasKnownLayer(heights, candidate.getKey())) continue;
+                var road = connectedRoad(heights, candidate.getKey());
+                if (road != null) {
+                    seed = candidate;
+                    seedRoad = road;
+                    break;
+                }
             }
+            if (seed == null) break;
+            recordLayer(heights, seedRoad);
+            intact.add(PlannedPathKey.of(seedRoad.edge()));
+            pending.remove(seed);
+            propagateKnownLayers(heights, pending, intact);
         }
+
         var result = new ArrayList<StructureConnection>(connections.size());
         for (var edge : connections) {
-            if (edge.status() == ConnectionStatus.COMPLETED && !intact.contains(PlanningUtils.topologyKey(edge))) {
+            if (edge.status() == ConnectionStatus.COMPLETED && !intact.contains(PlannedPathKey.of(edge))) {
                 edge = new StructureConnection(edge.from(), edge.to(), ConnectionStatus.PROTECTED_GAP);
             }
             result.add(edge);
@@ -119,15 +127,93 @@ public final class PublishedPavement {
         return result;
     }
 
+    private void propagateKnownLayers(Map<Long, Integer> heights,
+                                      List<Map.Entry<PlannedPathKey, StructureConnection>> pending,
+                                      Set<PlannedPathKey> intact) {
+        boolean changed;
+        do {
+            changed = false;
+            var iterator = pending.iterator();
+            while (iterator.hasNext()) {
+                var candidate = iterator.next();
+                if (!hasKnownLayer(heights, candidate.getKey())) continue;
+                var road = connectedRoad(heights, candidate.getKey());
+                if (road == null) continue;
+                recordLayer(heights, road);
+                intact.add(PlannedPathKey.of(road.edge()));
+                iterator.remove();
+                changed = true;
+            }
+        } while (changed);
+    }
+
+    private static int compareTopologyKeys(PlannedPathKey left, PlannedPathKey right) {
+        int first = left.first().compareTo(right.first());
+        return first != 0 ? first : left.second().compareTo(right.second());
+    }
+
+    private static int compareConnections(StructureConnection left, StructureConnection right) {
+        return compareTopologyKeys(PlannedPathKey.of(left), PlannedPathKey.of(right));
+    }
+
+    private boolean hasKnownLayer(Map<Long, Integer> heights, PlannedPathKey key) {
+        return heights.containsKey(pos2dKey(new BlockPos(key.first().x(), 0, key.first().z())))
+                || heights.containsKey(pos2dKey(new BlockPos(key.second().x(), 0, key.second().z())));
+    }
+
+    private ConnectedRoad connectedRoad(Map<Long, Integer> heights, PlannedPathKey key) {
+        var variants = confirmedVariants.get(key);
+        if (variants == null) return null;
+        ConnectedRoad connected = null;
+        for (var edge : variants) {
+            var entries = byOwner.get(pos2dKey(edge.from()));
+            if (entries == null) continue;
+            for (var entry : entries) {
+                var road = entry.road();
+                if (!road.containsOwner(pos2dKey(edge.to()))) continue;
+                var first = RoadTaskExecutor.nearestEnd(edge.from(), road);
+                var last = RoadTaskExecutor.nearestEnd(edge.to(), road);
+                if (first == null || last == null
+                        || !matchesLayer(heights, edge.from(), first) || !matchesLayer(heights, edge.to(), last)) continue;
+                var layeredFrom = edge.from().atY(first.getY());
+                var layeredTo = edge.to().atY(last.getY());
+                if (!connectsAtHeight(layeredFrom, layeredTo)) continue;
+                if (connected == null || compareRoads(entry, edge, connected) < 0) {
+                    connected = new ConnectedRoad(edge, road, entry.fingerprint());
+                }
+            }
+        }
+        return connected;
+    }
+
+    private static int compareRoads(RoadSnapshot.Entry entry, StructureConnection edge, ConnectedRoad current) {
+        int fingerprint = Long.compareUnsigned(entry.fingerprint(), current.fingerprint());
+        if (fingerprint != 0) return fingerprint;
+        return compareConnections(edge, current.edge());
+    }
+
+    private boolean connectsAtHeight(BlockPos from, BlockPos to) {
+        return reaches(from, Set.of(pos2dKey(to)), to, true);
+    }
+
+    private void recordLayer(Map<Long, Integer> heights, ConnectedRoad connected) {
+        var edge = connected.edge();
+        var road = connected.road();
+        heights.putIfAbsent(pos2dKey(edge.from()), RoadTaskExecutor.nearestEnd(edge.from(), road).getY());
+        heights.putIfAbsent(pos2dKey(edge.to()), RoadTaskExecutor.nearestEnd(edge.to(), road).getY());
+    }
+
+    private record ConnectedRoad(StructureConnection edge, RoadData road, long fingerprint) {}
+
     private static boolean atEndpoint(BlockPos endpoint, BlockPos station) {
         return station != null && pos2dKey(endpoint) == pos2dKey(station);
     }
 
     private boolean matchesLayer(Map<Long, Integer> heights, BlockPos endpoint, BlockPos station) {
         if (!atEndpoint(endpoint, station)) return true;
-        var height = heights.get(pos2dKey(endpoint));
-        if (height != null && Math.abs((long) height - station.getY()) > RoadConstants.MAX_HEIGHT_STEP) return false;
-        return pos2dKey(endpoint) == pos2dKey(spawn) || acceptsHeight(endpoint, station);
+        var known = heights.get(pos2dKey(endpoint));
+        if (known != null && Math.abs((long) known - station.getY()) > RoadConstants.MAX_HEIGHT_STEP) return false;
+        return acceptsHeight(endpoint, station);
     }
 
     private static boolean acceptsHeight(BlockPos endpoint, BlockPos station) {
@@ -144,6 +230,10 @@ public final class PublishedPavement {
     }
 
     private boolean reaches(BlockPos from, Set<Long> targets, BlockPos requested) {
+        return reaches(from, targets, requested, false);
+    }
+
+    private boolean reaches(BlockPos from, Set<Long> targets, BlockPos requested, boolean exactHeight) {
         var start = byOwner.get(pos2dKey(from));
         if (start == null || targets.stream().noneMatch(byOwner::containsKey)) return false;
         var pending = new ArrayDeque<>(start);
@@ -161,7 +251,9 @@ public final class PublishedPavement {
             if (targets.contains(road.ownerB2dKey())) addEntrances(ends,
                     requested != null ? requested : PlanningUtils.posFrom2dKey(road.ownerB2dKey()), road);
             for (var origin : origins) {
-                for (var end : ends) if (pavement.connects(origin, end)) return true;
+                for (var end : ends) {
+                    if (exactHeight ? pavement.connectsAtHeight(origin, end) : pavement.connects(origin, end)) return true;
+                }
             }
             if (seen.size() < eligible.size()) {
                 for (var next : neighbors.computeIfAbsent(entry, this::findNeighbors)) {

@@ -83,7 +83,8 @@ final class ProfileGapRecovery {
                 input.gradeWindow(), gaps);
         int[] heights = partition.heights();
         for (int i = 0; i < size; i++) {
-            if (partition.gaps()[i] && !gaps[i]) spans.add(new RoadSpan(centers.get(i), centers.get(i), SpanType.PROTECTED_GAP));
+            if (partition.gaps()[i] && !gaps[i]) spans.add(new RoadSpan(centers.get(i), centers.get(i),
+                    SpanType.PROTECTED_GAP, "profile-conflict"));
         }
         var profile = new RoadProfileRecovery.Profile(segments, spans, Arrays.stream(heights).boxed().toList(), mode);
         var result = RoadProfileRecovery.retainFootprintGaps(profile.geometry(width), mode);

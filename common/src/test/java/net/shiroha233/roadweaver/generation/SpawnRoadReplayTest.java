@@ -262,7 +262,8 @@ class SpawnRoadReplayTest {
         });
         inTemporaryWorld(root, level -> {
             var saved = StructureFileStorage.getStructureConnections(level);
-            boolean connected = variant.equals("接通");
+            // 一条边有保护缺口时，只要分支仍能从缺口外的铺面接到村庄，整网仍然连通。
+            boolean connected = variant.equals("接通") || variant.equals("保护缺口");
             assertEquals(connected, SpawnFirstRoutes.connected(level, saved, List.of()));
             var selected = SpawnFirstRoutes.select(level, List.of(pending), saved);
             assertEquals(connected, selected.connected());

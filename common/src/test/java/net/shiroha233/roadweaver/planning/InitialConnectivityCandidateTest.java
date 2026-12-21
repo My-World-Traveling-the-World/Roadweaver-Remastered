@@ -12,6 +12,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class InitialConnectivityCandidateTest {
     @Test
+    void startupCanReconnectFromTheOtherEndpointToTheConfirmedComponent() {
+        var west = BlockPos.ZERO;
+        var east = west.east(80);
+        var failed = new StructureConnection(west, east, ConnectionStatus.FAILED);
+        var accessible = east.south(32);
+        var existing = List.of(new StructureConnection(east, accessible, ConnectionStatus.COMPLETED));
+        var choices = ConnectionFallbackService.rankCandidates(failed, List.of(), Set.of(), existing, List.of(), true, 100);
+        assertEquals(List.of(new StructureConnection(west, accessible)), choices);
+        var graph = InitialNetworkConnectivity.from(existing);
+        graph.join(choices.getFirst());
+        assertTrue(graph.connected(west, east));
+        assertTrue(ConnectionFallbackService.rankCandidates(failed, List.of(), Set.of(), existing, List.of(),
+                true, 100, edge -> false).isEmpty());
+    }
+
+    @Test
     void aSideOrRearDetourCanReconnectTheFirstVillageToTheConfirmedSpawnComponent() {
         var spawn = BlockPos.ZERO;
         var village = spawn.east(1500);

@@ -414,8 +414,10 @@ class RoadCommitReplayTest {
         inTemporaryWorld(root, level -> {
             var loaded = RoadShardStorage.loadByFingerprint(level, id);
             assertEquals(List.of(
-                    new RoadSpan(new BlockPos(4, 64, -8), new BlockPos(5, 64, -8), SpanType.PROTECTED_GAP),
-                    new RoadSpan(new BlockPos(8, 64, -8), new BlockPos(9, 64, -8), SpanType.PROTECTED_GAP)), loaded.spans());
+                    new RoadSpan(new BlockPos(4, 64, -8), new BlockPos(5, 64, -8), SpanType.PROTECTED_GAP,
+                            "construction-refusal"),
+                    new RoadSpan(new BlockPos(8, 64, -8), new BlockPos(9, 64, -8), SpanType.PROTECTED_GAP,
+                            "construction-refusal")), loaded.spans());
             assertEquals(original.targetY(), loaded.targetY());
         });
     }
@@ -441,7 +443,8 @@ class RoadCommitReplayTest {
             try (var reopened = new RoadChunkStore(directory)) {
                 var loaded = reopened.loadAll().getFirst();
                 assertEquals(List.of(originalSpan,
-                        new RoadSpan(centers.get(3), centers.get(4), SpanType.PROTECTED_GAP)), loaded.spans());
+                        new RoadSpan(centers.get(3), centers.get(4), SpanType.PROTECTED_GAP,
+                                "construction-refusal")), loaded.spans());
                 assertEquals(original.roadSegmentList(), loaded.roadSegmentList());
                 assertEquals(original.targetY(), loaded.targetY());
             }
@@ -483,9 +486,9 @@ class RoadCommitReplayTest {
                 base.roadSegmentList(), List.of(reuse, existing), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
         var merged = new ConstructionGapReport(original, List.of(3, 4, 5, 6, 7, 8, 9)).mergeInto(original);
         assertEquals(List.of(reuse, existing,
-                new RoadSpan(centers.get(3), centers.get(3), SpanType.PROTECTED_GAP),
-                new RoadSpan(centers.get(6), centers.get(7), SpanType.PROTECTED_GAP),
-                new RoadSpan(centers.get(9), centers.get(9), SpanType.PROTECTED_GAP)), merged.spans());
+                new RoadSpan(centers.get(3), centers.get(3), SpanType.PROTECTED_GAP, "construction-refusal"),
+                new RoadSpan(centers.get(6), centers.get(7), SpanType.PROTECTED_GAP, "construction-refusal"),
+                new RoadSpan(centers.get(9), centers.get(9), SpanType.PROTECTED_GAP, "construction-refusal")), merged.spans());
         assertSame(original, new ConstructionGapReport(original, List.of(4, 5, 8)).mergeInto(original));
     }
 
@@ -497,7 +500,8 @@ class RoadCommitReplayTest {
         var original = new RoadData(1, 0, List.of(), List.of(), segments, List.of(upper),
                 centers.stream().map(BlockPos::getY).toList(), 41, 42);
         var merged = new ConstructionGapReport(original, List.of(0, 1, 4, 5)).mergeInto(original);
-        assertEquals(List.of(upper, new RoadSpan(centers.get(0), centers.get(1), SpanType.PROTECTED_GAP)), merged.spans());
+        assertEquals(List.of(upper, new RoadSpan(centers.get(0), centers.get(1), SpanType.PROTECTED_GAP,
+                "construction-refusal")), merged.spans());
     }
 
     @Test void sameRoadHeightReplacementReopensConstructionAndBlocksOldPlan(@TempDir Path root) throws Exception {

@@ -1,5 +1,21 @@
 # RoadWeaver 当前交接
 
+## 2026-12-21 跨层选边与借道缺口交接
+
+本批接续 `8d37caff`，多个子智能体并行检查分层候选、借道供体失效传播和缺口原因存档，生产修改由主智能体统一收口。隔离服暂停，河流→长城→道路严格串行。
+
+`PublishedPavement` 按道路真实端点高度核对同一 X/Z 连接的候选，并只把实际命中的三维连接标为完成。原来含任意 `PROTECTED_GAP` 的道路会整条退出候选，本批改为核对缺口外的真实路面，因此有效路段仍可给后续连通使用。
+
+借道供体变更时，`RoadChunkStore.mergeConstructionGaps` 在同一写锁和快照内核对每个借道站的实际路面、高度与替代供体。只有失去最后支撑的站增加 `dependency-lost-support`。异层路面不会冒充支撑，有同层备用路时保留原支路。不同保护缺口原因在存储归一化、重开和编解码后保留，缺少原因字段的旧记录仍能读取。
+
+完全独立、上下叠置的连接仍受当前 X/Z 拓扑键表达方式限制，已登记为后续架构项。
+
+JDK 21 `verify.ps1` 道路回归 `3683/3683`、Fabric `7/7` 通过，失败、跳过和中止为零，GameTest 源码编译通过。Python `33/33` 通过，旧版契约核验覆盖 API `25` 份和资源 `82` 项，错误为零。维护源码规模检查覆盖 `1475` 份文件，最大有效行数 `993`。`:fabric:build`、独立 API 验包和三份 API 坏包负控均通过。
+
+正式验证日志是 `build/remainder1221/verification-final.log`，打包日志是 `build/remainder1221/package-final.log`，Python 日志为 `python-parity-final.log` 和 `python-evidence-final.log`，契约日志为 `legacy-contract-final.log`。机器摘要在 `common/build/reports/road-junit/summary.json`。
+
+正式包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,456,031` 字节，SHA-256 `14F9F3832608C5A682F2DA03B6E43044BE2B0E1591E50BFDB4C2E2CAE83CEDA1`。sources 为 `3,093,413` 字节，SHA-256 `110BA1882399571DDEFEB995864E42B816CC1EA5F9F1E7E1063C83E0F75240D2`。构件摘要见 `build/remainder1221/artifact-delivery.json`。客户端包未部署，隔离服保持暂停。
+
 ## 2026-12-21 失败结案与边界恢复交接
 
 本批基于 `0cf1a217`，由主智能体独立处理。隔离服暂停，河流→长城→道路严格串行。

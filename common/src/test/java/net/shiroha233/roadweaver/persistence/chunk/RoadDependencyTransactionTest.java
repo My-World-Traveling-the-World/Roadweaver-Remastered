@@ -5,6 +5,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.NbtOps;
+import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -16,6 +18,159 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 通过真实落盘事务检查第三条支路的支撑和删路后的重新规划清单。 */
 final class RoadDependencyTransactionTest {
     @TempDir Path root;
+
+    @Test void lostDeckPropagatesOnlyToBorrowedStationsOnThatLayerAcrossReopen() {
+        var donor = bridge(road(64, 1, 2, false));
+        var branch = road(64, 3, 4, true);
+        var upper = road(84, 5, 6, true);
+        var report = new ConstructionGapReport(donor, List.of(1, 4, 5, 9));
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(List.of(donor, branch, upper));
+            var commit = store.mergeConstructionGaps(java.util.Map.of(RoadFingerprint.compute(donor), report::mergeInto));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, commit.outcome());
+        }
+        try (var store = new RoadChunkStore(root)) {
+            var saved = store.loadByFingerprint(RoadFingerprint.compute(branch));
+            var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(saved, 0);
+            assertEquals(2, masks.protectedGapCount());
+            assertTrue(masks.protectedGapAt(4) && masks.protectedGapAt(5));
+            assertTrue(masks.networkReuseAt(4));
+            assertEquals(List.of("dependency-lost-support"), saved.spans().stream()
+                    .filter(span -> span.type() == SpanType.PROTECTED_GAP)
+                    .map(RoadSpan::reason).toList());
+            assertEquals(upper, store.loadByFingerprint(RoadFingerprint.compute(upper)));
+            assertEquals(SpanType.BRIDGE, store.loadByFingerprint(RoadFingerprint.compute(donor)).spans().getFirst().type());
+        }
+    }
+
+    @Test void survivingDeckCanSupportTheBranchUntilBothDecksRefuseTheSameStation() {
+        var donor = bridge(road(64, 1, 2, false));
+        var alternate = bridge(road(64, 5, 6, false));
+        var branch = road(64, 3, 4, true);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(List.of(donor, branch, alternate));
+            store.mergeConstructionGaps(java.util.Map.of(RoadFingerprint.compute(donor),
+                    new ConstructionGapReport(donor, List.of(4, 5))::mergeInto));
+            assertEquals(branch, store.loadByFingerprint(RoadFingerprint.compute(branch)));
+            assertEquals(alternate, store.loadByFingerprint(RoadFingerprint.compute(alternate)));
+            store.mergeConstructionGaps(java.util.Map.of(RoadFingerprint.compute(alternate),
+                    new ConstructionGapReport(alternate, List.of(5, 6))::mergeInto));
+            var saved = store.loadByFingerprint(RoadFingerprint.compute(branch));
+            var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(saved, 0);
+            assertEquals(1, masks.protectedGapCount());
+            assertTrue(masks.protectedGapAt(5));
+        }
+    }
+
+    @Test void simultaneousDonorRefusalsPropagateAcrossRoadsAndKeepDirectReasons() {
+        var donor = roadAt(64, 1, 2, line(0, 12, 0));
+        var branch = roadAt(64, 3, 4, join(line(0, 4, 1), line(4, 8, 0), line(8, 12, 1)));
+        var downstream = roadAt(64, 5, 6, join(line(4, 8, 1), line(8, 12, 1), line(12, 16, 2)));
+        branch = withSpan(branch, 4, 7, SpanType.NETWORK_REUSE, "");
+        downstream = withSpan(downstream, 4, 7, SpanType.NETWORK_REUSE, "");
+
+        branch = withSpan(branch, 4, 4, SpanType.PROTECTED_GAP, "lava-near");
+        var branchReport = new ConstructionGapReport(branch, List.of(8),
+                java.util.Map.of(8, "structure-clearance"));
+        var reports = new java.util.LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>();
+        reports.put(RoadFingerprint.compute(donor),
+                new ConstructionGapReport(donor, List.of(4, 5))::mergeInto);
+        reports.put(RoadFingerprint.compute(branch), branchReport::mergeInto);
+
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(List.of(donor, branch, downstream));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, store.mergeConstructionGaps(reports).outcome());
+        }
+
+        try (var reopened = new RoadChunkStore(root)) {
+            var savedBranch = reopened.loadByFingerprint(RoadFingerprint.compute(branch));
+            assertTrue(hasGap(savedBranch, 4, "lava-near"), "直接拒建原因优先保留");
+            assertTrue(hasGap(savedBranch, 5, "dependency-lost-support"), "失去供体的邻站写入派生缺口");
+            assertTrue(hasGap(savedBranch, 8, "structure-clearance"), "另一处直接拒建原因仍保留");
+
+            var savedDownstream = reopened.loadByFingerprint(RoadFingerprint.compute(downstream));
+            assertTrue(net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks
+                    .of(savedDownstream, 0).protectedGapAt(4),
+                    "下游道路同步获得其借道路面失效后的缺口");
+        }
+    }
+
+    @Test void constructionRefusalReasonsAreSavedPerGapAcrossReopen() {
+        var donor = road(64, 1, 2, false);
+        var report = new ConstructionGapReport(donor, List.of(4, 5, 6),
+                java.util.Map.of(4, "lava-near", 5, "lava-near", 6, "clearance"));
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(donor);
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, store.mergeConstructionGaps(
+                    java.util.Map.of(RoadFingerprint.compute(donor), report::mergeInto)).outcome());
+        }
+        try (var reopened = new RoadChunkStore(root)) {
+            var saved = reopened.loadByFingerprint(RoadFingerprint.compute(donor));
+            assertEquals(List.of("lava-near", "clearance"), saved.spans().stream().map(RoadSpan::reason).toList());
+            var encoded = RoadData.CODEC.encodeStart(NbtOps.INSTANCE, saved).getOrThrow();
+            assertEquals(saved, RoadData.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow());
+        }
+    }
+
+    @Test void overlappingGapReasonsSurviveStorageReopen() {
+        var original = road(64, 1, 2, false);
+        var first = original.roadSegmentList().get(3).middlePos();
+        var last = original.roadSegmentList().get(8).middlePos();
+        var withReasons = new RoadData(original.width(), original.roadType(), original.materials(),
+                original.slabMaterials(), original.roadSegmentList(), List.of(
+                        new RoadSpan(first, last, SpanType.PROTECTED_GAP, "fluid"),
+                        new RoadSpan(first, last, SpanType.PROTECTED_GAP, "wall-biome")),
+                original.targetY(), original.ownerA2dKey(), original.ownerB2dKey());
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(withReasons);
+        }
+        try (var reopened = new RoadChunkStore(root)) {
+            var saved = reopened.loadByFingerprint(RoadFingerprint.compute(withReasons));
+            assertEquals(List.of("fluid", "wall-biome"), saved.spans().stream().map(RoadSpan::reason).toList());
+        }
+    }
+
+    private static RoadData bridge(RoadData road) {
+        var stations = road.roadSegmentList();
+        var span = new RoadSpan(stations.get(2).middlePos(), stations.get(7).middlePos(), SpanType.BRIDGE);
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                stations, List.of(span), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static List<BlockPos> line(int startX, int endX, int z) {
+        return IntStream.range(startX, endX).mapToObj(x -> new BlockPos(x, 64, z)).toList();
+    }
+
+    @SafeVarargs
+    private static List<BlockPos> join(List<BlockPos>... sections) {
+        var points = new java.util.ArrayList<BlockPos>();
+        for (var section : sections) points.addAll(section);
+        return List.copyOf(points);
+    }
+
+    private static RoadData roadAt(int height, long a, long b, List<BlockPos> centers) {
+        var stations = centers.stream().map(point -> {
+            var elevated = point.atY(height);
+            return new RoadSegmentPlacement(elevated, List.of(elevated));
+        }).toList();
+        return new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(stations.size(), height), a, b);
+    }
+
+    private static RoadData withSpan(RoadData road, int first, int last, SpanType type, String reason) {
+        var spans = new java.util.ArrayList<>(road.spans());
+        spans.add(new RoadSpan(road.roadSegmentList().get(first).middlePos(),
+                road.roadSegmentList().get(last).middlePos(), type, reason));
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static boolean hasGap(RoadData road, int station, String reason) {
+        return road.spans().stream().anyMatch(span -> span.type() == SpanType.PROTECTED_GAP
+                && reason.equals(span.reason())
+                && span.start().getX() <= road.roadSegmentList().get(station).middlePos().getX()
+                && span.end().getX() >= road.roadSegmentList().get(station).middlePos().getX());
+    }
 
     @Test void connectionReplanningReplacesEveryOldDraftAndSurvivesReopening() {
         var store = new RoadChunkStore(root);

@@ -3,11 +3,17 @@ package net.shiroha233.roadweaver.core.model;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
-public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
+public record ConstructionGapReport(RoadData previous, List<Integer> stations, Map<Integer, String> reasons) {
+    public ConstructionGapReport(RoadData previous, List<Integer> stations) {
+        this(previous, stations, Map.of());
+    }
+
     public ConstructionGapReport {
         // 调用方提交升序站号；冻结批次，磁盘锁内只消费同一份报告。
         stations = List.copyOf(stations);
+        reasons = reasons == null ? Map.of() : Map.copyOf(reasons);
     }
 
     /** 高度或道路占地改变后，旧区块观察到的拒绝不能施加给新的施工方案。 */
@@ -41,26 +47,40 @@ public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
         }
         var spans = new ArrayList<>(current.spans());
         int first = -1, last = -1;
+        String activeReason = null;
         for (int index : stations) {
             if (blocked[index]) {
-                if (first >= 0) {
-                    spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(), SpanType.PROTECTED_GAP));
-                    first = -1;
-                }
+                if (first >= 0) addGap(spans, segments, first, last, activeReason);
+                first = -1;
+                activeReason = null;
                 continue;
             }
-            if (first >= 0 && index != last + 1) {
-                spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(), SpanType.PROTECTED_GAP));
+            String reason = reasonAt(index);
+            if (first >= 0 && (index != last + 1 || !reason.equals(activeReason))) {
+                addGap(spans, segments, first, last, activeReason);
                 first = -1;
             }
-            if (first < 0) first = index;
+            if (first < 0) {
+                first = index;
+                activeReason = reason;
+            }
             last = index;
         }
-        if (first >= 0)
-            spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(), SpanType.PROTECTED_GAP));
+        if (first >= 0) addGap(spans, segments, first, last, activeReason);
         return spans.size() == current.spans().size() ? current
                 : new RoadData(current.width(), current.roadType(), current.materials(), current.slabMaterials(),
                         segments, spans, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
+    }
+
+    private String reasonAt(int station) {
+        String reason = reasons.get(station);
+        return reason == null || reason.isBlank() ? "construction-refusal" : reason;
+    }
+
+    private static void addGap(List<RoadSpan> spans, List<RoadSegmentPlacement> segments,
+            int first, int last, String reason) {
+        spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(),
+                SpanType.PROTECTED_GAP, reason));
     }
 
 }

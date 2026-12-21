@@ -53,7 +53,7 @@ final class RoadUnitStations {
             return new Preparation(source, copy(source, normalized.segments(), source.spans(), heights));
         }
         // 先在旧站序解析端点，再按显式插站映射重绑；新增站不能抢走旧跨度的三维端点。
-        int[][] spanIndices = spanIndices(source.roadSegmentList(), source.spans());
+        int[][] spanIndices = spanIndices(source.roadSegmentList(), source.spans(), source.targetY());
         var canonical = canonicalize(normalized.segments(), source.spans(), heights,
                 remap(spanIndices, normalized.originalIndices()));
         var road = copy(source, canonical.segments(), canonical.spans(), heights);
@@ -75,7 +75,7 @@ final class RoadUnitStations {
     private static Canonical canonicalize(List<RoadSegmentPlacement> segments,
             List<RoadSpan> spans, List<Integer> heights) {
         if (ambiguousColumns(segments).isEmpty()) return new Canonical(segments, spans);
-        return canonicalize(segments, spans, heights, spanIndices(segments, spans));
+        return canonicalize(segments, spans, heights, spanIndices(segments, spans, heights));
     }
 
     private static Canonical canonicalize(List<RoadSegmentPlacement> segments,
@@ -121,7 +121,7 @@ final class RoadUnitStations {
             }
             changed |= !start.equals(span.start()) || !end.equals(span.end());
             rebound.add(start.equals(span.start()) && end.equals(span.end()) ? span
-                    : new RoadSpan(start, end, span.type()));
+                    : new RoadSpan(start, end, span.type(), span.reason()));
         }
         if (!changed) return new Canonical(segments, spans);
         ProfileCandidateScope.rebindGradePermissions(segments, result);
@@ -146,7 +146,7 @@ final class RoadUnitStations {
     }
 
     private static int[][] spanIndices(List<RoadSegmentPlacement> segments,
-            List<RoadSpan> spans) {
+            List<RoadSpan> spans, List<Integer> heights) {
         var identities = new IdentityHashMap<BlockPos, Integer>();
         var exact = new HashMap<BlockPos, List<Integer>>();
         var columns = new HashMap<Long, List<Integer>>();
@@ -164,8 +164,8 @@ final class RoadUnitStations {
                 // NBT 重开后对象身份已丢失，同层条件由规范化后的完整站序统一复核。
                 result[i][0] = result[i][1] = shared.getFirst();
             } else {
-                result[i][0] = stationIndex(span.start(), identities, exact, columns);
-                result[i][1] = stationIndex(span.end(), identities, exact, columns);
+                result[i][0] = stationIndex(span.start(), identities, exact, columns, heights);
+                result[i][1] = stationIndex(span.end(), identities, exact, columns, heights);
             }
         }
         return result;
@@ -176,7 +176,7 @@ final class RoadUnitStations {
     }
 
     private static int stationIndex(BlockPos endpoint, IdentityHashMap<BlockPos, Integer> identities,
-            Map<BlockPos, List<Integer>> exact, Map<Long, List<Integer>> columns) {
+            Map<BlockPos, List<Integer>> exact, Map<Long, List<Integer>> columns, List<Integer> heights) {
         // 首轮提取的端点仍持有原站坐标引用，仅在规范化前用它消解同提示高度的不同路腿。
         Integer identity = identities.get(endpoint);
         if (identity != null) {
@@ -185,6 +185,11 @@ final class RoadUnitStations {
         }
         var matches = exact.get(endpoint);
         if (matches == null) matches = columns.get(CoordKeys.blockXz(endpoint));
+        if (matches != null && matches.size() > 1) {
+            var finalHeightMatches = matches.stream()
+                    .filter(index -> index < heights.size() && heights.get(index) == endpoint.getY()).toList();
+            if (finalHeightMatches.size() == 1) return finalHeightMatches.getFirst();
+        }
         if (matches == null || matches.size() != 1) {
             throw ambiguous(endpoint, -1);
         }

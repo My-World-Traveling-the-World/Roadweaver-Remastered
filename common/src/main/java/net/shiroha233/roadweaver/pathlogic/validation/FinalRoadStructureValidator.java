@@ -416,7 +416,7 @@ public final class FinalRoadStructureValidator {
         for (int start = additions.nextSetBit(0); start >= 0; ) {
             int end = additions.nextClearBit(start);
             spans.add(new RoadSpan(road.roadSegmentList().get(start).middlePos(),
-                    road.roadSegmentList().get(end - 1).middlePos(), SpanType.PROTECTED_GAP));
+                    road.roadSegmentList().get(end - 1).middlePos(), SpanType.PROTECTED_GAP, "building-protection"));
             start = additions.nextSetBit(end);
         }
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
@@ -472,7 +472,7 @@ public final class FinalRoadStructureValidator {
             for (int from = hit.nextSetBit(0); from >= 0; ) {
                 int to = hit.nextClearBit(from);
                 modified.add(new RoadSpan(road.roadSegmentList().get(from).middlePos(),
-                        road.roadSegmentList().get(to - 1).middlePos(), SpanType.PROTECTED_GAP));
+                        road.roadSegmentList().get(to - 1).middlePos(), SpanType.PROTECTED_GAP, "building-protection"));
                 from = hit.nextSetBit(to);
             }
             return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),

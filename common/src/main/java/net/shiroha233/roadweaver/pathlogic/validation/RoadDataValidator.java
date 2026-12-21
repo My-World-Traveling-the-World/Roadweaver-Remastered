@@ -540,7 +540,9 @@ public final class RoadDataValidator {
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
                         && !isSingleStationCrossing(span)) continue;
                 // 同一段可能以相反方向写入两次。按恢复出的站号去重，保留同投影的另一层。
-                var key = new StationSpanKey(span.type(), Math.min(start, end), Math.max(start, end));
+                String reason = span.type() == SpanType.PROTECTED_GAP
+                        ? span.reason() : "";
+                var key = new StationSpanKey(span.type(), Math.min(start, end), Math.max(start, end), reason);
                 if (spanKeys.add(key)) normalizedSpans.add(span);
             }
         }
@@ -548,7 +550,11 @@ public final class RoadDataValidator {
                 segments, normalizedSpans, normalizedY, road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    private record StationSpanKey(SpanType type, int first, int last) {}
+    private record StationSpanKey(SpanType type, int first, int last, String reason) {
+        private StationSpanKey(SpanType type, int first, int last) {
+            this(type, first, last, "");
+        }
+    }
 
     private static boolean isSingleStationCrossing(RoadSpan span) {
         // 隧道裁去重叠站后，剩下的一站仍可能要按短跨铺设。端点必须指向同一坐标，
