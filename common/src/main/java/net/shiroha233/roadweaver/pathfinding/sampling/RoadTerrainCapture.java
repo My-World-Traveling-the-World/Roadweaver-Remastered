@@ -1,4 +1,4 @@
-/* 文件职责：按连接录制精采实际返回的三张高度图、缓存缺列和粗稿站序，供局修离线重放。 */
+/* 文件职责：按连接录制精采高度、世界生成身份、规划配置和粗稿站序，供离线重放核对。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -33,12 +33,14 @@ public final class RoadTerrainCapture implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final ThreadLocal<RoadTerrainCapture> CURRENT = new ThreadLocal<>();
     private static final AtomicInteger OPEN = new AtomicInteger();
-    static final String FORMAT = "roadweaver-terrain-v1";
+    static final String LEGACY_FORMAT = "roadweaver-terrain-v1";
+    static final String FORMAT = "roadweaver-terrain-v2";
     // 限制单个开启诊断的任务额外保留的内存。触顶、列值冲突、未结案请求均显式标为不完整。
     static final int MAX_COLUMNS = 1 << 20;
 
     record Route(String fingerprint, String dimension, long seed, int seaLevel,
-                 BlockPos from, BlockPos to, int width) {}
+                 BlockPos from, BlockPos to, int width, int schemaVersion, int dataVersion,
+                 String planningInputs) {}
 
     private final RoadTerrainCapture previous;
     private final ServerLevel level;
@@ -53,15 +55,18 @@ public final class RoadTerrainCapture implements AutoCloseable {
     private boolean closed;
 
     /** 参数为任一端点的 x,z 时两个方向都采集，on 采集全部连接。默认关闭。 */
-    public static RoadTerrainCapture begin(ServerLevel level, BlockPos from, BlockPos to, int width) {
+    public static RoadTerrainCapture begin(ServerLevel level, BlockPos from, BlockPos to, int width,
+            Supplier<String> planningInputs) {
         String filter = System.getProperty("roadweaver.recordTerrain", "off");
         if (matches(filter, from, to) && level != null) {
             try {
                 var folder = level.getServer().getWorldPath(LevelResource.ROOT)
                         .resolve("roadweaver-diagnostics").resolve("terrain");
-                var metadata = new Route(WorldgenFingerprintService.forLevel(level).namespace(),
+                var worldgen = WorldgenFingerprintService.forLevel(level);
+                var metadata = new Route(worldgen.namespace(),
                         level.dimension().location().toString(), level.getSeed(), level.getSeaLevel(),
-                        from.immutable(), to.immutable(), width);
+                        from.immutable(), to.immutable(), width, worldgen.schemaVersion(), worldgen.dataVersion(),
+                        planningInputs.get());
                 return new RoadTerrainCapture(level, folder, metadata);
             } catch (RuntimeException failure) {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -217,6 +222,9 @@ public final class RoadTerrainCapture implements AutoCloseable {
                 writePosition(out, route.from());
                 writePosition(out, route.to());
                 out.writeInt(route.width());
+                out.writeInt(route.schemaVersion());
+                out.writeInt(route.dataVersion());
+                out.writeUTF(route.planningInputs());
                 out.writeUTF(incomplete);
                 out.writeInt(choices.size());
                 for (var choice : choices) {

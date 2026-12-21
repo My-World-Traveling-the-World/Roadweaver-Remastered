@@ -120,7 +120,9 @@ public final class Road {
                             + " submittedPath=" + (submittedPath != null)
                             + " width=" + genConfig.effectiveRoadWidth(0));
         }
-        try (var capture = RoadTerrainCapture.begin(level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0));
+        try (var capture = RoadTerrainCapture.begin(
+                     level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0),
+                     () -> ConfigService.coarseReplayInputs(genConfig.pathfinding()));
              var recovery = ConnectionRecoveryBudget.begin()) {
             RoadData result = generateRoadAttempt(persistImmediately, accept);
             outcome = result == null ? "no_candidate" : "accepted";

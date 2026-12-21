@@ -33,9 +33,23 @@ public final class RecordedRoadTerrain implements AccurateHeightBackend {
     public static RecordedRoadTerrain read(Path file) throws IOException {
         try (var source = Files.newInputStream(file);
              var in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(source)))) {
-            if (!RoadTerrainCapture.FORMAT.equals(in.readUTF())) throw new IOException("地形录制格式不支持");
-            var route = new RoadTerrainCapture.Route(in.readUTF(), in.readUTF(), in.readLong(), in.readInt(),
-                    readPosition(in), readPosition(in), in.readInt());
+            String format = in.readUTF();
+            boolean hasInputManifest = RoadTerrainCapture.FORMAT.equals(format);
+            if (!hasInputManifest && !RoadTerrainCapture.LEGACY_FORMAT.equals(format)) {
+                throw new IOException("地形录制格式不支持");
+            }
+            String fingerprint = in.readUTF();
+            String dimension = in.readUTF();
+            long seed = in.readLong();
+            int seaLevel = in.readInt();
+            BlockPos from = readPosition(in);
+            BlockPos to = readPosition(in);
+            int width = in.readInt();
+            int schemaVersion = hasInputManifest ? in.readInt() : 0;
+            int dataVersion = hasInputManifest ? in.readInt() : 0;
+            String planningInputs = hasInputManifest ? in.readUTF() : "";
+            var route = new RoadTerrainCapture.Route(fingerprint, dimension, seed, seaLevel,
+                    from, to, width, schemaVersion, dataVersion, planningInputs);
             String incomplete = in.readUTF();
             if (!incomplete.isEmpty()) throw new IOException("录制不完整 " + incomplete);
             var replay = new RecordedRoadTerrain(route);
@@ -77,6 +91,9 @@ public final class RecordedRoadTerrain implements AccurateHeightBackend {
     public List<List<BlockPos>> choices() { return List.copyOf(choices); }
     public int width() { return route.width(); }
     public String fingerprint() { return route.fingerprint(); }
+    int schemaVersion() { return route.schemaVersion(); }
+    int dataVersion() { return route.dataVersion(); }
+    String planningInputs() { return route.planningInputs(); }
     public BlockPos from() { return route.from(); }
     public BlockPos to() { return route.to(); }
 

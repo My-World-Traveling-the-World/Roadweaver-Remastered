@@ -1,5 +1,19 @@
 # RoadWeaver 当前交接
 
+## 2026-12-22 R05–R09 离线收尾交接
+
+本批从 `51d4667c` 接续，两路子智能体分别复核 R05 取消隔离和 R09 共桥同输入。R05 没有发现可复现的生产缺陷。R09 新增两项回归，确认完全相同的桥段可复用，部分路幅重叠或桥面材料不同则继续独立施工。
+
+R06 的缺口事务、借道供体失效传播、替代供体和原因落盘由既有 `RoadDependencyTransactionTest`、`RoadCommitReplayTest` 覆盖。`RoadDependencyReplannerTest` 覆盖供体变化后的候选筛选。R07 的每世界每刻回填预算、未触达区块保留、切片续建及入口接线由 `DeferredChunkQueueTest` 和 `ConstructionBudgetWiringTest` 覆盖。实机耗时和同步世界生成线程表现仍需 R10。
+
+R08 地形录制采用 v2。每条录制增加世界生成命名空间指纹、指纹 schema/data 版本及当前路线规划配置快照，维度、种子、海平面、端点、路宽、候选站序与模式、实际精采高度列继续保留。`RecordedRoadTerrain.read` 仍支持 v1 文件，旧录制的新增身份字段读取为空值。配置通过道路入口按需提供给采样录制器，未增加采样包对配置包的依赖，也不会在录制开关关闭时生成配置 JSON。录制不包含完整结构快照或河流、长城保护输入，不能单独证明整条生产路线可复现。
+
+JDK 21 `verify.ps1` 道路回归 `3686/3686`，Fabric `7/7`，失败、跳过和中止均为零，GameTest 源码编译通过。Python 套件 `33/33`、冻结旧版 API `25` 份和资源 `82` 项契约、验证入口 18 个门槛案例、3 个重试案例均通过。源码规模检查覆盖 `1475` 份维护文件，最大有效行数 `993`。`:fabric:build` 和 3 个独立 API 坏包负控通过。
+
+本批验证日志位于 `build/remainder1222/`，机器结果继续写入 `common/build/reports/road-junit/summary.json`。正式 JAR `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,456,478` 字节，SHA-256 `C987AFF695BB1FCB046B9593307D05FD8A2521FD62FA978BD007F2138BF818E8`。sources JAR 为 `3,093,562` 字节，SHA-256 `83892F91D11675F7B66193FF5F1567CD8C8AAFFE78B8E6B3D4AE4C03C819E0E3`。未部署客户端包，未启动隔离服或 GameTest runtime。
+
+离线 R05–R09 范围已收尾。R04 的叠层拓扑表达没有已复现的生产失败，暂作架构限制。剩余完整 A104、整轮预热、施工耗时和客户端表现属于 R10 实机验证。
+
 ## 2026-12-21 跨层选边与借道缺口交接
 
 本批接续 `8d37caff`，多个子智能体并行检查分层候选、借道供体失效传播和缺口原因存档，生产修改由主智能体统一收口。隔离服暂停，河流→长城→道路严格串行。

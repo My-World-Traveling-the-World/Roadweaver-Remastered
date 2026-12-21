@@ -14,7 +14,7 @@ public final class AccurateSamplerFixture {
 
     public static RoadTerrainCapture capture(Path folder, List<BlockPos> path, int width) {
         var route = new RoadTerrainCapture.Route("fixture", "minecraft:overworld", 1L, 63,
-                path.getFirst(), path.getLast(), width);
+                path.getFirst(), path.getLast(), width, 2, 4189, "{\"fixture\":true}");
         var capture = new RoadTerrainCapture(null, folder, route);
         RoadTerrainCapture.recordChoices(List.of(path));
         return capture;

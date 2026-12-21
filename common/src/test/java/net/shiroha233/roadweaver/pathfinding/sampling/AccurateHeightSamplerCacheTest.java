@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -136,6 +138,9 @@ final class AccurateHeightSamplerCacheTest {
         assertEquals(end, reopened.to());
         assertEquals(5, reopened.width());
         assertEquals("fixture", reopened.fingerprint());
+        assertEquals(2, reopened.schemaVersion());
+        assertEquals(4189, reopened.dataVersion());
+        assertEquals("{\"fixture\":true}", reopened.planningInputs());
         assertEquals(route, reopened.choices().getFirst());
         assertEquals(PlannedRoute.Mode.TUNNEL, ((PlannedRoute) reopened.choices().getFirst()).modeAt(1));
         var playback = reopened.sampler(null);
@@ -147,6 +152,47 @@ final class AccurateHeightSamplerCacheTest {
         assertTrue(missing.getMessage().contains("15,-4"));
         playback.clear();
         source.clear();
+    }
+
+    @Test
+    void readsTerrainCapturesWrittenBeforeTheInputManifestWasAdded(@TempDir Path folder) throws Exception {
+        var file = folder.resolve("legacy.rwterrain.gz");
+        var start = new BlockPos(1, 64, 2);
+        var end = new BlockPos(17, 70, 2);
+        try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(file)))) {
+            out.writeUTF(RoadTerrainCapture.LEGACY_FORMAT);
+            out.writeUTF("legacy-world");
+            out.writeUTF("minecraft:overworld");
+            out.writeLong(42L);
+            out.writeInt(63);
+            writePosition(out, start);
+            writePosition(out, end);
+            out.writeInt(3);
+            out.writeUTF("");
+            out.writeInt(0);
+            out.writeInt(1);
+            out.writeLong(AccurateHeightSample.key(start.getX(), start.getZ()));
+            out.writeBoolean(false);
+            out.writeBoolean(true);
+            out.writeInt(65);
+            out.writeInt(58);
+            out.writeInt(64);
+        }
+
+        var replay = RecordedRoadTerrain.read(file);
+        assertEquals(start, replay.from());
+        assertEquals(end, replay.to());
+        assertEquals("legacy-world", replay.fingerprint());
+        assertEquals(0, replay.schemaVersion());
+        assertEquals(0, replay.dataVersion());
+        assertEquals("", replay.planningInputs());
+        assertEquals(new AccurateHeightSample(65, 58, 64), replay.samplePositions(List.of(start)).values().iterator().next());
+    }
+
+    private static void writePosition(DataOutputStream out, BlockPos position) throws IOException {
+        out.writeInt(position.getX());
+        out.writeInt(position.getY());
+        out.writeInt(position.getZ());
     }
 
     @Test

@@ -1,11 +1,17 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,5 +96,69 @@ class BridgeShareAbsorberTest {
         assertNull(BridgeShareAbsorber.blendToDeckY(List.of(), 0, 1, 64));
         List<RoadSpan> spans = List.of(new RoadSpan(new BlockPos(0, 63, 0), new BlockPos(1, 63, 0), SpanType.BRIDGE));
         assertSame(spans, BridgeShareAbsorber.retypeToReuse(spans, 5, null, null), "越界索引应原样返回");
+    }
+
+    @Test
+    void identicalThreeWayBridgeMatchesLegacyAbsorptionAndPhysicalReuse() {
+        RoadData first = bridgeRoad(1, Blocks.OAK_PLANKS, 0, 64);
+        RoadData second = bridgeRoad(3, Blocks.OAK_PLANKS, 0, 64);
+        RoadData third = bridgeRoad(5, Blocks.OAK_PLANKS, 0, 64);
+
+        var legacyRoads = new ArrayList<>(List.of(first, second, third));
+        var legacy = FrozenBridgeShareService.applyInPlace(legacyRoads, 24);
+        assertEquals(2, legacy.absorbed());
+        assertEquals(SpanType.NETWORK_REUSE, legacyRoads.get(1).spans().getFirst().type());
+        assertEquals(SpanType.NETWORK_REUSE, legacyRoads.get(2).spans().getFirst().type());
+
+        var physical = new SharedBridgeConstruction();
+        var ranges = List.of(new int[]{2, 8});
+        var ownerMask = ConstructionSpanMasks.of(first, 0);
+        physical.recordCompleted(first, ranges, ownerMask, completedBridgeStations());
+
+        assertEquals(completedBridgeStations(), physical.covered(second, ranges,
+                ConstructionSpanMasks.of(second, 0), second.roadSegmentList().size(), index -> index));
+        assertEquals(completedBridgeStations(), physical.covered(third, ranges,
+                ConstructionSpanMasks.of(third, 0), third.roadSegmentList().size(), index -> index));
+    }
+
+    @Test
+    void physicalReuseRequiresExactFootprintAndDeckMaterial() {
+        RoadData owner = bridgeRoad(1, Blocks.OAK_PLANKS, 0, 64);
+        var ranges = List.of(new int[]{2, 8});
+        var physical = new SharedBridgeConstruction();
+        physical.recordCompleted(owner, ranges, ConstructionSpanMasks.of(owner, 0), completedBridgeStations());
+
+        RoadData offset = bridgeRoad(3, Blocks.OAK_PLANKS, 2, 64);
+        var offsetLegacy = new ArrayList<>(List.of(owner, offset));
+        assertEquals(1, FrozenBridgeShareService.applyInPlace(offsetLegacy, 24).absorbed());
+        assertTrue(physical.covered(offset, ranges, ConstructionSpanMasks.of(offset, 0),
+                offset.roadSegmentList().size(), index -> index).isEmpty(),
+                "旧版距离规则会吸收只部分重叠的路幅，新版不能跳过未由主人铺设的外沿");
+
+        RoadData differentMaterial = bridgeRoad(5, Blocks.STONE_BRICKS, 0, 64);
+        var materialLegacy = new ArrayList<>(List.of(owner, differentMaterial));
+        assertEquals(1, FrozenBridgeShareService.applyInPlace(materialLegacy, 24).absorbed());
+        assertTrue(physical.covered(differentMaterial, ranges, ConstructionSpanMasks.of(differentMaterial, 0),
+                differentMaterial.roadSegmentList().size(), index -> index).isEmpty(),
+                "复用会隐藏异材质道路自己的桥面，必须保留独立施工");
+    }
+
+    private static BitSet completedBridgeStations() {
+        var built = new BitSet();
+        built.set(2, 9);
+        return built;
+    }
+
+    private static RoadData bridgeRoad(long owner, Block material, int z, int y) {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var targetY = new ArrayList<Integer>();
+        for (int x = 0; x < 11; x++) {
+            var middle = new BlockPos(x, y, z);
+            stations.add(new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south())));
+            targetY.add(y);
+        }
+        var bridge = new RoadSpan(stations.get(2).middlePos(), stations.get(8).middlePos(), SpanType.BRIDGE);
+        return new RoadData(3, 0, List.of(material.defaultBlockState()), List.of(), stations,
+                List.of(bridge), targetY, owner, owner + 1);
     }
 }
