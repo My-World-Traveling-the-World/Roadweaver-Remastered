@@ -112,6 +112,13 @@ public final class PinnedMountainDetour {
                 if (tryApproaches(turnAtEntrance(legs, side), crossings, accept)) return true;
             }
         }
+        // 低谷远在山腰窗口外时，原来的等长折返可能把最后一条路腿压在陡坎上。
+        // 先前的走法都失败后才尝试圆内长短不一的折返，沿用同一批地形和整路验收。
+        if (legs >= 4 && axis.forward(uphill.get(limiter)) >= radius) {
+            for (int side : axis.sides()) {
+                if (attempt(original, hillsideFold(limiter, legs, pitch, side), accept)) return true;
+            }
+        }
         return false;
     }
 
@@ -145,18 +152,29 @@ public final class PinnedMountainDetour {
     }
 
     private boolean attempt(MountainCrossing.Approach approach, Fold fold, Predicate<Candidate> accept) {
-        if (fold == null) return false;
+        if (fold == null) {
+            traceAttempt("fold_unavailable", -1, -1);
+            return false;
+        }
         TaskFailures.throwIfInterrupted();
         int start = fold.join() + approach.line().size() - uphill.size();
-        if (start < 0 || !approach.line().get(start).equals(uphill.get(fold.join()))) return false;
+        if (start < 0 || !approach.line().get(start).equals(uphill.get(fold.join()))) {
+            traceAttempt("join_mismatch", fold.join(), start);
+            return false;
+        }
         var line = new ArrayList<>(approach.line().subList(0, start));
         line.addAll(PathPostProcessor.densifyStationGaps(fold.controls(), 1));
         var proposal = MountainApproachProfile.solve(line, start, run, goal, terrain);
-        if (proposal == null) return false;
+        if (proposal == null) {
+            traceAttempt("profile_unavailable", fold.join(), start);
+            return false;
+        }
         int first = Math.min(approach.first(), start), last = proposal.size() - 1;
         var candidate = reverse ? new Candidate(proposal.reversed(), 0, last - first)
                 : new Candidate(proposal, first, last);
-        return accept.test(candidate);
+        boolean accepted = accept.test(candidate);
+        traceAttempt(accepted ? "accepted" : "full_route_rejected", fold.join(), start);
+        return accepted;
     }
 
     private int join(int distance) {
@@ -226,6 +244,75 @@ public final class PinnedMountainDetour {
         var controls = new ArrayList<BlockPos>();
         controls.add(axis.end());
         return foldBack(controls, legs, pitch, 0, side * (radius + 1), -side * run, false);
+    }
+
+    /** 沿圆窗的弦铺设平行路腿。高端留两条路腿的纵深，第一回头弯留在同侧山腰。 */
+    private Fold hillsideFold(int limiter, int legs, int pitch, int side) {
+        int entrance = -2 * pitch;
+        int middle = entrance + legs * pitch / 2;
+        int lateral = -side * (radius / 4);
+        int last = entrance + legs * pitch;
+        int link = join(last);
+        var landing = uphill.get(link);
+        var center = axis.point(middle, lateral);
+        if (link <= limiter || axis.forward(landing) != last
+                || Bounds.horizontalDistanceSquared(landing.getX(), landing.getZ(), center.getX(), center.getZ())
+                > (long) radius * radius) {
+            if (LocalSearchTrace.enabled()) {
+                AccurateGradeRepairPlanner.LOGGER.info("【山腰折返几何复核】 [ROAD-MOUNTAIN-PROFILE] result=outside_window join={} limiter={} forward={} expected={} radius={}",
+                        landing, limiter, axis.forward(landing), last, radius);
+            }
+            return null;
+        }
+
+        var bends = new ArrayList<BlockPos>();
+        bends.add(axis.point(entrance, 0));
+        for (int i = 0; i < legs; i++) {
+            int forward = entrance + i * pitch;
+            // 弯道两端必须同时在圆里，取离圆心较远一端的半弦长。
+            int offset = Math.max(Math.abs(forward - middle), Math.abs(forward + pitch - middle));
+            int reach = (int) Math.sqrt((long) radius * radius - (long) offset * offset);
+            int turn = i == 1 ? side * pitch : lateral + (i % 2 == 0 ? side : -side) * reach;
+            bends.add(axis.point(forward, turn));
+            bends.add(axis.point(forward + pitch, turn));
+        }
+        if (!bends.getLast().equals(landing)) bends.add(landing);
+        // 山脚附近的旧折返常会争用同一列。接回限制站，远距离时只重排相邻走廊。
+        int start = Math.max(limiter, ProfileSurfaceRepair.circleContextBoundary(uphill, link, landing, 3 * radius, -1));
+        if (start < link) bends.add(uphill.get(start));
+
+        var controls = new ArrayList<BlockPos>();
+        controls.add(axis.end());
+        // 在一个路宽内向选中的山侧偏一列再接回，给端点正前方的低地留出绕行机会。
+        if (width >= 3) {
+            controls.add(axis.point(-width / 2, side));
+            controls.add(axis.point(-width, 0));
+        }
+        for (int i = 0; i + 1 < bends.size(); i++) {
+            var corner = bends.get(i);
+            var previous = i == 0 ? controls.getLast() : bends.get(i - 1);
+            trimBend(controls, corner, previous);
+            trimBend(controls, corner, bends.get(i + 1));
+        }
+        controls.add(bends.getLast());
+        return new Fold(start, controls.reversed());
+    }
+
+    private static void traceAttempt(String result, int join, int start) {
+        if (LocalSearchTrace.enabled()) {
+            AccurateGradeRepairPlanner.LOGGER.info("【山腰折返候选结果】 [ROAD-MOUNTAIN-PROFILE] result={} join={} start={}",
+                    result, join, start);
+        }
+    }
+
+    /** 转角两边各退半个路宽。短边最多退一半，避免相邻弯心互换先后。 */
+    private void trimBend(List<BlockPos> controls, BlockPos corner, BlockPos toward) {
+        int dx = toward.getX() - corner.getX(), dz = toward.getZ() - corner.getZ();
+        int distance = Math.max(Math.abs(dx), Math.abs(dz));
+        if (distance == 0) return;
+        double fraction = Math.min(0.5D, (double) ((width + 1) / 2) / distance);
+        var point = corner.offset((int) Math.round(dx * fraction), 0, (int) Math.round(dz * fraction));
+        if (!controls.getLast().equals(point)) controls.add(point);
     }
 
     /** 村口正对陡坎时先在村外引出一段平缓的回头弯，再进入山腰。 */

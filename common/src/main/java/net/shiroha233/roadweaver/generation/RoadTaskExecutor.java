@@ -34,6 +34,7 @@ import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -303,15 +304,33 @@ public final class RoadTaskExecutor {
     }
 
     public static void safeGenerate(ServerLevel level, StructureConnection conn, long epoch) {
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long startedAt = System.nanoTime();
+        String scope = trace ? conn.from() + "->" + conn.to() : "";
+        if (trace) {
+            RoadFlowDiagnostics.log("runtime.generate.begin", scope,
+                    "dimension=" + level.dimension().location() + " epoch=" + epoch);
+        }
         try {
             if (RoadGenerationService.runtimePausedForDimension || Thread.currentThread().isInterrupted()
                     || !ThreadPoolManager.isEpoch(epoch)) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("runtime.generate.end", scope,
+                            "outcome=cancelled_before_generation duration_us="
+                                    + (System.nanoTime() - startedAt) / 1_000L);
+                }
                 RoadGenerationService.removeProcessed(level, conn);
                 return;
             }
 
             GenerationAttempt attempt = RoadGenerationService.generateRuntimeAttempt(level, conn);
             if (!ThreadPoolManager.isEpoch(epoch) || RoadGenerationService.runtimePausedForDimension) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("runtime.generate.end", scope,
+                            "outcome=discarded_after_generation epoch_current=" + ThreadPoolManager.isEpoch(epoch)
+                                    + " paused=" + RoadGenerationService.runtimePausedForDimension
+                                    + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                }
                 if (attempt.outcome().success() && attempt.outcome().road() != null) {
                     RuntimeConnectionUpdates.discard(level, attempt);
                 }
@@ -319,12 +338,25 @@ public final class RoadTaskExecutor {
                 return;
             }
             if (ConnectionDeletionService.shouldAbort(level, conn)) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("runtime.generate.end", scope,
+                            "outcome=discarded_deleted_connection duration_us="
+                                    + (System.nanoTime() - startedAt) / 1_000L);
+                }
                 if (attempt.outcome().success() && attempt.outcome().road() != null)
                     RuntimeConnectionUpdates.discard(level, attempt);
                 RoadGenerationService.removeProcessed(level, conn);
                 return;
             }
             ConnectionStatus st = attempt.result().finalStatus();
+            if (trace) {
+                RoadFlowDiagnostics.log("runtime.generate.result", scope,
+                        "generation_success=" + attempt.outcome().success()
+                                + " final_status=" + st
+                                + " road_stations=" + (attempt.outcome().road() == null
+                                        ? 0 : attempt.outcome().road().roadSegmentList().size())
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
             // 阶段计时有变化时最多每10分钟汇总一次运行期统计。
 
             DetailedRoadGenerationStats.logSummaryIfDue();
@@ -338,6 +370,11 @@ public final class RoadTaskExecutor {
             RoadGenerationService.removeProcessed(level, conn);
             TaskFailures.rethrowIfCancelledOrFatal(t);
             if (ConnectionDeletionService.shouldAbort(level, conn)) return;
+            if (trace) {
+                RoadFlowDiagnostics.log("runtime.generate.exception", scope,
+                        "type=" + t.getClass().getSimpleName()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
             RoadGenerationService.LOGGER.error("【异步道路连接生成失败】 " + "Asynchronous road generation failed for connection {} -> {}", conn.from(), conn.to(), t);
             RoadGenerationService.executeOnMainThread(level, epoch, () -> {
                 if (ConnectionDeletionService.shouldAbort(level, conn)) {

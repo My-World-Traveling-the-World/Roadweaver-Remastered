@@ -24,27 +24,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
     @Test
-    void siblingFoldCandidatesReuseTheParentPathBufferAndReplaceItsEndpoint() {
+    void siblingFoldCandidatesReuseOnlyTheParentPathAndModes() {
         var root = new AccurateGradeRepairPlanner.Node(0, 64, 0, -1, 0.0D, 0.0D, 0, 0.0D, null);
         var parent = new AccurateGradeRepairPlanner.Node(1, 64, 0, 0, 1.0D, 1.0D, 0, 1.0D, root);
         var buffer = new LocalRouteSearch.FoldCandidatePathBuffer(true);
-        var first = buffer.update(parent, 2, 65, 0);
+        assertTrue(buffer.prepareParent(parent));
+        var first = buffer.path();
         var modes = buffer.tunnelModes();
-        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 65, 0)), first);
-        assertArrayEquals(new boolean[]{true, true, true}, modes);
+        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0)), first);
+        assertArrayEquals(new boolean[]{true, true}, modes);
 
-        var sibling = buffer.update(parent, 2, 63, 1);
-        assertTrue(first == sibling);
+        assertFalse(buffer.prepareParent(parent));
+        assertTrue(first == buffer.path());
         assertTrue(modes == buffer.tunnelModes());
-        assertEquals(new BlockPos(2, 63, 1), sibling.getLast());
-        assertEquals(3, sibling.size());
 
         var child = new AccurateGradeRepairPlanner.Node(2, 64, 0, 0, 2.0D, 2.0D, 0, 2.0D, parent);
-        var nextParent = buffer.update(child, 3, 64, 1);
-        assertFalse(sibling == nextParent);
-        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0),
-                new BlockPos(2, 64, 0), new BlockPos(3, 64, 1)), nextParent);
-        assertArrayEquals(new boolean[]{true, true, true, true}, buffer.tunnelModes());
+        assertTrue(buffer.prepareParent(child));
+        assertFalse(first == buffer.path());
+        assertEquals(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0)), buffer.path());
+        assertArrayEquals(new boolean[]{true, true, true}, buffer.tunnelModes());
     }
 
     @Test void localSearchDistributesBothElevatedAndBuriedApproaches() {

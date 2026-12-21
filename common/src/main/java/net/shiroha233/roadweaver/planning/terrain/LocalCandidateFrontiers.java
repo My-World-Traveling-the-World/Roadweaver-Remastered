@@ -35,6 +35,8 @@ final class LocalCandidateFrontiers {
     private final long deadline;
     private Frontier active = cost;
     private boolean lengthTried;
+    private boolean reserveFirstCandidate;
+    private long costFirstDeadline;
     private int lengthLimit;
     private long lengthDeadline;
     private int costExpanded;
@@ -50,11 +52,20 @@ final class LocalCandidateFrontiers {
         offer(first);
     }
 
+    /** 深洞造价可能让搜索长期停留在洞口。用剩余墙钟设定切换点，避免采样占用的时间再次计入。 */
+    void reserveTunnelCandidate(long now) {
+        reserveFirstCandidate = enabled;
+        costFirstDeadline = now + (deadline - now) / 2L;
+    }
+
     boolean prepare(int expanded, long now) {
         if (active.length) {
             if (active.open.isEmpty()) resumeCost("queue_empty", expanded);
             else if (expanded >= lengthLimit) resumeCost("state_slice", expanded);
             else if (now >= lengthDeadline) resumeCost("wall_slice", expanded);
+        } else if (reserveFirstCandidate && !cost.open.isEmpty()
+                && (expanded >= stateLimit / 2 || now >= costFirstDeadline)) {
+            startLength(expanded, now, "no_cost_candidate");
         }
         return !active.open.isEmpty();
     }
@@ -94,7 +105,12 @@ final class LocalCandidateFrontiers {
             resumeCost("candidate_rejected", expanded);
             return;
         }
-        if (!enabled || lengthTried) return;
+        if (enabled && !lengthTried) startLength(expanded, now, "candidate_rejected");
+    }
+
+    /** 只试一次。长度目标最多使用剩余状态和时间的一半，原造价队列保留父链供继续搜索。 */
+    private void startLength(int expanded, long now, String trigger) {
+        reserveFirstCandidate = false;
         lengthTried = true;
         int states = (stateLimit - expanded) / 2;
         long nanos = (deadline - now) / 2L;
@@ -105,8 +121,8 @@ final class LocalCandidateFrontiers {
         active = new Frontier(true, Comparator.comparingDouble((Node node) -> node.length()
                 + Math.hypot(node.x() - (double) goalX, node.z() - (double) goalZ)).thenComparingDouble(Node::cost));
         offer(first);
-        LOGGER.info("【局部候选转入独立长度目标】 [ROAD-LOCAL-OBJECTIVE] objective=horizontal_length expanded={} sliceStates={} sliceMs={} totalLimit={} budget=shared",
-                expanded, states, nanos / 1_000_000L, stateLimit);
+        LOGGER.info("【局部候选转入独立长度目标】 [ROAD-LOCAL-OBJECTIVE] objective=horizontal_length expanded={} sliceStates={} sliceMs={} totalLimit={} budget=shared trigger={}",
+                expanded, states, nanos / 1_000_000L, stateLimit, trigger);
     }
 
     boolean hasWork() { return !active.open.isEmpty() || !cost.open.isEmpty(); }

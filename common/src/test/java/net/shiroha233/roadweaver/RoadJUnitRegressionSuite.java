@@ -445,6 +445,10 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.HeightDetourGeometryTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.LocalSearchTraceTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.LocalCandidateFrontiersTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.TerrainProfileModeAUTOBehaviorTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.path.PlannedPathCacheBatchWriteTest"),

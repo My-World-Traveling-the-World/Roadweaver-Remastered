@@ -142,7 +142,10 @@ class ConstructionBudgetWiringTest {
             assertEquals(compact(body),compact(live.get(name).getFirst()),name);
         };
         var initial=(VariableTree)statements.get(0);
-        same.accept("loadInitial","{return "+initial.getInitializer()+";}");
+        var loadInitial=compact(live.get("loadInitial").getFirst());
+        assertTrue(loadInitial.contains(compact("RoadChunkPlan plan = "
+                + initial.getInitializer() + ";")) && loadInitial.contains("returnplan;"),
+                "计划加载诊断不能改变 checkedPlan 与缓存计划的选择");
         var empty=(IfTree)statements.get(1);
         // 临时不可用先拒绝，再沿用冻结入口的空计划判据。
         same.accept("isEmpty","{plan.requireAvailable();return "+((ParenthesizedTree)empty.getCondition()).getExpression()+";}");
@@ -154,7 +157,9 @@ class ConstructionBudgetWiringTest {
         assertTrue(prepareSlice.contains("intdx=nextPreparation/3-1;intdz=nextPreparation%3-1;"));
         assertTrue(prepareSlice.contains(compact("WorldgenAvoidance.prepareConstructionChunk("
                 +"world,new ChunkPos(currentChunk.x+dx,currentChunk.z+dz));")));
-        assertTrue(prepareSlice.endsWith(compact("return ++nextPreparation==9;}")));
+        assertTrue(prepareSlice.contains(compact("return ++nextPreparation==9;"))
+                && prepareSlice.contains("RoadFlowDiagnostics.log(\"construction.prepare.neighbor\""),
+                "邻块预备仍按九块顺序推进并记录单块耗时");
         same.accept("process", "{while(!processSlice(plan)) {}}");
         var paint = compact(live.get("processSlice").getFirst());
         assertTrue(paint.contains("sliceConstruction.processRoadSlice(slice,sharedBridges)"));
@@ -165,22 +170,34 @@ class ConstructionBudgetWiringTest {
                         && paint.contains("malformedRoads.add(fingerprint)")
                         && paint.contains("incompleteRoads.add(fingerprint)"),
                 "格式错误切片进入未施工结案，不应进入正常站点循环");
-        assertTrue(paint.contains("if(!activeSlice.advance(incremental))returnfalse;"));
+        assertTrue(paint.contains("if(!activeSlice.advance(incremental)){")
+                && paint.contains("returnfalse;"));
         assertTrue(paint.contains("activeSlice.finish().getAsBoolean()"));
         var repair=(IfTree)statements.get(13);
-        same.accept("repairRefusals","{RefusalRepair result=persistConstructionRefusalGaps(server,refusals);"
-                +"refusalWriteFailed=result==RefusalRepair.WRITE_FAILED;return result==RefusalRepair.APPLIED;}");
+        var repairRefusals=compact(live.get("repairRefusals").getFirst());
+        assertTrue(repairRefusals.contains(compact("RefusalRepair result = "
+                + "persistConstructionRefusalGaps(server, refusals);"))
+                && repairRefusals.contains("refusalWriteFailed=result==RefusalRepair.WRITE_FAILED;")
+                && repairRefusals.contains("returnresult==RefusalRepair.APPLIED;")
+                && repairRefusals.contains("RoadFlowDiagnostics.log(\"construction.refusal_repair\""),
+                "拒建重写仍按原提交结果结案并记录耗时");
         var repairBody=((BlockTree)repair.getThenStatement()).getStatements();
         var refreshed=(VariableTree)repairBody.get(1);
-        same.accept("loadRefreshed","{return "+refreshed.getInitializer()+";}");
+        var loadRefreshed=compact(live.get("loadRefreshed").getFirst());
+        assertTrue(loadRefreshed.contains(compact("RoadChunkPlan plan = "
+                + refreshed.getInitializer() + ";")) && loadRefreshed.contains("returnplan;"),
+                "缺口重写后仍须读取新版本施工计划");
         // 已落盘的普通保护原因可清掉，危险拒建须跨重放继续控制未施工结案。
         same.accept("resetRefusals","{for(RefusalAccumulator refusal:refusals.values()){"
                 +"refusal.stations().values().removeIf((reason)->!RoadSliceConstruction.mustRemainUnbuilt(reason));}"
                 +"refusals.values().removeIf((refusal)->refusal.stations().isEmpty());}");
         assertTrue(paint.contains("decorationStamp=plan.densityStamp();"));
         same.accept("decorate","{DecorationExecutor.tryPlaceDecorations(decorations,currentChunk,this::roadOccupied);}");
-        same.accept("commitCompleted","{for(long roadFingerprint : completedRoads){"
-                +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markComplete(server,currentChunk,roadFingerprint));}}");
+        var commitCompleted=compact(live.get("commitCompleted").getFirst());
+        assertTrue(commitCompleted.contains(compact("markCurrentConstruction(roadFingerprint, "
+                + "() -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));"))
+                && commitCompleted.contains("RoadFlowDiagnostics.log(\"construction.ledger.complete\""),
+                "施工完工记录保持原提交入口并输出提交耗时");
         assertTrue(compact(live.get("markCurrentConstruction").getFirst()).contains(
                 compact("if(!RoadShardStorage.commitConstruction(server,roadFingerprint,constructionVersions.get(roadFingerprint),mark))"
                         +"throw new RoadChunkPlan.Deferred();")));
@@ -211,8 +228,11 @@ class ConstructionBudgetWiringTest {
                 "newRoadChunkConstruction(world,server,currentChunk,random,cfg,checkedPlan).run()")));
         var entry=methods("worldgen/road/RoadChunkConstruction.java").get("run").stream()
                 .map(ConstructionBudgetWiringTest::compact).toList();
-        assertTrue(entry.stream().anyMatch(body->body.contains(
-                ".run(server.dimension().location()+\":\"+currentChunk.x+\",\"+currentChunk.z)")));
+        assertTrue(entry.stream().anyMatch(body -> body.contains("newConstructionChunkTransaction")
+                        && body.contains(".run(scope)")
+                        && body.contains("RoadFlowDiagnostics.log")
+                        && body.contains("construction.chunk.end")),
+                "道路区块仍通过正式事务入口执行，并记录真实结束节点 " + entry);
         var run=methods("pathlogic/construction/ConstructionChunkTransaction.java").get("run").stream()
                 .map(ConstructionBudgetWiringTest::compact).toList();
         assertTrue(run.contains("{returnexecute(ConstructionPhaseTiming.wrap(access,context));}"));

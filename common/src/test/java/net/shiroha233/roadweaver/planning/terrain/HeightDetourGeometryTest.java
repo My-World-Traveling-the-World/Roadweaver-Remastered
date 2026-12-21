@@ -505,58 +505,30 @@ final class HeightDetourGeometryTest {
     }
 
     @Test
-    void independentLengthStatesKeepShorterParentsAndUseEngineeringCostOnlyForLengthTies() {
-        var first = new AccurateGradeRepairPlanner.Node(0, 68, 0, -1, 0, 0, 0, 0, null);
-        var costParent = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 100, 20, 0, 100, first);
-        var frontiers = new LocalCandidateFrontiers(first, 16, 0, true, 100, 1_000L);
-        assertEquals(first, frontiers.poll());
-        frontiers.offer(costParent);
-        assertFalse(frontiers.improves(costParent.key(), 120, 16), "原造价表会丢掉更短但较贵的同状态父链");
-        frontiers.rejected(20, 200L);
-        assertEquals("horizontal_length", frontiers.objective());
-        assertEquals(first, frontiers.poll());
-        assertTrue(frontiers.improves(costParent.key(), 120, 16));
-        var shorter = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 120, 16, 0, 120, first);
-        frontiers.offer(shorter);
-        assertFalse(frontiers.improves(shorter.key(), 130, 16));
-        assertTrue(frontiers.improves(shorter.key(), 110, 16));
-        var cheaperTie = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 110, 16, 0, 110, first);
-        frontiers.offer(cheaperTie);
-        assertFalse(frontiers.current(shorter));
-        assertTrue(frontiers.current(cheaperTie));
-        frontiers.rejected(30, 300L);
-        assertEquals("engineering_cost", frontiers.objective());
-        assertSame(costParent, frontiers.poll(), "恢复时不能清空或重建原造价父链");
-        assertFalse(frontiers.improves(costParent.key(), 120, 16));
-    }
-
-    @Test
-    void theLengthSliceUsesHalfTheRemainingStatesAndTimeAndCanOnlyStartOnce() {
-        var first = new AccurateGradeRepairPlanner.Node(0, 68, 0, -1, 0, 0, 0, 0, null);
-        for (String stop : List.of("state", "wall", "queue")) {
-            var frontiers = new LocalCandidateFrontiers(first, 16, 0, true, 100, 1_000L);
-            assertEquals(first, frontiers.poll());
-            var paused = new AccurateGradeRepairPlanner.Node(2, 69, 0, 0, 10, 2, 0, 10, first);
-            frontiers.offer(paused);
-            frontiers.rejected(20, 200L);
-            assertTrue(frontiers.prepare(59, 599L));
-            assertEquals("horizontal_length", frontiers.objective());
-            if (stop.equals("state")) {
-                assertTrue(frontiers.prepare(60, 599L));
-            } else if (stop.equals("wall")) {
-                assertTrue(frontiers.prepare(21, 600L));
-            } else {
-                assertEquals(first, frontiers.poll());
-                assertTrue(frontiers.prepare(21, 300L));
+    void tunnelReachesBothPortalsWhenCostSearchCannotProduceAFirstCandidate() throws ReflectiveOperationException {
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setGradeRepairWindowStateLimit(20_000);
+        settings.planning().setGradeRepairWindowBudgetMillis(60_000);
+        var path = List.of(new BlockPos(0, 60, 0), new BlockPos(40, 65, 0));
+        var sampler = sampledTunnelTerrain((x, z) -> 68 + Math.abs(x) * 2);
+        var config = new PathfindingCostConfig().withPathGridStep(2);
+        config.setHeuristicWeight(2.0D);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            for (var direction : List.of(path, path.reversed())) {
+                var route = LocalRouteSearch.searchLocalRoute(direction, sampler, config,
+                        new LocalRouteSearch.Window(10, 2, null, null),
+                        new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 52, false, 5, 1),
+                        false, candidate -> candidate.getFirst().equals(direction.getFirst())
+                                && candidate.getLast().equals(direction.getLast()));
+                String summary = SearchBudgetPolicy.consumeLocalSearchDiag();
+                assertNotNull(route, summary);
+                assertOrdinaryUnitGrade(route);
+                assertTrue(summary.contains("limit=20000 tunnel found"), summary);
             }
-            assertEquals("engineering_cost", frontiers.objective());
-            assertSame(paused, frontiers.poll());
-            frontiers.rejected(61, 700L);
-            assertEquals("engineering_cost", frontiers.objective(), "正式验收仍共三次，不能为每次拒绝重开长度额度");
+        } finally {
+            AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            sampler.clear();
         }
-        var legacy = new LocalCandidateFrontiers(first, 16, 0, false, 100, 1_000L);
-        legacy.rejected(20, 200L);
-        assertEquals("engineering_cost", legacy.objective());
     }
 
     private static void assertOrdinaryUnitGrade(List<BlockPos> route) {

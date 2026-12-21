@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import net.shiroha233.roadweaver.route.PlayerRoute;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAttempt;
@@ -36,12 +37,30 @@ final class RuntimeConnectionUpdates {
     /** 主线程接纳实际结果后才安排补建；撤销或迟到结果释放其未接纳的道路。 */
     static void publish(ServerLevel level, long epoch, StructureConnection original, GenerationAttempt attempt,
             Consumer<PlayerRoute> accepted, Runnable released) {
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long queuedAt = trace ? System.nanoTime() : 0L;
+        String scope = trace ? original.from() + "->" + original.to() : "";
+        if (trace) {
+            RoadFlowDiagnostics.log("runtime.publish.queued", scope,
+                    "epoch=" + epoch + " status=" + attempt.result().finalStatus());
+        }
         Runnable publication = () -> {
+            String outcome = "exception";
             try {
                 var playerRoute = RouteBuildRegistry.routeFor(level, original);
-                if (!ThreadPoolManager.isEpoch(epoch) || ConnectionDeletionService.shouldAbort(level, original)
-                        || !result(level, original, attempt.connection(), attempt.result().finalStatus(),
-                                ConnectionStatus.GENERATING)) {
+                if (!ThreadPoolManager.isEpoch(epoch)) {
+                    outcome = "discarded_stale_epoch";
+                    discard(level, attempt);
+                    return;
+                }
+                if (ConnectionDeletionService.shouldAbort(level, original)) {
+                    outcome = "discarded_deleted_connection";
+                    discard(level, attempt);
+                    return;
+                }
+                if (!result(level, original, attempt.connection(), attempt.result().finalStatus(),
+                        ConnectionStatus.GENERATING)) {
+                    outcome = "discarded_status_update_rejected";
                     discard(level, attempt);
                     return;
                 }
@@ -50,8 +69,21 @@ final class RuntimeConnectionUpdates {
                 accepted.accept(playerRoute);
                 if (road != null) ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS,
                         () -> PublishedRoadsideContent.prepare(level, road));
+                outcome = "published";
+            } catch (RuntimeException | Error failure) {
+                outcome = "exception:" + failure.getClass().getSimpleName();
+                throw failure;
             } finally {
-                released.run();
+                try {
+                    released.run();
+                } finally {
+                    if (trace) {
+                        RoadFlowDiagnostics.log("runtime.publish.end", scope,
+                                "outcome=" + outcome + " status=" + attempt.result().finalStatus()
+                                        + " effective=" + attempt.connection().from() + "->" + attempt.connection().to()
+                                        + " queue_to_publish_us=" + (System.nanoTime() - queuedAt) / 1_000L);
+                    }
+                }
             }
         };
         var server = level.getServer();

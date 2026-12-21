@@ -1,10 +1,9 @@
 /* 文件职责：让局部搜索比较窗口外路腿，草稿高度只影响造价，不能直接裁掉可调坡方案。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 
@@ -15,7 +14,7 @@ final class ExteriorRouteContext implements AccurateGradeRepairPlanner.EdgeObsta
     private record Edge(BlockPos from, BlockPos to, boolean entry, double distanceToJoin) {}
 
     private final AccurateGradeRepairPlanner.EdgeObstacle obstacle;
-    private final Map<Long, List<Edge>> nearby = new HashMap<>();
+    private final Long2ObjectOpenHashMap<List<Edge>> nearby = new Long2ObjectOpenHashMap<>();
     private final BlockPos start;
     private final BlockPos end;
     private final BlockPos beforeStart;
@@ -93,7 +92,8 @@ final class ExteriorRouteContext implements AccurateGradeRepairPlanner.EdgeObsta
                 Math.floorDiv((int) Math.floor(z), TILE_SIZE)));
         if (edges == null) return 0.0D;
         double risk = 0.0D;
-        for (var edge : edges) {
+        for (int i = 0; i < edges.size(); i++) {
+            var edge = edges.get(i);
             if (continuesAtJoin(edge, x, z, entryApproach)) continue;
             double dx = edge.to().getX() - (double) edge.from().getX();
             double dz = edge.to().getZ() - (double) edge.from().getZ();

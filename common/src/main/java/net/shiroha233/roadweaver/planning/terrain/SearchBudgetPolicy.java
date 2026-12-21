@@ -50,29 +50,33 @@ final class SearchBudgetPolicy {
 
     /** 窗口已超时时，明确的停止原因优先于状态计数。 */
     enum Outcome {
-        FOUND, NO_PATH, BUDGET_EXHAUSTED, WALL_TIMEOUT;
+        FOUND, NO_PATH, BUDGET_EXHAUSTED, WALL_TIMEOUT, EMPTY_WINDOW, MISSING_ENDPOINT;
 
         String stopReason(int expanded, int limit) {
             return switch (this) {
                 case FOUND -> "found";
                 case WALL_TIMEOUT -> "wall_timeout";
-                case NO_PATH -> expanded >= limit ? "state_limit" : "no_path";
+                case NO_PATH -> "no_path";
                 case BUDGET_EXHAUSTED -> expanded >= limit ? "state_limit" : "wall_timeout";
+                case EMPTY_WINDOW -> "prepare_empty_window";
+                case MISSING_ENDPOINT -> "prepare_missing_endpoint_height";
             };
         }
     }
 
-    static void recordLocalSearchDiag(LocalRouteSearch.Constraints constraints, int expanded, int limit,
+    static String recordLocalSearchDiag(LocalRouteSearch.Constraints constraints, int expanded, int limit,
             long startedAt, int prunedByLength, Outcome outcome) {
-        boolean budgetExhausted = outcome != Outcome.FOUND && outcome != Outcome.NO_PATH;
-        LAST_LOCAL_SEARCH_DIAG.set("expanded=" + expanded + " limit=" + limit
+        boolean budgetExhausted = outcome == Outcome.BUDGET_EXHAUSTED || outcome == Outcome.WALL_TIMEOUT;
+        String summary = "expanded=" + expanded + " limit=" + limit
                 + (constraints.allowTunnel() ? " tunnel" : " surface")
                 + (constraints.localStructureDetour() ? " localDetour" : "")
                 + (outcome == Outcome.FOUND ? " found" : " no_path")
                 + (budgetExhausted ? " budget=exhausted" : "")
                 + " stop=" + outcome.stopReason(expanded, limit)
                 + " prune=length " + prunedByLength
-                + " wallMs=" + (System.nanoTime() - startedAt) / 1_000_000L);
+                + " wallMs=" + (System.nanoTime() - startedAt) / 1_000_000L;
+        LAST_LOCAL_SEARCH_DIAG.set(summary);
+        return summary;
     }
 
     /** {@code [PLAN-LENGTH-CAP]} 出现次数（节流用）。 */

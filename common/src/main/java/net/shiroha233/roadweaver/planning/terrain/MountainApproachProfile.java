@@ -58,8 +58,16 @@ final class MountainApproachProfile {
         }
         limitTurns(line, start, 2 * half, from, to);
         // 方窗为弯内共享铺面预留余量。接不上时按实际铺面复算，避免斜路外的陡坎压低可达高度。
-        for (var bounds : approachBounds(line, start, terrain)) {
-            if (!connect(bounds, goal, from, to, terrain.limits().tunnelCoreOverburden())) continue;
+        var options = approachBounds(line, start, terrain);
+        for (int trial = 0; trial < options.size(); trial++) {
+            var bounds = options.get(trial);
+            boolean connected = connect(bounds, goal, from, to, terrain.limits().tunnelCoreOverburden());
+            if (LocalSearchTrace.enabled()) {
+                AccurateGradeRepairPlanner.LOGGER.info("【山腰接坡高度复核】 [ROAD-MOUNTAIN-PROFILE] result={} support={} stations={} join={} end={} requiredY={}/{} reachedY={}/{}",
+                        connected ? "proposed" : "grade_shortfall", trial == 0 ? "window" : "pavement",
+                        n, line.get(start), line.getLast(), bounds.ground[0], goal, bounds.upper[0], bounds.upper[n - 1]);
+            }
+            if (!connected) continue;
             var result = new ArrayList<BlockPos>(n);
             for (int i = 0; i < n; i++) result.add(line.get(i).atY(bounds.upper[i]));
             return List.copyOf(result);
@@ -92,12 +100,12 @@ final class MountainApproachProfile {
                     var column = samples.get(key);
                     if (column == null) {
                         // 改线站只要求真实铺面有样本，方窗外角不作为整条候选的拒绝条件。
-                        if (paved || x == 0 && z == 0) return List.of();
+                        if (paved || x == 0 && z == 0) return blockedColumn("missing_sample", i, center, x, z);
                         continue;
                     }
                     if (column.worldSurfaceWg() > column.oceanFloorWg()) {
                         if (!paved) continue;
-                        if (i >= start) return List.of();
+                        if (i >= start) return blockedColumn("water", i, center, x, z);
                         water = Math.max(water, column.worldSurfaceWg());
                     }
                     int y = terrain.height().applyAsInt(column);
@@ -121,6 +129,14 @@ final class MountainApproachProfile {
             }
         }
         return List.of(window, pavement);
+    }
+
+    private static List<Bounds> blockedColumn(String reason, int station, BlockPos center, int dx, int dz) {
+        if (LocalSearchTrace.enabled()) {
+            AccurateGradeRepairPlanner.LOGGER.info("【山腰改线列复核】 [ROAD-MOUNTAIN-PROFILE] result={} station={} column={},{}",
+                    reason, station, center.getX() + dx, center.getZ() + dz);
+        }
+        return List.of();
     }
 
     private static boolean connect(Bounds bounds, int goal, int[] from, int[] to, int cover) {

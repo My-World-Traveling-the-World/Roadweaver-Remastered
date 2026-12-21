@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
@@ -136,6 +137,12 @@ public final class InitialGenManager {
         int radius = Math.max(1, ConfigService.get().planning().initialPlanRadiusChunks());
         boolean sameArea = resumeStage == InitialGenerationStage.ROAD_GENERATION
                 && InitialGenerationCheckpointStore.matchesInitialArea(level, radius);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("initial.begin", level.dimension().location().toString(),
+                    "seed=" + level.getSeed() + " radius_chunks=" + radius
+                            + " resume_stage=" + (resumeStage == null ? "none" : resumeStage.name())
+                            + " same_area=" + sameArea);
+        }
         active = true;
         InitialGenerationCheckpointStore.begin(level, radius);
         total.set(0);
@@ -203,6 +210,11 @@ public final class InitialGenManager {
                 }
             }
             StructureFileStorage.pruneUnknownNonSpawnEndpoints(level);
+            long planStartedAt = System.nanoTime();
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.topology_plan.begin", level.dimension().location().toString(),
+                        "radius_chunks=" + radius);
+            }
             var planning = RoadPlanningService.initialPlanAsync(level);
             var server = level.getServer();
             if (server == null) {
@@ -215,6 +227,11 @@ public final class InitialGenManager {
 
             WorldDataProvider provider = WorldDataProvider.getInstance();
             List<StructureConnection> conns = provider.getStructureConnections(level);
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.topology_plan.end", level.dimension().location().toString(),
+                        "outcome=completed connections=" + (conns == null ? 0 : conns.size())
+                                + " duration_us=" + (System.nanoTime() - planStartedAt) / 1_000L);
+            }
             total.set(conns == null ? 0 : conns.size());
             // 路线阶段总数在村庄、出生点及状态过滤后再发布，避免把原始拓扑边数误当施工任务数。
 
@@ -222,6 +239,10 @@ public final class InitialGenManager {
                     total.get(), generating.get(), done.get(), failed.get());
             InitialPlanLifecycleOps.update(level);
         } catch (Throwable failure) {
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.begin.end", level.dimension().location().toString(),
+                        "outcome=failed type=" + failure.getClass().getSimpleName());
+            }
             TerrainSamplingSessions.forLevel(level).clearInitialBand();
             InitialPlanLifecycleOps.abort("begin", failure);
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -364,15 +385,34 @@ public final class InitialGenManager {
 
     /** 在进度面板标记长城等待阶段。前置检查负责确认就绪，兼容等待只将明确的终态失败交回开局流程。 */
     static void awaitGreatWallPrewarm(ServerLevel level) {
+        long startedAt = System.nanoTime();
         SamplingTelemetry.enterStage(
                 InitialGenerationStage.ROAD_GENERATION, "waiting_for_wall_prewarm");
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("initial.wall_prewarm.begin", level.dimension().location().toString(),
+                    "result=waiting");
+        }
         try {
             GreatWallPrewarmCompat.awaitPrewarmForInitialGeneration(level).join();
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.wall_prewarm.end", level.dimension().location().toString(),
+                        "result=ready duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
         } catch (Throwable failure) {
             // 严格入口之后仍可能收到终态失败，交给初始流程统一结案，不能继续施工。
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             if (failure.getCause() instanceof GreatWallPrewarmCompat.WallPrewarmFailedException terminal) {
+                if (RoadFlowDiagnostics.enabled()) {
+                    RoadFlowDiagnostics.log("initial.wall_prewarm.end", level.dimension().location().toString(),
+                            "result=failed duration_us=" + (System.nanoTime() - startedAt) / 1_000L
+                                    + " cause=" + terminal.getClass().getSimpleName());
+                }
                 throw terminal;
+            }
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.wall_prewarm.end", level.dimension().location().toString(),
+                        "result=not_confirmed duration_us=" + (System.nanoTime() - startedAt) / 1_000L
+                                + " cause=" + failure.getClass().getSimpleName());
             }
             LOGGER.warn("【长城兼容等待失败，恢复当前流程；本条未确认长城就绪】 " + "RoadWeaver Great Wall compatibility wait failed; resuming this flow without confirming wall readiness.", failure);
         } finally {
@@ -398,7 +438,16 @@ public final class InitialGenManager {
         if (allPlannedPositions.isEmpty()) return;
         LOGGER.info("【初始道路全局河流预热规模】 " + "RoadWeaver initial global Streams prewarm: plannedPaths={} positions={}",
                 plannedPaths, allPlannedPositions.size());
+        long startedAt = System.nanoTime();
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("initial.river_prewarm.begin", level.dimension().location().toString(),
+                    "paths=" + plannedPaths + " positions=" + allPlannedPositions.size());
+        }
         StreamsReflowingCompat.prewarmInitialRoutes(level, allPlannedPositions);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("initial.river_prewarm.end", level.dimension().location().toString(),
+                    "result=completed duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
     }
 
     record GenResult(

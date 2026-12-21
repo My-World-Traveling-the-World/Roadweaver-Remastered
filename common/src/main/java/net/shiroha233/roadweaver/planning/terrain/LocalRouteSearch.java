@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Predicate;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
@@ -119,7 +120,7 @@ final class LocalRouteSearch {
         // 绕行倍率决定陆路优先级。含水搜索失败后仍可使用超过优先预算的旱路。
         double gateFactor = Math.max(0.0D, Math.min(10.0D,
                 ConfigService.routeSettings().planning().landDetourFactor()));
-        if (gateFactor > 0.0D && corridorTouchesWater(original, sampler)) {
+        if (gateFactor > 0.0D && checkCorridorWater()) {
             long gateStartedAt = System.nanoTime();
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
             double direct = AccurateGradeRepairPlanner.horizontalDistance(original.get(0), original.get(original.size() - 1));
@@ -166,6 +167,31 @@ final class LocalRouteSearch {
         return null;
     }
 
+    /** 水域预查早于搜索窗口，单独记录这里的采样异常，原异常由调用方处理。 */
+    private boolean checkCorridorWater() {
+        if (!LocalSearchTrace.enabled()) return corridorTouchesWater(original, sampler);
+        long start = System.nanoTime();
+        try {
+            boolean wet = corridorTouchesWater(original, sampler);
+            AccurateGradeRepairPlanner.LOGGER.info("【局修走廊水域预查】 [ROAD-LOCAL-WATER] start={} goal={} stations={} wet={} sampleUs={}",
+                    original.getFirst(), original.getLast(), original.size(), wet, (System.nanoTime() - start) / 1000L);
+            return wet;
+        } catch (RuntimeException failure) {
+            traceFailure("water", failure, start);
+            throw failure;
+        }
+    }
+
+    /** 后端缺列会在返回采样表之前抛出异常，保留原消息中的坐标和中断状态。 */
+    private void traceFailure(String stage, RuntimeException failure, long start) {
+        Throwable cause = TaskFailures.unwrap(failure);
+        boolean cancelled = cause instanceof CancellationException || cause instanceof InterruptedException
+                || Thread.currentThread().isInterrupted();
+        AccurateGradeRepairPlanner.LOGGER.info("【局修中断或异常】 [ROAD-LOCAL-TRACE] stop={} stage={} start={} goal={} center={} step={} margin={} elapsedUs={} error={}",
+                cancelled ? "cancelled" : "exception", stage, original.getFirst(), original.getLast(),
+                window.conflictCenter(), window.step(), window.margin(), (System.nanoTime() - start) / 1000L, cause.toString());
+    }
+
     private static double equivalentLength(List<BlockPos> route) {
         return AccurateGradeRepairPlanner.routeLength(route)
                 + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
@@ -200,12 +226,24 @@ final class LocalRouteSearch {
         SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
         if (System.nanoTime() >= budget.deadline) {
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
-            SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, Math.max(0, budget.stateLimit - budget.expanded),
+            String summary = SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, Math.max(0, budget.stateLimit - budget.expanded),
                     budget.startedAt, 0, Outcome.WALL_TIMEOUT);
+            if (LocalSearchTrace.enabled()) {
+                AccurateGradeRepairPlanner.LOGGER.info("【局修进入窗口时已超时】 [ROAD-LOCAL-TRACE] stage=entry start={} goal={} nestedDepth={} {}",
+                        original.getFirst(), original.getLast(), budget.depth, summary);
+            }
             return null;
         }
         var search = new Search(constraints, wetBlocked, accept, budget);
-        return search.prepareTerrain() ? search.run() : null;
+        try {
+            return search.prepareTerrain() ? search.run() : null;
+        } catch (RuntimeException failure) {
+            SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
+            if (search.trace != null) {
+                traceFailure(search.trace.stage, failure, search.searchStartedAt);
+            }
+            throw failure;
+        }
     }
 
     /** 每趟单独维护队列和诊断，陆路与含水两趟共享当前走法的窗口预算。 */
@@ -232,6 +270,7 @@ final class LocalRouteSearch {
         private FoldChecks foldChecks;
         private Set<List<BlockPos>> rejectedPaths;
         private int expanded, footprintPruned, footprintDeferred, gradePruned, prunedByLength;
+        private final LocalSearchTrace trace = LocalSearchTrace.enabled() ? new LocalSearchTrace() : null;
 
         Search(Constraints constraints, boolean wetBlocked, Predicate<List<BlockPos>> accept, SearchBudget budget) {
             this.wetBlocked = wetBlocked;
@@ -260,6 +299,7 @@ final class LocalRouteSearch {
 
         /** 先分配本趟额度，再采齐地形与水域代价；采样耗时计入窗口墙钟。 */
         private boolean prepareTerrain() {
+            searchStartedAt = System.nanoTime();
             waterCosts = WaterCostModel.captureLocalCosts();
             boolean localStructureDetour = constraints.localStructureDetour();
             var inputs = new TerrainInputs(bounds, roadWidth, profilePerTwo, structureClearance, localStructureDetour, waterCosts);
@@ -267,16 +307,19 @@ final class LocalRouteSearch {
             var requests = terrain == null
                     ? bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints) : null;
             int columns = requests == null ? terrain.heights().size() : requests.size();
-            if (columns == 0) return false;
+            if (trace != null) trace.requested = columns;
+            if (columns == 0) {
+                recordOutcome(Outcome.EMPTY_WINDOW);
+                return false;
+            }
             expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(columns, allowTunnel, step, localStructureDetour);
             expandedStateLimit = budget.remainingStates(expandedStateLimit);
-            searchStartedAt = System.nanoTime();
             // 墙钟从当前走法入口计时，包含水域检查和本次需要的采样。
             searchDeadlineNanos = budget.deadline;
             if (wetBlocked) {
                 // 陆路比选最多使用四分之一总额度，其余留给允许过水的候选。
                 expandedStateLimit = Math.min(expandedStateLimit, budget.stateLimit / 4);
-                searchDeadlineNanos = Math.min(searchDeadlineNanos, searchStartedAt + budget.duration / 4L);
+                searchDeadlineNanos = Math.min(searchDeadlineNanos, System.nanoTime() + budget.duration / 4L);
             }
             if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={} nestedDepth={}",
                     SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
@@ -289,13 +332,16 @@ final class LocalRouteSearch {
             lengthSlack = 4.0D * step;
             lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();
             if (terrain == null) {
+                if (trace != null) trace.startSampling();
                 samples = sampler.samplePositions(requests);
+                if (trace != null) trace.endSampling();
                 TaskFailures.throwIfInterrupted();
                 heights = new Long2ObjectOpenHashMap<>(columns);
                 for (BlockPos request : requests) {
                     long column = key(request.getX(), request.getZ());
                     var sample = samples.get(column);
                     if (sample != null) heights.put(column, Integer.valueOf(sampler.surfaceHeight(sample)));
+                    else if (trace != null) trace.missing(request);
                 }
                 riverDistanceField = waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0
                         ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
@@ -305,11 +351,14 @@ final class LocalRouteSearch {
                 samples = terrain.samples();
                 heights = terrain.heights();
                 riverDistanceField = terrain.riverDistances();
+                if (trace != null) trace.reused = true;
             }
             riverDistanceGridW = riverDistanceField == null ? 0
                     : (bounds.maxX() - bounds.minX()) / step + 1;
 
-            return prepareEndpoints();
+            if (prepareEndpoints()) return true;
+            recordOutcome(Outcome.MISSING_ENDPOINT);
+            return false;
         }
 
         /** 固定定稿接点并建立搜索队列，逐格坡限沿用调用方的施工站口径。 */
@@ -324,6 +373,10 @@ final class LocalRouteSearch {
             offGridGoal = pinnedEndpoints && (Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0);
             Integer sampledStartY = heights.get(key(startX, startZ));
             Integer sampledGoalY = heights.get(key(goalX, goalZ));
+            if (trace != null) {
+                trace.sampledStart = sampledStartY;
+                trace.sampledGoal = sampledGoalY;
+            }
             if (sampledStartY == null || sampledGoalY == null) return false;
             startY = sampledStartY;
             goalY = sampledGoalY;
@@ -361,8 +414,11 @@ final class LocalRouteSearch {
         }
 
         private List<BlockPos> run() {
-            while (expanded < expandedStateLimit && System.nanoTime() < searchDeadlineNanos
-                    && frontiers.prepare(expanded, System.nanoTime())) {
+            if (trace != null) trace.startSearch();
+            if (allowTunnel && pinnedEndpoints) frontiers.reserveTunnelCandidate(System.nanoTime());
+            while (expanded < expandedStateLimit) {
+                long now = System.nanoTime();
+                if (now >= searchDeadlineNanos || !frontiers.prepare(expanded, now)) break;
                 Node current = frontiers.poll();
                 if (!frontiers.current(current)) continue;
                 if (current.x() == goalX && current.z() == goalZ && (!pinnedEndpoints || current.y() == goalY)) {
@@ -395,14 +451,22 @@ final class LocalRouteSearch {
                 route.set(0, start.atY(route.getFirst().getY()));
                 route.set(route.size() - 1, goal.atY(route.getLast().getY()));
                 route = AccurateGradeRepairPlanner.joinWindow(original, route);
-                if (route == null) return null;
+                if (route == null) {
+                    if (trace != null) trace.joinRejected++;
+                    return null;
+                }
             }
             TaskFailures.throwIfInterrupted();
             if (accept != null) {
-                if (rejectedPaths.contains(route)) return null;
+                if (rejectedPaths.contains(route)) {
+                    if (trace != null) trace.duplicateCandidates++;
+                    return null;
+                }
                 long acceptanceStartedAt = System.nanoTime();
+                if (trace != null) trace.stage = "validation";
                 boolean accepted = budget.accepts(accept, route);
                 TaskFailures.throwIfInterrupted();
+                if (trace != null) trace.endValidation(acceptanceStartedAt, accepted);
                 AccurateGradeRepairPlanner.LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={} validationMs={} nestedDepth={}",
                         rejectedPaths.size() + 1, frontiers.objective(), allowTunnel, roadWidth, route.size(),
                         AccurateGradeRepairPlanner.routeLength(route), current.cost(), expanded, accepted,
@@ -425,8 +489,15 @@ final class LocalRouteSearch {
         }
 
         private void recordOutcome(Outcome outcome) {
-            SearchBudgetPolicy.recordLocalSearchDiag(constraints, expanded, expandedStateLimit,
+            long finishedAt = trace == null ? 0L : System.nanoTime();
+            String summary = SearchBudgetPolicy.recordLocalSearchDiag(constraints, expanded, expandedStateLimit,
                     searchStartedAt, prunedByLength, outcome);
+            if (trace == null) return;
+            AccurateGradeRepairPlanner.LOGGER.info("【局修搜索结果】 [ROAD-LOCAL-TRACE] {} start={} goal={} center={} bounds={} radius={} step={} width={} perTwo={} floor={} wetBlocked={} nestedDepth={} heights={} gradePruned={} foldChecks={} foldPruned={} foldDeferred={} {}",
+                    summary, start, goal, conflictCenter, bounds, radius, step, roadWidth, profilePerTwo, tunnelFloorY,
+                    wetBlocked, budget.depth, heights == null ? 0 : heights.size(), gradePruned,
+                    foldChecks == null ? 0 : foldChecks.triggers, footprintPruned, footprintDeferred,
+                    trace.summary(searchStartedAt, finishedAt));
         }
 
         private void expand(Node current) {
@@ -437,8 +508,7 @@ final class LocalRouteSearch {
                 net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
                 // 定期响应任务中断，保留中断位并向上层传播取消。
                 if (Thread.currentThread().isInterrupted()) {
-                    recordOutcome(Outcome.NO_PATH);
-                    throw new java.util.concurrent.CancellationException(
+                    throw new CancellationException(
                             "interrupted during local grade repair search");
                 }
                 SamplingTelemetry.advanceCurrentRoadTask(
@@ -456,20 +526,36 @@ final class LocalRouteSearch {
                         ? startGridX + (direction & 1) * step : current.x() + AccurateGradeRepairPlanner.DIRECTIONS[direction][0] * step;
                 int nextZ = direction == neighbors ? goalZ : entryLink
                         ? startGridZ + (direction / 2) * step : current.z() + AccurateGradeRepairPlanner.DIRECTIONS[direction][1] * step;
-                if (nextX == current.x() && nextZ == current.z()) continue;
+                if (nextX == current.x() && nextZ == current.z()) {
+                    if (trace != null) trace.noMove++;
+                    continue;
+                }
                 // 同一条边折回不能靠改变 Y 爬升。施工无法为折返点确定断面，搜相邻新列继续爬坡。
-                if (parent != null && nextX == parent.x() && nextZ == parent.z()) continue;
-                if (!bounds.contains(nextX, nextZ)) continue;
+                if (parent != null && nextX == parent.x() && nextZ == parent.z()) {
+                    if (trace != null) trace.reverseEdge++;
+                    continue;
+                }
+                if (!bounds.contains(nextX, nextZ)) {
+                    if (trace != null) trace.outsideBounds++;
+                    continue;
+                }
                 if (conflictCenter != null && !(nextX == goalX && nextZ == goalZ)
                         && horizontalDistanceSquared(nextX, nextZ, conflictCenter.getX(), conflictCenter.getZ())
-                        > (long) radius * radius) continue;
+                        > (long) radius * radius) {
+                    if (trace != null) trace.outsideConflictCircle++;
+                    continue;
+                }
                 Integer terrainY = heights.get(key(nextX, nextZ));
-                if (terrainY == null) continue;
+                if (terrainY == null) {
+                    if (trace != null) trace.missingHeight++;
+                    continue;
+                }
                 // 陆路禁水检查保留已定端点，后续仍按端点高度与占地验收接坡。
                 if (wetBlocked
                         && !(nextX == goalX && nextZ == goalZ)
                         && !(nextX == startX && nextZ == startZ)
                         && WaterCostModel.isWetColumn(samples.get(AccurateHeightSample.key(nextX, nextZ)))) {
+                    if (trace != null) trace.wetBlocked++;
                     continue;
                 }
                 // 固定接坡可能高于本列地表；优先提交定稿高程，单层候选直接验收。
@@ -483,6 +569,7 @@ final class LocalRouteSearch {
                     int[] candidateYs = SearchBudgetPolicy.reachableTunnelHeights(terrainY,
                             profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
                             (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())));
+                    if (trace != null && candidateYs.length == 0) trace.noTunnelLayer++;
                     for (int nextY : candidateYs) {
                         offerHeight(current, direction, nextX, nextY, nextZ, terrainY);
                     }
@@ -495,7 +582,10 @@ final class LocalRouteSearch {
             int rise = Math.abs(nextY - current.y());
             // 地表候选的内站高度是地形提示，正式剖面可以在施工预算内挖填并重新分配坡长。
             // 只有明确承诺正式求坡的入口可推迟此判定；真实三维洞层仍按已搜索高度逐边约束。
-            if (!surfaceProfilePending && rise > Math.floor(horizontal)) return;
+            if (!surfaceProfilePending && rise > Math.floor(horizontal)) {
+                if (trace != null) trace.excessiveRise++;
+                return;
+            }
             // 搜索网格只决定一次走多远；正式新窗口逐格落站，不能按两格一站多要求一倍坡长。
             int stationParts = Math.max(1, Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z())));
             if (!surfaceProfilePending && profilePerTwo >= 0
@@ -517,9 +607,14 @@ final class LocalRouteSearch {
             }
             BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
             BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
-            if (ConflictDetector.edgeIntersectsProtected(currentPos, nextPos,
-                    Math.max(0, structureClearance))
-                    || obstacle.blocked(currentPos, nextPos)) return;
+            if (ConflictDetector.edgeIntersectsProtected(currentPos, nextPos, Math.max(0, structureClearance))) {
+                if (trace != null) trace.protectedEdges++;
+                return;
+            }
+            if (obstacle.blocked(currentPos, nextPos)) {
+                if (trace != null) trace.obstacleEdges++;
+                return;
+            }
 
             double grade = rise / Math.max(1.0D, horizontal);
             AccurateHeightSample nextSample = samples.get(AccurateHeightSample.key(nextX, nextZ));
@@ -543,14 +638,25 @@ final class LocalRouteSearch {
                     - Math.round((float) (nextY - current.y()) * (stationParts - 1) / stationParts);
             StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
             // 折返附加代价非负。连无惩罚下界都无法改善的状态，无需重建父链和洞壳。
-            if (!frontiers.improves(state, nextCost, nextLength)) return;
-            var foldClash = roadWidth > 0 && profilePerTwo >= 0 ? foldChecks.find(current, nextX, nextY, nextZ) : null;
+            if (!frontiers.improves(state, nextCost, nextLength)) {
+                if (trace != null) trace.dominated++;
+                return;
+            }
+            PathMetricsOps.LocalFoldClash foldClash = null;
+            if (roadWidth > 0 && profilePerTwo >= 0) {
+                long foldStart = trace == null ? 0L : System.nanoTime();
+                foldClash = foldChecks.find(current, nextX, nextY, nextZ);
+                if (trace != null) trace.foldNanos += System.nanoTime() - foldStart;
+            }
             if (foldClash != null) {
                 if (foldClash.deferred()) {
                     footprintDeferred++;
                     // 未确认的洞壳只能影响比选代价，完整干燥覆土尚未采齐时不能宣告无路。
                     nextCost = baseCost + 90.0D * horizontal + obstaclePenalty;
-                    if (!frontiers.improves(state, nextCost, nextLength)) return;
+                    if (!frontiers.improves(state, nextCost, nextLength)) {
+                        if (trace != null) trace.deferredDominated++;
+                        return;
+                    }
                 } else footprintPruned++;
                 if (foldClash.deferred() ? footprintDeferred <= 3 : footprintPruned <= 3) {
                     AccurateGradeRepairPlanner.LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred={}",
@@ -566,6 +672,7 @@ final class LocalRouteSearch {
             Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
                     nextWetRun, nextCost + remainingHeuristic * searchHeuristicWeight, current, incomingRise);
             frontiers.offer(next);
+            if (trace != null) trace.offered++;
         }
     }
 
@@ -612,7 +719,6 @@ final class LocalRouteSearch {
     private static final class FoldChecks {
         private final int width;
         private final boolean allowTunnel;
-        private final PathMetricsOps.LocalFoldCache sections;
         private final PathMetricsOps.CandidateBuffer candidateBuffer;
         private final FoldCandidatePathBuffer candidatePath;
         private final int startX, startZ;
@@ -624,8 +730,7 @@ final class LocalRouteSearch {
             this.allowTunnel = allowTunnel;
             this.startX = startX;
             this.startZ = startZ;
-            sections = new PathMetricsOps.LocalFoldCache(width, samples, heights);
-            candidateBuffer = sections.candidateBuffer();
+            candidateBuffer = new PathMetricsOps.LocalFoldCache(width, samples, heights).candidateBuffer();
             candidatePath = new FoldCandidatePathBuffer(allowTunnel);
         }
 
@@ -637,18 +742,16 @@ final class LocalRouteSearch {
             if (candidatePath.prepareParent(current)) {
                 candidateBuffer.prepareParent(candidatePath.path(), candidatePath.tunnelModes());
             }
-            candidatePath.update(current, nextX, nextY, nextZ);
             return candidateBuffer.findCandidate(new BlockPos(nextX, nextY, nextZ), allowTunnel);
         }
     }
 
-    /** 同一父节点的兄弟候选只替换末站，避免重复沿父链重建路径和隧道标记。 */
+    /** 只保存父链。兄弟候选的末站由稠密断面缓冲区追加，避免两处重复拼接。 */
     static final class FoldCandidatePathBuffer {
         private final boolean allowTunnel;
         private Node parent;
         private List<BlockPos> path = List.of();
         private boolean[] tunnelModes = new boolean[0];
-        private boolean candidateAdded;
 
         FoldCandidatePathBuffer(boolean allowTunnel) {
             this.allowTunnel = allowTunnel;
@@ -660,22 +763,7 @@ final class LocalRouteSearch {
             tunnelModes = new boolean[path.size()];
             Arrays.fill(tunnelModes, allowTunnel);
             parent = current;
-            candidateAdded = false;
             return true;
-        }
-
-        List<BlockPos> update(Node current, int nextX, int nextY, int nextZ) {
-            prepareParent(current);
-            var endpoint = new BlockPos(nextX, nextY, nextZ);
-            if (candidateAdded) {
-                path.set(path.size() - 1, endpoint);
-            } else {
-                path.add(endpoint);
-                tunnelModes = Arrays.copyOf(tunnelModes, path.size());
-                tunnelModes[path.size() - 1] = allowTunnel;
-                candidateAdded = true;
-            }
-            return path;
         }
 
         List<BlockPos> path() {

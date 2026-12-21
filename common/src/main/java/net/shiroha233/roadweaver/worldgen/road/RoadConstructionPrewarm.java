@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
@@ -42,17 +43,55 @@ final class RoadConstructionPrewarm {
 
     /** 空区块键只用于开局类初始化，其余请求按区块去重，前台不等待后台任务。 */
     void request(ChunkPos chunk, BooleanSupplier current, Runnable action) {
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long requestedAt = trace ? System.nanoTime() : 0L;
+        String scope = chunk == null ? "construction-classes" : chunk.x + "," + chunk.z;
         var ticket = new CompletableFuture<Void>();
         synchronized (this) {
-            if (closed || pending.containsKey(chunk) || pending.size() >= MAX_PENDING) return;
+            if (closed || pending.containsKey(chunk) || pending.size() >= MAX_PENDING) {
+                if (trace) {
+                    String reason = closed ? "session_closed"
+                            : pending.containsKey(chunk) ? "already_pending" : "capacity_reached";
+                    RoadFlowDiagnostics.log("construction.prewarm.request", scope,
+                            "result=not_queued reason=" + reason + " pending=" + pending.size());
+                }
+                return;
+            }
             pending.put(chunk, ticket);
+        }
+        if (trace) {
+            RoadFlowDiagnostics.log("construction.prewarm.request", scope,
+                    "result=queued pending=" + pending.size());
         }
         try {
             var job = submit.apply(() -> {
-                if (ticket.isCancelled() || !current.getAsBoolean()) return null;
-                TaskFailures.throwIfInterrupted();
-                action.run();
-                return null;
+                if (ticket.isCancelled() || !current.getAsBoolean()) {
+                    if (trace) {
+                        RoadFlowDiagnostics.log("construction.prewarm.run", scope,
+                                "result=skipped reason=" + (ticket.isCancelled() ? "cancelled" : "stale_session")
+                                        + " queue_wait_us=" + (System.nanoTime() - requestedAt) / 1_000L);
+                    }
+                    return null;
+                }
+                long startedAt = System.nanoTime();
+                try {
+                    TaskFailures.throwIfInterrupted();
+                    action.run();
+                    if (trace) {
+                        RoadFlowDiagnostics.log("construction.prewarm.run", scope,
+                                "result=completed queue_wait_us=" + (startedAt - requestedAt) / 1_000L
+                                        + " work_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                    }
+                    return null;
+                } catch (RuntimeException | Error failure) {
+                    if (trace) {
+                        RoadFlowDiagnostics.log("construction.prewarm.run", scope,
+                                "result=failed type=" + failure.getClass().getSimpleName()
+                                        + " queue_wait_us=" + (startedAt - requestedAt) / 1_000L
+                                        + " work_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                    }
+                    throw failure;
+                }
             });
             ticket.whenComplete((value, failure) -> {
                 if (ticket.isCancelled()) job.cancel(true);
@@ -62,12 +101,22 @@ final class RoadConstructionPrewarm {
                 if (failure == null) ticket.complete(null);
                 else {
                     ticket.completeExceptionally(failure);
+                    if (trace) {
+                        RoadFlowDiagnostics.log("construction.prewarm.complete", scope,
+                                "result=failed type=" + failure.getClass().getSimpleName()
+                                        + " total_us=" + (System.nanoTime() - requestedAt) / 1_000L);
+                    }
                     if (!job.isCancelled()) LOGGER.debug("【施工预备未完成，保留后续重试】 chunk={}", chunk, failure);
                 }
             });
         } catch (RuntimeException | Error failure) {
             synchronized (this) { pending.remove(chunk, ticket); }
             ticket.completeExceptionally(failure);
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.prewarm.request", scope,
+                        "result=submit_failed type=" + failure.getClass().getSimpleName()
+                                + " total_us=" + (System.nanoTime() - requestedAt) / 1_000L);
+            }
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.debug("【施工预备暂未入队，保留后续重试】 chunk={}", chunk, failure);
         }

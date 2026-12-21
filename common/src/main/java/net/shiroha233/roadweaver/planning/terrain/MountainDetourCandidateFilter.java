@@ -13,7 +13,8 @@ public final class MountainDetourCandidateFilter {
 
     /** 先查整条路线，越界时可以省去后续的建筑快照更新。 */
     public static boolean allowsRoute(PathfindingCostConfig route, List<BlockPos> candidate) {
-        return RawPathSearch.allowedByCorridor(route, candidate);
+        if (RawPathSearch.allowedByCorridor(route, candidate)) return true;
+        return rejected("corridor", null, null);
     }
 
     /** 村口禁区、实体点和跨边障碍只约束本次改动的路段。 */
@@ -32,16 +33,25 @@ public final class MountainDetourCandidateFilter {
     public static boolean allowsFootprintChange(PathfindingCostConfig village, List<RoadSegmentPlacement> changed,
             Predicate<BlockPos> blockedColumn, BiPredicate<BlockPos, BlockPos> blockedEdge) {
         var centers = changed.stream().map(RoadSegmentPlacement::middlePos).toList();
-        if (!RawPathSearch.allowedByCorridor(village, centers)) return false;
+        if (!RawPathSearch.allowedByCorridor(village, centers)) return rejected("village_corridor", null, null);
         BlockPos previous = centers.getFirst();
         for (var station : changed) {
             var center = station.middlePos();
             for (var column : station.positions()) {
-                if (blockedColumn.test(column.atY(center.getY()))) return false;
+                var point = column.atY(center.getY());
+                if (blockedColumn.test(point)) return rejected("protected_column", center, point);
             }
-            if (blockedEdge.test(previous, center)) return false;
+            if (blockedEdge.test(previous, center)) return rejected("blocked_edge", previous, center);
             previous = center;
         }
         return true;
+    }
+
+    private static boolean rejected(String reason, BlockPos from, BlockPos to) {
+        if (LocalSearchTrace.enabled()) {
+            AccurateGradeRepairPlanner.LOGGER.info("【山腰改线保护复核】 [ROAD-MOUNTAIN-PROFILE] result={} from={} to={}",
+                    reason, from, to);
+        }
+        return false;
     }
 }

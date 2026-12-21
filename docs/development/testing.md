@@ -76,3 +76,28 @@ python -m unittest discover -s scripts/evidence -v
 ```powershell
 python scripts/evidence/summarize_backfill_timings.py <服务端日志路径>
 ```
+
+### 局修窗口诊断
+
+在离线回放或游戏的 JVM 参数中加入 `-Droadweaver.localSearchDiagnostics=on`，日志级别使用 `INFO`。移除参数即可关闭逐趟汇总。按线程、起终点、冲突中心和 `nestedDepth` 配对，沿下列记录查找本次搜索停在哪一步。
+
+- `[ROAD-LOCAL-WATER]` 记录走廊预查。`[ROAD-LOCAL-TRACE]` 的 `wetBlocked=true` 表示先试陆路，`terrain=reused` 表示本趟沿用同一窗口的地形表。`sampledY` 是地表高度，`start` 和 `goal` 保留接回道路所用的端点。
+- `stop=state_limit` 或 `wall_timeout` 说明仍有待搜索状态。`no_path` 说明本趟队列耗尽。`cancelled` 和 `exception` 附带 `stage` 和异常原文，采样后端抛出的缺列坐标可从 `error` 读取。
+- `gradePruned`、`protected`、`obstacle`、`foldPruned` 分别记录坡度、保护、额外障碍和确定折返冲突的剪枝次数。`foldDeferred` 计入待复核的折返冲突。计数按搜索分支累计，同一列可被多次访问。
+- `[ROAD-LOCAL-OBJECTIVE]` 记录造价与长度队列共享的总额度和切换原因。`no_cost_candidate` 表示造价搜索到达切换点还没有交付候选，`candidate_rejected` 表示已有候选被退回。
+- `accepted` 和 `rejected` 只统计本趟验收回调的返回值。结合 `[ROAD-PROFILE-CANDIDATE]`、`[ROAD-PROFILE-FOOTPRINT]` 和 `[ROAD-PROFILE-SEARCH]` 核对纵坡、整幅冲突与最终接纳情况。
+- `sampleUs`、`prepareUs`、`searchUs`、`validationUs` 分别统计采样、其余准备工作、搜索和验收。`foldWithinSearchUs` 已计入 `searchUs`，嵌套局修已计入父候选的 `validationUs`。走廊预查另计。
+
+### 道路全链路节点诊断
+
+需要追踪从开局预热到区块落块的单次道路时，在游戏 JVM 参数中加入 `-Droadweaver.roadFlowDiagnostics=on`，日志级别使用 `INFO`。关闭参数或设为 `off` 后不输出 `[ROAD-FLOW]` 逐项记录。参数在诊断类首次加载时读取，启动游戏前设置。
+
+- `initial.*` 记录初始拓扑规划、河流预热、长城就绪等待、开局道路波次与恢复入口。
+- `route_batch.*` 记录候选过滤、首轮规划、局修、连通补边、保存、发布及整批结束，包含阶段耗时和实际数量。
+- `path.*`、`candidate.*` 使用连接端点关联寻路缓存命中、搜索、候选顺序、纵断面与跨度、施工高度修复、结构/路幅定稿、村口接驳和保存结果。坡度拒绝记录 `ProfileConflict` 的实际原因和站点。
+- `runtime.generate.*`、`runtime.publish.*` 区分道路生成结果和服务端连接表接纳结果，记录取消、换代、删除、状态更新拒绝、异常和排队到发布耗时。
+- `readiness.region.end`、`worldgen.plan.compile` 记录 Chunky 区域就绪与区块施工计划的实际终态、重试原因和耗时。
+- `construction.prewarm.*` 记录安全施工类与区块计划预备的排队、去重/容量跳过、执行和失败耗时。
+- `construction.*` 记录施工计划加载、九个邻块准备、道路切片让出/完成、拒建缺口重写、台账提交和事务释放。切片日志包含维度、区块和道路指纹，可与已有拒建站点日志配对。
+
+该诊断适合短时定位开局耗时、单条路线无结果和单区块施工尖峰。逐路与逐片记录量会随处理规模增长，定位结束后移除 JVM 参数即可恢复常规日志量。

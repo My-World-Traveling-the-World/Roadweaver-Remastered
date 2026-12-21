@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -124,7 +125,8 @@ public final class RoadWorldgenPlanCache {
 
     private static RoadChunkPlan compile(ServerLevel level, ChunkPos chunkPos,
                                          PlanConfig config, long revision, RoadChunkIntersection.GeometryCache geometry) {
-        return compileSafely(chunkPos, config.clearHeight(), revision, () -> {
+        long startedAt = System.nanoTime();
+        RoadChunkPlan result = compileSafely(chunkPos, config.clearHeight(), revision, () -> {
             var snapshot = RoadShardStorage.constructionSnapshot(level);
             if (snapshot == null) {
                 // 只读降级允许地图查看部分道路。施工计划不可据此写地形或把区块标空。
@@ -137,6 +139,14 @@ public final class RoadWorldgenPlanCache {
                         return entry == null ? null : new RoadChunkSlice.Source(entry.road(), entry.constructionVersion());
                     }), geometry);
         });
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("worldgen.plan.compile",
+                    level.dimension().location() + ":" + chunkPos.x + "," + chunkPos.z,
+                    "outcome=" + result.outcome() + " slices=" + result.slices().size()
+                            + " revision=" + revision
+                            + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
+        return result;
     }
 
     // 离线与生产执行同一编译正文，只有真正读取世界的两处调用允许注入。

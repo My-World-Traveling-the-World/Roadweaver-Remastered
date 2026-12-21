@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -313,6 +314,7 @@ public final class RoadPlanningReadinessIndex {
 
     private static void startPlanning(ServerLevel level, RegionKey key, Entry entry) {
         entry.attempts++;
+        entry.planningStartedAtNanos = System.nanoTime();
         int minChunkX = key.regionX * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
         int minChunkZ = key.regionZ * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
         int maxChunkX = (key.regionX + 1) * REGION_CHUNKS - 1 + PLAN_MARGIN_CHUNKS;
@@ -320,6 +322,12 @@ public final class RoadPlanningReadinessIndex {
         long epoch = ThreadPoolManager.currentEpoch();
         LOGGER.info("【开始准备Chunky区域，当前重试次数如下】 " + "RoadWeaver preparing Chunky region [{},{}], attempt={}/{} with guaranteed coordinator progress.",
                 key.regionX, key.regionZ, entry.attempts, MAX_PLAN_ATTEMPTS);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("readiness.region.begin", key.regionX + "," + key.regionZ,
+                    "attempt=" + entry.attempts + " epoch=" + epoch
+                            + " min_chunk=" + minChunkX + "," + minChunkZ
+                            + " max_chunk=" + maxChunkX + "," + maxChunkZ);
+        }
         CompletableFuture<Void> future = AsyncPlanningOps.planRectForChunkyAsync(
                 level, minChunkX << 4, minChunkZ << 4, (maxChunkX << 4) + 15, (maxChunkZ << 4) + 15)
                 .thenCompose(ignored -> regionPlanningDataReady(level, key.regionX, key.regionZ)
@@ -482,10 +490,16 @@ public final class RoadPlanningReadinessIndex {
 
     private static boolean finishPlanning(ReadinessCoverageStore store, RegionKey key, Entry entry,
                                           long epoch, Throwable failure, boolean pathsReady) {
+        long startedAt = entry.planningStartedAtNanos;
         if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch) || ENTRIES.get(key) != entry) return false;
         entry.planningFuture = null;
         if (applyCoverage(store, key, entry)) {
             ACTIVE.remove(key);
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("readiness.region.end", key.regionX + "," + key.regionZ,
+                        "result=ready source=existing_coverage attempt=" + entry.attempts
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
             return true;
         }
         Throwable problem = failure;
@@ -499,6 +513,11 @@ public final class RoadPlanningReadinessIndex {
                     if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch) || ENTRIES.get(key) != entry) return false;
                     ENTRIES.transition(key, entry, State.READY);
                     ACTIVE.remove(key);
+                    if (RoadFlowDiagnostics.enabled()) {
+                        RoadFlowDiagnostics.log("readiness.region.end", key.regionX + "," + key.regionZ,
+                                "result=ready source=planned_coverage attempt=" + entry.attempts
+                                        + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                    }
                     return true;
                 } catch (IOException | RuntimeException writeFailure) {
                     problem = writeFailure;
@@ -515,8 +534,20 @@ public final class RoadPlanningReadinessIndex {
         entry.lastFailure = problem;
         if (retry) {
             QUEUE.add(key);
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("readiness.region.end", key.regionX + "," + key.regionZ,
+                        "result=retry_queued attempt=" + entry.attempts
+                                + " cause=" + problem.getClass().getSimpleName()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
             LOGGER.warn("【Chunky区域规划失败，将重试】 " + "RoadWeaver planning retry for Chunky region [{},{}].", key.regionX, key.regionZ, problem);
         } else {
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("readiness.region.end", key.regionX + "," + key.regionZ,
+                        "result=failed attempt=" + entry.attempts
+                                + " cause=" + problem.getClass().getSimpleName()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
             LOGGER.error("【Chunky区域规划重试耗尽，准备失败】 " + "RoadWeaver could not prepare Chunky region [{},{}].", key.regionX, key.regionZ, problem);
         }
         ACTIVE.remove(key);

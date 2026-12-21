@@ -497,7 +497,7 @@ public final class PathMetricsOps {
         public boolean deferred() { return deferredReason != null; }
     }
 
-    private record LocalSection(Map<Long, Integer> heights, String deferredReason) { }
+    private record LocalSection(Map<Long, BlockPos> columns, String deferredReason) { }
 
     /**
      * 一趟局搜内复用相同局部站序的纯断面，退出搜索即释放。
@@ -506,7 +506,7 @@ public final class PathMetricsOps {
     public static final class LocalFoldCache {
         private static final int MAX_SECTIONS = 4096;
         private record Key(List<BlockPos> centers, int station, boolean tunnel) { }
-        private record Geometry(Map<Long, Integer> heights, List<BlockPos> shell) { }
+        private record Geometry(Map<Long, BlockPos> columns, List<BlockPos> shell) { }
         private final int width;
         private final Map<Long, AccurateHeightSample> samples;
         private final Map<Long, Integer> terrainHeights;
@@ -532,10 +532,13 @@ public final class PathMetricsOps {
             int reach = PathWidthRasterizer.followingStationsForOwnership(width);
             int first = Math.max(0, station - reach);
             int last = Math.min(centers.size(), station + reach + 1);
-            var key = new Key(List.copyOf(centers.subList(first, last)), station - first, tunnel);
-            var cached = sections.get(key);
+            // 查找期间父链不会变化。只有插入时才冻结站序，缓存绝不持有下一轮会改写的视图。
+            var local = centers.subList(first, last);
+            var cached = sections.get(new Key(local, station - first, tunnel));
             if (cached != null) return cached;
-            int[] profile = key.centers().stream().mapToInt(BlockPos::getY).toArray();
+            var key = new Key(List.copyOf(local), station - first, tunnel);
+            int[] profile = new int[local.size()];
+            for (int i = 0; i < profile.length; i++) profile[i] = local.get(i).getY();
             var result = sectionGeometry(key.station(), key.centers(), profile, tunnel, width);
             if (sections.size() == MAX_SECTIONS) sections.pollFirstEntry();
             sections.put(key, result);
@@ -700,31 +703,34 @@ public final class PathMetricsOps {
         if (first > last) return null;
         double reach = width + 14.0D;
         for (int later = first; later <= last; later++) {
+            LocalSection nextSection = null;
+            var b = centers.get(later);
             for (int earlier = 0; earlier < later; earlier++) {
                 var a = centers.get(earlier);
-                var b = centers.get(later);
                 if (Math.abs((long) a.getX() - b.getX()) > reach
                         || Math.abs((long) a.getZ() - b.getZ()) > reach) continue;
-                var nextSection = localSection(later, centers, profile, tunnel, width, sections, samples, terrainHeights, cache);
-                var newColumns = nextSection.heights();
-                for (var column : newColumns.entrySet()) {
-                    int x = (int) (column.getKey() >> 32), z = (int) (long) column.getKey();
+                if (nextSection == null) {
+                    nextSection = localSection(later, centers, profile, tunnel, width, sections, samples, terrainHeights, cache);
+                }
+                var oldSection = sections.get(earlier);
+                int sectionWidth = tunnel[earlier] || tunnel[later] ? width + 4 : width;
+                for (var column : nextSection.columns().entrySet()) {
+                    // 已有旧断面时只需检查共列。首次遇到须核对的高度差再计算旧断面。
+                    if (oldSection != null && !oldSection.columns().containsKey(column.getKey())) continue;
+                    var position = column.getValue();
                     int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
-                            x, z, centers, profile, earlier, 2) : profile[earlier];
-                    long separation = Math.abs((long) column.getValue() - oldY);
+                            position.getX(), position.getZ(), centers, profile, earlier, 2) : profile[earlier];
+                    long separation = Math.abs((long) position.getY() - oldY);
                     if (separation < 2 || RoadDataValidator.clearsLowerTunnel(
-                            oldY, tunnel[earlier], column.getValue(), tunnel[later])) continue;
-                    var position = new BlockPos(x, column.getValue(), z);
-                    int sectionWidth = tunnel[earlier] || tunnel[later] ? width + 4 : width;
-                    if (!RoadDataValidator.sharesApproach(centers, distance, position, earlier, later, sectionWidth)) {
-                        // 先排除正常接坡，再落旧站的列，普通斜弯不会为所有祖先重复装配洞壳。
-                        var oldSection = localSection(earlier, centers, profile, tunnel, width, sections, samples, terrainHeights, cache);
-                        if (oldSection.heights().containsKey(column.getKey())) {
-                            String reason = nextSection.deferredReason() != null
-                                    ? nextSection.deferredReason() : oldSection.deferredReason();
-                            return new LocalFoldClash(position, earlier, later, separation, tunnel[earlier] || tunnel[later], reason);
-                        }
+                            oldY, tunnel[earlier], position.getY(), tunnel[later])) continue;
+                    if (RoadDataValidator.sharesApproach(centers, distance, position, earlier, later, sectionWidth)) continue;
+                    if (oldSection == null) {
+                        oldSection = localSection(earlier, centers, profile, tunnel, width, sections, samples, terrainHeights, cache);
+                        if (!oldSection.columns().containsKey(column.getKey())) continue;
                     }
+                    String reason = nextSection.deferredReason() != null
+                            ? nextSection.deferredReason() : oldSection.deferredReason();
+                    return new LocalFoldClash(position, earlier, later, separation, tunnel[earlier] || tunnel[later], reason);
                 }
             }
         }
@@ -757,7 +763,7 @@ public final class PathMetricsOps {
                         : sampledTunnelEvidence(adjacent.shell(), samples, terrainHeights);
             }
         }
-        var section = new LocalSection(geometry.heights(), reason);
+        var section = new LocalSection(geometry.columns(), reason);
         sections.put(station, section);
         return section;
     }
@@ -767,13 +773,14 @@ public final class PathMetricsOps {
         var placement = PathWidthRasterizer.rasterizeStation(centers, width, station);
         var section = tunnel ? PlannedSectionBuilder.plannedSection(placement, station, centers, profile, station) : null;
         var columns = section == null ? placement.positions() : section.shell();
-        Map<Long, Integer> heights = new HashMap<>();
+        // 固定断面每列只生成一次投影坐标，比较各个祖先时直接复用。
+        Map<Long, BlockPos> positions = new HashMap<>();
         for (var column : columns) {
             int y = tunnel ? RoadHeightInterpolator.getInterpolatedYNear(
                     column.getX(), column.getZ(), centers, profile, station, 2) : profile[station];
-            heights.put(((long) column.getX() << 32) ^ (column.getZ() & 0xffffffffL), y);
+            positions.put(xzKey(column), column.atY(y));
         }
-        return new LocalFoldCache.Geometry(heights, section == null ? null : section.shell());
+        return new LocalFoldCache.Geometry(positions, section == null ? null : section.shell());
     }
 
     private static String sampledTunnelEvidence(List<BlockPos> shell, Map<Long, AccurateHeightSample> samples,

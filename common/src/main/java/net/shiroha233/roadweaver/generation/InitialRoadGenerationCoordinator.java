@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -54,6 +55,11 @@ final class InitialRoadGenerationCoordinator {
         var junctions = new ArrayList<StructureConnection>();
         boolean prioritize = ConfigService.routeSettings().performance().spawnFirst();
         int total = pending.size();
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("initial.routes_loaded", level.dimension().location().toString(),
+                    "seed=" + level.getSeed() + " total_connections=" + connections.size()
+                            + " pending=" + total + " spawn_first=" + prioritize);
+        }
         InitialGenManager.logWarmup("planned");
         InitialGenManager.logPersistedReuse(connections, total);
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, total);
@@ -61,6 +67,11 @@ final class InitialRoadGenerationCoordinator {
             var split = prioritize ? SpawnFirstRoutes.select(level, pending, connections)
                     : new SpawnFirstRoutes(pending, List.of(), false);
             if (split.connected()) break;
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("initial.wave.begin", level.dimension().location().toString(),
+                        "requested=" + split.first().size() + " remaining=" + split.remaining().size()
+                                + " spawn_connected=" + split.connected());
+            }
             if (!riversNotified) InitialGenManager.awaitGreatWallPrewarm(level);
             var published = generate(split.first(), connections, ThreadPoolManager.currentEpoch());
             junctions.addAll(publish(published));
@@ -103,24 +114,81 @@ final class InitialRoadGenerationCoordinator {
 
     /** 首批、首村候补和后台续建共用同一条求坡、局修、借道及入库链。 */
     PublishedBatch generate(List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long startedAt = trace ? System.nanoTime() : 0L;
+        String outcome = "exception";
+        try {
+            PublishedBatch batch = generateBatch(tasks, connections, epoch);
+            outcome = "completed";
+            return batch;
+        } catch (Exception | Error failure) {
+            outcome = "exception:" + failure.getClass().getSimpleName();
+            throw failure;
+        } finally {
+            if (trace) {
+                RoadFlowDiagnostics.log("route_batch.end", level.dimension().location().toString(),
+                        "outcome=" + outcome + " requested=" + tasks.size()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
+        }
+    }
+
+    private PublishedBatch generateBatch(
+            List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         long batchStart = System.nanoTime();
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.begin", level.dimension().location().toString(),
+                    "requested=" + tasks.size() + " epoch=" + epoch);
+        }
+        long deferredStartedAt = System.nanoTime();
         InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareDeferredRoutes(
                 level, tasks, () -> SpawnFirstRoutes.hasDrafts(level, tasks)));
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.deferred_refinement", level.dimension().location().toString(),
+                    "result=completed duration_us=" + (System.nanoTime() - deferredStartedAt) / 1_000L);
+        }
         ThreadPoolManager.requireCurrentEpoch(epoch);
         var filter = StructureAvoidanceService.filterUnknownEndpointInsideVillage(level, tasks);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.endpoint_filter", level.dimension().location().toString(),
+                    "requested=" + tasks.size() + " kept=" + filter.kept().size()
+                            + " filtered=" + filter.filteredCount());
+        }
         if (filter.kept().isEmpty()) return PublishedBatch.filteredOnly(filter.filtered());
         InitialRouteBatch routes = prepareRoutes(filter.kept());
         long startedAt = System.nanoTime();
         var waves = new InitialRouteWaves(level, routes);
+        long originalStartedAt = System.nanoTime();
         waves.runOriginal();
         long originalEnd = System.nanoTime();
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.original_wave", level.dimension().location().toString(),
+                    "result=completed resolved=" + routes.resolved.size()
+                            + " remaining=" + routes.remaining.size()
+                            + " duration_us=" + (originalEnd - originalStartedAt) / 1_000L);
+        }
         summarizeOriginal(routes, startedAt, filter.filteredCount());
         // 借道保留为备选，原边继续局修，最终发布时按实际接通结果决定取舍。
         var attachments = attach(routes, connections);
-        if (!routes.remaining.isEmpty()) waves.runLocalRepair();
+        if (!routes.remaining.isEmpty()) {
+            long repairStartedAt = System.nanoTime();
+            waves.runLocalRepair();
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("route_batch.local_repair", level.dimension().location().toString(),
+                        "result=completed resolved=" + routes.resolved.size()
+                                + " remaining=" + routes.remaining.size()
+                                + " duration_us=" + (System.nanoTime() - repairStartedAt) / 1_000L);
+            }
+        }
+        long connectivityStartedAt = System.nanoTime();
         var supplements = InitialConnectivityRepair.run(level, connections,
                 routes, ConfigService.routeSettings().planning().planMaxEdgeLenBlocks());
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.connectivity_repair", level.dimension().location().toString(),
+                    "edges=" + supplements.size()
+                            + " duration_us=" + (System.nanoTime() - connectivityStartedAt) / 1_000L);
+        }
         BatchGenerationResult finalBatch = routes.finish();
         DetailedRoadGenerationStats.logSummary(System.nanoTime() - startedAt);
         ThreadPoolManager.requireCurrentEpoch(epoch);
@@ -128,6 +196,11 @@ final class InitialRoadGenerationCoordinator {
         var receipt = new InitialRoadReceipt(routes.tasks, supplements, finalBatch.results());
         PersistedBatch persisted = InitialRoutePersistOps.persistInitialRoadBatch(level, finalBatch, attachments.values(), receipt);
         for (var road : persisted.roads()) PublishedRoadsideContent.prepare(level, road);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.persist", level.dimension().location().toString(),
+                    "roads=" + persisted.roads().size() + " chunks=" + persisted.chunkKeys().size()
+                            + " duration_us=" + (System.nanoTime() - persistStart) / 1_000L);
+        }
         InitialGenManager.LOGGER.info("【开局道路批次耗时】 [INITIAL-BATCH] background={} routes={} prepareUs={} originalUs={} repairUs={} persistUs={}",
                 routes.continuation, routes.tasks.size(), (startedAt - batchStart) / 1_000L, (originalEnd - startedAt) / 1_000L,
                 (persistStart - originalEnd) / 1_000L, (System.nanoTime() - persistStart) / 1_000L);
@@ -136,9 +209,18 @@ final class InitialRoadGenerationCoordinator {
 
     /** 与玩家改线和运行期发布串行，始终在服务端线程读取最新连接表。 */
     List<StructureConnection> publish(PublishedBatch batch) {
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.publish.begin", level.dimension().location().toString(),
+                    "results=" + batch.results().size() + " roads=" + batch.persisted().roads().size()
+                            + " chunks=" + batch.persisted().chunkKeys().size());
+        }
         InitialPlanLifecycleOps.batchUpdateConnectionStatus(provider, level, batch);
         DeferredInitialRoadConstructionService.enqueue(level, batch.persisted().chunkKeys());
         if (!batch.results().isEmpty()) InitialRoadReceipt.clear(level);
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route_batch.publish.end", level.dimension().location().toString(),
+                    "result=completed results=" + batch.results().size());
+        }
         return InitialNetworkAttachment.publishedJunctions(batch.attachments().values(), batch.persisted());
     }
 

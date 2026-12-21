@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,12 +77,34 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
 
     /** 维度与区块共同标识耗时样本，事务统一负责单次修复、结案和预留释放。 */
     boolean run() {
-        return new ConstructionChunkTransaction<>(this)
-                .run(server.dimension().location()+":"+currentChunk.x+","+currentChunk.z);
+        boolean trace = RoadFlowDiagnostics.enabled();
+        String scope = trace
+                ? server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z : "";
+        long startedAt = System.nanoTime();
+        String outcome = "exception";
+        if (trace) RoadFlowDiagnostics.log("construction.chunk.begin", scope, "mode=synchronous");
+        try {
+            boolean placed = new ConstructionChunkTransaction<>(this).run(scope);
+            outcome = placed ? "placed" : "no_completed_slice";
+            return placed;
+        } finally {
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.chunk.end", scope,
+                        "outcome=" + outcome + " completed_roads=" + completedRoads.size()
+                                + " incomplete_roads=" + incompleteRoads.size()
+                                + " malformed_roads=" + malformedRoads.size()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
+        }
     }
 
     ConstructionTransactionCursor<RoadChunkPlan> loadedCursor() {
         incremental = true;
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("construction.chunk.begin",
+                    server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                    "mode=incremental");
+        }
         return ConstructionTransactionCursor.observed(this,
                 server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z);
     }
@@ -92,7 +115,19 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     }
 
     @Override public RoadChunkPlan loadInitial() {
-        return checkedPlan == null ? RoadWorldgenPlanCache.get(server, currentChunk, cfg) : checkedPlan;
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long startedAt = System.nanoTime();
+        RoadChunkPlan plan = checkedPlan == null
+                ? RoadWorldgenPlanCache.get(server, currentChunk, cfg) : checkedPlan;
+        if (trace) {
+            RoadFlowDiagnostics.log("construction.plan.load",
+                    server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                    "source=" + (checkedPlan == null ? "cache_or_compile" : "prechecked")
+                            + " outcome=" + plan.outcome() + " slices=" + plan.slices().size()
+                            + " revision=" + plan.revision()
+                            + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
+        return plan;
     }
     @Override public boolean isEmpty(RoadChunkPlan plan) {
         plan.requireAvailable();
@@ -132,6 +167,8 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
     }
     @Override public boolean prepareSlice(RoadChunkPlan plan) {
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long startedAt = trace ? System.nanoTime() : 0L;
         if (nextPreparation == 0 && LOGGER.isDebugEnabled()) {
             LOGGER.debug("【当前区块施工计划版本与片段数】 " + "RoadWeaver chunk plan chunk={},{} slices={} revision={}",
                     currentChunk.x, currentChunk.z, plan.slices().size(),
@@ -141,6 +178,12 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         int dz = nextPreparation % 3 - 1;
         WorldgenAvoidance.prepareConstructionChunk(
                 world, new ChunkPos(currentChunk.x + dx, currentChunk.z + dz));
+        if (trace) {
+            RoadFlowDiagnostics.log("construction.prepare.neighbor",
+                    server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                    "neighbor_dx=" + dx + " neighbor_dz=" + dz + " index=" + (nextPreparation + 1)
+                            + " result=ready duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
         return ++nextPreparation == 9;
     }
     @Override public void process(RoadChunkPlan plan) {
@@ -149,14 +192,31 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
     }
     @Override public boolean repairRefusals() {
+        long startedAt = RoadFlowDiagnostics.enabled() ? System.nanoTime() : 0L;
         RefusalRepair result = persistConstructionRefusalGaps(server, refusals);
         // 写盘故障允许下一轮再试，不能把一次 I/O 失败记成永久缺口。
         refusalWriteFailed = result == RefusalRepair.WRITE_FAILED;
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("construction.refusal_repair",
+                    server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                    "result=" + result + " roads=" + refusals.size()
+                            + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
         return result == RefusalRepair.APPLIED;
     }
     @Override public RoadChunkPlan loadRefreshed() {
         // 缺口提交改变版本，不能继续消费回填预检或第一轮计划。
-        return RoadWorldgenPlanCache.get(server, currentChunk, cfg);
+        boolean trace = RoadFlowDiagnostics.enabled();
+        long startedAt = trace ? System.nanoTime() : 0L;
+        RoadChunkPlan plan = RoadWorldgenPlanCache.get(server, currentChunk, cfg);
+        if (trace) {
+            RoadFlowDiagnostics.log("construction.plan.reload",
+                    server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                    "outcome=" + plan.outcome() + " slices=" + plan.slices().size()
+                            + " revision=" + plan.revision()
+                            + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+        }
+        return plan;
     }
     @Override public void resetRefusals() {
         // 缺口已经落盘仍须保留危险拒建原因，重放跳站不能把本块改记成实际完工。
@@ -180,9 +240,17 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         return !pendingDecorations.hasNext();
     }
     @Override public void commitCompleted() {
+        boolean trace = RoadFlowDiagnostics.enabled();
         for (long roadFingerprint : completedRoads) {
+            long startedAt = trace ? System.nanoTime() : 0L;
             markCurrentConstruction(roadFingerprint,
                     () -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.ledger.complete",
+                        server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z
+                                + ":" + Long.toUnsignedString(roadFingerprint, 16),
+                        "result=committed duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
         }
     }
     private void markCurrentConstruction(long roadFingerprint, Runnable mark) {
@@ -248,6 +316,13 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         } finally {
             // 只有整个区块结案后才释放巨树预留；Deferred/取消/异常期间必须继续保护树体。
             if (settled) HugeTreeReservation.releaseChunk(server, currentChunk);
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("construction.chunk.release",
+                        server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                        "settled=" + settled + " completed_roads=" + completedRoads.size()
+                                + " incomplete_roads=" + incompleteRoads.size()
+                                + " refusal_write_failed=" + refusalWriteFailed);
+            }
         }
     }
 
@@ -257,16 +332,38 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         var slices = plan.slices();
         var slice = slices.get(nextSlice);
         long fingerprint = slice.fingerprint();
+        boolean trace = RoadFlowDiagnostics.enabled();
+        String scope = trace ? server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z
+                + ":" + Long.toUnsignedString(fingerprint, 16) : "";
+        long startedAt = System.nanoTime();
         if (slice.source() == null || !RoadShardStorage.isCurrentConstruction(server, fingerprint,
-                slice.source().version())) throw new RoadChunkPlan.Deferred();
+                slice.source().version())) {
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.slice", scope,
+                        "result=deferred reason=construction_version_changed");
+            }
+            throw new RoadChunkPlan.Deferred();
+        }
         if (activeSlice == null) {
             if (nextSlice == 0 && slices.size() > 1 && cfg.bridgeShareRadius() > 0) {
                 sharedBridges = new SharedBridgeConstruction();
             }
-            if (RoadConstructionLedger.isSettled(server, currentChunk, fingerprint)) return nextSlice(slices.size());
+            if (RoadConstructionLedger.isSettled(server, currentChunk, fingerprint)) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("construction.slice", scope,
+                            "result=skipped reason=ledger_settled duration_us="
+                                    + (System.nanoTime() - startedAt) / 1_000L);
+                }
+                return nextSlice(slices.size());
+            }
             constructionVersions.put(fingerprint, slice.source().version());
             activeSlice = sliceConstruction.processRoadSlice(slice, sharedBridges);
             if (activeSlice.status() == RoadSliceConstruction.SliceWork.Status.DISABLED) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("construction.slice", scope,
+                            "result=skipped reason=roads_disabled duration_us="
+                                    + (System.nanoTime() - startedAt) / 1_000L);
+                }
                 return nextSlice(slices.size());
             }
             if (activeSlice.status() == RoadSliceConstruction.SliceWork.Status.MALFORMED) {
@@ -274,18 +371,47 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                 malformedRoads.add(fingerprint);
                 completedRoads.remove(fingerprint);
                 activeSlice = null;
+                if (trace) {
+                    RoadFlowDiagnostics.log("construction.slice", scope,
+                            "result=malformed segment_count=" + slice.segmentCount()
+                                    + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                }
                 return nextSlice(slices.size());
             }
             // 片段准备本身也可能用尽额度，首站留给下一次推进。
-            if (incremental) return false;
+            if (incremental) {
+                if (trace) {
+                    RoadFlowDiagnostics.log("construction.slice", scope,
+                            "result=yielded phase=prepare duration_us="
+                                    + (System.nanoTime() - startedAt) / 1_000L);
+                }
+                return false;
+            }
         }
-        if (!activeSlice.advance(incremental)) return false;
+        if (!activeSlice.advance(incremental)) {
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.slice", scope,
+                        "result=yielded phase=station_writes duration_us="
+                                + (System.nanoTime() - startedAt) / 1_000L);
+            }
+            return false;
+        }
         if (activeSlice.finish().getAsBoolean()) {
             completedRoads.add(fingerprint);
             incompleteRoads.remove(fingerprint);
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.slice", scope,
+                        "result=completed stations=" + slice.segmentCount()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
         } else {
             incompleteRoads.add(fingerprint);
             completedRoads.remove(fingerprint);
+            if (trace) {
+                RoadFlowDiagnostics.log("construction.slice", scope,
+                        "result=not_completed stations=" + slice.segmentCount()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+            }
         }
         return nextSlice(slices.size());
     }
