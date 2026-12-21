@@ -17,7 +17,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;

@@ -10,7 +10,7 @@ import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import net.shiroha233.roadweaver.route.PlayerRoute;
-import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAttempt;

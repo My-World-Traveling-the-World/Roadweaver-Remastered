@@ -16,7 +16,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;

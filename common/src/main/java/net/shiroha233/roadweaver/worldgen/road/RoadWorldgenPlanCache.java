@@ -8,7 +8,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.runtime.RoadFlowDiagnostics;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

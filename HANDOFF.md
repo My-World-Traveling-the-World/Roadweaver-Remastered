@@ -16,10 +16,26 @@
 
 | 正式构件 | 大小 | SHA-256 |
 | --- | ---: | --- |
-| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | 8,394,913 字节 | `E6E4CD222E72B8D10821DC6594C47669953B7A39F7CF5616DFB3EE41D5DE0045` |
-| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321-sources.jar` | 2,976,974 字节 | `64EABDA5D1A528FCAC4756CEE27D0C31890163DC070A2C6B9787033371D2EFBC` |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | 8,396,052 字节 | `D7E6171A78C978D64A2575C90610AB7DF9615CCDB573EDE64E54311BE84DFAAC` |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321-sources.jar` | 2,977,475 字节 | `2215E3C458EF0298DD3DA7259DC196ECF93D393BA1C4EF7E973E492BECCC5C19` |
 
 未部署客户端，未启动隔离服或 GameTest runtime。
+
+## 2026-12-21 局修日志接入与历史运行数据
+
+全链路参数现在也会启用局部搜索逐趟明细。每次 `route.local_search` 会记录地表或隧道模式、窗口和端点、搜索状态/墙钟额度、采样与缓存结果、准备/搜索/验收耗时，以及障碍、保护、坡度、折返、水体等剪枝计数。遇到缺列、异常或取消时，日志保留阶段和原错误文本。常规运行未启用诊断参数时不创建这些计数器。
+
+诊断记录器现位于 `util`，让局部搜索沿用已有的 `planning.terrain -> util` 依赖。`deps-baseline.txt` 已记录调用引用从 `runtime` 移到 `util` 的数量变化，架构守卫全量通过。
+
+现存 A104 日志来自 2026 年 12 月 17 日旧包。三次长跑分别耗时 `463.1s`、`1,202.7s`、`902.4s`，总计 `2,568.2s`，共产生 `205` 趟纵断面搜索、`297` 个候选拒绝，接受数均为 `0`。地表搜索经常到候选上限，隧道搜索多次到约 20 秒墙钟上限或状态上限。正向第二次运行日志为 `D:\云游四海-Mod源码\_audit\roadweaver-harness-retest\_fresh_route_09321\a92-preflight_20261217\evidence\road-a104\a104-forward-2.log`，其中 32 趟搜索累计 `337.316s`，16 趟隧道搜索累计 `304.518s`，13 趟因墙钟上限停止、3 趟因状态上限停止。该次最后拒因为 `SLOPE_WINDOW`，站点 `629` 相对限制站 `620` 要求高度 `74`、可达高度 `72`。对应旧包 SHA-256 为 `305d4876d526611298207eb2ee7a5125833a09897045e4ab8bc076a7eb77740f`。历史分布显示有多次搜索预算耗尽，当前源码具体结果仍待新日志。
+
+当前源码的局部窗口默认状态上限为 `60,000`，默认墙钟预算为 `20,000ms`，两项均可配置；隧道自动状态上限最高为 `240,000`。同一局部搜索调用内的陆路预查与混合搜索共享墙钟额度，后续独立的坡度/隧道候选调用会创建新额度。复测日志应按每趟的 `stop`、耗时和拒绝计数区分预算截断与队列耗尽。
+
+A91 施工记录位于 `D:\云游四海-Mod源码\_audit\roadweaver-harness-retest\_fresh_route_09321\a91-live-entry_20261217\REPORT_A91_LIVE_ENTRY_20261217.md`，同样属于 12 月 17 日旧包运行。报告中的单帧最大耗时约 `152.2ms`，JFR 记录到首次类加载/转换、JIT 编译和一次 `60.5ms` GC。该数据可用于安排当前代码复测时重点对照的阶段。
+
+本次已检查工作区 `build` 和旧复测目录，未找到当前源码产生的 `[ROAD-FLOW]` 运行记录。A104 当前源码整路拒因、生产施工尖峰和整轮预热耗时尚待带诊断参数的新运行数据。隔离服继续暂停。
+
+本次 JDK 21 `verify.ps1` 通过，道路回归 `3629/3629`，Fabric 测试 `7/7`，GameTest 源码编译通过，失败/跳过/中止均为 `0`。机器摘要位于 `common/build/reports/road-junit/summary.json`。正式 JAR 已重新构建并核验，大小 `8,396,052` 字节，SHA-256 `D7E6171A78C978D64A2575C90610AB7DF9615CCDB573EDE64E54311BE84DFAAC`；sources JAR 为 `2,977,475` 字节，SHA-256 `2215E3C458EF0298DD3DA7259DC196ECF93D393BA1C4EF7E973E492BECCC5C19`。未部署客户端。
 
 ## 2026-12-21 A104地形再查与局修命中路径
 

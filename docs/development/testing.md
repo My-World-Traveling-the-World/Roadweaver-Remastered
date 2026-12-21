@@ -90,7 +90,7 @@ python scripts/evidence/summarize_backfill_timings.py <服务端日志路径>
 
 ### 道路全链路节点诊断
 
-需要追踪从开局预热到区块落块的单次道路时，在游戏 JVM 参数中加入 `-Droadweaver.roadFlowDiagnostics=on`，日志级别使用 `INFO`。关闭参数或设为 `off` 后不输出 `[ROAD-FLOW]` 逐项记录。参数在诊断类首次加载时读取，启动游戏前设置。
+需要追踪从开局预热到区块落块的单次道路时，在游戏 JVM 参数中加入 `-Droadweaver.roadFlowDiagnostics=on`，日志级别使用 `INFO`。该参数同时启用局部搜索的逐趟拒绝计数、状态/墙钟预算、采样/准备/搜索/验收耗时和折返冲突计数，统一写入 `[ROAD-FLOW] phase=route.local_search`。无需另开 `roadweaver.localSearchDiagnostics`。关闭该参数或设为 `off` 后不输出 `[ROAD-FLOW]` 逐项记录；如果也未开启独立的 `roadweaver.localSearchDiagnostics`，就不会创建局部搜索计数器。参数在诊断类首次加载时读取，启动游戏前设置。
 
 - `initial.*` 记录初始拓扑规划、河流预热、长城就绪等待、开局道路波次与恢复入口。
 - `route_batch.*` 记录候选过滤、首轮规划、局修、连通补边、保存、发布及整批结束，包含阶段耗时和实际数量。
@@ -99,5 +99,6 @@ python scripts/evidence/summarize_backfill_timings.py <服务端日志路径>
 - `readiness.region.end`、`worldgen.plan.compile` 记录 Chunky 区域就绪与区块施工计划的实际终态、重试原因和耗时。
 - `construction.prewarm.*` 记录安全施工类与区块计划预备的排队、去重/容量跳过、执行和失败耗时。
 - `construction.*` 记录施工计划加载、九个邻块准备、道路切片让出/完成、拒建缺口重写、台账提交和事务释放。切片日志包含维度、区块和道路指纹，可与已有拒建站点日志配对。
+- `route.local_search` 记录每趟地表/隧道局搜的起终点、窗口、路宽、坡度、采样列数、地形缓存状态、预算上限、停止原因，以及 `protected`、`obstacle`、`vertical`、`fold`、`wet` 等拒绝计数。`stop=state_limit` 或 `wall_timeout` 归类为预算截断，`stop=no_path` 归类为本趟队列耗尽。
 
 该诊断适合短时定位开局耗时、单条路线无结果和单区块施工尖峰。逐路与逐片记录量会随处理规模增长，定位结束后移除 JVM 参数即可恢复常规日志量。

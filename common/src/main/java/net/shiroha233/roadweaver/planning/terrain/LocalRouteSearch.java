@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -169,12 +170,19 @@ final class LocalRouteSearch {
 
     /** 水域预查早于搜索窗口，单独记录这里的采样异常，原异常由调用方处理。 */
     private boolean checkCorridorWater() {
-        if (!LocalSearchTrace.enabled()) return corridorTouchesWater(original, sampler);
+        if (!diagnosticsEnabled()) return corridorTouchesWater(original, sampler);
         long start = System.nanoTime();
         try {
             boolean wet = corridorTouchesWater(original, sampler);
-            AccurateGradeRepairPlanner.LOGGER.info("【局修走廊水域预查】 [ROAD-LOCAL-WATER] start={} goal={} stations={} wet={} sampleUs={}",
-                    original.getFirst(), original.getLast(), original.size(), wet, (System.nanoTime() - start) / 1000L);
+            long elapsedUs = (System.nanoTime() - start) / 1_000L;
+            String scope = original.getFirst() + "->" + original.getLast();
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("route.local_search.water_precheck", scope,
+                        "stations=" + original.size() + " wet=" + wet + " sample_us=" + elapsedUs);
+            } else {
+                AccurateGradeRepairPlanner.LOGGER.info("【局修走廊水域预查】 [ROAD-LOCAL-WATER] start={} goal={} stations={} wet={} sampleUs={}",
+                        original.getFirst(), original.getLast(), original.size(), wet, elapsedUs);
+            }
             return wet;
         } catch (RuntimeException failure) {
             traceFailure("water", failure, start);
@@ -187,9 +195,23 @@ final class LocalRouteSearch {
         Throwable cause = TaskFailures.unwrap(failure);
         boolean cancelled = cause instanceof CancellationException || cause instanceof InterruptedException
                 || Thread.currentThread().isInterrupted();
-        AccurateGradeRepairPlanner.LOGGER.info("【局修中断或异常】 [ROAD-LOCAL-TRACE] stop={} stage={} start={} goal={} center={} step={} margin={} elapsedUs={} error={}",
-                cancelled ? "cancelled" : "exception", stage, original.getFirst(), original.getLast(),
-                window.conflictCenter(), window.step(), window.margin(), (System.nanoTime() - start) / 1000L, cause.toString());
+        String stop = cancelled ? "cancelled" : "exception";
+        long elapsedUs = (System.nanoTime() - start) / 1_000L;
+        String scope = original.getFirst() + "->" + original.getLast();
+        if (RoadFlowDiagnostics.enabled()) {
+            RoadFlowDiagnostics.log("route.local_search.failure", scope,
+                    "stop=" + stop + " stage=" + stage + " center=" + window.conflictCenter()
+                            + " step=" + window.step() + " margin=" + window.margin()
+                            + " elapsed_us=" + elapsedUs + " error=" + cause);
+        } else {
+            AccurateGradeRepairPlanner.LOGGER.info("【局修中断或异常】 [ROAD-LOCAL-TRACE] stop={} stage={} start={} goal={} center={} step={} margin={} elapsedUs={} error={}",
+                    stop, stage, original.getFirst(), original.getLast(), window.conflictCenter(),
+                    window.step(), window.margin(), elapsedUs, cause.toString());
+        }
+    }
+
+    private static boolean diagnosticsEnabled() {
+        return LocalSearchTrace.enabled() || RoadFlowDiagnostics.enabled();
     }
 
     private static double equivalentLength(List<BlockPos> route) {
@@ -228,7 +250,10 @@ final class LocalRouteSearch {
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
             String summary = SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, Math.max(0, budget.stateLimit - budget.expanded),
                     budget.startedAt, 0, Outcome.WALL_TIMEOUT);
-            if (LocalSearchTrace.enabled()) {
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("route.local_search", original.getFirst() + "->" + original.getLast(),
+                        "outcome=budget_exhausted stage=entry nested_depth=" + budget.depth + " " + summary);
+            } else if (LocalSearchTrace.enabled()) {
                 AccurateGradeRepairPlanner.LOGGER.info("【局修进入窗口时已超时】 [ROAD-LOCAL-TRACE] stage=entry start={} goal={} nestedDepth={} {}",
                         original.getFirst(), original.getLast(), budget.depth, summary);
             }
@@ -270,7 +295,7 @@ final class LocalRouteSearch {
         private FoldChecks foldChecks;
         private Set<List<BlockPos>> rejectedPaths;
         private int expanded, footprintPruned, footprintDeferred, gradePruned, prunedByLength;
-        private final LocalSearchTrace trace = LocalSearchTrace.enabled() ? new LocalSearchTrace() : null;
+        private final LocalSearchTrace trace = diagnosticsEnabled() ? new LocalSearchTrace() : null;
 
         Search(Constraints constraints, boolean wetBlocked, Predicate<List<BlockPos>> accept, SearchBudget budget) {
             this.wetBlocked = wetBlocked;
@@ -492,12 +517,26 @@ final class LocalRouteSearch {
             long finishedAt = trace == null ? 0L : System.nanoTime();
             String summary = SearchBudgetPolicy.recordLocalSearchDiag(constraints, expanded, expandedStateLimit,
                     searchStartedAt, prunedByLength, outcome);
-            if (trace == null) return;
-            AccurateGradeRepairPlanner.LOGGER.info("【局修搜索结果】 [ROAD-LOCAL-TRACE] {} start={} goal={} center={} bounds={} radius={} step={} width={} perTwo={} floor={} wetBlocked={} nestedDepth={} heights={} gradePruned={} foldChecks={} foldPruned={} foldDeferred={} {}",
-                    summary, start, goal, conflictCenter, bounds, radius, step, roadWidth, profilePerTwo, tunnelFloorY,
-                    wetBlocked, budget.depth, heights == null ? 0 : heights.size(), gradePruned,
-                    foldChecks == null ? 0 : foldChecks.triggers, footprintPruned, footprintDeferred,
-                    trace.summary(searchStartedAt, finishedAt));
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("route.local_search", original.getFirst() + "->" + original.getLast(),
+                        "outcome=" + outcome.name().toLowerCase(java.util.Locale.ROOT)
+                                + " start=" + start + " goal=" + goal + " center=" + conflictCenter
+                                + " bounds=" + bounds + " radius=" + radius + " step=" + step
+                                + " width=" + roadWidth + " per_two=" + profilePerTwo
+                                + " tunnel=" + constraints.allowTunnel() + " floor=" + tunnelFloorY
+                                + " wet_blocked=" + wetBlocked + " nested_depth=" + budget.depth
+                                + " heights=" + (heights == null ? 0 : heights.size())
+                                + " grade_pruned=" + gradePruned + " fold_checks="
+                                + (foldChecks == null ? 0 : foldChecks.triggers)
+                                + " fold_pruned=" + footprintPruned + " fold_deferred=" + footprintDeferred
+                                + " " + summary + " " + trace.summary(searchStartedAt, finishedAt));
+            } else if (trace != null) {
+                AccurateGradeRepairPlanner.LOGGER.info("【局修搜索结果】 [ROAD-LOCAL-TRACE] {} start={} goal={} center={} bounds={} radius={} step={} width={} perTwo={} floor={} wetBlocked={} nestedDepth={} heights={} gradePruned={} foldChecks={} foldPruned={} foldDeferred={} {}",
+                        summary, start, goal, conflictCenter, bounds, radius, step, roadWidth, profilePerTwo, tunnelFloorY,
+                        wetBlocked, budget.depth, heights == null ? 0 : heights.size(), gradePruned,
+                        foldChecks == null ? 0 : foldChecks.triggers, footprintPruned, footprintDeferred,
+                        trace.summary(searchStartedAt, finishedAt));
+            }
         }
 
         private void expand(Node current) {

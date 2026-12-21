@@ -1,5 +1,5 @@
 /* 文件职责：按需输出道路规划到区块施工的结构化阶段诊断。 */
-package net.shiroha233.roadweaver.runtime;
+package net.shiroha233.roadweaver.util;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

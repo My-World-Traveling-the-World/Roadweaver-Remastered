@@ -1,5 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
-# 2026-12-21：全链路按需诊断接入开局、规划、调度与区块施工入口。
+# 2026-12-21：全链路按需诊断接入开局、规划、调度与区块施工入口。诊断记录器放在 util，避免规划子包新增 runtime 依赖。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -54,9 +54,9 @@ generation -> pathlogic 32
 generation -> persistence 48
 generation -> planning 45
 generation -> route 7
-generation -> runtime 46
+generation -> runtime 42
 generation -> structures 3
-generation -> util 16
+generation -> util 20
 generation -> worldgen 3
 map -> api 2
 map -> config 4
@@ -98,11 +98,11 @@ pathlogic -> generation 19
 pathlogic -> pathfinding 90
 pathlogic -> persistence 22
 pathlogic -> planning 30
-pathlogic -> runtime 22
+pathlogic -> runtime 21
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 37
+pathlogic -> util 38
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38
@@ -129,11 +129,11 @@ planning -> pathlogic 59
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
-planning -> runtime 27
+planning -> runtime 26
 planning -> search 1
 planning -> solverbridge 10
 planning -> topology 2
-planning -> util 19
+planning -> util 21
 route -> core 16
 route -> generation 1
 route -> pathfinding 2
@@ -178,5 +178,5 @@ worldgen -> core 20
 worldgen -> decoration 3
 worldgen -> pathlogic 35
 worldgen -> persistence 9
-worldgen -> runtime 4
-worldgen -> util 3
+worldgen -> runtime 1
+worldgen -> util 6
