@@ -2,20 +2,20 @@
 
 ## 2026-12-21 A104地形再查与局修命中路径
 
-此前记录的“四份存档合并只覆盖 24 个中心线区块”是当时四份已定位存档的结果，不是仓内完整存档统计。重新遍历后找到 33 份种子为 `4012810801942395573`、世界生成设置相同且含区块数据的世界。`server-natural-09278` 和 `server-natural-09250` 的运行库 JAR 文件名与 SHA-256 集合和 A104 相同。
+此前记录的“四份存档合并只覆盖 24 个中心线区块”只适用于当时已定位的四份存档。全盘复核找到 33 份种子为 `4012810801942395573`、世界生成设置相同且含区块数据的世界，其中 `server-natural-09278` 和 `server-natural-09250` 的 46 个运行库 JAR 与 A104 相同。
 
-另外检查了启动器的两份同种子存档 `20261129  1137` 与 `20261129  2206`。它们的 `WorldGenSettings` 使用原版多噪声群系源，A104 使用 Lithostitched 注入器包装的群系源。两份存档在缺失坐标附近存有区块，但与诊断期望值逐点核对没有提供新的匹配高度，因此不计入 A104 可复用地形来源。
+398 份纵坡诊断包含 7,198 个站点坐标。33 份归档的道路 `accurate_samples` 使用相同世界指纹，缓存无冲突，7,198 个中心点的生产地表高度均与诊断值相同。按 A104 日志中的五格路宽对候选路线逐站栅格化，33,083 个地面列中有 33,082 个能从相同指纹缓存恢复。唯一未命中列为 `(625, 93)`。诊断文件没有记录完整局修搜索空间的全部地形查询，所以这些数据还不足以证明 A104 双向整路具备完整同输入。
 
-398 份纵坡失败诊断共有 7,198 个站点坐标。MCA 噪声阶段区块保存 `WORLD_SURFACE_WG`，完整区块保存后续表面高度图。两者不能直接混合作为采样器输入，因此此前“7,103 个可用、95 个缺失、涉及 9 个区块”的数字撤回，待按区块阶段重新建立一致的恢复口径。多个档案对部分坐标保存了不同值，反映区块后续改动，不能把拼接结果当作原世界完整地形快照。两处已知局修窗口的站点采样在同种子档案中有来源，位置约为 `(385..601, 110..320)`。A104 双向整路与周边改线仍缺一致输入。
+MCA 噪声阶段保存 `WORLD_SURFACE_WG`，较后阶段保存其他表面高度图，跨阶段混用会改变结果，因此“7,103 个可用、95 个缺失、涉及 9 个区块”的旧数字已撤回。启动器目录另有两份同种子存档，缓存指纹相同，但其中没有 `(625, 93)` 的精确样本记录。
 
-局修性能方面，A104 JFR 的热点包含 `LocalRouteSearch.FoldChecks.find`、`PathMetricsOps.findStableLocalFold` 和 `LocalFoldCache.find`。`PathMetricsOps.localSection` 已由 `computeIfAbsent` 改为命中先 `Map.get`、未命中再计算并写入，缓存命中路径不再传入捕获型回调。`LocalFoldCacheTest` 的完整分支、隧道邻站、缺采变化与增量候选对照均纳入本轮全量回归。此改动移除了命中路径的回调构造，端到端耗时收益尚无同输入数据。
+局修 JFR 热点包含 `LocalRouteSearch.FoldChecks.find`、`PathMetricsOps.findStableLocalFold` 和 `LocalFoldCache.find`。`PathMetricsOps.localSection` 已改成命中先 `Map.get`，未命中再计算写入。`RoadHeightInterpolator.getInterpolatedYNear` 现在直接完成近邻投影与高度插值，不再构造 `ProjectionResult`。新增 4,000 组确定性随机路线，对照旧算法并逐项相同。JFR 来自 12 月 18 日旧源码，当前完整局修耗时与峰值内存仍没有同输入测量。
 
-全量验证日志为 `build/verify-road-a104-localfold-20261221.stdout.log`，包含源码规模检查、Fabric 7 项、GameTest 源码编译和 `RoadJUnitRegressionSuite` 3623 项，失败、跳过和中止均为 0。正式打包日志为 `build/package-road-a104-localfold-20261221.stdout.log`。
+全量验证日志为 `build/verify-a104-terrain-projection-20261221.log`，含源码规模检查、Fabric 7 项、GameTest 源码编译和 `RoadJUnitRegressionSuite` 3624 项，失败、跳过和中止均为 0。正式打包日志为 `build/package-a104-terrain-projection-20261221.log`。
 
 | 正式构件 | 大小 | SHA-256 |
 | --- | ---: | --- |
-| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | 8,373,022 字节 | `EDE9DD9C1D46DB0FB16D33CA9D54F19F19EB1A0E8D06908AAEA0E8456486D744` |
-| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321-sources.jar` | 3,056,656 字节 | `BE1CC69C606B4DDE3BFA300931E2483FA63273C6633C4B50CE81D8AD270DDFFF` |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | 8,373,476 字节 | `FD5113030CDB147AECE77588EF6027CC649BEDB8D3F75CB7A5048DD1202A0879` |
+| `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321-sources.jar` | 2,965,963 字节 | `7353B28BB6C95913A4715494D5F668F8C6DF7D17EE534D2C3F627C262BCA462D` |
 
 隔离服、GameTest runtime 与客户端部署均保持暂停或未执行。本批继续离线工作，A104 完整同输入回放及复杂局修端到端性能仍待补齐地形证据和后续实测。
 

@@ -1,8 +1,10 @@
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
+import java.util.ArrayList;
 import java.util.AbstractList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,35 @@ final class ProjectionSupportTest {
     }
 
     @Test
+    void directHeightProjectionMatchesThePreviousProjectionResultPath() {
+        var random = new Random(0xA104L);
+        for (int route = 0; route < 40; route++) {
+            int size = 2 + random.nextInt(48);
+            var centers = new ArrayList<BlockPos>(size);
+            int[] profile = new int[size];
+            int x = random.nextInt(2_001) - 1_000;
+            int z = random.nextInt(2_001) - 1_000;
+            for (int station = 0; station < size; station++) {
+                if (station > 0 && random.nextInt(8) != 0) {
+                    x += random.nextInt(5) - 2;
+                    z += random.nextInt(5) - 2;
+                }
+                centers.add(new BlockPos(x, 0, z));
+                profile[station] = random.nextInt(401) - 200;
+            }
+            for (int sample = 0; sample < 100; sample++) {
+                int queryX = random.nextInt(2_401) - 1_200;
+                int queryZ = random.nextInt(2_401) - 1_200;
+                int station = random.nextInt(size * 3) - size;
+                int radius = random.nextInt(size + 4) - 2;
+                assertEquals(previousInterpolatedY(queryX, queryZ, centers, profile, station, radius),
+                        RoadHeightInterpolator.getInterpolatedYNear(
+                                queryX, queryZ, centers, profile, station, radius));
+            }
+        }
+    }
+
+    @Test
     void missingAndEndpointInputsKeepSupportIndicesValid() {
         assertEquals(-1, RoadHeightInterpolator.nearestProjectionEdgeNear(0, 0, null, 0, 2));
         assertEquals(-1, RoadHeightInterpolator.nearestProjectionEdgeNear(0, 0, List.of(), 0, 2));
@@ -61,5 +92,38 @@ final class ProjectionSupportTest {
         var centers = List.of(BlockPos.ZERO, new BlockPos(1, 0, 0), new BlockPos(2, 0, 0));
         assertEquals(0, RoadHeightInterpolator.nearestProjectionEdgeNear(0, 0, centers, -10, 0));
         assertEquals(1, RoadHeightInterpolator.nearestProjectionEdgeNear(2, 0, centers, 10, -1));
+    }
+
+    private static int previousInterpolatedY(int x, int z, List<BlockPos> centers,
+            int[] profile, int station, int radius) {
+        int anchor = Math.max(0, Math.min(centers.size() - 2, station));
+        int searchRadius = Math.max(1, radius);
+        int searchStart = Math.max(0, anchor - searchRadius);
+        int searchEnd = Math.min(centers.size() - 2, anchor + searchRadius);
+        int bestSegment = searchStart;
+        double bestT = 0.0D;
+        double bestDistanceSquared = Double.MAX_VALUE;
+        for (int index = searchStart; index <= searchEnd; index++) {
+            BlockPos start = centers.get(index);
+            BlockPos end = centers.get(index + 1);
+            double dx = end.getX() - start.getX();
+            double dz = end.getZ() - start.getZ();
+            double lengthSquared = dx * dx + dz * dz;
+            double t = lengthSquared < 1e-9D ? 0.0D
+                    : ((x - start.getX()) * dx + (z - start.getZ()) * dz) / lengthSquared;
+            t = Math.max(0.0D, Math.min(1.0D, t));
+            double projectedX = start.getX() + t * dx;
+            double projectedZ = start.getZ() + t * dz;
+            double offsetX = x - projectedX;
+            double offsetZ = z - projectedZ;
+            double distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
+            if (distanceSquared < bestDistanceSquared) {
+                bestDistanceSquared = distanceSquared;
+                bestSegment = index;
+                bestT = t;
+            }
+        }
+        return (int) Math.round(profile[bestSegment]
+                + bestT * (profile[bestSegment + 1] - profile[bestSegment]));
     }
 }

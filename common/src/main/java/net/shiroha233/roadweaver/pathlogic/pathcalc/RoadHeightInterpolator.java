@@ -44,8 +44,38 @@ public final class RoadHeightInterpolator {
         if (size == 1) return targetY[0];
         if (size != centers.size() || size != targetY.length) return targetY[0];
 
-        ProjectionResult projection = findNearestProjectionNear(x, z, centers, segmentIndex, radius);
-        return interpolateY(projection.segmentIndex, projection.t, targetY);
+        // 局修会为候选断面反复取高，直接插值以省去临时投影记录对象。
+        int searchRadius = Math.max(1, radius);
+        int anchor = Math.max(0, Math.min(size - 2, segmentIndex));
+        int searchStart = Math.max(0, anchor - searchRadius);
+        int searchEnd = Math.min(size - 2, anchor + searchRadius);
+        int bestSegment = searchStart;
+        double bestT = 0.0D;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int index = searchStart; index <= searchEnd; index++) {
+            BlockPos start = centers.get(index);
+            BlockPos end = centers.get(index + 1);
+            double dx = end.getX() - start.getX();
+            double dz = end.getZ() - start.getZ();
+            double lengthSquared = dx * dx + dz * dz;
+            double t = lengthSquared < 1e-9D ? 0.0D
+                    : ((x - start.getX()) * dx + (z - start.getZ()) * dz) / lengthSquared;
+            t = Math.max(0.0D, Math.min(1.0D, t));
+
+            double projectedX = start.getX() + t * dx;
+            double projectedZ = start.getZ() + t * dz;
+            double offsetX = x - projectedX;
+            double offsetZ = z - projectedZ;
+            double distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
+            if (distanceSquared < bestDistSq) {
+                bestDistSq = distanceSquared;
+                bestSegment = index;
+                bestT = t;
+            }
+        }
+
+        return interpolateY(bestSegment, bestT, targetY);
     }
 
     /** 洞壳争用要约束本列实际取高的两端，不能只固定报错站自身。 */
