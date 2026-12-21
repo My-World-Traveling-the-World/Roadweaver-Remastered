@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -374,6 +375,7 @@ final class LocalRouteSearch {
                         ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
                 // 缺列允许下一趟补采，避免把暂时缺失的接点永久判为无路。
                 if (heights.size() == columns) terrain = new Terrain(inputs, samples, heights, riverDistanceField);
+                else RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
             } else {
                 samples = terrain.samples();
                 heights = terrain.heights();

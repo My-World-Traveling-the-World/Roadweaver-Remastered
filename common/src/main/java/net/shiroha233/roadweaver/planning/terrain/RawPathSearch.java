@@ -28,6 +28,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -157,10 +158,23 @@ final class RawPathSearch {
     }
 
     private static BlockPos searchEndpoint(BlockPos point, boolean pinned, int step, PathTerrainField terrain) {
-        if (pinned) return terrain.contains(point.getX(), point.getZ()) ? point : null;
+        if (pinned) return endpointAvailable(point.getX(), point.getZ(), terrain) ? point : null;
         int x = PathfindingHelper.snapToGrid(point.getX(), step);
         int z = PathfindingHelper.snapToGrid(point.getZ(), step);
-        return terrain.contains(x, z) ? new BlockPos(x, terrain.height(x, z), z) : null;
+        if (terrain.contains(x, z)) return new BlockPos(x, terrain.height(x, z), z);
+        // 真实端点在边界内时保留它，后续接边检查负责连接合法粗格，不能为对齐把端点移出采样区。
+        if (endpointAvailable(point.getX(), point.getZ(), terrain)) {
+            return point.atY(terrain.height(point.getX(), point.getZ()));
+        }
+        return null;
+    }
+
+    private static boolean endpointAvailable(int x, int z, PathTerrainField terrain) {
+        if (terrain.contains(x, z)) return true;
+        RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
+        var probe = missingTerrainProbe();
+        if (probe != null) probe.note(x, z);
+        return false;
     }
 
     /** 原路接点可能位于桥面。先按实际水深判定施工模式，再把路面标高交给拼接端。 */

@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import java.util.List;
 
 
@@ -66,6 +67,14 @@ final class SearchBudgetPolicy {
 
     static String recordLocalSearchDiag(LocalRouteSearch.Constraints constraints, int expanded, int limit,
             long startedAt, int prunedByLength, Outcome outcome) {
+        switch (outcome) {
+            case WALL_TIMEOUT -> RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+            case BUDGET_EXHAUSTED -> RouteFailureScope.note(expanded >= limit
+                    ? RouteFailureScope.Reason.SEARCH_LIMIT : RouteFailureScope.Reason.DEADLINE);
+            case EMPTY_WINDOW, MISSING_ENDPOINT -> RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
+            case NO_PATH -> RouteFailureScope.note(RouteFailureScope.Reason.SEARCH_EXHAUSTED);
+            case FOUND -> { }
+        }
         boolean budgetExhausted = outcome == Outcome.BUDGET_EXHAUSTED || outcome == Outcome.WALL_TIMEOUT;
         String summary = "expanded=" + expanded + " limit=" + limit
                 + (constraints.allowTunnel() ? " tunnel" : " surface")

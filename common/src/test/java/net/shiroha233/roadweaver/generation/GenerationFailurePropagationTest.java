@@ -1,6 +1,8 @@
 /* 文件职责：从并排改线的正式重建入口验证取消与致命异常传播，普通世界读取失败仍可保留原路。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
@@ -32,6 +34,17 @@ class GenerationFailurePropagationTest {
                 level(new IllegalStateException("模拟本次世界读取失败")), CONNECTION));
     }
 
+    @Test void actualGenerationEntryClassifiesMissingInputWithoutInventingAProfileConflict() throws Exception {
+        var level = level(new java.io.UncheckedIOException(new java.io.IOException("模拟采样输入读取失败")));
+        var dimension = net.minecraft.world.level.Level.class.getDeclaredField("dimension");
+        dimension.setAccessible(true);
+        dimension.set(level, net.minecraft.world.level.Level.OVERWORLD);
+        var result = RoadTaskExecutor.generateTaskInternal(level, CONNECTION, false, 4);
+        assertFalse(result.success());
+        assertNull(result.profileConflict());
+        assertEquals(RouteFailureScope.Reason.MISSING_INPUT, result.failureReason());
+    }
+
     private static FailingLevel level(RuntimeException failure) throws Exception {
         var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
@@ -52,5 +65,7 @@ class GenerationFailurePropagationTest {
         public RegistryAccess registryAccess() {
             throw failure;
         }
+
+        @Override public long getSeed() { return 20261221L; }
     }
 }

@@ -90,7 +90,7 @@ public final class InitialRouteSubmitOps {
                                 ? generated.connection() : task;
                         // 主线程收集的结果必须带回工作线程算出的冲突证据。
                         return new GenResult(PlannedPathKey.of(task), effective, result, generated.road(),
-                                generated.profileConflict());
+                                generated.profileConflict(), generated.failureReason());
                     } finally {
                         SamplingTelemetry.finishRoadTask();
                         SamplingTelemetry.routePhaseWorkerFinished();

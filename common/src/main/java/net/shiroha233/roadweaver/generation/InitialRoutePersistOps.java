@@ -1,5 +1,7 @@
 /* 文件职责：保留开局批次发布入口，记录单路失败并提供接缝与终验适配。 */
 package net.shiroha233.roadweaver.generation;
+
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import java.util.HashSet;
 import java.util.List;
@@ -39,7 +41,8 @@ public final class InitialRoutePersistOps {
         if (task == null) return;
         PlannedPathKey key = PlannedPathKey.of(task);
         results.putIfAbsent(key, new GenResult(key, task,
-                RoadGenerationService.InitialTaskResult.FAILED, null));
+                RoadGenerationService.InitialTaskResult.FAILED, null, null,
+                RouteFailureScope.classify(failure)));
         if (step != -1 && InitialGenManager.active) {
             if (SamplingTelemetry.currentRoutePhase()
                     == SamplingTelemetry.RoutePhase.ORIGINAL) {

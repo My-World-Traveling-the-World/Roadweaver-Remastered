@@ -119,7 +119,7 @@ final class BandPathfinderCorridorTest {
     }
 
     @Test
-    void sameGridRouteKeepsBothEndpointsAndRejectsMissingConnectorColumn() {
+    void sameGridRouteKeepsBothEndpointsAndDetoursAroundMissingConnectorColumn() {
         BlockPos start = new BlockPos(-5, 64, -3), end = new BlockPos(-2, 64, -3);
         BandPathfinder solver = new BandPathfinder();
         // 同格的跨度是 3 格；走生产入口可抓到 set(0)/set(last) 覆盖同一站的退化。
@@ -129,7 +129,11 @@ final class BandPathfinderCorridorTest {
 
         // x=-4 的缺口不在粗采样格上，只有真实世界坐标的短接线检查能看到。
         PathResult blocked = solver.findPath(start, end, 1, null, null, new FlatTerrain(32, true), config());
-        assertFalse(blocked.success(), "粗网格可达不能掩盖接线中间缺一列");
+        assertTrue(blocked.success(), "短接线缺列时，周围合法格角仍能提供绕行");
+        assertEquals(start, blocked.rawPath().getFirst());
+        assertEquals(end, blocked.rawPath().getLast());
+        var hole = CorridorBan.villageBoxes(null, new BoundingBox(-4, 0, -3, -4, 128, -3));
+        assertFalse(hole.intersectsPath(blocked.rawPath()), "缺失列仍须逐边避开");
     }
 
     @Test
@@ -148,6 +152,23 @@ final class BandPathfinderCorridorTest {
             var route = new BandPathfinder().findPath(a, b, 1, null, null, new FlatTerrain(8), config);
             assertTrue(route.success());
             assertEquals(List.of(a, b), route.rawPath());
+        }
+    }
+
+    @Test void endpointsInTheSameCoarseCellCanDetourAroundAProtectedColumn() {
+        var config = config();
+        var ban = CorridorBan.villageBoxes(new BoundingBox(2, 55, 0, 2, 80, 2), null);
+        config.setCorridorBan(ban);
+        var start = new BlockPos(1, 64, 1);
+        var end = new BlockPos(3, 64, 1);
+        for (boolean reverse : new boolean[]{false, true}) {
+            var a = reverse ? end : start;
+            var b = reverse ? start : end;
+            var result = new BandPathfinder().findPath(a, b, 1, null, null, new FlatTerrain(32), config);
+            assertTrue(result.success(), "吸附同一粗格后仍可从其它合法格角接出并绕行");
+            assertEquals(a, result.rawPath().getFirst());
+            assertEquals(b, result.rawPath().getLast());
+            assertFalse(ban.intersectsPath(result.rawPath()));
         }
     }
 
@@ -209,8 +230,11 @@ final class BandPathfinderCorridorTest {
         assertFalse(ban.blocks(end.getX(), end.getZ()));
         assertTrue(ban.intersectsSegment(start.getX(), start.getZ(), end.getX(), end.getZ()));
         config.setCorridorBan(ban);
-        assertFalse(solver.findPath(start, end, 1, null, null, new FlatTerrain(32), config).success(),
-                "同格连接也不能从禁行角钻过");
+        var result = solver.findPath(start, end, 1, null, null, new FlatTerrain(32), config);
+        assertTrue(result.success(), "同格端点仍可绕过禁行角");
+        assertEquals(start, result.rawPath().getFirst());
+        assertEquals(end, result.rawPath().getLast());
+        assertFalse(ban.intersectsPath(result.rawPath()), "同格连接的每条边也不能从禁行角钻过");
     }
 
     @Test

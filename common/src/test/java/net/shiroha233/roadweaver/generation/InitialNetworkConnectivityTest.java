@@ -1,6 +1,8 @@
 /* 文件职责：用含失败、保护缺口和成功补边的同一端点图验证终态口径。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -61,6 +63,29 @@ final class InitialNetworkConnectivityTest {
         var witness = new net.shiroha233.roadweaver.core.model.ProfileConflict(
                 net.shiroha233.roadweaver.core.model.ProfileConflict.Reason.COVER, 4, 3, 70, 62);
         assertTrue(InitialConnectivityRepair.provenRejection(edge, new InitialGenManager.GenResult(key, edge, failed, null, witness)));
+        for (var reason : RouteFailureScope.Reason.values()) {
+            if (reason == RouteFailureScope.Reason.NO_FEASIBLE) continue;
+            assertFalse(InitialConnectivityRepair.provenRejection(edge,
+                    new InitialGenManager.GenResult(key, edge, failed, null, witness, reason)),
+                    "旧剖面见证不能把 " + reason + " 变成永久拒绝候补的证据");
+        }
+    }
+
+    @Test void finalSettlementKeepsTheLatestStopReasonBesideTheOriginalProfileWitness() {
+        var edge = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(32));
+        var key = PlannedPathKey.of(edge);
+        var routes = new InitialRouteBatch(null, List.of(edge));
+        var conflict = new net.shiroha233.roadweaver.core.model.ProfileConflict(
+                net.shiroha233.roadweaver.core.model.ProfileConflict.Reason.SLOPE_WINDOW, 2, 8, 70, 65);
+        routes.rememberProfileConflict(new InitialGenManager.GenResult(key, edge,
+                RoadGenerationService.InitialTaskResult.FAILED, null, conflict));
+        routes.rememberProfileConflict(new InitialGenManager.GenResult(key, edge,
+                RoadGenerationService.InitialTaskResult.FAILED, null, null,
+                RouteFailureScope.Reason.MISSING_INPUT));
+        var finalResult = routes.finish().results().get(key);
+        assertEquals(conflict, finalResult.profileConflict());
+        assertEquals(RouteFailureScope.Reason.MISSING_INPUT, finalResult.failureReason());
+        assertFalse(InitialConnectivityRepair.provenRejection(edge, finalResult));
     }
 
     @Test

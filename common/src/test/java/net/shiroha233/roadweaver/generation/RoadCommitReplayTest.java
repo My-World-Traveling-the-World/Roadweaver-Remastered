@@ -448,6 +448,32 @@ class RoadCommitReplayTest {
         }
     }
 
+    @Test void staleRefusalDoesNotDiscardAnotherRoadsGapOrMapInvalidation(@TempDir Path root) throws Exception {
+        var original = road(false);
+        var other = road(true, -4);
+        long id = RoadShardStorage.computeFingerprint(original);
+        long otherId = RoadShardStorage.computeFingerprint(other);
+        var bridge = new RoadData(original.width(), original.roadType(), original.materials(),
+                original.slabMaterials(), original.roadSegmentList(), List.of(new RoadSpan(
+                        original.roadSegmentList().get(3).middlePos(), original.roadSegmentList().get(4).middlePos(),
+                        SpanType.BRIDGE)), original.targetY(), original.ownerA2dKey(), original.ownerB2dKey());
+        var stale = new ConstructionGapReport(original, List.of(3, 4));
+        var valid = new ConstructionGapReport(other, List.of(5, 6));
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(bridge, other));
+            var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>();
+            reports.put(id, stale::mergeInto);
+            reports.put(otherId, valid::mergeInto);
+            assertEquals(RoadChunkStore.GapOutcome.FAILED, RoadShardStorage.mergeConstructionGaps(level, reports),
+                    "过期方案继续重试，独立道路的有效缺口仍须落盘");
+            assertEquals(bridge, RoadShardStorage.loadByFingerprint(level, id));
+            assertEquals(valid.mergeInto(other), RoadShardStorage.loadByFingerprint(level, otherId));
+            assertEquals(1, RoadShardStorage.constructionGapRevision(level), "部分提交也须刷新地图");
+        });
+        inTemporaryWorld(root, level -> assertEquals(valid.mergeInto(other),
+                RoadShardStorage.loadByFingerprint(level, otherId)));
+    }
+
     @Test void refusalGapsDoNotClaimReusedStationsOrMergeAcrossAnExistingGap() {
         var base = road(false);
         var centers = base.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();

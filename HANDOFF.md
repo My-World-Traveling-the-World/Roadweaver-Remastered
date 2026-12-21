@@ -1,5 +1,23 @@
 # RoadWeaver 当前交接
 
+## 2026-12-21 失败结案与边界恢复交接
+
+本批基于 `0cf1a217`，由主智能体独立处理。隔离服暂停，河流→长城→道路严格串行。
+
+`RouteFailureScope` 在一次尝试内收集实际观察到的停止原因，交给 `GenerationOutcome`、`InitialGenerationResult` 和 `GenResult`。超时、试案或状态耗尽、缺输入、搜索未找到、剖面不可行和普通异常分别结案。未观察到具体预算或输入问题、又没有剖面见证的失败归为 `SEARCH_EXHAUSTED`。原剖面见证继续保留作定位，候补负样本同时核对本次原因。缺输入或预算停止不能仅凭先前的剖面见证封禁候补。取消和致命错误仍传播，作用域关闭后清理线程状态。
+
+`RawPathSearch` 对区内真实端点的越界吸附保留实际列，对缺失的锁高接点记录补采见证。`BandRouteSolver` 同格直连接线失败后也比较合法格角，允许绕过建筑或缺失列。两项旧测试原先要求同格受阻必拒，现改为检查输出端点和逐边避障，并增加正反向绕行反例。
+
+`RoadChunkStore.mergeConstructionGaps` 跳过过期或无效报告，提交其余有效缺口。仍有报告需要重试时返回 `FAILED`，其中的 `changedChunks` 可以非空。`RoadShardStorage` 根据实际变更刷新施工缓存和地图。有效缺口一次写入，过期道路随新施工计划重试。共桥及借道依赖组的缺口传播、原因持久化和有界重规划继续保留在 R06。
+
+新增日志为 `ROAD-ROUTE-ATTEMPT`、`ROAD-ROUTE-FINAL`、`ROAD-GAP-RETRY` 和 `ROAD-GAP-COMMIT`。R03 已补齐本次范围的分类与消费，R04 继续处理跨层身份和真实替代选边，R05–R09 其余离线任务见 `TASKS.md`。当前 A104、整轮预热和整刻耗时归 R10，等待完整录制与实机。
+
+针对性回归 `113/113`，最终 `verify.ps1` 道路 `3669/3669`、Fabric `7/7`，失败、跳过和中止均为零，GameTest 源码编译通过。Python `33/33`、旧版契约 `25` 份 API / `82` 项资源通过。维护源码 `1475` 份、最大有效行 `993`，最大文件仍为测试 `CoarseSurfacePreferenceTest.java`。`:fabric:build`、独立 API 验包及三份坏包负控通过。GameTest 运行期、A104 当前包整路和整刻耗时继续等待 R10。
+
+依赖基线按现有 AST 扫描的实际结果更新，`generation→util` 为 `28`、`pathlogic→util` 为 `45`、`planning→util` 为 `24`，新增 `util→core` 为 `1`，用于读取带类型的剖面见证，未增加双向包依赖。限定依赖和双向依赖基线未变。
+
+正式包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,447,544` 字节，SHA-256 为 `F47D0BCED28B6A3AE61F9FBB8BB9BD48A69BBA64C1AF6E7179AC663441AE33E2`。sources 为 `3,090,659` 字节，SHA-256 为 `C867B5FF10D2AE7659707C218CA9C7303C0ED30C1C967FF52C36AB410E1A4DE9`。两包均已核对 `RouteFailureScope` 和修改入口。构件摘要为 `build/remainder1221/artifact-delivery.json`，验证、打包、针对性测试和 Python 日志分别为同目录下的 `verification-delivery.log`、`package-delivery.log`、`targeted-complete.log`、`python-parity.log`、`python-evidence.log`，契约日志为 `legacy-contract.log`。
+
 ## 2026-12-21 分段恢复与连接预算交接
 
 本批基于 `81c7849b`，由主智能体独立处理。隔离服保持暂停，河流→长城→道路严格串行。

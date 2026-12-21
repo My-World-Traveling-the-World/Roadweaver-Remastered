@@ -1,6 +1,8 @@
 /* 文件职责：验证整路恢复预算共享，以及局部无解后保留可用路段的交付行为。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import java.io.InputStreamReader;
@@ -148,12 +150,21 @@ final class RoadRecoveryPolicyTest {
     void expiredRecoveryCannotSpendReservedPlatformOrGeometryTrials() {
         var budget = new ProfileFootprintHeightRepair.Budget(1);
         var candidate = List.of(BlockPos.ZERO, BlockPos.ZERO.east());
-        ProfileCandidateScope.inRoute(() -> true, System.nanoTime() - 1L, () -> {
+        try (var failures = RouteFailureScope.open()) {
+            ProfileCandidateScope.inRoute(() -> true, System.nanoTime() - 1L, () -> {
+                assertFalse(budget.take());
+                assertFalse(budget.takeGeometry(candidate));
+                return null;
+            });
+            assertEquals(RouteFailureScope.Reason.DEADLINE,
+                    RouteFailureScope.reason(null));
+        }
+        try (var failures = RouteFailureScope.open()) {
+            assertTrue(budget.take(), "超时跳过的试算不能消费计数额度");
             assertFalse(budget.take());
-            assertFalse(budget.takeGeometry(candidate));
-            return null;
-        });
-        assertTrue(budget.take(), "超时跳过的试算不能消费计数额度");
+            assertEquals(RouteFailureScope.Reason.TRIAL_LIMIT,
+                    RouteFailureScope.reason(null));
+        }
     }
 
     @Test

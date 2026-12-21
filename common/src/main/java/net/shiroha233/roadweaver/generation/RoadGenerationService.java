@@ -1,5 +1,7 @@
 /* 文件职责：调度道路生成任务并维护规划路径缓存生命周期。 */
 package net.shiroha233.roadweaver.generation;
+
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 import java.util.ArrayList;
@@ -277,7 +279,12 @@ public final class RoadGenerationService {
     /** 一次生成结果区分失败、无需新路的成功和产生道路的成功，避免空道路被统一解释为失败。 */
     // 高程拒绝见证只在本次开局传递，不改变存档连接状态或公共接口。
     record GenerationOutcome(boolean success, RoadData road,
-            ProfileConflict profileConflict) {
+            ProfileConflict profileConflict, RouteFailureScope.Reason failureReason) {
+        GenerationOutcome(boolean success, RoadData road, ProfileConflict profileConflict) {
+            this(success, road, profileConflict, success
+                    ? RouteFailureScope.Reason.NONE
+                    : RouteFailureScope.reason(profileConflict));
+        }
         static GenerationOutcome failed() {
             return failed(null);
         }
@@ -318,7 +325,13 @@ public final class RoadGenerationService {
     }
 
     public record InitialGenerationResult(InitialTaskResult result, RoadData road, StructureConnection connection,
-            ProfileConflict profileConflict) {
+            ProfileConflict profileConflict, RouteFailureScope.Reason failureReason) {
+        public InitialGenerationResult(InitialTaskResult result, RoadData road, StructureConnection connection,
+                ProfileConflict profileConflict) {
+            this(result, road, connection, profileConflict, result == InitialTaskResult.COMPLETED
+                    ? RouteFailureScope.Reason.NONE
+                    : RouteFailureScope.reason(profileConflict));
+        }
         /** 普通失败仍保留空证据；不要求每一种失败都有纵断面见证。 */
         public InitialGenerationResult(InitialTaskResult result, RoadData road, StructureConnection connection) {
             this(result, road, connection, null);
@@ -366,7 +379,8 @@ public final class RoadGenerationService {
                     LOGGER.warn("【缺少绑定路径，局部重试拒绝扩大为整路采样】 " + "RoadWeaver local-only retry refused full-route sampling: missing rebound path "
                                     + "step={} connection={}->{}",
                             safeStep, conn.from(), conn.to());
-                    return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn);
+                    return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn, null,
+                            RouteFailureScope.Reason.MISSING_INPUT);
                 }
             }
             GenerationOutcome outcome = RoadTaskExecutor.generateTaskInternal(level, conn, false, safeStep);
@@ -381,12 +395,12 @@ public final class RoadGenerationService {
         }
             return new InitialGenerationResult(
                     outcome.success() ? InitialTaskResult.COMPLETED : InitialTaskResult.FAILED,
-                    outcome.road(), conn, outcome.profileConflict());
+                    outcome.road(), conn, outcome.profileConflict(), outcome.failureReason());
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.error("【初始道路单步生成失败】 " + "Initial road single-step generation failed for connection {} -> {} step={} localOnly={}",
                     conn.from(), conn.to(), safeStep, localOnly, failure);
-            return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn);
+            return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn, null, RouteFailureScope.classify(failure));
         }
     }
 

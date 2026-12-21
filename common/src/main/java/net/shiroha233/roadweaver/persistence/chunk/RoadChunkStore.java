@@ -403,8 +403,7 @@ public final class RoadChunkStore implements AutoCloseable {
             Set<Long> rewrittenRoads = new LinkedHashSet<>();
             Set<Long> replacementTargets = new LinkedHashSet<>();
             for (RoadReplacement replacement : replacements) {
-                // 施工追加真实缺口时只核对记录完整性，旧档其他路段的问题由后续修复处理。
-                if (addingConstructionGaps && !RoadDataValidator.isValidFinalRoad(replacement.newRoad())) continue;
+                // 调用方已验收记录，整批只冻结和提交一次；施工缺口沿用原施工版本。
                 RoadData frozen = RoadSnapshot.freezeForStorage(replacement.newRoad());
                 long newFingerprint = RoadFingerprint.compute(frozen);
                 RoadSnapshot.Entry existing = entries.get(newFingerprint);
@@ -453,17 +452,25 @@ public final class RoadChunkStore implements AutoCloseable {
             if (readOnlyDegraded) return new GapCommit(GapOutcome.FAILED, Set.of());
             var replacements = new ArrayList<RoadReplacement>(reports.size());
             var current = snapshot.get();
+            int retryReports = 0;
             for (var report : reports.entrySet()) {
                 long fingerprint = report.getKey();
                 var road = current.byFingerprint(fingerprint);
                 var updated = report.getValue().apply(road);
-                // 返回空指该报告针对旧的施工方案，需要先重编译。整批都没有写入。
-                if (updated == null) return new GapCommit(GapOutcome.FAILED, Set.of());
+                // 过期道路留给新计划重试，不能连带丢掉同块其它道路已经观察到的真实断口。
+                if (updated == null || !RoadDataValidator.isValidFinalRoad(updated)) {
+                    retryReports++;
+                    LOGGER.info("【施工缺口报告待重试】 [ROAD-GAP-RETRY] road={} stop={}",
+                            fingerprint, updated == null ? "stale_plan" : "invalid_gap_record");
+                    continue;
+                }
                 if (updated != road) replacements.add(new RoadReplacement(fingerprint, updated));
             }
-            if (replacements.isEmpty()) return new GapCommit(GapOutcome.UNCHANGED, Set.of());
+            if (replacements.isEmpty()) return new GapCommit(retryReports == 0 ? GapOutcome.UNCHANGED : GapOutcome.FAILED, Set.of());
             var changed = replaceValidatedRoads(replacements, true).changed();
-            return new GapCommit(changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);
+            if (retryReports > 0) LOGGER.info("【施工缺口按有效报告提交，其余道路保留重试】 [ROAD-GAP-COMMIT] reports={} updates={} retry={} changedChunks={}",
+                    reports.size(), replacements.size(), retryReports, changed.size());
+            return new GapCommit(retryReports > 0 || changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);
         } finally {
             mutationLock.unlock();
         }

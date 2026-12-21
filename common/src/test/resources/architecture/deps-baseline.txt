@@ -2,6 +2,7 @@
 # 2026-12-21：全链路诊断终态字段由 pathlogic.core.RoadCandidateFinish 输出，复用既有 util 依赖边。
 # 2026-12-21：地形录制复用指纹与粗稿类型；局修共享预算与三处短坡额度；施工预热及耗时接入既有边。
 # 2026-12-21：生成与精修向运行期台账交接连接预算；断面缺口恢复读取核心跨度、硬界并保留取消语义。
+# 2026-12-21：失败分类沿用诊断工具依赖，util 单向读取核心剖面见证；未增加双向包依赖。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -58,7 +59,7 @@ generation -> planning 45
 generation -> route 7
 generation -> runtime 47
 generation -> structures 3
-generation -> util 21
+generation -> util 28
 generation -> worldgen 3
 map -> api 2
 map -> config 4
@@ -104,7 +105,7 @@ pathlogic -> runtime 23
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 42
+pathlogic -> util 45
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38
@@ -135,7 +136,7 @@ planning -> runtime 27
 planning -> search 1
 planning -> solverbridge 10
 planning -> topology 2
-planning -> util 21
+planning -> util 24
 route -> core 16
 route -> generation 1
 route -> pathfinding 2
@@ -173,6 +174,7 @@ structures -> core 11
 structures -> pathfinding 6
 structures -> persistence 4
 topology -> metric 3
+util -> core 1
 util -> runtime 1
 worldgen -> api 1
 worldgen -> config 8

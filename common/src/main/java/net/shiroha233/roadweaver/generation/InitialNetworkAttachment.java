@@ -176,7 +176,7 @@ final class InitialNetworkAttachment {
             LOGGER.info("【开局借道接缝试修】 [ROAD-ATTACH-SEAM] anchor={} result={}", candidate.anchor(),
                     safe ? "approach_validated" : "approach_rejected");
             if (safe) checked.put(key, new GenResult(result.originalKey(), result.effectiveConnection(),
-                    result.result(), validated, result.profileConflict()));
+                    result.result(), validated, result.profileConflict(), result.failureReason()));
         }
         return checked;
     }

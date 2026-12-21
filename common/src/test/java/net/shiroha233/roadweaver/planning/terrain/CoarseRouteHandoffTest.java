@@ -201,6 +201,30 @@ final class CoarseRouteHandoffTest {
         }
     }
 
+    @Test void missingPinnedEndpointsAreRecordedForTargetedTerrainExpansion() {
+        var owner = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(96, 64, 0));
+        var slice = new StructureConnection(new BlockPos(16, 64, 0), new BlockPos(65, 64, 0));
+        var missing = new java.util.ArrayList<BlockPos>();
+        var result = RawPathSearch.measure(() -> RawPathSearch.find(null, slice, config(), null,
+                new PassageTerrain(8), 0, owner), (x, z) -> missing.add(new BlockPos(x, 0, z)));
+        assertNull(result.path());
+        assertEquals(List.of(new BlockPos(65, 0, 0)), missing,
+                "缺失的真实接点须进入补采见证，不能被静默退成普通无路");
+    }
+
+    @Test void validEndpointIsRetainedWhenItsSnappedGridNodeFallsOutsideTheSampledArea() {
+        var edge = new StructureConnection(new BlockPos(1, 64, 1), new BlockPos(63, 64, 1));
+        try {
+            var result = RawPathSearch.find(null, edge, config(), null,
+                    new PassageTerrain(8, 1, 24));
+            assertNotNull(result, "真实端点和中间列都已采齐，最近粗格越界不能拒掉整路");
+            assertEquals(edge.from(), result.getFirst());
+            assertEquals(edge.to(), result.getLast());
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
+    }
+
     @Test void mountainClimbUsesDynamicDepthAndTwoBlockVerticalQuantization() {
         assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(68, 3, 2),
                 CoarseHeightAwarePlanner.coarseClimbLayers(12, 3, 56.0D, 4));

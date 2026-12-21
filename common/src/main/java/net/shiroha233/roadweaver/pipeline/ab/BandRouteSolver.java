@@ -76,7 +76,8 @@ public final class BandRouteSolver implements RouteSolver {
             var field = marcher.solve(from.x(), from.z(), to.x(), to.z());
             points = trace(from, to, field, exactBlock, to.x(), to.z()).points();
         }
-        if (points.isEmpty() && !sameGrid && exactBlock != null
+        // 同一粗格中的短接线被建筑截住时，也要允许从其它合法格角接出再返回。
+        if (points.isEmpty() && exactBlock != null
                 && (!start.equals(startGrid) || !end.equals(endGrid))) {
             points = traceThroughNearbyConnectors(from, to, start, end, marcher, exactBlock);
         }

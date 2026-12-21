@@ -211,7 +211,8 @@ public final class RoadShardStorage {
     public static RoadChunkStore.GapOutcome mergeConstructionGaps(ServerLevel level, java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return RoadChunkStore.GapOutcome.FAILED;
         var result = RoadFileStorage.mergeConstructionGaps(level, reports);
-        if (result.outcome() == RoadChunkStore.GapOutcome.APPLIED) {
+        // 部分报告过期仍可能提交了其它道路，施工缓存与地图都须消费实际变更。
+        if (!result.changedChunks().isEmpty()) {
             refreshConstruction(level, result.changedChunks(), Set.of());
             ROAD_MAP_REVISION.computeIfAbsent(level, ignored -> new java.util.concurrent.atomic.AtomicLong())
                     .incrementAndGet();

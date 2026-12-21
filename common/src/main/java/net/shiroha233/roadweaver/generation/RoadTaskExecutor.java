@@ -12,6 +12,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
@@ -396,6 +397,18 @@ public final class RoadTaskExecutor {
 
     private static GenerationOutcome generateTaskInternal(ServerLevel level, StructureConnection conn,
             boolean persistImmediately, Integer precisionStep, java.util.function.Predicate<RoadData> accept) {
+        try (var failureScope = RouteFailureScope.open()) {
+            long started = System.nanoTime();
+            var outcome = generateTaskAttempt(level, conn, persistImmediately, precisionStep, accept);
+            if (!outcome.success()) RoadGenerationService.LOGGER.info(
+                    "【道路单次尝试结案】 [ROAD-ROUTE-ATTEMPT] connection={} stop={} conflict={} elapsedMs={}",
+                    conn, outcome.failureReason(), outcome.profileConflict(), (System.nanoTime() - started) / 1_000_000L);
+            return outcome;
+        }
+    }
+
+    private static GenerationOutcome generateTaskAttempt(ServerLevel level, StructureConnection conn,
+            boolean persistImmediately, Integer precisionStep, java.util.function.Predicate<RoadData> accept) {
         ModConfig modCfg = ConfigService.captureRouteSettings();
         int effectiveSamplingStep = precisionStep == null
                 ? modCfg.pathfindingCost().effectivePathGridStep()
@@ -429,10 +442,12 @@ public final class RoadTaskExecutor {
         } catch (Throwable t) {
             RoadGenerationService.removeProcessed(level, conn);
             TaskFailures.rethrowIfCancelledOrFatal(t);
+            RouteFailureScope.note(RouteFailureScope.classify(t));
             if (ConnectionDeletionService.shouldAbort(level, conn)) {
                 return GenerationOutcome.failed();
             }
-            RoadGenerationService.LOGGER.error("【道路连接生成失败】 " + "Road generation failed for connection {} -> {}", conn.from(), conn.to(), t);
+            RoadGenerationService.LOGGER.error("【道路连接生成失败】 Road generation failed for connection {} -> {} stop={}",
+                    conn.from(), conn.to(), RouteFailureScope.reason(null), t);
             // 只向上带可重放的高程冲突，不在批次中保留异常堆栈或世界引用。
             return GenerationOutcome.failed(
                     t instanceof ProfileConflict.Rejected rejected

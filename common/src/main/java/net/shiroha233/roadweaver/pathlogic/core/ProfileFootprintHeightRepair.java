@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.FootprintClash;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 平台只是候选约束。真实接点、桥面、覆土、坡限和整幅净空仍经原入口重验。 */
 final class ProfileFootprintHeightRepair {
@@ -33,7 +34,9 @@ final class ProfileFootprintHeightRepair {
         Budget(int limit) { remaining = limit; }
 
         boolean take() {
-            if (!ProfileCandidateScope.hasRecoveryTime() || remaining <= reservedGeometry.size()) return false;
+            if (!ProfileCandidateScope.hasRecoveryTime()) return false;
+            if (remaining <= 0) RouteFailureScope.note(RouteFailureScope.Reason.TRIAL_LIMIT);
+            if (remaining <= reservedGeometry.size()) return false;
             remaining--;
             return true;
         }
@@ -68,6 +71,7 @@ final class ProfileFootprintHeightRepair {
             var key = List.copyOf(candidate);
             if (geometry.contains(key)) return false;
             boolean reserved = reservedGeometry.remove(key);
+            if (remaining <= 0) RouteFailureScope.note(RouteFailureScope.Reason.TRIAL_LIMIT);
             if (!reserved && remaining <= reservedGeometry.size()) return false;
             remaining--;
             return geometry.add(key);

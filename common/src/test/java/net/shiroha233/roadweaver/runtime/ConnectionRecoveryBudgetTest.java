@@ -5,6 +5,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -69,5 +70,29 @@ class ConnectionRecoveryBudgetTest {
         worker.join();
         assertEquals(now.get() + 75, deadline.get());
         assertEquals(Long.MAX_VALUE, ConnectionRecoveryBudget.deadlineNanos());
+    }
+
+    @Test void incompleteSearchKeepsItsReasonAndCannotLeakIntoTheNextAttempt() {
+        var conflict = new net.shiroha233.roadweaver.core.model.ProfileConflict(
+                net.shiroha233.roadweaver.core.model.ProfileConflict.Reason.COVER, 4, 3, 70, 62);
+        try (var scope = RouteFailureScope.open()) {
+            RouteFailureScope.note(RouteFailureScope.Reason.TRIAL_LIMIT);
+            assertEquals(RouteFailureScope.Reason.TRIAL_LIMIT, RouteFailureScope.reason(conflict));
+            RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
+            RouteFailureScope.note(RouteFailureScope.Reason.NO_FEASIBLE);
+            assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.reason(conflict));
+            try (var nested = RouteFailureScope.open()) {
+                assertEquals(RouteFailureScope.Reason.NO_FEASIBLE, RouteFailureScope.reason(conflict));
+                RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+                assertEquals(RouteFailureScope.Reason.DEADLINE, RouteFailureScope.reason(conflict));
+            }
+            assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.reason(conflict));
+        }
+        assertEquals(RouteFailureScope.Reason.NO_FEASIBLE, RouteFailureScope.reason(conflict));
+        assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(
+                new java.util.concurrent.CompletionException(new java.io.IOException("模拟缺输入"))));
+        assertEquals(RouteFailureScope.Reason.DEADLINE, RouteFailureScope.classify(new java.util.concurrent.TimeoutException()));
+        assertEquals(RouteFailureScope.Reason.ERROR, RouteFailureScope.classify(new IllegalStateException()));
+        assertThrows(CancellationException.class, () -> RouteFailureScope.classify(new CancellationException()));
     }
 }

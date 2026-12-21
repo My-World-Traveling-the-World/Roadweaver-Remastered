@@ -1,6 +1,8 @@
 /* 文件职责：校验最终道路与地表水、实测流体及岩浆的施工净空，保留干谷跨越语义。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -285,6 +287,8 @@ public final class FinalRoadWaterValidator {
                 WaterColumn column = columns.sample(position.getX(), targetY, position.getZ());
                 checkedColumns++;
                 if (column == null || !column.available()) {
+                    RouteFailureScope.note(
+                            RouteFailureScope.Reason.MISSING_INPUT);
                     return ValidationResult.failure("sample_unavailable",
                             new Collision(index, position, targetY, Integer.MIN_VALUE,
                                     Integer.MIN_VALUE, null, "sample_unavailable"));

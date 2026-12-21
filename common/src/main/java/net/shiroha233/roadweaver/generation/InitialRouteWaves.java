@@ -1,6 +1,8 @@
 /* 文件职责：执行首轮生成和局部修复，收集候选并选择保留的道路。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -273,7 +275,8 @@ final class InitialRouteWaves {
         if (!buildingConflict) return "PENDING(after local repair)";
         InitialGenManager.LOGGER.warn("【建筑局修无可用原稿，交给路网补边检查】 connection={}->{}", task.from(), task.to());
         routes.resolved.putIfAbsent(key, new GenResult(key, task,
-                RoadGenerationService.InitialTaskResult.FAILED, null, routes.profileFailures.get(key)));
+                RoadGenerationService.InitialTaskResult.FAILED, null, routes.profileFailures.get(key),
+                result == null ? RouteFailureScope.Reason.SEARCH_EXHAUSTED : result.failureReason()));
         return "FAILED(building conflict)";
     }
 

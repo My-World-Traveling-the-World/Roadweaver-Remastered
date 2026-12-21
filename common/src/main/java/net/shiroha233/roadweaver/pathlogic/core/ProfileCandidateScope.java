@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 候选偏好与真实硬约束分开传递，不能通过草稿高度隐式授予整格坡许可。 */
 public final class ProfileCandidateScope {
@@ -128,7 +129,9 @@ public final class ProfileCandidateScope {
     }
 
     public static boolean hasRecoveryTime() {
-        return System.nanoTime() < recoveryDeadlineNanos();
+        boolean available = System.nanoTime() < recoveryDeadlineNanos();
+        if (!available) RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+        return available;
     }
 
     /** 沿用一条路三处例外的数量，每处仅允许短坡放宽，实际相邻落脚高差仍由施工求解限制。 */

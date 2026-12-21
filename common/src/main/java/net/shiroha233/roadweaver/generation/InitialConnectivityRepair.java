@@ -1,6 +1,8 @@
 /* 文件职责：开局道路仍有断连时，按有限预算补充候选连接。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -138,7 +140,8 @@ final class InitialConnectivityRepair {
 
     /** 求坡冲突与可修复建筑缺口才影响后续选边，长城停铺单独保留。 */
     static boolean provenRejection(StructureConnection candidate, GenResult result) {
-        return result != null && (result.profileConflict() != null || (result.road() != null
+        return result != null && ((result.failureReason() == RouteFailureScope.Reason.NO_FEASIBLE
+                && result.profileConflict() != null) || (result.road() != null
                 && result.road().hasOwnerPair()
                 && !ProtectedGapEvaluator.repairableGapMetrics(result.road()).ranges().isEmpty()
                 && PlannedPathKey.of(candidate).equals(InitialPlanLifecycleOps.ownerKey(result.road()))));

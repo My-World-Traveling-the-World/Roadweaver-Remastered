@@ -1,6 +1,8 @@
 /* 文件职责：协调首次世界加载时的道路规划、生成、进度与持久化。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 
 import net.minecraft.world.level.Level;
@@ -455,7 +457,14 @@ public final class InitialGenManager {
             StructureConnection effectiveConnection,
             RoadGenerationService.InitialTaskResult result,
             RoadData road,
-            ProfileConflict profileConflict) {
+            ProfileConflict profileConflict, RouteFailureScope.Reason failureReason) {
+        GenResult(PlannedPathKey originalKey, StructureConnection effectiveConnection,
+                  RoadGenerationService.InitialTaskResult result, RoadData road, ProfileConflict profileConflict) {
+            this(originalKey, effectiveConnection, result, road, profileConflict,
+                    result == RoadGenerationService.InitialTaskResult.COMPLETED
+                            ? RouteFailureScope.Reason.NONE
+                            : RouteFailureScope.reason(profileConflict));
+        }
         /** 成功、取消和非高程失败都不伪造剖面冲突。 */
         GenResult(PlannedPathKey originalKey, StructureConnection effectiveConnection,
                   RoadGenerationService.InitialTaskResult result, RoadData road) {

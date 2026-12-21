@@ -1,6 +1,8 @@
 /* 文件职责：持有单次开局道路波次的输入、候选与修复结果，由协调器顺序推进。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 
 import java.util.ArrayList;
@@ -29,6 +31,7 @@ final class InitialRouteBatch {
     final Map<PlannedPathKey, GenResult> resolved = new HashMap<>();
     final Map<PlannedPathKey, GenResult> protectedGapFallbacks = new HashMap<>();
     final Map<PlannedPathKey, ProfileConflict> profileFailures = new HashMap<>();
+    final Map<PlannedPathKey, RouteFailureScope.Reason> failureReasons = new HashMap<>();
     final List<RoadData> generatedRoads = new ArrayList<>();
     List<StructureConnection> remaining;
 
@@ -51,6 +54,9 @@ final class InitialRouteBatch {
 
     /** 同一原路线保留最早的实测剖面拒绝，后续尝试和补边不能覆盖。 */
     void rememberProfileConflict(GenResult result) {
+        if (result != null && result.result() == RoadGenerationService.InitialTaskResult.FAILED) {
+            failureReasons.put(result.originalKey(), result.failureReason());
+        }
         if (result != null && result.profileConflict() != null) {
             profileFailures.putIfAbsent(result.originalKey(), result.profileConflict());
         }
@@ -79,7 +85,10 @@ final class InitialRouteBatch {
                 InitialGenManager.LOGGER.warn("【局部修复耗尽，保留原保护缺口路线】 connection={}->{}", unresolved.from(), unresolved.to());
             } else {
                 resolved.putIfAbsent(key, new GenResult(key, unresolved,
-                        RoadGenerationService.InitialTaskResult.FAILED, null, profileFailures.get(key)));
+                        RoadGenerationService.InitialTaskResult.FAILED, null, profileFailures.get(key),
+                        failureReasons.getOrDefault(key, RouteFailureScope.Reason.SEARCH_EXHAUSTED)));
+                InitialGenManager.LOGGER.info("【连接恢复结案】 [ROAD-ROUTE-FINAL] connection={}->{} stop={} conflict={}",
+                        unresolved.from(), unresolved.to(), resolved.get(key).failureReason(), profileFailures.get(key));
             }
         }
         SamplingTelemetry.updateRetryStates(0, 0);
