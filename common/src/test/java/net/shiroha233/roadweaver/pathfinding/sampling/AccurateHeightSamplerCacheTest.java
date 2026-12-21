@@ -2,18 +2,27 @@ package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -87,6 +96,103 @@ final class AccurateHeightSamplerCacheTest {
 
     private static AccurateHeightSampler sampler(CountingBackend backend) {
         return new AccurateHeightSampler(null, backend, AccurateSampleStore.noop());
+    }
+
+    private static Path onlyCapture(Path folder) throws IOException {
+        try (var files = Files.list(folder)) {
+            var paths = files.toList();
+            assertEquals(1, paths.size());
+            return paths.getFirst();
+        }
+    }
+
+    @Test
+    void capturesCachedShouldersAndNewlyQueriedColumnsWithoutRefetching(@TempDir Path folder) throws Exception {
+        var backend = new CountingBackend();
+        var source = sampler(backend);
+        var start = new BlockPos(0, 3024, 0);
+        var end = new BlockPos(16, 2800, -4);
+        var route = new PlannedRoute(List.of(start, end), List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.TUNNEL));
+        assertFalse(RoadTerrainCapture.matches("off", start, end));
+        assertTrue(RoadTerrainCapture.matches("16,-4", end, start));
+        assertTrue(RoadTerrainCapture.matches("16,-4", start, end));
+        var first = new AccurateHeightSample(3030, 3002, 3024);
+        source.putColumnCached(0, first);
+        var shoulder = start.east(2);
+        var request = new AccurateHeightGridRequest(30, -6, 3, 2, 2);
+        Map<Long, AccurateHeightSample> expected;
+        AccurateHeightGrid grid;
+        try (var capture = AccurateSamplerFixture.capture(folder, route, 5)) {
+            assertEquals(first, source.cachedSample(0, 0));
+            assertTrue(source.cachedSamples(List.of(shoulder)).isEmpty());
+            source.sampleByChunk(List.of(shoulder));
+            expected = source.sampleValidationColumns(List.of(start, shoulder, end), count -> assertEquals(1, count)).samples();
+            grid = source.sampleGrid(request);
+            source.samplePositions(List.of(start, shoulder, end));
+        }
+        assertEquals(8, backend.columnsRequested.get(), "额外请求只来自两个新列及网格本身");
+        var reopened = RecordedRoadTerrain.read(onlyCapture(folder));
+        assertEquals(start, reopened.from());
+        assertEquals(end, reopened.to());
+        assertEquals(5, reopened.width());
+        assertEquals("fixture", reopened.fingerprint());
+        assertEquals(route, reopened.choices().getFirst());
+        assertEquals(PlannedRoute.Mode.TUNNEL, ((PlannedRoute) reopened.choices().getFirst()).modeAt(1));
+        var playback = reopened.sampler(null);
+        assertEquals(first, playback.cachedSample(0, 0));
+        assertTrue(playback.cachedSamples(List.of(shoulder)).isEmpty());
+        assertEquals(expected, playback.samplePositions(List.of(start, shoulder, end)));
+        assertTrue(java.util.Arrays.equals(grid.oceanFloor(), playback.sampleGrid(request).oceanFloor()));
+        var missing = assertThrows(IllegalArgumentException.class, () -> playback.sampleByChunk(List.of(end.west())));
+        assertTrue(missing.getMessage().contains("15,-4"));
+        playback.clear();
+        source.clear();
+    }
+
+    @Test
+    void parallelWindowsRemainInsideTheirOwningRouteAndPoolThreadsAreReleased(@TempDir Path folder) throws Exception {
+        var a = new BlockPos(0, 0, 0);
+        var b = a.west(17);
+        var c = a.east(17);
+        var source = sampler(new CountingBackend());
+        try (var pool = Executors.newFixedThreadPool(2);
+             var outer = AccurateSamplerFixture.capture(folder.resolve("outer"), List.of(a, b), 3)) {
+            var left = CompletableFuture.supplyAsync(RoadTerrainCapture.propagate(
+                    () -> source.samplePositions(List.of(a, b))), pool);
+            var right = CompletableFuture.supplyAsync(RoadTerrainCapture.propagate(
+                    () -> source.samplePositions(List.of(a, c))), pool);
+            try (var inner = AccurateSamplerFixture.capture(folder.resolve("inner"), List.of(c, a), 3)) {
+                source.samplePositions(List.of(a.north()));
+            }
+            CompletableFuture.allOf(left, right).join();
+            assertNull(CompletableFuture.supplyAsync(() -> RoadTerrainCapture.current(null), pool).join());
+            source.samplePositions(List.of(a.south()));
+        }
+        var outer = RecordedRoadTerrain.read(onlyCapture(folder.resolve("outer")));
+        assertEquals(4, outer.samplePositions(List.of(a, b, c, a.south())).size());
+        assertThrows(IllegalArgumentException.class, () -> outer.samplePositions(List.of(a.north())));
+        var inner = RecordedRoadTerrain.read(onlyCapture(folder.resolve("inner")));
+        assertThrows(IllegalArgumentException.class, () -> inner.samplePositions(List.of(b)));
+        assertEquals(1, inner.samplePositions(List.of(a.north())).size());
+        source.clear();
+    }
+
+    @Test
+    void unstartedWindowAndCorruptFileCannotMasqueradeAsCompleteInputs(@TempDir Path folder) throws Exception {
+        var path = List.of(BlockPos.ZERO, BlockPos.ZERO.south());
+        try (var capture = AccurateSamplerFixture.capture(folder.resolve("pending"), path, 3)) {
+            RoadTerrainCapture.propagate(() -> true);
+        }
+        var pending = onlyCapture(folder.resolve("pending"));
+        var failure = assertThrows(IOException.class, () -> RecordedRoadTerrain.read(pending));
+        assertTrue(failure.getMessage().contains("unfinished_requests"));
+        try (var capture = AccurateSamplerFixture.capture(folder.resolve("complete"), path, 3)) {
+            sampler(new CountingBackend()).samplePositions(path);
+        }
+        var file = onlyCapture(folder.resolve("complete"));
+        byte[] original = Files.readAllBytes(file);
+        Files.write(file, java.util.Arrays.copyOf(original, original.length - 2));
+        assertThrows(IOException.class, () -> RecordedRoadTerrain.read(file));
     }
 
     @Test

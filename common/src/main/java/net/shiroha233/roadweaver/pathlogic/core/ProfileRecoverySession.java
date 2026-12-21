@@ -45,6 +45,16 @@ final class ProfileRecoverySession {
         } catch (ProfileConflict.Rejected failure) {
             TaskFailures.throwIfInterrupted();
             var witness = failure.conflict();
+            if (steepApproach != null && TargetProfileRepair.minorGradeConflict(witness, segments.size())
+                    && ProfileCandidateScope.canUseMinorGradeException()) {
+                try {
+                    var relaxed = steepApproach.apply(segments);
+                    if (relaxed != null) return deferInitialFootprint ? relaxed
+                            : recoverFootprint(relaxed.segments(), repairsRemaining, relaxed, steepApproach);
+                } catch (ProfileConflict.Rejected rejected) {
+                    Road.LOGGER.debug("【短坡例外仍不可施工，继续原冲突恢复】 {}", rejected.conflict());
+                }
+            }
             if (deferInitialFootprint && witness.reason() == ProfileConflict.Reason.NO_FEASIBLE_PROFILE
                     && witness.station() >= 0 && witness.limitingStation() >= 0) {
                 var collapsed = AutomaticRouteLoops.collapseReturns(segments, width);
@@ -93,6 +103,7 @@ final class ProfileRecoverySession {
     }
 
     private Profile tryLanding(List<RoadSegmentPlacement> segments, ProfileConflict conflict) {
+        if (!ProfileCandidateScope.hasRecoveryTime()) return null;
         return RoadProfileRecovery.tryLandings(segments,
                 candidate -> RoadProfileRecovery.checkedProfile(profiles.apply(candidate), width),
                 landing, conflict, profile -> true);
@@ -131,6 +142,12 @@ final class ProfileRecoverySession {
         }
 
         private Profile run() {
+            if (!ProfileCandidateScope.hasRecoveryTime()) {
+                Road.LOGGER.info("【本条道路局修总预算耗尽，停止新增候选】 [ROAD-PROFILE-STOP] reason=route_deadline stations={} remainingRepairs={} pos={}",
+                        segments.size(), repairsRemaining, conflict.repairCenter());
+                RoadProfileRecovery.recordFootprintFailure(failureOutput, before, conflict);
+                throw failure;
+            }
             if (before != null && repairsRemaining == 0) {
                 Road.LOGGER.info("【整条路的多处路幅修复已达轮次上限】 [ROAD-PROFILE-FOOTPRINT] result=repair_limit pos={}",
                         conflict.repairCenter());
@@ -159,7 +176,7 @@ final class ProfileRecoverySession {
             if (accepted == null) search.tryAround(searchLine, station, conflict, this::acceptCandidate);
             if (accepted == null) tryEndpointDetour();
             if (accepted != null) return accepted;
-            if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+            if (ProfileCandidateScope.hasRecoveryTime() && steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
                 Profile steep = null;
                 try {
@@ -261,6 +278,10 @@ final class ProfileRecoverySession {
         }
 
         private boolean acceptCandidate(List<BlockPos> candidate) {
+            if (!ProfileCandidateScope.hasRecoveryTime()) {
+                candidateVerdict = "route_deadline";
+                return false;
+            }
             candidateVerdict = "endpoint_changed";
             // 两端接入位置固定；沿用正式栅格化规则，让坡度 DP 按实际施工站距重新求解。
             if (!ProfileCandidateGeometry.sameColumn(line.getFirst(), candidate.getFirst()) || !ProfileCandidateGeometry.sameColumn(line.getLast(), candidate.getLast())) return false;

@@ -5,6 +5,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.util.FileStorageIO;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;
@@ -29,7 +30,7 @@ public final class RoadConstructionLedger {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int SCHEMA = 3;
     private static final Consumer<FlushTiming> FLUSH_TIMING =
-            "on".equalsIgnoreCase(System.getProperty("roadweaver.constructionLedgerTimings", "off"))
+            RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(System.getProperty("roadweaver.constructionLedgerTimings", "off"))
                     ? timing -> LOGGER.info("【施工完工台账收集、排序、编码和写盘耗时】 " + "[CONSTRUCTION-LEDGER-TIMING] entries={} bytes={} written={} gatherUs={} sortUs={} serializeUs={} writeUs={}",
                             timing.entries, timing.bytes, timing.written, timing.gatherNanos / 1000,
                             timing.sortNanos / 1000, timing.serializeNanos / 1000, timing.writeNanos / 1000)

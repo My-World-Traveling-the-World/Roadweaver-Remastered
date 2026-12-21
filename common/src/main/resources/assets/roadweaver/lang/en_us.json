@@ -864,7 +864,7 @@
   "config.roadweaver.option.planning.gradeRepairWindowStateLimit": "Grade repair window state limit",
   "config.roadweaver.option.planning.gradeRepairWindowStateLimit.tooltip": "Base A* state ceiling for one local grade-repair window (default 90000, the historical value). Lower it on slower machines to trade repair ambition for latency; tunnel windows may still scale above it.",
   "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis": "Grade repair window budget",
-  "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis.tooltip": "Wall-clock budget for one local grade repair window, from 1000 to 600000 ms.",
+  "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis.tooltip": "Wall-clock repair budget, from 1000 to 600000 ms. All windows and nested recovery for one road candidate share the remaining time.",
   "config.roadweaver.option.planning.gradeRepairLengthBoundPrune": "Grade repair length-bound pruning",
   "config.roadweaver.option.planning.gradeRepairLengthBoundPrune.tooltip": "Prune candidates whose remaining length lower bound exceeds the budget. Disable for comparison, without changing the length budget.",
   "config.roadweaver.option.planning.gradeRepairParallelism": "Grade repair parallelism",

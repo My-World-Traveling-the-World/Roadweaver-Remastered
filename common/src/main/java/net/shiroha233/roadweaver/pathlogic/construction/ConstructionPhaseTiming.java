@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,7 +16,7 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
     record Measurement(String context,boolean failed,Map<Phase,Long> nanos,Map<Phase,Integer> calls,
                        long totalNanos, long waitNanos) {}
     private static final Logger LOGGER=LoggerFactory.getLogger("roadweaver");
-    private static final boolean ENABLED="on".equalsIgnoreCase(
+    private static final boolean ENABLED = RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(
             System.getProperty("roadweaver.constructionPhaseTimings","off"));
     private final ConstructionChunkTransaction.Access<P> delegate;
     private final String context;

@@ -12,6 +12,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
@@ -83,7 +84,8 @@ final class LocalRouteSearch {
 
         SearchBudget() {
             var parent = ACCEPTANCE.get();
-            deadline = parent == null ? startedAt + duration : Math.min(startedAt + duration, parent.deadline);
+            deadline = Math.min(ProfileCandidateScope.recoveryDeadlineNanos(),
+                    parent == null ? startedAt + duration : Math.min(startedAt + duration, parent.deadline));
             depth = parent == null ? 0 : parent.depth + 1;
         }
 

@@ -10,7 +10,11 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
+import net.shiroha233.roadweaver.decoration.system.PlacementRules;
+import net.shiroha233.roadweaver.decoration.system.RoadBlockPlacer;
+import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
@@ -33,7 +37,9 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         return List.of(ConstructionStationWork.class, WorldConstructionStationAccess.class,
                 ConstructionSliceState.class, ConstructionStationCursor.class, ConstructionChunkBounds.class,
                 ConstructionGround.class, RoadFluidClearance.class, SegmentPaver.class,
-                SegmentPavingWork.class, PavingMaterials.class);
+                SegmentPavingWork.class, PavingMaterials.class, RoadsideClearance.class,
+                PlacementRules.class, SurfacePlacementUtil.class, RoadBlockPlacer.class, AboveColumnClearer.class,
+                it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap.class);
     }
 
     /** 仅归集本次准备结果；掩码和配置保持原引用语义，不宣称可跨tick冻结。 */

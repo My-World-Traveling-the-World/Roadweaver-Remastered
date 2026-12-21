@@ -294,6 +294,49 @@ class ConstructionChunkSafetyTest {
         assertTrue(site.state(SIDE.below()).is(Blocks.STONE));
     }
 
+    @Test void stationChecksOnlyDistinctChunksButRechecksAfterUnloadAndBeyondNineChunks() {
+        var site = new Site(64);
+        var world = site.world();
+        var chunk = new ChunkPos(0, 0);
+        var columns = List.of(new BlockPos(-1, 64, 8), new BlockPos(0, 64, 8), new BlockPos(1, 64, 8),
+                new BlockPos(2, 64, 8), new BlockPos(3, 64, 8));
+        ConstructionChunkBounds.requireColumns(world, chunk, columns, 0, true);
+        assertEquals(2, site.chunkReads, "五格路幅及相邻观水列只涉及两个区块");
+        site.missing = new ChunkPos(-1, 0);
+        assertThrows(RoadChunkPlan.Deferred.class, () ->
+                ConstructionChunkBounds.requireColumns(world, chunk, columns.subList(1, 5), 1, true),
+                "只有相邻观水列缺块时，也要交回等待");
+        site.missing = new ChunkPos(3, 0);
+        assertThrows(RoadChunkPlan.Deferred.class, () -> ConstructionChunkBounds.requireColumns(world, chunk,
+                List.of(new BlockPos(1, 64, 8), new BlockPos(48, 64, 8)), 2, false));
+    }
+
+    @Test void pavingScansWaterAndHazardsOnceWithoutLettingWaterMaskLava() {
+        withWaterTags(() -> {
+            var site = new Site(64);
+            var probe = new RoadFluidClearance.StationProbe(site.world());
+            var center = new BlockPos(8, 64, 8);
+            assertNull(probe.scan(center, 4));
+            assertNull(probe.water());
+            assertEquals(22, site.fluidReads, "中心六格和四邻各四格各读一次");
+            assertEquals(1, site.chunkReads, "同一站的流体预检复用当前区块");
+
+            site.blocks.put(center.below(), Blocks.WATER.defaultBlockState());
+            site.blocks.put(center.west().above(3), Blocks.LAVA.defaultBlockState());
+            assertEquals(center.west().above(3), probe.scan(center, 4));
+            assertEquals(center.below(), probe.water());
+            assertEquals(center.below(), RoadFluidClearance.firstSurfaceWater(site.world(), center, 4));
+            assertNull(probe.scan(center.south(3), 4));
+            assertNull(probe.water(), "同一站不同列之间不能沿用前一列的水体");
+
+            var wet = new Site(64);
+            wet.current = new ChunkPos(CENTER);
+            wet.blocks.put(CENTER.above(), Blocks.WATER.defaultBlockState());
+            assertFalse(pave(wet, crossing()));
+            assertTrue(wet.writes.isEmpty());
+        });
+    }
+
     @Test void protectedRoadbedGapStaysInItsAssignedChunkAndPreservesNeighborWork() {
         var site = new Site(64);
         var road = crossing();
@@ -342,6 +385,8 @@ class ConstructionChunkSafetyTest {
         final List<BlockPos> writes = new ArrayList<>();
         final Map<Long, Integer> heightReads = new HashMap<>();
         int biomeReads;
+        int chunkReads;
+        int fluidReads;
         ChunkPos current;
         ChunkPos missing;
         boolean waterReadDeferred;
@@ -375,7 +420,10 @@ class ConstructionChunkSafetyTest {
                             biomeReads++;
                             yield BIOME;
                         }
-                        case "hasChunk" -> missing == null || missing.x != (int) args[0] || missing.z != (int) args[1];
+                        case "hasChunk" -> {
+                            chunkReads++;
+                            yield missing == null || missing.x != (int) args[0] || missing.z != (int) args[1];
+                        }
                         case "getHeight" -> {
                             if (waterReadDeferred) throw new RoadChunkPlan.Deferred();
                             var column = new BlockPos((int) args[1], 0, (int) args[2]);
@@ -388,7 +436,12 @@ class ConstructionChunkSafetyTest {
                             requireReadable(position);
                             yield state(position);
                         }
-                        case "getFluidState" -> state((BlockPos) args[0]).getFluidState();
+                        case "getFluidState" -> {
+                            fluidReads++;
+                            var position = (BlockPos) args[0];
+                            requireReadable(position);
+                            yield state(position).getFluidState();
+                        }
                         case "setBlock" -> {
                             var position = ((BlockPos) args[0]).immutable();
                             assertTrue(ConstructionChunkBounds.contains(current, position),

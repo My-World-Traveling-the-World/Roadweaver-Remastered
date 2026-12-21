@@ -32,13 +32,14 @@ import java.util.function.LongFunction;
 import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import net.shiroha233.roadweaver.util.ConstructionTimeBudget;
+import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 仅回填当前已达到 FULL 的区块，后台道路不会主动加载新区块。 */
 public final class LoadedChunkRoadBackfill {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     // 逐块计时只在显式诊断时开启，避免每次落块都把日志开销带入预算。
-    private static final boolean CHUNK_TIMINGS = "on".equalsIgnoreCase(
+    static final boolean CHUNK_TIMINGS = RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(
             System.getProperty("roadweaver.deferredChunkTimings", "off"));
     private static final long RANDOM_SALT = 0x524F41444241434BL;
     private static final long SAME_CHUNK_RETRY_NANOS = 5_000_000_000L;
@@ -203,6 +204,7 @@ public final class LoadedChunkRoadBackfill {
     private static PathFeature.LoadedPlacement replayTimed(ServerLevel level, long key, LevelChunk chunk,
                                                            BackfillBudget budget, Preload preload, boolean incremental) {
         long start = CHUNK_TIMINGS ? System.nanoTime() : 0;
+        boolean resuming = budget.replay.pending();
         PathFeature.LoadedPlacement outcome = null;
         try {
             if (!RoadLifecycle.allowsWrites()) {
@@ -231,9 +233,9 @@ public final class LoadedChunkRoadBackfill {
             if (budget.owner != null) budget.owner.budget = budget;
             // 异常单独计时，便于从正常无落块中定位失败的区块。
             if (CHUNK_TIMINGS) {
-                LOGGER.info("【单区块道路回填耗时】 [CHUNK-REPLAY-TIMING] chunk={} outcome={} replayUs={} paused={}",
+                LOGGER.info("【单区块道路回填耗时】 [CHUNK-REPLAY-TIMING] chunk={} outcome={} replayUs={} paused={} tick={} resumed={} preloaded={}",
                         chunk.getPos(), outcome == null ? "exception" : outcome,
-                        (System.nanoTime() - start) / 1_000L, budget.replay.pending());
+                        (System.nanoTime() - start) / 1_000L, budget.replay.pending(), budget.tick, resuming, preload != null);
             }
         }
     }

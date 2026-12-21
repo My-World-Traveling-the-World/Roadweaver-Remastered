@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
@@ -407,9 +408,37 @@ final class RoadProfileRecovery {
                     profile.heights(), profile.pavementMode());
         };
         if (ProfileCandidateScope.supportsLegacy(profiles)) decorated = ProfileCandidateScope.recoverable(decorated);
-        var result = solve(road.roadSegmentList(), road.width(), decorated,
-                (candidate, conflict, accept) -> {}, search, null, failureOutput);
-        return withProfile(road, result);
+        try {
+            var result = solve(road.roadSegmentList(), road.width(), decorated,
+                    (candidate, conflict, accept) -> {}, search, null, failureOutput);
+            return withProfile(road, result);
+        } catch (ProfileConflict.Rejected failure) {
+            // 初稿已有可用高程。局修穷尽后只隔离仍争用的路幅，保留其它可施工路段。
+            var gapped = retainFootprintGaps(road);
+            if (gapped == null) throw failure;
+            return gapped;
+        }
+    }
+
+    static RoadData retainFootprintGaps(RoadData road) {
+        var current = road;
+        int radius = PathMetricsOps.localFoldTail(road.width());
+        // 留缺口不再领取搜索轮次。最多逐站隔离一次，避免多处独立冲突再次触发整路拒收。
+        for (int attempt = 0; attempt < road.roadSegmentList().size(); attempt++) {
+            var profile = Profile.fromRoad(current);
+            var clash = clashAtNewFootprint(List.of(), profile, current.width());
+            if (clash == null) return current;
+            int first = Math.max(0, clash.later() - radius);
+            int last = Math.min(current.roadSegmentList().size() - 1, clash.later() + radius);
+            var spans = new ArrayList<>(current.spans());
+            spans.add(new RoadSpan(current.roadSegmentList().get(first).middlePos(),
+                    current.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP));
+            current = new RoadData(current.width(), current.roadType(), current.materials(), current.slabMaterials(),
+                    current.roadSegmentList(), spans, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
+            Road.LOGGER.warn("【局修未解路幅保留局部缺口，其余路段继续】 [ROAD-PROFILE-GAP] stations={}..{} conflict={}/{} pos={}",
+                    first, last, clash.earlier(), clash.later(), clash.column());
+        }
+        return null;
     }
 
     static Profile checkedProfile(Profile profile, int width) {

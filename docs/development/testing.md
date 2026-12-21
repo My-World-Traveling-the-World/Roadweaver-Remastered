@@ -103,3 +103,15 @@ python scripts/evidence/summarize_backfill_timings.py <服务端日志路径>
 - `route.local_search` 记录每趟地表/隧道局搜的起终点、窗口、路宽、坡度、采样列数、地形缓存状态、预算上限、停止原因，以及 `protected`、`obstacle`、`vertical`、`fold`、`wet` 等拒绝计数。`stop=state_limit` 或 `wall_timeout` 归类为预算截断，`stop=no_path` 归类为本趟队列耗尽。
 
 该诊断适合短时定位开局耗时、单条路线无结果和单区块施工尖峰。逐路与逐片记录量会随处理规模增长，定位结束后移除 JVM 参数即可恢复常规日志量。
+
+该开关还统一启用 `[CHUNK-REPLAY-TIMING]`、施工阶段及 `[CONSTRUCTION-LEDGER-TIMING]`。区块回填记录 `tick`、`resumed` 和 `preloaded`，施工让出记录最后处理的站号及刻号。结合相同区块和道路指纹，分别检查写方块、跨刻等待及结案写盘的时间。
+
+同一整路候选的多窗口、平台与嵌套局修共享首次恢复的截止时间，使用 `gradeRepairWindowBudgetMillis`。`[ROAD-PROFILE-STOP] reason=route_deadline` 表示停止新增候选。单次同步验收在返回检查点后响应预算。`[ROAD-PROFILE-GRADE-EXCEPTION]` 记录已通过施工上下界的短坡例外，`[ROAD-PROFILE-GAP]` 记录局修无解后实际保留的缺口站区间。
+
+### 逐路精采输入录制
+
+在诊断用 JVM 参数加入 `-Droadweaver.recordTerrain=832,304`，任一端点为该坐标的两个方向均会录制。`on` 录制全部连接，默认 `off`。压缩文件写入存档的 `roadweaver-diagnostics/terrain/`，后缀为 `.rwterrain.gz`，完成日志包含列数、缺列数和不完整原因。
+
+文件包含世界指纹、种子、维度、海平面、宽度、交给精修的粗稿与逐站模式，以及本次精采实际查询到的三张高度图和冷缓存缺列。并行修坡任务继承所属录制会话，池线程退出后恢复原会话。多条道路互不混入样本。
+
+测试侧 `RecordedRoadTerrain.read` 重开文件并提供精采后端，可复用记录过的网格、逐列和整块读取。读取未记录列时抛出具体坐标。未结案请求、列值冲突、列数触顶和文件截断会阻止完整回放。重放整条生产道路还需匹配配置、结构快照与河流/长城保护输入。

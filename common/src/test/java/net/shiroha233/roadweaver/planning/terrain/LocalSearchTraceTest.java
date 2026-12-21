@@ -1,6 +1,8 @@
 /* 文件职责：从实际局修入口核对诊断日志，覆盖缺列、禁止边、验收中断与窗口复用。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -14,6 +16,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
+import net.shiroha233.roadweaver.pathfinding.sampling.RecordedRoadTerrain;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -23,6 +26,7 @@ import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -111,6 +115,25 @@ final class LocalSearchTraceTest {
         String message = lines.getFirst();
         assertTrue(message.contains("stop=exception stage=sample"), message);
         assertTrue(message.contains("8,0") && message.contains(failure.getMessage()), message);
+    }
+
+    @Test void replaysFullSearchWindowOutsideTheRecordedCenterline(@TempDir Path folder) throws Exception {
+        List<BlockPos> expected;
+        try (var recording = AccurateSamplerFixture.capture(folder, PATH, 3)) {
+            expected = search.findLocalRoute(open(), route -> true);
+        }
+        assertNotNull(expected);
+        try (var files = Files.list(folder)) {
+            var replay = RecordedRoadTerrain.read(files.findFirst().orElseThrow());
+            var source = replay.sampler(null);
+            try {
+                var local = new LocalRouteSearch(replay.choices().getFirst(), source, new PathfindingCostConfig(), WINDOW);
+                assertEquals(expected, local.findLocalRoute(open(), route -> true));
+                assertEquals(45, source.cachedColumnCount(), "窗口中实际查询的全部 45 列应能重放");
+            } finally {
+                source.clear();
+            }
+        }
     }
 
     @Test void cancelledValidationKeepsTheOriginalExceptionAndDoesNotReportNoPath() {

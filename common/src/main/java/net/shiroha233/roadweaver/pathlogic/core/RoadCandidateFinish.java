@@ -18,6 +18,7 @@ final class RoadCandidateFinish {
     }
 
     void fail(Throwable cause, boolean diagnosticsEnabled) {
+        outcome = cause instanceof java.util.concurrent.CancellationException ? "cancelled" : "exception";
         if (diagnosticsEnabled) {
             failure = cause.getClass().getSimpleName() + ":" + String.valueOf(cause.getMessage());
         }

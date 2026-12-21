@@ -84,7 +84,8 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         selected.retainAll(eligible);
         if (selected.isEmpty()) return nearest;
         if (shareRadius > 0) includeBridgeCandidates(eligible, selected, shareRadius);
-        drafts.include(eligible, selected, Math.max(1, width), readDraft);
+        // 自动路线全在本批时，共桥和借道都无法再引入新边。
+        if (selected.size() < eligible.size()) drafts.include(eligible, selected, Math.max(1, width), readDraft);
         // 依赖判断只采用自动路线，批次中原有的手绘任务仍交给各自的生成入口。
         selected.addAll(nearest);
         return pending.stream().filter(selected::contains).toList();
@@ -148,8 +149,10 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         // 已完成的二维边只用于估算里程，旧路的实际连通性已在选路前核对。
         // 旧路单独到村却缺少可通铺面时，再选一遍独立待建线，避免把远端也拉入首批。
         if (selected.isEmpty()) return choose(spawn, villages, tasks, List.of(), paths, width, preselectShareRadius);
-        if (hasDrafts) includeRelated(sharedSections(paths, Math.max(1, width)), selected);
-        else if (preselectShareRadius > 0) includeBridgeCandidates(paths.keySet(), selected, preselectShareRadius);
+        if (selected.size() < paths.size()) {
+            if (hasDrafts) includeRelated(sharedSections(paths, Math.max(1, width)), selected);
+            else if (preselectShareRadius > 0) includeBridgeCandidates(paths.keySet(), selected, preselectShareRadius);
+        }
         var first = new ArrayList<StructureConnection>();
         var remaining = new ArrayList<StructureConnection>();
         for (var edge : tasks) {
@@ -182,12 +185,14 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             if (current.node != spawn && villages.contains(current.node)) return current;
             for (var edge : graph.getOrDefault(current.node, List.of())) {
                 long other = current.node == pos2dKey(edge.from()) ? pos2dKey(edge.to()) : pos2dKey(edge.from());
+                // 新增缺稿数和里程均非负。反向走回已更近的节点时，无须重算整条粗稿的长度。
+                var previous = best.get(other);
+                if (previous != null && previous.missing <= current.missing && previous.length <= current.length) continue;
                 var path = paths.getOrDefault(edge, List.of());
                 boolean build = edge.status() == ConnectionStatus.PLANNED;
                 int missing = current.missing + (build && hasDrafts && path.size() < 2 ? 1 : 0);
                 double length = current.length + (build ? distance(edge, path) : 0);
                 var next = new Step(other, missing, length, current, edge);
-                var previous = best.get(other);
                 if (previous != null && order.compare(next, previous) >= 0) continue;
                 best.put(other, next);
                 queue.add(next);
@@ -199,7 +204,12 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     private static double distance(StructureConnection edge, List<BlockPos> path) {
         if (path.size() < 2) return horizontal(edge.from(), edge.to());
         double sum = 0;
-        for (int i = 1; i < path.size(); i++) sum += horizontal(path.get(i - 1), path.get(i));
+        var previous = path.getFirst();
+        for (int i = 1; i < path.size(); i++) {
+            var point = path.get(i);
+            sum += horizontal(previous, point);
+            previous = point;
+        }
         return sum;
     }
 

@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
@@ -64,6 +65,7 @@ public final class PinnedMountainDetour {
     /** 先走紧凑折返。山体支撑不足、村界或实体阻挡时仍可在另一侧接回原路。 */
     public static boolean search(List<BlockPos> path, ProfileConflict conflict, Terrain terrain,
                                  Predicate<Candidate> accept) {
+        if (!ProfileCandidateScope.hasRecoveryTime()) return false;
         var planner = new PinnedMountainDetour(path, conflict, terrain);
         if (planner.missing <= terrain.radius() || terrain.radius() <= 2 * planner.run
                 || planner.axis.sign() == 0) return false;
@@ -152,6 +154,7 @@ public final class PinnedMountainDetour {
     }
 
     private boolean attempt(MountainCrossing.Approach approach, Fold fold, Predicate<Candidate> accept) {
+        if (!ProfileCandidateScope.hasRecoveryTime()) return false;
         if (fold == null) {
             traceAttempt("fold_unavailable", -1, -1);
             return false;

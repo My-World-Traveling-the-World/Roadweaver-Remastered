@@ -42,13 +42,15 @@ final class PlanningSnapshotPreparation {
         }
         if (timing != null) timing.markRan();
         var batch = new PlanningSnapshotPreparation(level, timing, reportPlanningProgress);
+        var waystones = new LoadedWaystoneObstacles();
         for (var connection : connections) {
             if (connection != null && !StructureAvoidanceCache.PLANNING_SNAPSHOTS
                     .containsKey(StructureAvoidanceService.routeKey(level, connection))) {
-                batch.loadedWaystones.put(connection, LoadedWaystoneObstacles.capture(level, connection));
+                waystones.capture(connection, key -> LoadedWaystoneObstacles.fromLoadedChunk(level, key));
             }
         }
-        var prediction = ThreadPoolManager.supplyAsync(batch.predictionRole, () -> batch.predict(connections));
+        if (timing != null) timing.addServerInit(System.nanoTime() - batch.snapshotStartedAt);
+        var prediction = ThreadPoolManager.supplyAsync(batch.predictionRole, () -> batch.predict(connections, waystones));
         return TaskFutures.compose(prediction, batch::resolve);
     }
 
@@ -64,11 +66,10 @@ final class PlanningSnapshotPreparation {
         storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
         epoch = ThreadPoolManager.currentEpoch();
         predictionRole = startup ? ThreadPoolManager.TaskRole.INITIAL : ThreadPoolManager.TaskRole.STRUCTURE;
-        if (timing != null) timing.addServerInit(System.nanoTime() - snapshotStartedAt);
     }
 
     /** 跳过已有快照的路线，按连接顺序汇总首次出现的起点，供后续统一解析。 */
-    private SnapshotPreparation predict(Collection<StructureConnection> connections) {
+    private SnapshotPreparation predict(Collection<StructureConnection> connections, LoadedWaystoneObstacles waystones) {
         long predictionStartedAt = System.nanoTime();
         if (!ThreadPoolManager.isEpoch(epoch)) {
             throw new CancellationException("RoadWeaver world changed before structure prediction");
@@ -84,9 +85,7 @@ final class PlanningSnapshotPreparation {
             if (connection == null) continue;
             RouteKey key = StructureAvoidanceService.routeKey(level, connection);
             if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(key)) continue;
-            var functional = new HashSet<>(loadedWaystones.getOrDefault(connection, Set.of()));
-            functional.addAll(LoadedWaystoneObstacles.captureSaved(level, connection));
-            loadedWaystones.put(connection, Set.copyOf(functional));
+            loadedWaystones.put(connection, waystones.resolve(connection, keys -> LoadedWaystoneObstacles.fromStorage(level, keys)));
             Set<PreparedStartKey> starts = PathCorridorBuilder.collectPlanningStartKeys(
                     level, connection, storageSnapshot, obstacleCandidates.getOrDefault(key, List.of()));
             routePlans.put(key, new RouteStartPlan(connection, starts, Set.of()));

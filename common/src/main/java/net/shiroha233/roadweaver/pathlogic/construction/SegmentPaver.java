@@ -78,9 +78,7 @@ public final class SegmentPaver {
         // 普通路共列从同一站取高程，隧道保留原定稿断面的整数插值。
         // 普通路幅的实际脚下地面由定稿坡面定位。洞内仍保留原覆土采样口径。
         boolean localPavement = positions.stream().anyMatch(pos -> ConstructionChunkBounds.contains(currentChunk, pos));
-        if (localPavement) for (var position : positions) {
-            ConstructionChunkBounds.requireAvailable(world, currentChunk, position, segmentIndex);
-        }
+        if (localPavement) ConstructionChunkBounds.requireColumns(world, currentChunk, positions, segmentIndex, false);
         int[] terrain = !localPavement ? heights.clone() : preserveTunnelGrade
                 ? RoadConstructionSafety.sampleTerrain(world, positions)
                 : RoadConstructionSafety.sampleRoadbed(world, positions, heights);

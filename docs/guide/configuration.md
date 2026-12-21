@@ -106,7 +106,7 @@
 | `autoMountainThresholdFraction` | Double | `0.30` | `0.1..0.9` | 专家 | `AUTO` 模式下偏向隧道的山地占比阈值。 |
 | `autoWaterThresholdFraction` | Double | `0.25` | `0.1..0.9` | 专家 | `AUTO` 模式下偏向桥梁的水域占比阈值（若山地也达标需水域占比严格更高）。 |
 | `gradeRepairWindowStateLimit` | Int | `60000` | `20000..500000` | 专家 | 单次纵断面修复窗口搜索状态上限。 |
-| `gradeRepairWindowBudgetMillis` | Int | `20000` | `1000..600000` ms | 专家 | 单次纵断面修复墙钟预算。 |
+| `gradeRepairWindowBudgetMillis` | Int | `20000` | `1000..600000` ms | 专家 | 同一整路候选的多窗口、嵌套恢复共用局修墙钟预算。 |
 | `gradeRepairLengthBoundPrune` | Boolean | `true` | — | 专家 | 按剩余长度下界对纵断面修复进行可证明剪枝。 |
 | `gradeRepairParallelism` | Int | `0` | `0..CPU核心数` | 专家 | 纵断面修复并行度，`0` 自动，`1` 可跨机确定性复现。 |
 | `pathfindingParallelWait` | Boolean | `false` | — | 专家 | 粗寻路取消时是否保留等待线程的中断标记。 |

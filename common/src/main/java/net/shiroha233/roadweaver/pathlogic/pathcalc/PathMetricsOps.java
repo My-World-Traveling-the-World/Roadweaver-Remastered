@@ -555,6 +555,7 @@ public final class PathMetricsOps {
         private final List<BlockPos> centers = new ArrayList<>();
         private final Map<Integer, LocalSection> sections = new HashMap<>();
         private int[] profile = new int[0];
+        private int[] candidateProfile = new int[0];
         private boolean[] tunnel = new boolean[0];
         private double[] distance = new double[0];
         private int baseSize;
@@ -612,7 +613,11 @@ public final class PathMetricsOps {
             appendEdge(before, endpoint, deep);
             boolean repeatedColumn = before.getX() == endpoint.getX() && before.getZ() == endpoint.getZ();
             LocalFoldCache usableCache = cacheCompatible && !repeatedColumn ? cache : null;
-            return findStableLocalFoldPrepared(centers, profile, tunnel, distance, lastParts, width,
+            // 插值和洞壳要求高程与站数严格对应，预留容量会被当成无效输入并误回落到起点高度。
+            // 相同站数的兄弟分支复用紧凑数组，追加末段后覆盖本次有效高程。
+            if (candidateProfile.length != centers.size()) candidateProfile = new int[centers.size()];
+            System.arraycopy(profile, 0, candidateProfile, 0, centers.size());
+            return findStableLocalFoldPrepared(centers, candidateProfile, tunnel, distance, lastParts, width,
                     samples, terrainHeights, usableCache, sections);
         }
 
@@ -716,9 +721,10 @@ public final class PathMetricsOps {
                 int sectionWidth = tunnel[earlier] || tunnel[later] ? width + 4 : width;
                 for (var column : nextSection.columns().entrySet()) {
                     // 已有旧断面时只需检查共列。首次遇到须核对的高度差再计算旧断面。
-                    if (oldSection != null && !oldSection.columns().containsKey(column.getKey())) continue;
+                    var oldColumn = oldSection == null ? null : oldSection.columns().get(column.getKey());
+                    if (oldSection != null && oldColumn == null) continue;
                     var position = column.getValue();
-                    int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
+                    int oldY = oldColumn != null ? oldColumn.getY() : tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
                             position.getX(), position.getZ(), centers, profile, earlier, 2) : profile[earlier];
                     long separation = Math.abs((long) position.getY() - oldY);
                     if (separation < 2 || RoadDataValidator.clearsLowerTunnel(

@@ -1,4 +1,4 @@
-/* 文件职责：钉住「避让走廊」的两个纯几何工具 —— 区块连线与点到线段距离。 */
+/* 文件职责：核对避让走廊的几何范围、区块共享读取和逐路保护归属。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -6,39 +6,91 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 避让走廊几何工具测试（2026-11-15）。
- *
- * <h2>为什么测这三个纯函数</h2>
- * <p>{@code PathCorridorBuilder} 本身重度依赖世界（491 行、9 处世界引用），
- * 但它的<b>几何底座</b>是两个不碰世界的纯函数：</p>
- * <ul>
- *   <li>{@code addChunkLine} —— Bresenham 把一条路线经过的区块全部点亮；</li>
- *   <li>{@code distanceSquaredToSegment} —— 点到线段的最短距离平方；</li>
- *   <li>{@code withinCorridorPath} —— 由前者拼出的「这个位置在不在走廊内」。</li>
- * </ul>
- * <p>这三个判错的后果都是<b>静默的</b>：连漏区块 ⇒ 走廊覆盖不全、结构避让漏判；
- * 距离算大 ⇒ 该避让的不避让；算小 ⇒ 大片无关结构被卷进候选，白跑规划。</p>
- *
- * <h2>★ 一个需要知道的行为：单点路径恒为 false</h2>
- * <p>{@code withinCorridorPath} 的循环要凑够 {@code previous} 与 {@code point} 两点
- * 才会调距离函数。所以<b>只有一个点的走廊路径永远返回 false</b> ——
- * 任何位置都不算「在走廊内」。生产上路径至少两点，所以碰不到；
- * 但这是个真实的边界，测试把它钉住（见 {@code 单点路径恒为false}），
- * 免得将来有人改成「按点半径判断」时以为行为没变。</p>
+ * 以整圆枚举核对增量覆盖。传送石范围可共享读取，保护盒必须按每条路线的走廊分发。
  */
 class CorridorGeometryTest {
+
+    @Test
+    void overlappingCorridorsReadEachChunkOnceAndKeepOnlyTheirOwnWaystones() {
+        var west = new StructureConnection(new BlockPos(-640, 64, 0), BlockPos.ZERO);
+        var east = new StructureConnection(BlockPos.ZERO, new BlockPos(640, 64, 0));
+        var batch = new LoadedWaystoneObstacles();
+        var live = new LongOpenHashSet();
+        var saved = new LongOpenHashSet();
+        var sharedLive = waystone(-1);
+        var sharedSaved = waystone(0);
+        var westOnly = waystone(-40);
+        var eastOnly = waystone(40);
+        var expected = new LongOpenHashSet();
+        for (var road : List.of(west, east)) {
+            var line = new LinkedHashSet<Long>();
+            PathCorridorBuilder.addChunkLine(line, road.from().getX() >> 4, 0, road.to().getX() >> 4, 0);
+            expected.addAll(fullDisks(line, LongSet.of()));
+            batch.capture(road, key -> {
+                assertTrue(live.add(key), "同批实时区块重复读取");
+                if (key == ChunkPos.asLong(-1, 0)) return Set.of(sharedLive);
+                if (key == ChunkPos.asLong(-2, 0)) return Set.of();
+                return null;
+            });
+        }
+        assertEquals(expected, live);
+        // 后台处理顺序可以与服务端采集顺序相反。先拿到的占地和空结果均须复用。
+        for (var road : List.of(east, west)) {
+            var boxes = batch.resolve(road, keys -> {
+                var found = new java.util.HashMap<Long, Set<OwnedStructureBox>>();
+                for (long key : keys) {
+                    assertTrue(saved.add(key), "重叠走廊重复读取存档");
+                    if (key == ChunkPos.asLong(-40, 0)) found.put(key, Set.of(westOnly));
+                    if (key == ChunkPos.asLong(40, 0)) found.put(key, Set.of(eastOnly));
+                    if (key == ChunkPos.asLong(0, 0)) found.put(key, Set.of(sharedSaved));
+                }
+                return found;
+            });
+            assertEquals(Set.of(sharedLive, sharedSaved, road == west ? westOnly : eastOnly), boxes);
+        }
+        expected.remove(ChunkPos.asLong(-1, 0));
+        expected.remove(ChunkPos.asLong(-2, 0));
+        assertEquals(expected, saved, "实时已确认的空区块同样不能用旧存档覆盖");
+    }
+
+    @Test
+    void savedReadFailureCanRetryAndLaterBatchUsesFreshState() {
+        var road = new StructureConnection(BlockPos.ZERO, new BlockPos(16, 0, 0));
+        var batch = new LoadedWaystoneObstacles();
+        batch.capture(road, key -> null);
+        assertThrows(IllegalStateException.class, () -> batch.resolve(road, keys -> {
+            throw new IllegalStateException("模拟存档读取失败");
+        }));
+        var obstacle = waystone(0);
+        assertEquals(Set.of(obstacle), batch.resolve(road, keys -> Map.of(0L, Set.of(obstacle))));
+        var later = new LoadedWaystoneObstacles();
+        later.capture(road, key -> Set.of());
+        assertTrue(later.resolve(road, keys -> {
+            throw new AssertionError("后续批次实时数据已齐全");
+        }).isEmpty());
+    }
+
+    private static OwnedStructureBox waystone(int chunkX) {
+        int x = chunkX << 4;
+        return new OwnedStructureBox(new StructureOwnerKey(ChunkPos.asLong(chunkX, 0), "waystones:waystone"),
+                new BoundingBox(x, 64, 0, x, 65, 0));
+    }
 
     @Test
     void incrementalCoverageMatchesFullDisksIncludingOrderAndOldChunks() {

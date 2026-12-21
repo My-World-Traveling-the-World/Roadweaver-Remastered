@@ -28,6 +28,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.RoadTerrainCapture;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
@@ -117,7 +118,7 @@ public final class Road {
                             + " submittedPath=" + (submittedPath != null)
                             + " width=" + genConfig.effectiveRoadWidth(0));
         }
-        try {
+        try (var capture = RoadTerrainCapture.begin(level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0))) {
             RoadData result = generateRoadAttempt(persistImmediately, accept);
             outcome = result == null ? "no_candidate" : "accepted";
             return result;
@@ -193,6 +194,7 @@ public final class Road {
             }
         }
         var choices = candidates(primary, preferred);
+        RoadTerrainCapture.recordChoices(choices);
         if (RoadFlowDiagnostics.enabled()) {
             RoadFlowDiagnostics.log("route.candidates", connection.from() + "->" + connection.to(),
                     "count=" + choices.size() + " primary_stations=" + primary.size()
@@ -346,7 +348,7 @@ public final class Road {
             stage = "profile_and_span_extraction";
             var preparation = prepareInitialRoadProfile(
                     segments, cache, terrain, streams, pavementMode, profileTemplate, legacyProfile);
-            if (preparation == null) return finish.reject("profile_or_span_rejected");
+            if (preparation == null) return finish.reject("cancelled_after_profile");
             segments = preparation.segments();
             var spans = RoadSpanProfileOps.applySpanWriteback(preparation.spans(), ownerA2d, ownerB2d, "main");
             if (RoadFlowDiagnostics.enabled()) {

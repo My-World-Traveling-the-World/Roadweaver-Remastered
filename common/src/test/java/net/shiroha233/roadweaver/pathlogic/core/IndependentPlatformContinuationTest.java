@@ -14,17 +14,19 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 真实E18路幅片段配足长合成引道，验证不同高平台的整路交接，原服地形另验。 */
 final class IndependentPlatformContinuationTest {
     @Test
-    void shortLegacyApproachesPreserveTheOriginalConflictForLocalSplicing() throws Exception {
+    void shortLegacyApproachesTryTheLocalGradeAndPreserveTheConflictIfItStillFails() throws Exception {
         var segments = before().segments();
         var center = segments.get(10).middlePos();
         for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.SLOPE_WINDOW)) {
             var rejected = new ProfileConflict.Rejected(new ProfileConflict(reason, 0, 10, 180, 179, center));
+            var steepTrials = new AtomicInteger();
             var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
                     segments, 5, true, line -> { throw rejected; },
                     (line, conflict, accept) -> fail("短接坡不应提前换口"),
                     (line, station, conflict, accept) -> fail("短接坡不应提前扩大采样"),
-                    line -> fail("短接坡应先保留原坡度重试"), (profile, conflict) -> fail("尚未定高")));
+                    line -> { steepTrials.incrementAndGet(); return null; }, (profile, conflict) -> fail("尚未定高")));
             assertSame(rejected, failure);
+            assertEquals(1, steepTrials.get(), "先试原走廊短坡，仍无解时继续交接原冲突");
         }
     }
 

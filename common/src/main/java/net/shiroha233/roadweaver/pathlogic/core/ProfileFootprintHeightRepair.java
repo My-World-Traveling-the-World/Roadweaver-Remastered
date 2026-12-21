@@ -33,7 +33,7 @@ final class ProfileFootprintHeightRepair {
         Budget(int limit) { remaining = limit; }
 
         boolean take() {
-            if (remaining <= reservedGeometry.size()) return false;
+            if (!ProfileCandidateScope.hasRecoveryTime() || remaining <= reservedGeometry.size()) return false;
             remaining--;
             return true;
         }
@@ -63,6 +63,7 @@ final class ProfileFootprintHeightRepair {
         }
 
         boolean takeGeometry(List<net.minecraft.core.BlockPos> candidate) {
+            if (!ProfileCandidateScope.hasRecoveryTime()) return false;
             // 全路恢复沿用同一额度和候选集合，递归遇到同一个弯道时不能重复评估相同走线。
             var key = List.copyOf(candidate);
             if (geometry.contains(key)) return false;

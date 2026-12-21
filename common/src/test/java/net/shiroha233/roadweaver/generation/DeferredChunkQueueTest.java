@@ -66,18 +66,49 @@ class DeferredChunkQueueTest {
     }
 
     @Test
-    void readyBacklogAdvancesEveryTickOnlyWithProgressAndSpareTime() {
+    void readyBacklogAdvancesEveryTickAndStalledDependenciesStillBackOff() {
         var queue = pending(80);
         int tick = 0;
         while (!queue.isEmpty()) {
             var batch = queue.select(key -> BUILDABLE).build();
             int settled = queue.settle(batch, Set.copyOf(batch), key -> true);
-            tick += 1 + DeferredInitialRoadConstructionService.cooldown(batch.size(), settled, false);
+            tick += 1 + DeferredInitialRoadConstructionService.cooldown(batch.size(), batch.size(), settled, false);
         }
         assertEquals(10, tick);
-        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 0, false));
-        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 1, true));
-        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(1, 1, false));
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 8, 0, false));
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(8, 1, 0, false));
+        assertEquals(9, DeferredInitialRoadConstructionService.cooldown(1, 1, 1, false));
+        assertEquals(0, DeferredInitialRoadConstructionService.cooldown(2, 1, 0, true),
+                "首块正在跨刻续跑时，已选中的余块应在它完成后及时接上");
+    }
+
+    @Test
+    void fullTickPerChunkDoesNotAddNineEmptyTicksBetweenReadyChunks() {
+        var queue = pending(8);
+        var budget = new BackfillBudget(8, null);
+        var complete = new HashSet<Long>();
+        long[] now = {0};
+        int tick = 0;
+        while (!queue.isEmpty()) {
+            var selected = queue.select(key -> BUILDABLE);
+            var attempted = new HashSet<Long>();
+            var loaded = new java.util.LinkedHashMap<Long, Long>();
+            selected.build().forEach(key -> loaded.put(key, key));
+            var pass = LoadedChunkRoadBackfill.runBackfill(selected.build(), budget.beginTick(tick, () -> now[0]),
+                    loaded, key -> null, complete::contains, (key, chunk) -> {
+                        assertTrue(complete.add(key), "每块只施工一次");
+                        now[0] += ConstructionTimeBudget.DEFAULT_NANOS;
+                        return LoadedPlacement.PLACED;
+                    }, null, attempted);
+            assertEquals(1, pass.processed(), "单块用尽时间时同一刻不得开始下一块");
+            int settled = queue.settle(selected.build(), attempted, complete::contains, selected.revision());
+            assertEquals(1, settled);
+            tick++;
+            if (!queue.isEmpty()) tick += DeferredInitialRoadConstructionService.cooldown(
+                    selected.build().size(), attempted.size(), settled, budget.pendingBackfill());
+        }
+        assertEquals(8, tick);
+        assertEquals(8, complete.size());
     }
 
     @Test

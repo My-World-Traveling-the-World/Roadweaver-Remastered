@@ -64,6 +64,7 @@ public final class ProfileSurfaceRepair {
 
     /** 优先处理锁高端点，随后在冲突附近依次比较普通和高山窗口。 */
     public boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, Predicate<List<BlockPos>> accept) {
+        if (!ProfileCandidateScope.hasRecoveryTime()) return false;
         int limit = repairRadius();
         int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
@@ -88,6 +89,7 @@ public final class ProfileSurfaceRepair {
 
     private boolean tryMountainCandidate(List<BlockPos> path, ProfileConflict conflict,
             PinnedMountainDetour.Candidate candidate, Predicate<List<BlockPos>> accept) {
+        if (!ProfileCandidateScope.hasRecoveryTime()) return false;
         if (!MountainDetourCandidateFilter.allowsRoute(config, candidate.path())) return false;
         var changed = candidate.changed();
         var end = path.get(conflict.station());
@@ -152,6 +154,7 @@ public final class ProfileSurfaceRepair {
                 grade, perTwo, conflict.reason(), (long) conflict.requiredMinY() - conflict.reachableMaxY(),
                 localHeightRange(path, station, limit), path.get(station), limit);
         for (Window window : windows(path, station, conflict, width, limit)) {
+            if (!ProfileCandidateScope.hasRecoveryTime()) return false;
             BlockPos center = path.get(window.center());
             int radius = window.radius();
             int inside = radius - 3 * step;
@@ -169,6 +172,7 @@ public final class ProfileSurfaceRepair {
             var search = new LocalRouteSearch(original, sampler, repairConfig, searchWindow);
             // 地表候选被拒后在同一窗口继续比较洞内和混合走法。
             for (boolean tunnel : new boolean[]{false, true}) {
+                if (!ProfileCandidateScope.hasRecoveryTime()) return false;
                 List<BlockPos> replacement;
                 var check = new CandidateCheck(slice, wholeBlock, accept);
                 String mode = tunnel ? "tunnel" : "surface";

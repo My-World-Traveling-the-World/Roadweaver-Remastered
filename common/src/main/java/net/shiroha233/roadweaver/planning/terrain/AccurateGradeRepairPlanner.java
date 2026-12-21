@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.RoadTerrainCapture;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
@@ -86,11 +87,11 @@ public final class AccurateGradeRepairPlanner {
             PathfindingCostConfig fine = config.withPathGridStep(2);
             return repairWindows(accuratePath, sampler, settings.planning().heightRepairContextBlocks(),
                     window -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GRADE_REPAIR,
-                            () -> {
+                            RoadTerrainCapture.propagate(() -> {
                                 try (var worker = ConfigService.useRouteSettings(settings)) {
                                     return computeGradePlan(level, sampler, fine, connection, window);
                                 }
-                            }));
+                            })));
         }
     }
 

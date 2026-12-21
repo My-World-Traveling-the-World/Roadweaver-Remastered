@@ -864,7 +864,7 @@
   "config.roadweaver.option.planning.gradeRepairWindowStateLimit": "纵断面修复状态上限",
   "config.roadweaver.option.planning.gradeRepairWindowStateLimit.tooltip": "单次纵断面修复允许搜索的状态数。调小会放弃难修的剖面",
   "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis": "纵断面修复预算",
-  "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis.tooltip": "单次纵断面修复的墙钟预算上限。这是跨机不可复现的主要来源之一",
+  "config.roadweaver.option.planning.gradeRepairWindowBudgetMillis.tooltip": "局修墙钟上限。同一整路候选的多窗口与嵌套恢复共享剩余时间；耗尽后停止新增搜索",
   "config.roadweaver.option.planning.gradeRepairLengthBoundPrune": "修坡长度界剪枝",
   "config.roadweaver.option.planning.gradeRepairLengthBoundPrune.tooltip": "用剩余长度的下界排除超预算候选，减少无效展开；关闭用于对拍，不扩大约定长度预算。",
   "config.roadweaver.option.planning.gradeRepairParallelism": "纵断面修复并行度",

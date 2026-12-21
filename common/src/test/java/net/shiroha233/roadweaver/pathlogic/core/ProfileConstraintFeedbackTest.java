@@ -33,12 +33,17 @@ class ProfileConstraintFeedbackTest {
         assertEquals(921, clash.earlier());
         assertEquals(925, clash.later());
         var witnesses = new java.util.ArrayList<ProfileConflict>();
-        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.repairFinalFootprint(road,
+        var retained = RoadProfileRecovery.repairFinalFootprint(road,
                 candidate -> {
                     int limiter = candidate.indexOf(road.roadSegmentList().get(749));
                     throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
                             candidate.size() - 1, limiter, road.targetY().getLast(), 178));
-                }, (path, station, conflict, accept) -> witnesses.add(conflict), (profile, conflict) -> {}));
+                }, (path, station, conflict, accept) -> witnesses.add(conflict), (profile, conflict) -> {});
+        assertEquals(road.targetY(), retained.targetY());
+        assertEquals(road.roadSegmentList(), retained.roadSegmentList());
+        assertTrue(retained.hasProtectedGap(), "扩大绕行无解后保留缺口，其余路段继续交付");
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator
+                .findFootprintClash(retained, List.of(), i -> false) == null);
         assertFalse(witnesses.isEmpty());
         var endpoint = witnesses.getFirst();
         assertEquals(954, endpoint.station());

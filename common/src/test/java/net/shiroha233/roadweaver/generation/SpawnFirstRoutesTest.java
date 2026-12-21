@@ -48,6 +48,30 @@ class SpawnFirstRoutesTest {
     }
 
     @Test
+    void singleVillageChainReadsEachStationOnceWithoutRebuildingSharedSections() {
+        var approach = new StructureConnection(SPAWN, GATE);
+        var exit = new StructureConnection(GATE, VILLAGE);
+        var tasks = List.of(approach, exit);
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        for (var edge : tasks) {
+            paths.put(edge, new java.util.AbstractList<>() {
+                @Override public BlockPos get(int index) {
+                    reads.incrementAndGet();
+                    return edge.from().east(index);
+                }
+                @Override public int size() { return edge.to().getX() - edge.from().getX() + 1; }
+            });
+        }
+        var split = SpawnFirstRoutes.choose(SPAWN, VILLAGES, tasks, List.of(), paths, 3, 0);
+        assertEquals(tasks, split.first());
+        assertEquals(42, reads.get(), "两段各计一次村口站，回边不重复遍历");
+        assertEquals(tasks, SpawnFirstRoutes.nextBatch(SPAWN, tasks, 2, paths.keySet(), 3, 0, edge -> {
+            throw new AssertionError("整批入选时无须读取借道草稿");
+        }));
+    }
+
+    @Test
     void noSpawnOrKnownVillageLeavesTheEntireBatchInTheOriginalFlow() {
         var tasks = List.of(FAR, new StructureConnection(SPAWN.east(), VILLAGE));
         assertEquals(tasks, topology(tasks, List.of(), VILLAGES).first());

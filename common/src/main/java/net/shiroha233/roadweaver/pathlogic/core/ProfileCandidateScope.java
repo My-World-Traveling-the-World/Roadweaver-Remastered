@@ -10,6 +10,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
@@ -28,11 +30,19 @@ public final class ProfileCandidateScope {
         private final Set<Vertical> vertical = new HashSet<>();
         private final BooleanSupplier recoveryTrial;
         private final Map<List<BlockPos>, boolean[]> approvedGrades;
+        private final Recovery recovery;
 
-        private Route(BooleanSupplier recoveryTrial, Map<List<BlockPos>, boolean[]> approvedGrades) {
+        private Route(BooleanSupplier recoveryTrial, Map<List<BlockPos>, boolean[]> approvedGrades, Recovery recovery) {
             this.recoveryTrial = recoveryTrial;
             this.approvedGrades = approvedGrades;
+            this.recovery = recovery;
         }
+    }
+    private static final class Recovery {
+        private long deadline;
+        private int gradeExceptions;
+
+        private Recovery(long deadline) { this.deadline = deadline; }
     }
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
     private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
@@ -45,14 +55,46 @@ public final class ProfileCandidateScope {
     }
 
     static <T> T inRoute(BooleanSupplier recoveryTrial, Supplier<T> action) {
+        long millis = Math.clamp(ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis(), 1_000L, 600_000L);
+        return inRoute(recoveryTrial, System.nanoTime() + millis * 1_000_000L, action);
+    }
+
+    /** 多窗口、断面枚举和嵌套验收共用本条候选首次恢复的截止时间。 */
+    static <T> T inRoute(BooleanSupplier recoveryTrial, long deadline, Supplier<T> action) {
         var enclosing = ROUTE.get();
+        var recovery = enclosing == null ? new Recovery(deadline) : enclosing.recovery;
+        recovery.deadline = Math.min(recovery.deadline, deadline);
         return withRoute(new Route(recoveryTrial,
-                enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades), action);
+                enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades, recovery), action);
+    }
+
+    public static long recoveryDeadlineNanos() {
+        var route = ROUTE.get();
+        return route == null ? Long.MAX_VALUE : route.recovery.deadline;
+    }
+
+    public static boolean hasRecoveryTime() {
+        return System.nanoTime() < recoveryDeadlineNanos();
+    }
+
+    /** 沿用一条路三处例外的数量，每处仅允许短坡放宽，实际相邻落脚高差仍由施工求解限制。 */
+    static boolean canUseMinorGradeException() {
+        return remainingMinorGradeExceptions() > 0;
+    }
+
+    static int remainingMinorGradeExceptions() {
+        var route = ROUTE.get();
+        return route == null ? 0 : RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS - route.recovery.gradeExceptions;
+    }
+
+    static void rememberMinorGradeExceptions(int count) {
+        var route = ROUTE.get();
+        if (route != null) route.recovery.gradeExceptions += count;
     }
 
     /** 单条候选的后处理沿用已求解许可；另一条道路和取消退出都不能继承本次资格。 */
     static <T> T inRoadCandidate(Supplier<T> action) {
-        return withRoute(new Route(() -> false, new LinkedHashMap<>()), action);
+        return withRoute(new Route(() -> false, new LinkedHashMap<>(), new Recovery(Long.MAX_VALUE)), action);
     }
 
     private static <T> T withRoute(Route route, Supplier<T> action) {

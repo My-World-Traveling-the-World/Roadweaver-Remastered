@@ -65,12 +65,7 @@ final class SegmentPavingWork {
         if (positions.isEmpty()) return true;
         if (grade == null || grade.heights().length != positions.size()) return false;
         if (positions.stream().noneMatch(pos -> ConstructionChunkBounds.contains(currentChunk, pos))) return true;
-        for (var position : positions) {
-            ConstructionChunkBounds.requireAvailable(world, currentChunk, position, segmentIndex);
-            if (currentChunk != null) for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-                ConstructionChunkBounds.requireAvailable(world, currentChunk, position.relative(side), segmentIndex);
-            }
-        }
+        ConstructionChunkBounds.requireColumns(world, currentChunk, positions, segmentIndex, true);
         return new StationPaving(seg, segmentIndex, grade, tunnelPavement, openCutStation).pave();
     }
 
@@ -149,10 +144,11 @@ final class SegmentPavingWork {
         private boolean checkFluids() {
             boolean dryCenter = false;
             BlockPos center = segment.middlePos();
+            var fluids = new RoadFluidClearance.StationProbe(world);
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos surface = positions.get(i).atY(heights[i]);
                 if (wallProtection.test(surface)) continue;
-                BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, clearance.height());
+                BlockPos fluid = fluids.scan(surface, clearance.height());
                 if (fluid != null) {
                     if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
                     // 岩浆及其相邻隔挡列一起保留。贴着中线的隔挡必须实心，不能让流体沿空腔灌入。
@@ -169,7 +165,7 @@ final class SegmentPavingWork {
                 }
                 if (surface.getX() == center.getX() && surface.getZ() == center.getZ()) dryCenter = true;
                 if (grade.preserveTunnelGrade()) continue;
-                var water = RoadFluidClearance.firstSurfaceWater(world, surface, clearance.height());
+                var water = fluids.water();
                 if (water != null) {
                     logSkippedStation(road, segmentIndex, RoadFluidClearance.WATER_REFUSAL, water, 0);
                     if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.WATER_REFUSAL);

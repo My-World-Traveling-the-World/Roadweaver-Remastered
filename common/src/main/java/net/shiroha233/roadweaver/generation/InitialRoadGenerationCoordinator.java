@@ -64,6 +64,7 @@ final class InitialRoadGenerationCoordinator {
         InitialGenManager.logPersistedReuse(connections, total);
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, total);
         while (!pending.isEmpty()) {
+            // 每轮先用上一批落库后的实际铺面核对首村，再选候补，避免在两轮交界重复建立连通索引。
             var split = prioritize ? SpawnFirstRoutes.select(level, pending, connections)
                     : new SpawnFirstRoutes(pending, List.of(), false);
             if (split.connected()) break;
@@ -77,9 +78,7 @@ final class InitialRoadGenerationCoordinator {
             junctions.addAll(publish(published));
             pending = split.remaining();
             if (pending.isEmpty()) break;
-            // 只有已经落库且无保护缺口的整条通路才可放行。首选失败后继续尝试其他村口。
             connections = provider.getStructureConnections(level);
-            if (SpawnFirstRoutes.connected(level, connections, junctions)) break;
         }
         if (pending.isEmpty()) {
             InitialPlanLifecycleOps.flushAndFinish(level, junctions);

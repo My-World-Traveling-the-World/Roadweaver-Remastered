@@ -190,6 +190,10 @@ class PublishedTopologyTest {
         var pending = new ArrayList<>(existing);
         pending.add(DIRECT);
         assertEquals(covered, SpawnFirstRoutes.connected(level, existing, List.of()));
+        var next = SpawnFirstRoutes.select(level, List.of(DIRECT), existing);
+        assertEquals(covered, next.connected(), "下一轮须先按已发布铺面判断首村连通");
+        assertEquals(covered ? List.of() : List.of(DIRECT), next.first());
+        assertEquals(covered ? List.of(DIRECT) : List.of(), next.remaining());
         assertEquals(covered, RoadGenerationService.reconcileConnections(level, pending).removed().contains(DIRECT));
         assertEquals(!covered, ConnectionTopologyReconciler.reconcile(level, existing, List.of(DIRECT))
                 .added().contains(DIRECT));

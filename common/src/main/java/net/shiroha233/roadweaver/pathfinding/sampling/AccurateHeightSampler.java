@@ -192,7 +192,10 @@ public final class AccurateHeightSampler {
 
     /** 整块调度独立维护认领，避免与逐列瓦片的锁序和生命周期混在一起。 */
     public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> chunkKeys) {
-        return chunkBatch.sample(chunkKeys);
+        var capture = RoadTerrainCapture.current(level);
+        var result = chunkBatch.sample(chunkKeys);
+        if (capture != null) result.values().forEach(capture::chunk);
+        return result;
     }
 
     public List<BlockPos> samplePathHeights(List<BlockPos> path, int divisor) {
@@ -216,23 +219,38 @@ public final class AccurateHeightSampler {
 
     public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions,
                                                            AccurateSamplingProgress progress) {
-        return columnBatch.samplePositions(positions, progress, false);
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) capture.request(positions);
+        var result = columnBatch.samplePositions(positions, progress, false);
+        if (capture != null) capture.received(result);
+        return result;
     }
 
     /** 缺列数按本次去重后的内存和磁盘查询统计，补采完成前通过回调报告工作量。 */
     public record ValidationColumns(Map<Long, AccurateHeightSample> samples, int missing) {}
 
     public ValidationColumns sampleValidationColumns(Collection<BlockPos> positions, IntConsumer onLookup) {
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) capture.request(positions);
         var batch = columnBatch.lookup(positions, false);
         int missing = batch.missing().size();
         onLookup.accept(missing);
         columnBatch.completeSparse(batch);
+        if (capture != null) capture.received(batch.samples());
         return new ValidationColumns(Collections.unmodifiableMap(batch.samples()), missing);
     }
 
     /** 先复用已有样本，只补请求缺列；整块全部缺失时才走整块批量入口。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) capture.request(positions);
+        var result = resolveByChunk(positions);
+        if (capture != null) capture.received(result);
+        return result;
+    }
+
+    private Map<Long, AccurateHeightSample> resolveByChunk(Collection<BlockPos> positions) {
         var batch = columnBatch.lookup(positions, false);
         var samples = batch.samples();
         if (samples.isEmpty()) return Map.of();
@@ -288,12 +306,28 @@ public final class AccurateHeightSampler {
     /** 只读查询仅复用内存或磁盘已有样本，不触发世界生成。 */
     public Map<Long, AccurateHeightSample> cachedSamples(Collection<BlockPos> positions) {
         ensureOpen();
-        return columnBatch.samplePositions(positions, AccurateSamplingProgress.NONE, true);
+        var result = columnBatch.samplePositions(positions, AccurateSamplingProgress.NONE, true);
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null && positions != null) {
+            for (var pos : positions) {
+                if (pos == null) continue;
+                long key = AccurateHeightSample.key(pos.getX(), pos.getZ());
+                capture.cached(key, result.get(key));
+            }
+        }
+        return result;
     }
 
     public AccurateHeightSample cachedSample(int x, int z) {
         ensureOpen();
         long key = AccurateHeightSample.key(x, z);
+        var sample = readCachedSample(key, x, z);
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) capture.cached(key, sample);
+        return sample;
+    }
+
+    private AccurateHeightSample readCachedSample(long key, int x, int z) {
         AccurateHeightSample sample = cachedSample(key, x, z);
         if (sample != null) return sample;
         Map<Long, AccurateHeightSample> stored = store.loadSamples(java.util.Set.of(key));
@@ -345,7 +379,7 @@ public final class AccurateHeightSampler {
 
     public AccurateHeightGrid sampleGrid(AccurateHeightGridRequest request,
                                          AccurateSamplingProgress progress) {
-        return columnBatch.sampleGridInternal(request, progress, false);
+        return sampleGrid(request, progress, false);
     }
 
     public boolean supportsAcceleratedSampling() {
@@ -354,11 +388,22 @@ public final class AccurateHeightSampler {
 
     public AccurateHeightGrid sampleAcceleratedGrid(AccurateHeightGridRequest request,
                                                      AccurateSamplingProgress progress) {
-        return columnBatch.sampleGridInternal(request, progress, true);
+        return sampleGrid(request, progress, true);
+    }
+
+    private AccurateHeightGrid sampleGrid(AccurateHeightGridRequest request,
+                                          AccurateSamplingProgress progress, boolean acceleratedOnly) {
+        var result = columnBatch.sampleGridInternal(request, progress, acceleratedOnly);
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) capture.grid(result);
+        return result;
     }
 
     public Optional<AccurateHeightGrid> loadStoredGrid(AccurateHeightGridRequest request) {
-        return columnBatch.loadStoredGrid(request);
+        var result = columnBatch.loadStoredGrid(request);
+        var capture = RoadTerrainCapture.current(level);
+        if (capture != null) result.ifPresent(capture::grid);
+        return result;
     }
 
     public String backendName() {
@@ -420,6 +465,8 @@ public final class AccurateHeightSampler {
         AccurateHeightChunk cached = getCached(key);
         if (cached != null) {
             AccurateSamplingStats.recordCacheHit();
+            var capture = RoadTerrainCapture.current(level);
+            if (capture != null) capture.chunk(cached);
             return cached;
         }
         AccurateHeightChunk sampled = sampleChunks(List.of(key)).get(key);

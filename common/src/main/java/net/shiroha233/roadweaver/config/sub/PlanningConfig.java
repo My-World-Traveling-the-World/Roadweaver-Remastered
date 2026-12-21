@@ -76,7 +76,7 @@ public final class PlanningConfig implements SubConfig {
     private double autoWaterThresholdFraction = 0.25D;
     /** 单个局部修坡窗口的状态预算，避免一路冲突无限展开。 */
     private int gradeRepairWindowStateLimit = 60_000;
-    /** 单个局部修坡窗口的墙钟预算，单位毫秒。与状态预算先到先停，耗尽时交回无解结果。 */
+    /** 局修墙钟预算，单位毫秒。同一整路候选的多窗口及嵌套恢复共享首次恢复的截止时间。 */
     private int gradeRepairWindowBudgetMillis = 20_000;
     /** 按接受判据的长度上界提前剪枝；修改末次接受范围时须同步搜索上界。 */
     private boolean gradeRepairLengthBoundPrune = true;

@@ -25,9 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DeferredInitialRoadConstructionService {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     // 默认不计时，避免把诊断日志 I/O 混入常态主线程耗时。
-    private static final boolean TIMINGS = "on".equalsIgnoreCase(
-            System.getProperty("roadweaver.deferredChunkTimings", "off"));
-    /** 空转、超时和等待依赖时退避十刻。 */
+    private static final boolean TIMINGS = LoadedChunkRoadBackfill.CHUNK_TIMINGS;
+    /** 空转和等待依赖时退避十刻。 */
     private static final int DRAIN_INTERVAL_TICKS = 10;
     private static final Map<ServerLevel, State> STATES = new ConcurrentHashMap<>();
 
@@ -208,16 +207,18 @@ public final class DeferredInitialRoadConstructionService {
         recordFirstCoveragePlacement(state, placed);
         int settledNow = state.pending.settle(sample, attempted, key -> isComplete(level, key), selection.revision());
         state.completed += settledNow;
-        state.cooldownTicks = cooldown(sample.size(), settledNow, budget.expired());
+        state.cooldownTicks = cooldown(sample.size(), attempted.size(), settledNow, budget.pendingBackfill());
         LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
                 state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
         return resumed + placed;
     }
 
-    /** 满批且已结案、有时间余额时下一刻继续；冷却不影响正在推进的跨刻游标。 */
-    static int cooldown(int selected, int settled, boolean expired) {
-        return selected == DeferredChunkQueue.BUILD_LIMIT && settled > 0 && !expired ? 0 : DRAIN_INTERVAL_TICKS - 1;
+    /** 跨刻施工或已结案时，预算未触达的余块下刻接着排。依赖阻塞仍退避，避免无效轮询。 */
+    static int cooldown(int selected, int attempted, int settled, boolean paused) {
+        if (attempted < selected && (paused || settled > 0)) return 0;
+        if (selected == DeferredChunkQueue.BUILD_LIMIT && settled > 0) return 0;
+        return DRAIN_INTERVAL_TICKS - 1;
     }
 
     private static void recordFirstCoveragePlacement(State state, int placed) {

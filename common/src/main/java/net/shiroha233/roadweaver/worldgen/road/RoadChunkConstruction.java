@@ -382,7 +382,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             if (incremental) {
                 if (trace) {
                     RoadFlowDiagnostics.log("construction.slice", scope,
-                            "result=yielded phase=prepare duration_us="
+                            "result=yielded step=prepare duration_us="
                                     + (System.nanoTime() - startedAt) / 1_000L);
                 }
                 return false;
@@ -390,8 +390,10 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
         if (!activeSlice.advance(incremental)) {
             if (trace) {
+                int offset = activeSlice.state().cursor().nextOffset() - 1;
                 RoadFlowDiagnostics.log("construction.slice", scope,
-                        "result=yielded phase=station_writes duration_us="
+                        "result=yielded step=station_writes station=" + slice.segmentIndexAt(offset)
+                                + " tick=" + server.getServer().getTickCount() + " duration_us="
                                 + (System.nanoTime() - startedAt) / 1_000L);
             }
             return false;

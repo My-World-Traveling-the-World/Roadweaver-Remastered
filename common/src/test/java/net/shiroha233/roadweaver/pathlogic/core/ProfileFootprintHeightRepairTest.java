@@ -356,14 +356,17 @@ final class ProfileFootprintHeightRepairTest {
         var before = RoadProfileRecovery.Profile.fromRoad(road);
         var calls = new AtomicInteger();
         var searches = new AtomicInteger();
-        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.repairFinalFootprint(road, line -> {
+        var retained = RoadProfileRecovery.repairFinalFootprint(road, line -> {
             calls.incrementAndGet();
             return sharedPavementProfile(line, before);
-        }, (line, station, conflict, accept) -> searches.incrementAndGet(), (profile, conflict) -> {}));
+        }, (line, station, conflict, accept) -> searches.incrementAndGet(), (profile, conflict) -> {});
         assertTrue(calls.get() > 0);
         assertEquals(1, searches.get());
-        assertEquals(88, road.targetY().get(20));
-        assertEquals(85, road.targetY().get(23));
+        assertEquals(road.targetY(), retained.targetY(), "局修失败不能改动已接受的主路高度");
+        assertEquals(88, retained.targetY().get(20));
+        assertEquals(85, retained.targetY().get(23));
+        assertTrue(retained.spans().contains(mainRoad));
+        assertTrue(retained.hasProtectedGap());
     }
 
     @Test

@@ -24,6 +24,19 @@ import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 final class TargetProfileRepair implements TargetProfileSolver.Solver {
     private static final int MIN_STEEP_GRADE_DEFICIT = 12;
 
+    /** 仅两个目标坡窗内、缺少不超过两格高程的冲突，才在原施工上下界内试算短坡。 */
+    static boolean minorGradeConflict(ProfileConflict conflict, int size) {
+        int station = conflict.station(), limiter = conflict.limitingStation();
+        long missing = (long) conflict.requiredMinY() - conflict.reachableMaxY();
+        return (conflict.reason() == ProfileConflict.Reason.SLOPE_WINDOW
+                || conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                || conflict.reason() == ProfileConflict.Reason.CUT_BUDGET)
+                && station >= 0 && station < size && limiter >= 0 && limiter < size
+                && Math.abs(station - limiter) >= 2
+                && Math.abs((long) station - limiter) <= 2L * GradeCap.riseStations(GradeCap.current())
+                && missing > 0 && missing <= 2;
+    }
+
     private final Function<ProfileDpSource.Constraints, Options> prepare;
     private ProfileFailureSnapshot.Projection failureProjection;
     private boolean[] selected;
@@ -141,18 +154,15 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                 }
                 if (hasPlannedGrade) LOGGER.info("【高山候选按定稿标记重算】 [ROAD-STEEP-PLANNED] stations={} allowedPairs={}",
                         terrain.length, permitted);
+            }
+            try {
                 var result = solve.get();
                 if (result.isPresent()) ProfileCandidateScope.rememberGradePermissions(centers, plannedPairs);
                 return result;
+            } catch (ProfileConflict.Rejected failure) {
+                if (!allowSteepApproach || step != 1 || two != 1) throw failure;
+                return window.solveSteepApproach(physicalTunnels, failure, options.preferredProfile());
             }
-            if (allowSteepApproach && step == 1 && two == 1) {
-                try {
-                    return solve.get();
-                } catch (ProfileConflict.Rejected failure) {
-                    return window.solveSteepApproach(physicalTunnels, failure, options.preferredProfile());
-                }
-            }
-            return solve.get();
         } catch (ProfileConflict.Rejected failure) {
             // 旧式末次投影没有外层改线会话，须在单位站序仍可用时交接精确冲突列。
             var conflict = failure.conflict();
@@ -257,32 +267,45 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
             var centers = centers();
             var gradeCrossing = options.gradeCrossing();
             var conflict = failure.conflict();
-            int entry = conflict.station(), limiter = conflict.limitingStation();
-            if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
-                    || (entry != 0 && entry != terrain.length - 1) || !constraints.pinned(entry)
-                    || limiter < 0 || limiter >= terrain.length
-                    || (long) conflict.requiredMinY() - conflict.reachableMaxY() < MIN_STEEP_GRADE_DEFICIT) throw failure;
-            int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
-            boolean[] wholeStepPairs = plannedWholeStepPairs(null, gradeCrossing, constraints,
+            boolean[] wholeStepPairs = plannedWholeStepPairs(options.plannedWholeStepPairs(), gradeCrossing, constraints,
                     RoadProfileRecovery.retainedWholeStepPairs(centers));
             if (wholeStepPairs == null) wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
-            int eligible = 0;
-            for (int i = first; i + 2 <= last; i++) {
-                if (crossesDeck(i, gradeCrossing, constraints)) continue;
-                wholeStepPairs[i] = true;
-                eligible++;
+            int minorCount = 0;
+            while (true) {
+                int entry = conflict.station(), limiter = conflict.limitingStation();
+                boolean minor = minorGradeConflict(conflict, terrain.length);
+                boolean mountainEnd = minorCount == 0 && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                        && (entry == 0 || entry == terrain.length - 1) && constraints.pinned(entry)
+                        && limiter >= 0 && limiter < terrain.length
+                        && (long) conflict.requiredMinY() - conflict.reachableMaxY() >= MIN_STEEP_GRADE_DEFICIT;
+                if (!ProfileCandidateScope.hasRecoveryTime() || !minor && !mountainEnd) throw failure;
+                if (minor && ++minorCount > ProfileCandidateScope.remainingMinorGradeExceptions()) throw failure;
+                int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
+                int eligible = 0;
+                for (int i = first; i + 2 <= last; i++) {
+                    if (wholeStepPairs[i] || crossesDeck(i, gradeCrossing, constraints)) continue;
+                    wholeStepPairs[i] = true;
+                    eligible++;
+                }
+                if (eligible == 0) throw failure;
+                var rejected = new ProfileConflict[1];
+                var result = solve(tunnels,
+                        reason -> rejected[0] = reason, null, wholeStepPairs, seed, seed == null);
+                LOGGER.info("【局部整格接坡试算】 [ROAD-STEEP-APPROACH] entry={} fromStation={} toStation={} missingY={} allowedPairs={} result={} conflict={}",
+                        centers == null ? entry : centers.get(entry), first, last,
+                        (long) conflict.requiredMinY() - conflict.reachableMaxY(), eligible,
+                        result.isPresent() ? "profile_ready" : "profile_rejected", rejected[0]);
+                if (result.isPresent()) {
+                    ProfileCandidateScope.rememberMinorGradeExceptions(minorCount);
+                    ProfileCandidateScope.rememberGradePermissions(centers, wholeStepPairs);
+                    if (minorCount > 0) LOGGER.info("【短坡例外已通过原施工上下界，保持相邻落脚可通行】 [ROAD-PROFILE-GRADE-EXCEPTION] windows={} remaining={}",
+                            minorCount, ProfileCandidateScope.remainingMinorGradeExceptions());
+                    return result;
+                }
+                // 只继续处理下一处短坡。全部通过后才消费例外数量，失败试算不占用后续额度。
+                if (!minor || rejected[0] == null) throw failure;
+                conflict = rejected[0];
             }
-            if (eligible == 0) throw failure;
-            var rejected = new ProfileConflict[1];
-            var result = solve(tunnels,
-                    reason -> rejected[0] = reason, null, wholeStepPairs, seed, seed == null);
-            LOGGER.info("【高山整格接坡试算】 [ROAD-STEEP-APPROACH] entry={} fromStation={} toStation={} missingY={} allowedPairs={} result={} conflict={}",
-                    centers == null ? entry : centers.get(entry), first, last,
-                    conflict.requiredMinY() - conflict.reachableMaxY(), eligible,
-                    result.isPresent() ? "profile_ready" : "profile_rejected", rejected[0]);
-            if (result.isEmpty()) throw failure;
-            ProfileCandidateScope.rememberGradePermissions(centers, wholeStepPairs);
-            return result;
         }
 
         /** 先证明施工窗口可行，再优化土方，沿用同一地形、固定高度和坡限。 */

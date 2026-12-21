@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
@@ -180,7 +181,8 @@ final class CoarseHeightAwarePlanner {
             PathfindingCostConfig config, double maxLength, double missingClimbDistance, Predicate<List<BlockPos>> accept) {
         var planning = ConfigService.routeSettings().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
-        long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
+        long deadline = Math.min(ProfileCandidateScope.recoveryDeadlineNanos(),
+                System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos());
         var budget = new PinnedBudget(deadline, new ExpansionCount(), null);
         // 从山脚向村口展开，避免有限预算耗在高处的无效洞深。返回时保持原路线的连接方向。
         boolean reverse = start.getY() > goal.getY();
@@ -336,6 +338,7 @@ final class CoarseHeightAwarePlanner {
         private boolean canExpand() {
             if ((count.expanded & 63) == 0 || count.expanded == maxExpandedStates) {
                 net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
+                if (!ProfileCandidateScope.hasRecoveryTime()) return false;
                 if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return false;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
                     // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
@@ -361,7 +364,8 @@ final class CoarseHeightAwarePlanner {
             if (tried == null) return path;
             // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
             if (tried.contains(path)) return null;
-            if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) {
+            if (!ProfileCandidateScope.hasRecoveryTime()
+                    || dryApproach && System.nanoTime() - pinned.deadline() >= 0L) {
                 candidateTimedOut = true;
                 return null;
             }

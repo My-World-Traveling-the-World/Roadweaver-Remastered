@@ -164,7 +164,7 @@ public final class PlanningKeys {
 
             ConfigCategory.PERFORMANCE.expert().integer("gradeRepairWindowBudgetMillis", 20000, 1000, 600000,
                     "纵断面修复预算", "Grade repair window budget",
-                    "单次纵断面修复的墙钟预算上限。这是跨机不可复现的主要来源之一",
+                    "局修墙钟上限。同一整路候选的多窗口与嵌套恢复共享剩余时间；耗尽后停止新增搜索",
                     "毫秒"),
 
             ConfigCategory.PERFORMANCE.expert().bool("gradeRepairLengthBoundPrune", true,

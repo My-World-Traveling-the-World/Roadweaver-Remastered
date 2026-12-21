@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.material.FluidState;
 
@@ -19,12 +20,12 @@ public final class RoadFluidClearance {
 
     /** 查脚下铺面、净空和可直接流入的相邻格，水由对应的桥涵和封水逻辑处理。 */
     public static BlockPos firstHazard(WorldGenLevel world, BlockPos surface, int clearHeight) {
-        return firstHazard((pos, low, high) -> scanColumn(world, pos, low, high, false), surface, clearHeight);
+        return new StationProbe(world).scan(surface, clearHeight);
     }
 
     /** 新出现的露天水须交回规划，施工保留原定稿并准确记录拒建。桥下低于铺面基底的水仍可保留。 */
     public static BlockPos firstSurfaceWater(WorldGenLevel world, BlockPos surface, int clearHeight) {
-        return firstHazard((pos, low, high) -> scanColumn(world, pos, low, high, true), surface, clearHeight);
+        return firstHazard(new StationProbe(world, true), surface, clearHeight);
     }
 
     public static BlockPos firstHazard(LoadedRoadFluids snapshot, BlockPos surface, int clearHeight) {
@@ -49,23 +50,52 @@ public final class RoadFluidClearance {
         return null;
     }
 
-    private static BlockPos scanColumn(WorldGenLevel world, BlockPos.MutableBlockPos pos, int low, int high, boolean water) {
-        int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
-        // 用已取得的区块读方块，后台定稿不会为流体探测触发区块加载。
-        if (world instanceof ServerLevel level) {
-            var chunk = level.getChunkSource().getChunkNow(cx, cz);
-            if (chunk == null) return null;
-            for (int y = low; y <= high; y++) {
-                var fluid = chunk.getFluidState(pos.setY(y));
-                if (water ? fluid.is(FluidTags.WATER) : isHazard(fluid)) return pos.immutable();
-            }
-        } else if (world.hasChunk(cx, cz)) {
-            for (int y = low; y <= high; y++) {
-                var fluid = world.getFluidState(pos.setY(y));
-                if (water ? fluid.is(FluidTags.WATER) : isHazard(fluid)) return pos.immutable();
-            }
+    /** 同一站写入前共用最近的已加载块。先记水，查完整个净空仍优先处理岩浆等危险流体。 */
+    static final class StationProbe implements HazardColumn {
+        private final WorldGenLevel world;
+        private final boolean waterOnly;
+        private int chunkX;
+        private int chunkZ;
+        private BlockGetter loaded;
+        private BlockPos water;
+
+        StationProbe(WorldGenLevel world) {
+            this(world, false);
         }
-        return null;
+
+        private StationProbe(WorldGenLevel world, boolean waterOnly) {
+            this.world = world;
+            this.waterOnly = waterOnly;
+        }
+
+        BlockPos scan(BlockPos surface, int clearHeight) {
+            water = null;
+            return RoadFluidClearance.firstHazard(this, surface, clearHeight);
+        }
+
+        BlockPos water() {
+            return water;
+        }
+
+        @Override public BlockPos firstHazard(BlockPos.MutableBlockPos pos, int low, int high) {
+            int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
+            if (loaded == null || cx != chunkX || cz != chunkZ) {
+                chunkX = cx;
+                chunkZ = cz;
+                loaded = world instanceof ServerLevel level ? level.getChunkSource().getChunkNow(cx, cz)
+                        : world.hasChunk(cx, cz) ? world : null;
+                if (loaded == null) return null;
+            }
+            for (int y = low; y <= high; y++) {
+                var fluid = loaded.getFluidState(pos.setY(y));
+                if (fluid.isEmpty()) continue;
+                if (fluid.is(FluidTags.WATER)) {
+                    if (waterOnly) return pos.immutable();
+                    if (water == null) water = pos.immutable();
+                } else if (!waterOnly) return pos.immutable();
+            }
+            return null;
+        }
     }
 
     static boolean isHazard(FluidState fluid) {
