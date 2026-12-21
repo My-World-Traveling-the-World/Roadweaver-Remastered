@@ -1,5 +1,7 @@
 /* 文件职责：编排单路路径、精采、求坡、跨度与施工修复，协调路口合并、发布落盘及失败重试。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
@@ -118,7 +120,8 @@ public final class Road {
                             + " submittedPath=" + (submittedPath != null)
                             + " width=" + genConfig.effectiveRoadWidth(0));
         }
-        try (var capture = RoadTerrainCapture.begin(level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0))) {
+        try (var capture = RoadTerrainCapture.begin(level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0));
+             var recovery = ConnectionRecoveryBudget.begin()) {
             RoadData result = generateRoadAttempt(persistImmediately, accept);
             outcome = result == null ? "no_candidate" : "accepted";
             return result;
@@ -599,9 +602,10 @@ public final class Road {
         long targetHeightStartedAt = System.nanoTime();
         int width = profileTemplate.width();
         // 旧式自动路首稿遇同站锁高先试岸边接入，远端锁高可提前改线，定稿前再核对整幅路面。
-        var preparation = legacyProfile && !automatic
-                ? solveInitialProfile(segments, level, cache, terrain, streams, false, pavementMode, profileTemplate)
-                : RoadProfileRecovery.solve(segments, width, legacyProfile,
+        var sourceSegments = segments;
+        var preparation = ProfileGapRecovery.solve(segments, width, pavementMode, () -> legacyProfile && !automatic
+                ? solveInitialProfile(sourceSegments, level, cache, terrain, streams, false, pavementMode, profileTemplate)
+                : RoadProfileRecovery.solve(sourceSegments, width, legacyProfile,
                 ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, false, pavementMode, profileTemplate)),
                 (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
                         FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
@@ -609,7 +613,7 @@ public final class Road {
                 allowsSteepApproach()
                         ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, true, pavementMode, profileTemplate)) : null,
                 ProfileFailureFiles.footprintSink(this, width, profileTemplate.roadType(),
-                        profileTemplate.materials(), profileTemplate.slabMaterials()));
+                        profileTemplate.materials(), profileTemplate.slabMaterials())));
         if (preparation.segments() != segments) {
             boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
                     .equals(segments.stream().map(RoadSegmentPlacement::middlePos).toList());

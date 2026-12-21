@@ -14,6 +14,9 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 
 /** 候选偏好与真实硬约束分开传递，不能通过草稿高度隐式授予整格坡许可。 */
 public final class ProfileCandidateScope {
@@ -41,14 +44,65 @@ public final class ProfileCandidateScope {
     private static final class Recovery {
         private long deadline;
         private int gradeExceptions;
+        private FailedProfile failedProfile;
+        private FailedProfile firstFailedProfile;
+        private RoadProfileRecovery.Profile usableProfile;
 
         private Recovery(long deadline) { this.deadline = deadline; }
     }
+    record FailedProfile(ProfileFailureSnapshot snapshot, List<RoadSpan> spans) {}
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
     private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
     private static final ThreadLocal<Permission> PERMISSION = new ThreadLocal<>();
 
     private ProfileCandidateScope() {}
+
+    static void rememberProfileFailure(ProfileFailureSnapshot snapshot) {
+        var route = ROUTE.get();
+        if (route == null) return;
+        var failure = new FailedProfile(snapshot, List.of());
+        route.recovery.failedProfile = failure;
+        if (route.recovery.firstFailedProfile == null) route.recovery.firstFailedProfile = failure;
+    }
+
+    static void rememberFailedSpans(List<BlockPos> centers, List<RoadSpan> spans) {
+        var route = ROUTE.get();
+        if (route == null) return;
+        var recovery = route.recovery;
+        if (matches(recovery.failedProfile, centers)) recovery.failedProfile = new FailedProfile(recovery.failedProfile.snapshot(), List.copyOf(spans));
+        if (matches(recovery.firstFailedProfile, centers)) recovery.firstFailedProfile = new FailedProfile(recovery.firstFailedProfile.snapshot(), List.copyOf(spans));
+    }
+
+    static void rememberUsableProfile(RoadProfileRecovery.Profile profile) {
+        if (ROUTE.get() != null && profile != null) ROUTE.get().recovery.usableProfile = profile;
+    }
+
+    static RoadProfileRecovery.Profile usableProfile() { return ROUTE.get() == null ? null : ROUTE.get().recovery.usableProfile; }
+
+    static void clearProfileFailures() {
+        if (ROUTE.get() == null) return;
+        var recovery = ROUTE.get().recovery;
+        recovery.firstFailedProfile = recovery.failedProfile = null;
+        recovery.usableProfile = null;
+    }
+
+    /** 原稿只能使用同一正式站序的失败窗口，其他改线的下标不能回贴。 */
+    static FailedProfile failedProfile(List<BlockPos> centers) {
+        var route = ROUTE.get();
+        if (route == null) return null;
+        if (matches(route.recovery.firstFailedProfile, centers)) return route.recovery.firstFailedProfile;
+        return matches(route.recovery.failedProfile, centers) ? route.recovery.failedProfile : null;
+    }
+
+    private static boolean matches(FailedProfile failure, List<BlockPos> centers) {
+        if (failure == null || failure.snapshot().stationXZ().length != centers.size()) return false;
+        var coordinates = failure.snapshot().stationXZ();
+        for (int i = 0; i < centers.size(); i++) {
+            var center = centers.get(i);
+            if (coordinates[i] != ((long) center.getX() << 32 | center.getZ() & 0xffffffffL)) return false;
+        }
+        return true;
+    }
 
     static <T> T inRoute(Supplier<T> action) {
         return inRoute(() -> false, action);
@@ -63,14 +117,14 @@ public final class ProfileCandidateScope {
     static <T> T inRoute(BooleanSupplier recoveryTrial, long deadline, Supplier<T> action) {
         var enclosing = ROUTE.get();
         var recovery = enclosing == null ? new Recovery(deadline) : enclosing.recovery;
-        recovery.deadline = Math.min(recovery.deadline, deadline);
+        recovery.deadline = Math.min(Math.min(recovery.deadline, deadline), ConnectionRecoveryBudget.deadlineNanos());
         return withRoute(new Route(recoveryTrial,
                 enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades, recovery), action);
     }
 
     public static long recoveryDeadlineNanos() {
         var route = ROUTE.get();
-        return route == null ? Long.MAX_VALUE : route.recovery.deadline;
+        return Math.min(route == null ? Long.MAX_VALUE : route.recovery.deadline, ConnectionRecoveryBudget.deadlineNanos());
     }
 
     public static boolean hasRecoveryTime() {
@@ -90,6 +144,38 @@ public final class ProfileCandidateScope {
     static void rememberMinorGradeExceptions(int count) {
         var route = ROUTE.get();
         if (route != null) route.recovery.gradeExceptions += count;
+    }
+
+    /** 求坡成功后仍可能被全幅或跨度验收拒绝，只有最终接纳才保留本次新增许可。 */
+    static <T> T gradeTrial(Supplier<T> action, Predicate<T> accepted) {
+        var before = gradeState();
+        boolean committed = false;
+        try {
+            T result = action.get();
+            committed = accepted.test(result);
+            return result;
+        } finally {
+            if (!committed) restoreGrades(before);
+        }
+    }
+
+    record GradeState(int exceptions, Map<List<BlockPos>, boolean[]> permissions) {}
+
+    /** 断面候选可暂存待比较结果，最终选中时再恢复它实际使用的短坡许可。 */
+    static GradeState gradeState() {
+        var route = ROUTE.get();
+        if (route == null) return null;
+        var permissions = new LinkedHashMap<List<BlockPos>, boolean[]>();
+        route.approvedGrades.forEach((centers, pairs) -> permissions.put(centers, pairs.clone()));
+        return new GradeState(route.recovery.gradeExceptions, permissions);
+    }
+
+    static void restoreGrades(GradeState state) {
+        var route = ROUTE.get();
+        if (route == null || state == null) return;
+        route.recovery.gradeExceptions = state.exceptions();
+        route.approvedGrades.clear();
+        state.permissions().forEach((centers, pairs) -> route.approvedGrades.put(centers, pairs.clone()));
     }
 
     /** 单条候选的后处理沿用已求解许可；另一条道路和取消退出都不能继承本次资格。 */
@@ -267,7 +353,7 @@ public final class ProfileCandidateScope {
         var enclosing = PERMISSION.get();
         var frozen = List.copyOf(candidate);
         PERMISSION.set(new Permission(frozen, wholeSteps));
-        try { return accept.test(frozen); }
+        try { return gradeTrial(() -> accept.test(frozen), Boolean.TRUE::equals); }
         finally {
             if (enclosing == null) PERMISSION.remove();
             else PERMISSION.set(enclosing);

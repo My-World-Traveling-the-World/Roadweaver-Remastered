@@ -24,6 +24,105 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class RoadRecoveryPolicyTest {
     @Test
+    void firstProfileFailureRetainsBuildableSectionsAndTheirSpansInBothDirections() {
+        for (boolean reverse : new boolean[]{false, true}) {
+            int size = 80;
+            int[] terrain = java.util.stream.IntStream.range(0, size)
+                    .map(i -> (i < size / 2) != reverse ? 100 : 160).toArray();
+            var segments = java.util.stream.IntStream.range(0, size).mapToObj(i -> {
+                var center = new BlockPos(i, terrain[i], 0);
+                return new RoadSegmentPlacement(center, List.of(center));
+            }).toList();
+            var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+            var bridge = new net.shiroha233.roadweaver.core.model.RoadSpan(centers.get(8), centers.get(12),
+                    net.shiroha233.roadweaver.core.model.SpanType.ROAD_CROSSING);
+            boolean[] crossing = new boolean[size], fixed = new boolean[size];
+            Arrays.fill(crossing, 8, 13, true);
+            fixed[0] = fixed[size - 1] = true;
+            var cfg = new net.shiroha233.roadweaver.config.ModConfig();
+            var request = new TargetProfileSolver.Request(null, centers, terrain, terrain, crossing,
+                    new boolean[size], fixed, terrain[0], terrain[size - 1],
+                    net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(cfg),
+                    new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(4, 2, 4, 2, 4, 3), null);
+            var repair = new TargetProfileRepair(constraints -> new TargetProfileRepair.Options(
+                    null, null, false, null, crossing, null, ignored -> new boolean[size], centers, terrain));
+            var mode = new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode(false, false, false);
+            var profile = ProfileCandidateScope.inRoadCandidate(() -> ProfileGapRecovery.solve(segments, 1, mode, () -> {
+                try {
+                    TargetProfileSolver.closeLegacyProfile(request, repair, (station, clearance) -> terrain[8], null);
+                    return fail("六十格断崖不能直接接通");
+                } catch (ProfileConflict.Rejected failure) {
+                    ProfileCandidateScope.rememberFailedSpans(centers, List.of(bridge));
+                    throw failure;
+                }
+            }));
+            var road = profile.geometry(1);
+            assertTrue(RoadDataValidator.validateForPublication(road).valid());
+            assertEquals(terrain[0], road.targetY().getFirst());
+            assertEquals(terrain[size - 1], road.targetY().getLast());
+            assertTrue(road.spans().contains(bridge));
+            var masks = ConstructionSpanMasks.of(road, 0);
+            int gaps = 0;
+            for (int i = 0; i < size; i++) {
+                if (masks.protectedGapAt(i)) { gaps++; continue; }
+                if (!crossing[i]) assertTrue(road.targetY().get(i) >= terrain[i] - 4 && road.targetY().get(i) <= terrain[i] + 2);
+            }
+            assertTrue(gaps > 0 && gaps < 8, "只隔离断崖，不能丢弃两侧平路");
+            assertFalse(masks.protectedGapAt(0));
+            assertFalse(masks.protectedGapAt(size - 1));
+        }
+    }
+
+    @Test
+    void missingHeightEvidenceAndCancellationCannotFabricatePartialRoads() {
+        var center = BlockPos.ZERO;
+        var segments = List.of(new RoadSegmentPlacement(center, List.of(center)));
+        var mode = new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode(false, false, false);
+        var rejected = new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
+        assertSame(rejected, assertThrows(ProfileConflict.Rejected.class, () -> ProfileCandidateScope.inRoadCandidate(() ->
+                ProfileGapRecovery.solve(segments, 1, mode, () -> { throw rejected; }))));
+        assertThrows(CancellationException.class, () -> ProfileCandidateScope.inRoadCandidate(() ->
+                ProfileGapRecovery.solve(segments, 1, mode, () -> { throw new CancellationException(); })));
+    }
+
+    @Test
+    void rejectedLocalCandidateRestoresItsShortGradeQuotaAndPermissions() {
+        int[] terrain = {64, 64, 65, 65, 66, 66, 66, 66, 66};
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            int remaining = ProfileCandidateScope.remainingMinorGradeExceptions();
+            assertFalse(ProfileCandidateScope.testLocalCandidate(centers, false, candidate -> {
+                shortGrade(0, false);
+                return false;
+            }));
+            assertEquals(remaining, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertNull(ProfileCandidateScope.approvedGradePairs(centers));
+            assertArrayEquals(new int[]{64, 64, 65, 65, 66, 66, 66, 66, 66}, shortGrade(0, false));
+            assertEquals(remaining - 1, ProfileCandidateScope.remainingMinorGradeExceptions());
+            return null;
+        });
+    }
+
+    @Test
+    void failedNestedCandidateRestoresPreviouslyAcceptedPermissionBits() {
+        var centers = List.of(BlockPos.ZERO, BlockPos.ZERO.east(), BlockPos.ZERO.east(2), BlockPos.ZERO.east(3));
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{true, false});
+            var failure = new CancellationException("候选取消");
+            assertSame(failure, assertThrows(CancellationException.class, () ->
+                    ProfileCandidateScope.testLocalCandidate(centers, true, candidate -> {
+                        ProfileCandidateScope.rememberMinorGradeExceptions(1);
+                        ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{false, true});
+                        throw failure;
+                    })));
+            assertArrayEquals(new boolean[]{true, false}, ProfileCandidateScope.approvedGradePairs(centers));
+            assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+            return null;
+        });
+    }
+
+    @Test
     void sequentialAndNestedRepairsShareTheFirstDeadlineUntilCandidateExits() {
         long firstDeadline = System.nanoTime() + 1_000_000_000L;
         ProfileCandidateScope.inRoadCandidate(() -> {

@@ -1,6 +1,8 @@
 /* 文件职责：持有单次开局道路波次的输入、候选与修复结果，由协调器顺序推进。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +25,7 @@ final class InitialRouteBatch {
     final int localRepairStep;
     final int[] bounds;
     final boolean continuation;
+    final ConnectionRecoveryBudget.Ledger recoveryBudgets;
     final Map<PlannedPathKey, GenResult> resolved = new HashMap<>();
     final Map<PlannedPathKey, GenResult> protectedGapFallbacks = new HashMap<>();
     final Map<PlannedPathKey, ProfileConflict> profileFailures = new HashMap<>();
@@ -30,6 +33,12 @@ final class InitialRouteBatch {
     List<StructureConnection> remaining;
 
     InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks) {
+        this(level, tasks, new ConnectionRecoveryBudget.Ledger());
+    }
+
+    InitialRouteBatch(ServerLevel level, List<StructureConnection> tasks,
+            ConnectionRecoveryBudget.Ledger recoveryBudgets) {
+        this.recoveryBudgets = recoveryBudgets;
         this.tasks = List.copyOf(tasks);
         // 批次归属在创建时确定，后台任务即使在停服时收尾也不能覆盖开局进度。
         continuation = InitialGenManager.isContinuing(level);

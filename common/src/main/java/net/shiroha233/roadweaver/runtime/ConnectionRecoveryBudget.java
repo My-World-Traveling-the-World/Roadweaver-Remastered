@@ -1,0 +1,96 @@
+/* 文件职责：同一连接跨候选、局修精度和后台批次共享恢复耗时，排队期间不计时。 */
+package net.shiroha233.roadweaver.runtime;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import org.slf4j.LoggerFactory;
+
+/** 台账由开局协调器持有，单路任务退出结算，世界与新一轮规划之间不共享全局状态。 */
+public final class ConnectionRecoveryBudget implements AutoCloseable {
+    public static final class Ledger {
+        private final ConcurrentHashMap<PlannedPathKey, Account> connections = new ConcurrentHashMap<>();
+        private final long limitNanos;
+        private final LongSupplier clock;
+
+        public Ledger() { this(configuredNanos(), System::nanoTime); }
+
+        Ledger(long limitNanos, LongSupplier clock) {
+            this.limitNanos = limitNanos;
+            this.clock = clock;
+        }
+
+        public ConnectionRecoveryBudget open(StructureConnection connection) {
+            if (CURRENT.get() != null) return null;
+            var key = PlannedPathKey.of(connection);
+            return new ConnectionRecoveryBudget(connections.computeIfAbsent(key, ignored -> new Account(limitNanos)),
+                    clock, key.toString());
+        }
+
+        public boolean exhausted(StructureConnection connection) {
+            var account = connections.get(PlannedPathKey.of(connection));
+            return account != null && account.remaining.get() == 0;
+        }
+    }
+
+    private static final class Account {
+        private final AtomicLong remaining;
+        private Account(long limit) { remaining = new AtomicLong(limit); }
+    }
+
+    private static final ThreadLocal<ConnectionRecoveryBudget> CURRENT = new ThreadLocal<>();
+    private final Account account;
+    private final LongSupplier clock;
+    private final String connection;
+    private long started;
+    private long deadline = Long.MAX_VALUE;
+    private boolean closed;
+
+    private ConnectionRecoveryBudget(Account account, LongSupplier clock, String connection) {
+        this.account = account;
+        this.clock = clock;
+        this.connection = connection;
+        CURRENT.set(this);
+    }
+
+    /** 普通生成和直接调用也共享同一次调用内的全部粗稿候选。 */
+    public static ConnectionRecoveryBudget begin() {
+        return CURRENT.get() == null
+                ? new ConnectionRecoveryBudget(new Account(configuredNanos()), System::nanoTime, "standalone") : null;
+    }
+
+    private static long configuredNanos() {
+        return Math.clamp(ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis(), 1_000L, 600_000L) * 1_000_000L;
+    }
+
+    /** 第一次执行恢复才启动本轮计时，下一波仅取得尚未消耗的余额。 */
+    public static long deadlineNanos() {
+        var scope = CURRENT.get();
+        if (scope == null) return Long.MAX_VALUE;
+        if (scope.deadline == Long.MAX_VALUE) {
+            scope.started = scope.clock.getAsLong();
+            scope.deadline = scope.started + scope.account.remaining.get();
+        }
+        return scope.deadline;
+    }
+
+    public static boolean hasTime() {
+        var scope = CURRENT.get();
+        return scope == null || scope.clock.getAsLong() < deadlineNanos();
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        CURRENT.remove();
+        if (deadline == Long.MAX_VALUE) return;
+        long spent = Math.max(0, clock.getAsLong() - started);
+        long remaining = account.remaining.updateAndGet(balance -> Math.max(0, balance - spent));
+        LoggerFactory.getLogger("roadweaver").info(
+                "【连接恢复预算结算】 [ROAD-CONNECTION-BUDGET] connection={} activeMs={} remainingMs={} result={}",
+                connection, spent / 1_000_000L, remaining / 1_000_000L, remaining == 0 ? "exhausted" : "available");
+    }
+}

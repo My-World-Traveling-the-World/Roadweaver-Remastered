@@ -420,6 +420,42 @@ final class CoarseRouteHandoffTest {
         assertNull(RawPathSearch.missingTerrainProbe());
     }
 
+    @Test void failedNearestApproachTriesAllFourSidesAtBothVillagesWithinFivePairs() {
+        var terrain = new Field((x, z) -> 80, false);
+        var first = new BoundingBox(16, 64, -4, 32, 96, 12);
+        var last = new BoundingBox(72, 64, -4, 88, 96, 12);
+        var from = new BlockPos(24, 80, 4);
+        var to = new BlockPos(80, 80, 4);
+        var edge = new StructureConnection(from, to);
+        var entries = new java.util.HashSet<Integer>();
+        var exits = new java.util.HashSet<Integer>();
+        var pairs = new java.util.HashSet<List<BlockPos>>();
+        var settings = ConfigService.captureRouteSettings();
+        settings.planning().setCoarseHeightAwareEnabled(false);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var result = new VillageLandingSearch(null, edge, config(), null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
+                        pairs.add(List.of(a, b));
+                        entries.add(side(a, first));
+                        exits.add(side(b, last));
+                        return PathResult.failure();
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(from, to, first, last, point -> dry(80), null, false);
+            assertNull(result);
+            assertEquals(java.util.Set.of(0, 1, 2, 3), entries);
+            assertEquals(java.util.Set.of(0, 1, 2, 3), exits);
+            assertTrue(pairs.size() <= 5, "同一组入口的建筑硬避让与软避让搜索共用入口名额");
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
+    }
+
+    private static int side(BlockPos point, BoundingBox box) {
+        if (point.getX() < box.minX()) return 0;
+        if (point.getX() > box.maxX()) return 1;
+        return point.getZ() < box.minZ() ? 2 : 3;
+    }
+
     @Test void dryVillagesStartAtTheBoundingBoxIntersectionsBeforeSearching() {
         var grid = config();
         var terrain = new Field((x, z) -> 80, false);

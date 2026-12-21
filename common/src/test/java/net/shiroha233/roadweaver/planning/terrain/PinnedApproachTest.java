@@ -21,6 +21,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PinnedApproachTest {
+    @Test void aFailedUphillSearchAlsoExpandsFromTheHighEndpoint() {
+        var low = new BlockPos(0, 64, 0);
+        var high = new BlockPos(8, 68, 0);
+        var checked = new java.util.ArrayList<BlockPos>();
+        var terrain = new net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField() {
+            public int seaLevel() { return 63; }
+            public int height(int x, int z) { return x == 0 ? 64 : 68; }
+            public int oceanFloor(int x, int z) { return height(x, z); }
+            public boolean contains(int x, int z) { return z == 0 && (x == 0 || x == 8); }
+            public boolean isColumnWater(int x, int z) { checked.add(new BlockPos(x, height(x, z), z)); return false; }
+            public boolean isNearWater(int x, int z, int distance) { return false; }
+            public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome(int x, int z) { return null; }
+            public int step() { return 1; }
+        };
+        assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, low, high, terrain,
+                CoarseSurfacePreferenceTest.config(), 128, 28));
+        assertEquals(List.of(low, high, high, low), checked);
+    }
+
     @Test
     void aSingleRadiusGradeDeficitAlreadyComparesMountainDetours() {
         var window = new ProfileSurfaceRepair.PinnedApproach(0, 20, new BlockPos(10, 100, 0), 96);

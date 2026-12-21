@@ -25,13 +25,13 @@ class FinalRoadHeightRepairTest {
     }
 
     @Test
-    void insufficientDistanceKeepsBothEndpointsAndDoesNotInventAGap() {
+    void insufficientDistanceKeepsBothEndpointsAndRetainsPartialApproaches() {
         var road = road(List.of(64, 66, 68, 70, 72, 74, 76, 78), null, 0, 0);
         var repaired = RoadDataValidator.repairFinalHeightSteps(road);
         assertEquals(road.targetY().getFirst(), repaired.targetY().getFirst());
         assertEquals(road.targetY().getLast(), repaired.targetY().getLast());
-        assertEquals(road.spans(), repaired.spans(), "坡道长度不足不能凭空标保护缺口");
-        assertFalse(RoadDataValidator.isValidFinalRoad(repaired));
+        assertTrue(repaired.hasProtectedGap());
+        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
     }
 
     @Test
@@ -87,8 +87,10 @@ class FinalRoadHeightRepairTest {
         var road = road(List.of(64, 66, 68, 70, 70, 70, 72, 72, 74), null, 0, 0);
         assertEquals("invalid-height-step", RoadDataValidator.validateFinalRoad(road).reason());
         var repaired = RoadDataValidator.repairFinalHeightSteps(road);
-        assertSame(road, repaired, "坡长不足时保留锁高和原始冲突，交回规划绕行");
-        assertFalse(RoadDataValidator.validateForPublication(repaired).valid());
+        assertEquals(64, repaired.targetY().getFirst());
+        assertEquals(74, repaired.targetY().getLast());
+        assertTrue(repaired.hasProtectedGap());
+        assertTrue(RoadDataValidator.validateForPublication(repaired).valid());
     }
 
     @Test
@@ -117,7 +119,13 @@ class FinalRoadHeightRepairTest {
         for (int i = 16; i <= 18; i++) heights.set(i, 76);
         var original = road(heights, SpanType.BRIDGE, 16, 18);
         var repaired = FinalRoadHeightRepair.repair(original, position -> 64);
-        assertSame(original, repaired, "桥头高差无法在填方上限内消解时应交回选线阶段");
+        assertTrue(repaired.hasProtectedGap());
+        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
+        assertEquals(original.targetY().subList(16, 19), repaired.targetY().subList(16, 19));
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(repaired, 0);
+        for (int i = 0; i < heights.size(); i++) {
+            if (!masks.protectedGapAt(i) && (i < 16 || i > 18)) assertTrue(repaired.targetY().get(i) <= 72);
+        }
     }
 
     @Test
@@ -132,7 +140,9 @@ class FinalRoadHeightRepairTest {
         var span = new RoadSpan(raisedCenters.get(16).middlePos(), raisedCenters.get(18).middlePos(), SpanType.BRIDGE);
         var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
                 raisedCenters, List.of(span), heights, base.ownerA2dKey(), base.ownerB2dKey());
-        assertSame(original, FinalRoadHeightRepair.repair(original, position -> 64));
+        var repaired = FinalRoadHeightRepair.repair(original, position -> 64);
+        assertTrue(repaired.hasProtectedGap());
+        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
         assertFalse(RoadDataValidator.isValidFinalRoad(original));
     }
 
@@ -180,7 +190,9 @@ class FinalRoadHeightRepairTest {
         var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
                 base.roadSegmentList(), spans, heights, base.ownerA2dKey(), base.ownerB2dKey());
         assertEquals("height-step-over-hard-limit", RoadDataValidator.validateFinalRoad(original).reason());
-        assertSame(original, assertDoesNotThrow(() -> FinalRoadHeightRepair.repair(original, position -> 64)));
+        var repaired = assertDoesNotThrow(() -> FinalRoadHeightRepair.repair(original, position -> 64));
+        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
+        assertTrue(net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(repaired, 0).protectedGapAt(5));
     }
 
     private static RoadData road(List<Integer> heights, SpanType type, int first, int last) {

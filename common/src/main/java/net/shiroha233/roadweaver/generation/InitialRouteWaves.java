@@ -26,11 +26,12 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 final class InitialRouteWaves {
     private final ServerLevel level;
     private final InitialRouteBatch routes;
-    private final RouteRefinementOps.UnitRetryDrafts drafts = new RouteRefinementOps.UnitRetryDrafts();
+    private final RouteRefinementOps.UnitRetryDrafts drafts;
 
     InitialRouteWaves(ServerLevel level, InitialRouteBatch routes) {
         this.level = level;
         this.routes = routes;
+        this.drafts = new RouteRefinementOps.UnitRetryDrafts(routes.recoveryBudgets);
     }
 
     /** 首轮只用玩家选定精度，统一准备路径和入口高度后提交道路生成。 */
@@ -46,7 +47,7 @@ final class InitialRouteWaves {
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating");
         SamplingTelemetry.setCurrentSamplingStep(routes.configuredStep);
-        var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, routes.remaining, routes.configuredStep);
+        var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, routes.remaining, routes.configuredStep, false, routes.recoveryBudgets);
         collectOriginalResults(batch);
     }
 
@@ -202,7 +203,7 @@ final class InitialRouteWaves {
         }
         BatchGenerationResult batch = regenerable.isEmpty()
                 ? new BatchGenerationResult(Map.of(), List.of())
-                : InitialRouteSubmitOps.submitAndCollectAtStep(level, regenerable, step, true);
+                : InitialRouteSubmitOps.submitAndCollectAtStep(level, regenerable, step, true, routes.recoveryBudgets);
         long regenerateMs = InitialRoutePersistOps.elapsedMs(regenerateStartedAt);
         InitialGenManager.LOGGER.info("【局部修复拼接和重算耗时】 " + "RoadWeaver local repair step split: step={} routes={} regenerated={} "
                         + "skippedNoRebound={} spliceMs={} regenerateMs={}",

@@ -183,14 +183,34 @@ final class CoarseHeightAwarePlanner {
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         long deadline = Math.min(ProfileCandidateScope.recoveryDeadlineNanos(),
                 System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos());
-        var budget = new PinnedBudget(deadline, new ExpansionCount(), null);
-        // 从山脚向村口展开，避免有限预算耗在高处的无效洞深。返回时保持原路线的连接方向。
+        var count = new ExpansionCount();
+        int states = SearchBudgetPolicy.repairWindowStateLimit();
+        long now = System.nanoTime();
+        var budget = new PinnedBudget(now + Math.max(0, deadline - now) / 2, count, null);
+        var submitted = new java.util.HashSet<List<BlockPos>>();
+        // 山脚首搜与高处反搜共享总时间和状态，先为第二个方向保留一半额度。
         boolean reverse = start.getY() > goal.getY();
         var path = find(new SearchRequest(reverse ? goal : start, reverse ? start : goal, terrain,
-                config.withPathGridStep(1), SearchBudgetPolicy.repairWindowStateLimit(), false, true,
+                config.withPathGridStep(1), states / 2, false, true,
                 maxLength, level, missingClimbDistance, layers, budget,
-                candidate -> accept.test(reverse ? candidate.reversed() : candidate), budget.count()));
-        return reverse && path != null ? path.reversed() : path;
+                candidate -> {
+                    var oriented = reverse ? candidate.reversed() : candidate;
+                    return submitted.size() < PINNED_APPROACH_CANDIDATES - 1
+                            && submitted.add(List.copyOf(oriented)) && accept.test(oriented);
+                }, budget.count()));
+        if (path != null) return reverse ? path.reversed() : path;
+        if (!ProfileCandidateScope.hasRecoveryTime() || System.nanoTime() >= deadline) return null;
+        org.slf4j.LoggerFactory.getLogger("roadweaver").info("【山脚接坡未接受，从高处反向寻找缓坡】 [ROAD-PROFILE-REVERSE] from={} to={} expanded={} remainingStates={}",
+                reverse ? start : goal, reverse ? goal : start, count.expanded, states - count.expanded);
+        var reversedBudget = new PinnedBudget(deadline, count, null);
+        path = find(new SearchRequest(reverse ? start : goal, reverse ? goal : start, terrain,
+                config.withPathGridStep(1), states, false, true, maxLength, level, missingClimbDistance, layers,
+                reversedBudget, candidate -> {
+                    var oriented = reverse ? candidate : candidate.reversed();
+                    return submitted.size() < PINNED_APPROACH_CANDIDATES
+                            && submitted.add(List.copyOf(oriented)) && accept.test(oriented);
+                }, count));
+        return path == null || reverse ? path : path.reversed();
     }
 
     private static List<BlockPos> find(SearchRequest request) {

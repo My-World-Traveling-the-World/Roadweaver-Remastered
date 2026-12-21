@@ -1,12 +1,36 @@
 # RoadWeaver 当前交接
 
+## 2026-12-21 分段恢复与连接预算交接
+
+本批基于 `81c7849b`，由主智能体独立处理。隔离服保持暂停，河流→长城→道路严格串行。
+
+初稿、固定 LEGACY 入口和末次修高现可按实际冲突保留局部缺口。`ProfileGapRecovery` 使用正式失败快照里的原地形与工程约束，`ProfileGapProjection` 对缺口两侧分别求坡。每次切分至少移除一个冲突站，恢复过程有限结束。地形和失败输入不足时保留明确失败，取消照常传播。
+
+`ProfileCandidateScope.gradeTrial` 回滚弃用候选的短坡次数及逐站许可。早期断面比较、临时预览、局修和接纳后的额外检查均已接入。待修断面最终被选中时，仅恢复该断面实际使用的许可。`TargetProfileSolver` 的空解现在抛出带原因的可恢复拒绝，覆土和固定高度互斥由求解窗口报告不可行。
+
+`ConnectionRecoveryBudget.Ledger` 由开局协调器持有并跨后台批次复用，规范化连接键使正反方向共享账户。粗稿、精度波次及相关局修复用恢复余额。运行期端点复用、原连接与后续挂接也处于同一作用域。默认预算仍为二十秒，首次恢复启动本次计时，排队免计时，任务退出结算实际耗时。同步计算在既有检查点让出。
+
+后台批次计算异常采用每连接三次上限，到限记录 `FAILED`。读取、回执、发布和线程池故障沿用恢复退避，取消保持独立退出。村界首选加最多四组不同侧面候选，固定接坡先从低处搜索并给高处反向搜索预留时间、状态和一个送验名额，合计最多三份不同路径。
+
+新增诊断节点为 `ROAD-PROFILE-GAP`、`ROAD-LANDING-CANDIDATE`、`ROAD-PROFILE-REVERSE`、`ROAD-CONNECTION-BUDGET` 和 `INITIAL-CONTINUE-STOP`。它们记录分段来源、入口方位、耗时、余额和异常终态。
+
+剩余离线任务包括 R03 的完整失败分类、R04 的采样边界与替代选边，以及 R05–R09 的取消隔离、施工缺口事务、回填预算、证据身份和共桥覆盖。当前包 A104 双向整路、整轮预热与整刻施工耗时归 R10，等待后续实机与完整输入。
+
+### 验证与构件
+
+`verify.ps1` 已通过，道路回归 `3662/3662`、Fabric `7/7`，失败、跳过、中止为零，GameTest 源码编译通过。Python 契约工具五项与证据工具二十八项均通过，冻结旧版 API `25` 份、资源 `82` 项契约通过。维护源码 `1474` 份，最大有效行数 `993`，为测试文件。`:fabric:build`、独立 API 验包及三份坏包负控通过。隔离服与游戏运行验证仍暂停。
+
+验证日志为 `build/flow1221/verification-delivery.log`，打包日志为 `build/flow1221/package-delivery.log`。Python 与契约分别保存在同目录 `python-parity.log`、`python-evidence.log`、`legacy-contract.log`。最新机器可读道路结果在 `common/build/reports/road-junit/summary.json`。七条既有跨包依赖边的计数按本批真实导入更新，双向依赖守卫通过。
+
+正式包为 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，`8,441,379` 字节，SHA-256 为 `235736F810E318A0879B8BB071259EDA48CFC5F49D0A0217360493365F655C0D`。sources 为 `3,087,850` 字节，SHA-256 为 `C17E26A84CE3C18DECE9BEABBF431723C6FF92C591E696E9EAAA7B6C6B58F84F`。构件中已核对分段恢复、缺口投影和连接预算三类新增入口，摘要位于 `build/flow1221/artifact-delivery.json`。
+
 ## 2026-12-21 独立新旧审查复核交接
 
-已完整阅读外部新旧对照报告、修复任务和证据索引。当前执行入口为 [新旧审查复核与裁决](docs/2026-12-21-legacy-audit-review.md)，四十七项映射为二十项采纳、十八项合并、三项撤销、五项移出当前范围、一项单列 R7。当前生产代码基线为 `18de6c1b`。
+已完整阅读外部新旧对照报告、修复任务和证据索引。当前执行入口为 [新旧审查复核与裁决](docs/2026-12-21-legacy-audit-review.md)，四十七项映射为二十项采纳、十八项合并、三项撤销、五项移出当前范围、一项单列 R7。外部审查代码基线为 `18de6c1b`。
 
-本次使用 JDK 21 和当前实际编译类运行两个探针。正常 `InitialRouteWaves.collectLocalResults` 收集建筑冲突后，连接仍在 `remaining`，`InitialConnectivityRepair.supplementTargets` 会选中它，因此撤销报告 T-A9 的正常路径漏项。后台 `BatchRetries` 连续退避八次仍重新就绪；真实 `TargetProfileRepair.solveForRoad` 成功后候选被拒，短坡额度从三变二且许可遗留。这两项进入 R01、R03，尚待生产代码修复。
+复核阶段使用 JDK 21 和实际编译类运行两个探针。正常 `InitialRouteWaves.collectLocalResults` 收集建筑冲突后，连接仍在 `remaining`，`InitialConnectivityRepair.supplementTargets` 会选中它，因此撤销报告 T-A9 的正常路径漏项。后台 `BatchRetries` 连续退避八次仍重新就绪；真实 `TargetProfileRepair.solveForRoad` 成功后候选被拒，短坡额度从三变二且许可遗留。这两项已按顶部 R01、R03 记录修复。
 
-外层多候选和精度波次仍各自创建恢复状态，上一批共享预算的有效范围是单候选内部。R01 要继续处理连接级作用域、异常重试终态及同步求解检查点。R02 覆盖首稿、末次修高和固定入口的安全分段保留。R03 处理候选额度与许可回滚、空解异常及失败原因。R04–R09 整合方向覆盖、规划边界、启动取消、施工缺口、回填预算、入口回归与共桥复用，详见索引。
+复核基线的共享预算只覆盖单候选内部，本批已补连接级台账与异常重试终态。R02 初稿及末次修高分段保留、R03 候选回滚与空解异常已接入。R03 剩余失败分类和 R04–R09 规划边界、启动取消、施工缺口、回填预算、入口回归与共桥复用，详见索引。
 
 本机客户端现用 `pathGridStep=4`、`localRepairGridStep=2`、`localRepairOnlyOnUnavoidable=true`、局修预算二十秒，因此没有据此认定当前实例回落八格。RNG 十二边与 MST 八边的点阵仍连通，未据此恢复旧拓扑或引入兼容开关。用户要求新存档，旧指纹、台账、旧深挖桥面等迁移移出本轮；十格以上明挖转隧道或绕行继续执行。
 

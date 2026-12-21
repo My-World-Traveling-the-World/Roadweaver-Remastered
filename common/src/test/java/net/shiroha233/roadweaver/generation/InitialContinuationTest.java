@@ -21,6 +21,19 @@ import static net.shiroha233.roadweaver.generation.RoadCommitReplayTest.inTempor
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialContinuationTest {
+    @Test void repeatedCalculationFailuresStopAfterThreeAttemptsWithoutAffectingOtherEdges() {
+        var retry = new InitialRoadContinuation.BatchRetries();
+        var reversed = new StructureConnection(NEAR.to(), NEAR.from());
+        for (int i = 0; i < 3; i++) {
+            assertTrue(retry.defer(List.of(i == 1 ? reversed : NEAR), new ExecutionException(new IllegalStateException())));
+            for (int tick = 0; tick < 100; tick++) retry.advanceTick();
+        }
+        assertEquals(List.of(NEAR), retry.exhausted(List.of(NEAR, FAR)));
+        assertEquals(List.of(FAR), retry.ready(List.of(NEAR, FAR)));
+        assertTrue(retry.defer(List.of(FAR), new IllegalStateException()));
+        assertEquals(List.of(NEAR), retry.exhausted(List.of(NEAR, FAR)));
+    }
+
     private static final BlockPos SPAWN = new BlockPos(-32, 68, -208);
     private static final StructureConnection NEAR = new StructureConnection(SPAWN, SPAWN.east(180));
     private static final StructureConnection BRIDGE = new StructureConnection(SPAWN.north(32), SPAWN.north(32).east(200));

@@ -1,6 +1,8 @@
 /* 文件职责：路线精化 —— 初始路线与局部窗口的异步精化、预取。 */
 package net.shiroha233.roadweaver.planning;
 
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +42,13 @@ public final class RouteRefinementOps {
         record Draft(List<BlockPos> path, List<LocalSamplingWindow> pending) {}
 
         private final Map<PlannedPathKey, Draft> drafts = new ConcurrentHashMap<>();
+        private final ConnectionRecoveryBudget.Ledger recoveryBudgets;
+
+        public UnitRetryDrafts() { this(new ConnectionRecoveryBudget.Ledger()); }
+
+        public UnitRetryDrafts(ConnectionRecoveryBudget.Ledger recoveryBudgets) {
+            this.recoveryBudgets = recoveryBudgets;
+        }
 
         boolean retain(PlannedPathKey key, List<BlockPos> path, int step, ProfileConflict conflict,
                        List<LocalSamplingWindow> pending) {
@@ -134,12 +143,19 @@ public final class RouteRefinementOps {
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
         var repairConfig = config.pathfindingCost().withPathGridStep(step);
         var sourceConfig = sourceStep == step ? repairConfig : config.pathfindingCost().withPathGridStep(sourceStep);
+        var recoveryBudgets = drafts == null ? new ConnectionRecoveryBudget.Ledger()
+                : drafts.recoveryBudgets;
         List<CompletableFuture<?>> refinements = new ArrayList<>();
         Map<StructureConnection, List<BlockPos>> originalPaths = new LinkedHashMap<>();
         Map<StructureConnection, List<LocalSamplingWindow>> windowsByConnection = new LinkedHashMap<>();
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
             var key = PlannedPathKey.of(connection);
+            if (recoveryBudgets.exhausted(connection)) {
+                RoadPlanningService.LOGGER.info("【连接恢复预算已耗尽，保留现有路线和局部缺口】 [ROAD-CONNECTION-BUDGET] phase=local_windows connection={}->{} action=skip_search",
+                        connection.from(), connection.to());
+                continue;
+            }
             var retained = step == 1 && drafts != null ? drafts.take(key) : null;
             List<BlockPos> originalPath = retained != null ? retained.path() : repairSourcePath(sourceConfig, repairConfig,
                     fingerprintConfig -> PlannedPathCache.find(level, connection, mode, fingerprintConfig));
@@ -214,7 +230,7 @@ public final class RouteRefinementOps {
                             ThreadPoolManager.requireCurrentEpoch(epoch);
                             try (var scope = ConfigService.useRouteSettings(config)) {
                                 return refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
-                                        profileWindow ? profileFailure : null, config);
+                                        profileWindow ? profileFailure : null, config, recoveryBudgets);
                             }
                         }).thenApply(ignored -> prefetched));
             }
@@ -262,7 +278,7 @@ public final class RouteRefinementOps {
     public static CompletableFuture<Void> refineLocalRouteWindowAsync(ServerLevel level, StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath, LocalSamplingWindow window, int step) {
         return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, null,
-                ConfigService.captureRouteSettings());
+                ConfigService.captureRouteSettings(), new ConnectionRecoveryBudget.Ledger());
     }
 
     /** 普通锁高按中心线接坡。端点坡窗仍受限时，逐格重搜额外核对宽路两侧的支承。 */
@@ -291,7 +307,8 @@ public final class RouteRefinementOps {
             StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath,
             LocalSamplingWindow window,
-            int step, ProfileConflict profileFailure, ModConfig config) {
+            int step, ProfileConflict profileFailure, ModConfig config,
+            ConnectionRecoveryBudget.Ledger recoveryBudgets) {
         List<BlockPos> originalPath = currentPath.get();
         List<LocalRouteSlice> slices = slicesForWindow(originalPath, window, profileFailure);
         if (slices.isEmpty()) {
@@ -309,57 +326,60 @@ public final class RouteRefinementOps {
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
         return prepared.thenCompose(ignored -> submitLocalWork(config, () -> {
-            RoadTerrainPlanningPort.Bounds localBounds =
-                    new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
-            int candidateIndex = 0;
-            long lastPlanMillis = 0L;
-            for (LocalRouteSlice slice : slices) {
-                candidateIndex++;
-                StructureConnection localConnection = new StructureConnection(
-                        slice.start(), slice.end(), ConnectionStatus.PLANNED);
-                RoadTerrainPlanningPort.Request request = RoadTerrainPlanningPort.Request.localSplice(
-                        level, localBounds, localConnection, pathfinding,
-                        window.center(), window.radius(), connection);
-                RoadPlanningService.LOGGER.info("【正在尝试局部路径拼接】 " + "RoadWeaver local splice attempt: candidate={}/{} step={} radius={} center={} "
-                                + "slice={}..{} nodes={} connection={}->{}",
-                        candidateIndex, slices.size(), localStep, window.radius(), window.center(),
-                        slice.startIndex(), slice.endIndex(), slice.path().size(),
-                        connection.from(), connection.to());
-                RoadTerrainPlanningPort.Result result;
-                long planStartedAt = System.nanoTime();
-                try {
-                    result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
-                } finally {
-                    lastPlanMillis = (System.nanoTime() - planStartedAt) / 1_000_000L;
-                }
-                List<BlockPos> localPath = result.paths().get(localConnection);
-                if (localPath == null || localPath.size() < 2) {
-                    RoadPlanningService.LOGGER.info("【局部拼接未找到路径，拒绝该候选】 " + "RoadWeaver local splice rejected no_path candidate={}/{} step={} radius={} "
-                                    + "bounds=[{},{} -> {},{}] slice={}..{} localEndpoints={}->{} planMs={} connection={}->{}",
-                            candidateIndex, slices.size(), localStep, window.radius(),
-                            bounds[0], bounds[1], bounds[2], bounds[3],
-                            slice.startIndex(), slice.endIndex(), slice.start(), slice.end(),
-                            lastPlanMillis, connection.from(), connection.to());
-                    continue;
-                }
-                List<BlockPos> merged = RoadPlanningService.spliceRouteSlice(originalPath, slice.startIndex(),
-                        slice.endIndex(), localPath);
-                // 局部精修路径按世界当前有效采样模式登记，圆窗精采返回的模式可能不同，生成重试的指纹必须与读取模式一致。
+            try (var recovery = recoveryBudgets.open(connection)) {
+                RoadTerrainPlanningPort.Bounds localBounds =
+                        new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
+                int candidateIndex = 0;
+                long lastPlanMillis = 0L;
+                for (LocalRouteSlice slice : slices) {
+                    if (!ConnectionRecoveryBudget.hasTime()) break;
+                    candidateIndex++;
+                    StructureConnection localConnection = new StructureConnection(
+                            slice.start(), slice.end(), ConnectionStatus.PLANNED);
+                    RoadTerrainPlanningPort.Request request = RoadTerrainPlanningPort.Request.localSplice(
+                            level, localBounds, localConnection, pathfinding,
+                            window.center(), window.radius(), connection);
+                    RoadPlanningService.LOGGER.info("【正在尝试局部路径拼接】 " + "RoadWeaver local splice attempt: candidate={}/{} step={} radius={} center={} "
+                                    + "slice={}..{} nodes={} connection={}->{}",
+                            candidateIndex, slices.size(), localStep, window.radius(), window.center(),
+                            slice.startIndex(), slice.endIndex(), slice.path().size(),
+                            connection.from(), connection.to());
+                    RoadTerrainPlanningPort.Result result;
+                    long planStartedAt = System.nanoTime();
+                    try {
+                        result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
+                    } finally {
+                        lastPlanMillis = (System.nanoTime() - planStartedAt) / 1_000_000L;
+                    }
+                    List<BlockPos> localPath = result.paths().get(localConnection);
+                    if (localPath == null || localPath.size() < 2) {
+                        RoadPlanningService.LOGGER.info("【局部拼接未找到路径，拒绝该候选】 " + "RoadWeaver local splice rejected no_path candidate={}/{} step={} radius={} "
+                                        + "bounds=[{},{} -> {},{}] slice={}..{} localEndpoints={}->{} planMs={} connection={}->{}",
+                                candidateIndex, slices.size(), localStep, window.radius(),
+                                bounds[0], bounds[1], bounds[2], bounds[3],
+                                slice.startIndex(), slice.endIndex(), slice.start(), slice.end(),
+                                lastPlanMillis, connection.from(), connection.to());
+                        continue;
+                    }
+                    List<BlockPos> merged = RoadPlanningService.spliceRouteSlice(originalPath, slice.startIndex(),
+                            slice.endIndex(), localPath);
+                    // 局部精修路径按世界当前有效采样模式登记，圆窗精采返回的模式可能不同，生成重试的指纹必须与读取模式一致。
 
-                PlannedPathCache.register(level, RoadPlanningService.resultMode(level), pathfinding,
-                        Map.of(connection, merged));
-                currentPath.set(merged);
-                RoadPlanningService.LOGGER.info("【局部路径拼接已接受】 " + "RoadWeaver local splice accepted: candidate={}/{} step={} radius={} "
-                                + "localNodes={} routeNodes={} -> {} planMs={} connection={}->{}",
-                        candidateIndex, slices.size(), localStep, window.radius(), localPath.size(),
-                        originalPath.size(), merged.size(), lastPlanMillis,
-                        connection.from(), connection.to());
-                return;
+                    PlannedPathCache.register(level, RoadPlanningService.resultMode(level), pathfinding,
+                            Map.of(connection, merged));
+                    currentPath.set(merged);
+                    RoadPlanningService.LOGGER.info("【局部路径拼接已接受】 " + "RoadWeaver local splice accepted: candidate={}/{} step={} radius={} "
+                                    + "localNodes={} routeNodes={} -> {} planMs={} connection={}->{}",
+                            candidateIndex, slices.size(), localStep, window.radius(), localPath.size(),
+                            originalPath.size(), merged.size(), lastPlanMillis,
+                            connection.from(), connection.to());
+                    return;
+                }
+                throw new NoSplicePath(profileFailure, window, "local splice planner returned no usable candidate path"
+                        + " center=" + window.center() + " radius=" + window.radius()
+                        + " bounds=" + java.util.Arrays.toString(bounds)
+                        + " connection=" + connection.from() + "->" + connection.to());
             }
-            throw new NoSplicePath(profileFailure, window, "local splice planner returned no usable candidate path"
-                    + " center=" + window.center() + " radius=" + window.radius()
-                    + " bounds=" + java.util.Arrays.toString(bounds)
-                    + " connection=" + connection.from() + "->" + connection.to());
         })).thenCompose(planned -> {
             // 重新确认草稿仍在缓存中，取消或替换的旧草稿不再准备结构快照。
             List<BlockPos> merged;

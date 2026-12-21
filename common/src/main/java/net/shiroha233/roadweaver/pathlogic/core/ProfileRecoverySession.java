@@ -278,6 +278,10 @@ final class ProfileRecoverySession {
         }
 
         private boolean acceptCandidate(List<BlockPos> candidate) {
+            return ProfileCandidateScope.gradeTrial(() -> evaluateCandidate(candidate), Boolean.TRUE::equals);
+        }
+
+        private boolean evaluateCandidate(List<BlockPos> candidate) {
             if (!ProfileCandidateScope.hasRecoveryTime()) {
                 candidateVerdict = "route_deadline";
                 return false;

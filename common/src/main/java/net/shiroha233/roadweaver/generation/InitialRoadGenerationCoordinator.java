@@ -1,6 +1,8 @@
 /* 文件职责：协调开局道路的预热、生成、修复与最终发布。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +32,8 @@ final class InitialRoadGenerationCoordinator {
     private final ServerLevel level;
     private final WorldDataProvider provider;
     private boolean riversNotified;
+    private final ConnectionRecoveryBudget.Ledger recoveryBudgets =
+            new ConnectionRecoveryBudget.Ledger();
 
     InitialRoadGenerationCoordinator(ServerLevel level) {
         this.level = level;
@@ -108,7 +112,7 @@ final class InitialRoadGenerationCoordinator {
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating_original_routes");
 
-        return new InitialRouteBatch(level, roadTasks);
+        return new InitialRouteBatch(level, roadTasks, recoveryBudgets);
     }
 
     /** 首批、首村候补和后台续建共用同一条求坡、局修、借道及入库链。 */

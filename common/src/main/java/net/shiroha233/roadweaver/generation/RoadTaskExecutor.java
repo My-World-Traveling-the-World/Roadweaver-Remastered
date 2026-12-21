@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
@@ -188,7 +189,8 @@ public final class RoadTaskExecutor {
     public static GenerationAttempt generateConfiguredAttempt(
             ServerLevel level, StructureConnection connection, boolean persistImmediately) {
         try (ConnectionDeletionService.TaskScope ignored = ConnectionDeletionService.beginTask(level, connection);
-             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
+             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings());
+             var recovery = ConnectionRecoveryBudget.begin()) {
             if (ConnectionDeletionService.shouldAbort(level, connection)) {
                 return new GenerationAttempt(connection, GenerationOutcome.failed());
             }

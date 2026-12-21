@@ -1,5 +1,7 @@
 /* 文件职责：初始路线批次的提交与收集 —— 分步提交、增量收集、预取高度。 */
 package net.shiroha233.roadweaver.generation;
+
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.runtime.progress.InitialRouteTaskDiagnostics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import java.util.ArrayList;
@@ -41,6 +43,12 @@ public final class InitialRouteSubmitOps {
 
     public static BatchGenerationResult submitAndCollectAtStep(
             ServerLevel level, List<StructureConnection> tasks, int step, boolean localOnly) {
+        return submitAndCollectAtStep(level, tasks, step, localOnly,
+                new ConnectionRecoveryBudget.Ledger());
+    }
+
+    static BatchGenerationResult submitAndCollectAtStep(ServerLevel level, List<StructureConnection> tasks,
+            int step, boolean localOnly, ConnectionRecoveryBudget.Ledger recoveryBudgets) {
         boolean startup = InitialGenManager.active;
         InitialGenManager.roadGenerationWorkersActive = startup;
         if (startup) ThreadPoolManager.setSharedRuntimeThreads(Math.max(
@@ -58,7 +66,8 @@ public final class InitialRouteSubmitOps {
                     SamplingTelemetry.setCurrentSamplingStep(step);
                     SamplingTelemetry.updateConnections(
                             InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                    try (var worker = ConfigService.useRouteSettings(settings)) {
+                    try (var worker = ConfigService.useRouteSettings(settings);
+                         var recovery = recoveryBudgets.open(task)) {
                         long taskStartedAt = System.nanoTime();
                         RoadGenerationService.InitialGenerationResult generated =
                                 RoadGenerationService.generateInitialRoadAtStep(level, task, step, localOnly);

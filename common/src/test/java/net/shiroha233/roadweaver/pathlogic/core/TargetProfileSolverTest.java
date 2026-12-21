@@ -29,6 +29,16 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
     @Test
+    void emptyRepairUsesTheRecoverableProfileFailureType() {
+        var request = new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL,
+                PINNED, 71, 71, config(true), LIMITS, null);
+        TargetProfileSolver.Solver empty = (terrain, crossing, cut, fill, step, two, constraints) -> Optional.empty();
+        var failure = assertThrows(ProfileConflict.Rejected.class,
+                () -> TargetProfileSolver.solve(request, (station, clearance) -> 72, empty, empty, null, null));
+        assertEquals(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, failure.conflict().reason());
+    }
+
+    @Test
     void pinnedApproachUsesOnlyTheFillNeededToCrossTheHollow() {
         int[] terrain = {364, 360, 355, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364};
         int[] profile = solveApproach(terrain, 2, null, null);

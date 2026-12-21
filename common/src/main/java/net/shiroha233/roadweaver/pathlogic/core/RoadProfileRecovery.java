@@ -105,7 +105,8 @@ final class RoadProfileRecovery {
     static Profile solveRetainingExterior(List<RoadSegmentPlacement> original, Profile before,
             List<RoadSegmentPlacement> candidate, Function<List<RoadSegmentPlacement>, Profile> solve,
             Function<Profile, Profile> continuation) {
-        if (before == null) return continuation.apply(solve.apply(candidate));
+        if (before == null) return ProfileCandidateScope.gradeTrial(
+                () -> continuation.apply(solve.apply(candidate)), java.util.Objects::nonNull);
         int prefix = 0, suffix = 0;
         while (prefix < Math.min(original.size(), candidate.size())
                 && ProfileCandidateGeometry.sameColumn(original.get(prefix).middlePos(), candidate.get(prefix).middlePos())) prefix++;
@@ -258,6 +259,12 @@ final class RoadProfileRecovery {
 
         Profile run(Function<List<RoadSegmentPlacement>, Profile> solve, Function<Profile, Profile> continuation,
                     boolean[] anchors) {
+            return ProfileCandidateScope.gradeTrial(() -> runCandidate(solve, continuation, anchors),
+                    java.util.Objects::nonNull);
+        }
+
+        private Profile runCandidate(Function<List<RoadSegmentPlacement>, Profile> solve,
+                Function<Profile, Profile> continuation, boolean[] anchors) {
             var enclosing = RETAINED_HEIGHTS.get();
             var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
             inherit(enclosing, centers);
@@ -350,6 +357,7 @@ final class RoadProfileRecovery {
     static void recordFootprintFailure(BiConsumer<Profile, ProfileConflict> output,
             Profile profile, ProfileConflict conflict) {
         if (profile == null) return;
+        ProfileCandidateScope.rememberUsableProfile(profile);
         try {
             output.accept(profile, conflict);
             TaskFailures.throwIfInterrupted();
@@ -421,11 +429,15 @@ final class RoadProfileRecovery {
     }
 
     static RoadData retainFootprintGaps(RoadData road) {
+        return retainFootprintGaps(road, SegmentPaver.pavementMode(road));
+    }
+
+    static RoadData retainFootprintGaps(RoadData road, PavementMode mode) {
         var current = road;
         int radius = PathMetricsOps.localFoldTail(road.width());
         // 留缺口不再领取搜索轮次。最多逐站隔离一次，避免多处独立冲突再次触发整路拒收。
         for (int attempt = 0; attempt < road.roadSegmentList().size(); attempt++) {
-            var profile = Profile.fromRoad(current);
+            var profile = new Profile(current.roadSegmentList(), current.spans(), current.targetY(), mode);
             var clash = clashAtNewFootprint(List.of(), profile, current.width());
             if (clash == null) return current;
             int first = Math.max(0, clash.later() - radius);
@@ -499,7 +511,7 @@ final class RoadProfileRecovery {
         if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
                 || (conflict.station() != 0 && conflict.station() != segments.size() - 1)) return null;
         var result = new AtomicReference<Profile>();
-        landing.tryCandidates(segments, conflict, candidate -> {
+        landing.tryCandidates(segments, conflict, candidate -> ProfileCandidateScope.gradeTrial(() -> {
             try {
                 var profile = profiles.apply(candidate);
                 if (profile == null || !accept.test(profile)) return false;
@@ -509,7 +521,7 @@ final class RoadProfileRecovery {
                 Road.LOGGER.debug("【替代村口未通过纵断面】 原因={}", refused.conflict());
                 return false;
             }
-        });
+        }, Boolean.TRUE::equals));
         return result.get();
     }
 

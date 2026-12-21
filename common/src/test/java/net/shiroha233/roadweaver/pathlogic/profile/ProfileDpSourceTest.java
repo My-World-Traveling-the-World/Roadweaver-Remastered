@@ -77,12 +77,13 @@ final class ProfileDpSourceTest {
     }
 
     @Test
-    void boundsOnlyStillRejectsCoveredPinContradiction() {
-        // 省去代价计算不能省去契约校验，否则修复会接纳封不住的洞身。
+    void boundsOnlyRetainsCoveredPinContradictionAsAnInfeasibleWindow() {
         var constraints = new ProfileDpSource.Constraints(new int[]{0}, new boolean[]{true}, 8,
                 null, new boolean[]{true});
-        assertThrows(IllegalArgumentException.class, () ->
-                ProfileDpSource.prepareBounds(new int[]{4}, null, 4, 3, 1, 1, constraints));
+        var bounds = ProfileDpSource.prepareBounds(new int[]{4}, null, 4, 3, 1, 1, constraints);
+        assertTrue(bounds.pinned(0));
+        assertTrue(bounds.pin()[0] > bounds.hi()[0]);
+        assertTrue(ProfileDpSolver.solve(bounds).isEmpty());
     }
 
     @Test
@@ -401,7 +402,7 @@ final class ProfileDpSourceTest {
     }
 
     @Test
-    void 钉住与覆土互相矛盾时必须立刻抛() {
+    void 钉住与覆土冲突返回无解供上游恢复() {
         int n = 3;
         int[] terrain = new int[n];
         java.util.Arrays.fill(terrain, 70);
@@ -410,10 +411,8 @@ final class ProfileDpSourceTest {
         pin[1] = 70;                                   // 钉在地表
         boolean[] covered = new boolean[n];
         covered[1] = true;                             // 又要求覆土 ≥6
-        assertThrows(IllegalArgumentException.class, () ->
-                        ProfileDpSource.solve(terrain, null, 8, 4, 2,
-                                new ProfileDpSource.Constraints(pin, covered, 6)),
-                "case=contradicting-contracts");
+        assertTrue(ProfileDpSource.solve(terrain, null, 8, 4, 2,
+                new ProfileDpSource.Constraints(pin, covered, 6)).isEmpty());
     }
 
     @Test

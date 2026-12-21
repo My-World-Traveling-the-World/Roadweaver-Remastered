@@ -94,7 +94,7 @@ final class EarlyTunnelProfileRecovery {
             Function<RoadProfileRecovery.Profile, RoadProfileRecovery.Profile> adapt, BooleanSupplier budget,
             BiConsumer<Variant, RoadProfileRecovery.Profile> check) {
         try {
-            return adapt.apply(initial.get());
+            return ProfileCandidateScope.gradeTrial(() -> adapt.apply(initial.get()), result -> result != null);
         } catch (ProfileConflict.Rejected original) {
             List<Variant> choices;
             try {
@@ -106,29 +106,41 @@ final class EarlyTunnelProfileRecovery {
             }
             int tried = 0;
             RoadProfileRecovery.Profile pendingFootprint = null;
+            ProfileCandidateScope.GradeState pendingGrades = null;
             for (var variant : choices) {
                 if (tried == 3 || !budget.getAsBoolean()) break;
                 tried++;
                 long started = System.nanoTime();
+                var before = ProfileCandidateScope.gradeState();
+                boolean accepted = false;
                 try {
                     var result = adapt.apply(solve.apply(variant));
                     // 与正常首稿相同，先比较断面以消除壳体争用，再验最终选中方案的完整安全约束。
                     check.accept(variant, result);
                     if (RoadProfileRecovery.clashAtNewFootprint(List.of(), result, variant.selected().width()) != null) {
                         // 后续断面可能直接消除争用，先保留已定高结果，全部比较后再交外层修复。
-                        if (pendingFootprint == null) pendingFootprint = result;
+                        if (pendingFootprint == null) {
+                            pendingFootprint = result;
+                            pendingGrades = ProfileCandidateScope.gradeState();
+                        }
                         continue;
                     }
                     Road.LOGGER.info("【早期断面候选已完成正式求坡】 [ROAD-EARLY-SECTION] source={} variant={} elapsedMs={} result=profile_ready",
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L);
+                    accepted = true;
                     return result;
                 } catch (RuntimeException rejected) {
                     TaskFailures.rethrowIfCancelledOrFatal(rejected);
                     Road.LOGGER.info("【早期断面候选未通过，继续原恢复】 [ROAD-EARLY-SECTION] source={} variant={} elapsedMs={} result=rejected failure={}",
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L, rejected.toString());
+                } finally {
+                    if (!accepted) ProfileCandidateScope.restoreGrades(before);
                 }
             }
-            if (pendingFootprint != null) return pendingFootprint;
+            if (pendingFootprint != null) {
+                ProfileCandidateScope.restoreGrades(pendingGrades);
+                return pendingFootprint;
+            }
             throw original;
         }
     }
@@ -176,8 +188,9 @@ final class EarlyTunnelProfileRecovery {
         if (previewBridges && spans.stream().anyMatch(EarlyTunnelProfileRecovery::isWaterCrossing)) {
             try {
                 var nonCrossings = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
-                var preview = owner.computeTargetY(segments, new ArrayList<>(nonCrossings), context.cache(),
-                        context.terrain(), context.streams(), false, filter);
+                var preview = ProfileCandidateScope.gradeTrial(() -> owner.computeTargetY(segments,
+                        new ArrayList<>(nonCrossings), context.cache(), context.terrain(), context.streams(), false, filter),
+                        ignored -> false);
                 var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(nonCrossings, segments, preview, context.level(), context.cache()));
                 var candidate = new SpanConflictResolver.TunnelPreview(tunnels, segments, preview, owner.genConfig.tunnelClearHeight());
                 var retained = new ArrayList<>(nonCrossings);

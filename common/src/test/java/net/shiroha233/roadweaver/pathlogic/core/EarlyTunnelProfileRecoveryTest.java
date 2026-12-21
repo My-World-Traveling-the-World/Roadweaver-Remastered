@@ -253,11 +253,65 @@ class EarlyTunnelProfileRecoveryTest {
         var first = new EarlyTunnelProfileRecovery.Variant("folded", folded, folded, null);
         var second = variant();
         var calls = new AtomicInteger();
-        var result = EarlyTunnelProfileRecovery.recover(() -> { throw rejected(); }, () -> List.of(first, second),
-                candidate -> { calls.incrementAndGet(); return candidate == first ? pending : ready; },
-                p -> p, () -> true, (candidate, solved) -> {});
+        var result = ProfileCandidateScope.inRoute(() -> {
+            var selected = EarlyTunnelProfileRecovery.recover(() -> { throw rejected(); }, () -> List.of(first, second),
+                    candidate -> {
+                        assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+                        calls.incrementAndGet();
+                        ProfileCandidateScope.rememberMinorGradeExceptions(candidate == first ? 2 : 1);
+                        return candidate == first ? pending : ready;
+                    }, p -> p, () -> true, (candidate, solved) -> {});
+            assertEquals(2, ProfileCandidateScope.remainingMinorGradeExceptions());
+            return selected;
+        });
         assertSame(ready, result);
         assertEquals(2, calls.get());
+    }
+
+    @Test
+    void rejectedInitialAndSectionRestoreTheirGradeAllowanceAndPermissions() {
+        var first = variant();
+        var second = variant();
+        var ready = profile();
+        var centers = ready.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        ProfileCandidateScope.inRoute(() -> {
+            var result = EarlyTunnelProfileRecovery.recover(() -> {
+                ProfileCandidateScope.rememberMinorGradeExceptions(2);
+                ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{true});
+                throw rejected();
+            }, () -> List.of(first, second), candidate -> {
+                assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+                assertNull(ProfileCandidateScope.approvedGradePairs(centers));
+                ProfileCandidateScope.rememberMinorGradeExceptions(1);
+                ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{true});
+                return ready;
+            }, p -> p, () -> true, (candidate, solved) -> {
+                if (candidate == first) throw new IllegalStateException("section not buildable");
+            });
+            assertSame(ready, result);
+            assertEquals(2, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertArrayEquals(new boolean[]{true}, ProfileCandidateScope.approvedGradePairs(centers));
+            return null;
+        });
+    }
+
+    @Test
+    void retainingPendingFootprintRestoresOnlyThatSelectedSectionsGradeState() {
+        var folded = foldedRoad();
+        var pending = RoadProfileRecovery.Profile.fromRoad(folded);
+        var first = new EarlyTunnelProfileRecovery.Variant("folded", folded, folded, null);
+        ProfileCandidateScope.inRoute(() -> {
+            var selected = EarlyTunnelProfileRecovery.recover(() -> { throw rejected(); },
+                    () -> List.of(first, variant()), candidate -> {
+                        assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+                        ProfileCandidateScope.rememberMinorGradeExceptions(candidate == first ? 2 : 1);
+                        if (candidate != first) throw rejected();
+                        return pending;
+                    }, p -> p, () -> true);
+            assertSame(pending, selected);
+            assertEquals(1, ProfileCandidateScope.remainingMinorGradeExceptions());
+            return null;
+        });
     }
 
     @Test

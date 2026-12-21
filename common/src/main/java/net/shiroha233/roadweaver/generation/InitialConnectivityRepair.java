@@ -72,9 +72,10 @@ final class InitialConnectivityRepair {
             // 新候补没有旧走廊，粗搜前也要有两端的结构证据，不能等到成路后才查建筑。
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
             // 重试已有草稿时继续允许只修冲突窗口。
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
+            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates,
+                    step, step, java.util.Map.of(), new RouteRefinementOps.UnitRetryDrafts(routes.recoveryBudgets)));
             SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
-            var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step);
+            var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step, false, routes.recoveryBudgets);
             // 预热和求坡期间玩家仍可接管原边或候补边，重新读取本轮终验的归属。
             var afterGeneration = InitialNetworkAttachment.automaticEdges(level);
             for (StructureConnection candidate : candidates) {

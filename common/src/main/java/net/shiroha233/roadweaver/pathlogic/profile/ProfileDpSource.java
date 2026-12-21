@@ -173,11 +173,6 @@ public final class ProfileDpSource {
         for (int i = 0; i < n; i++) {
             if (!constraints.pinned(i)) continue;
             int v = constraints.pin()[i];
-            if (constraints.covered(i) && v > terrainY[i] - constraints.minCover()) {
-                throw new IllegalArgumentException("第 " + i + " 站既被钉在 " + v
-                        + " 又要求覆土 ≥ " + constraints.minCover() + "（地表 " + terrainY[i]
-                        + "）—— 这两个契约互相矛盾，调用方接线错了");
-            }
             pin[i] = v;
             fixed[i] = true;
             lo[i] = v;
@@ -186,6 +181,11 @@ public final class ProfileDpSource {
                 // 入口锁高和桥面净空同时有效；互相冲突需要换接入方式。
                 lo[i] = Math.max(v, constraints.deckFloor()[i]);
                 hi[i] = lo[i]; // 固定值仍是 pin，落在窗口外会得到正常无解，而不是非法窗口异常。
+            }
+            if (constraints.covered(i)) {
+                // 洞口锁高可能与覆土冲突，保留窗口外固定值，让正常无解进入换口、绕行及局部缺口恢复。
+                hi[i] = Math.min(hi[i], terrainY[i] - constraints.minCover());
+                lo[i] = Math.min(lo[i], hi[i]);
             }
         }
         BridgeProfileWindows.apply(terrainY, crossing, maxFill, constraints, lo, hi, pin, fixed);

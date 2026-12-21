@@ -26,7 +26,7 @@ import java.util.function.Function;
 /** 每次搜索持有同一份地形与寻路环境，候选只替换入口、出口及其局部约束。 */
 final class VillageLandingSearch {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    // 首选之外最多再比较四组入口，限制高山和海湾中的重复粗搜索。
+    // 首选之外最多再比较四组入口，优先让两端尚未尝试的村界方向参与。
     private static final int EXTRA_LANDING_ATTEMPTS = 4;
 
     private final ServerLevel level;
@@ -106,8 +106,22 @@ final class VillageLandingSearch {
                 ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D)
                 : grade;
         alternatives.sort(Comparator.comparingDouble(approach -> approach.minimumRun(gradeLimit, arc)));
-        for (int i = 0; i < Math.min(EXTRA_LANDING_ATTEMPTS, alternatives.size()); i++) {
-            var candidate = search.apply(alternatives.get(i));
+        var seenEntries = new java.util.HashSet<Integer>();
+        var seenExits = new java.util.HashSet<Integer>();
+        seenEntries.add(face(preferred.entry(), first));
+        seenExits.add(face(preferred.exit(), exitVillage));
+        for (int i = 0; i < EXTRA_LANDING_ATTEMPTS && !alternatives.isEmpty(); i++) {
+            int selected = 0, novelty = -1;
+            for (int j = 0; j < alternatives.size(); j++) {
+                var option = alternatives.get(j);
+                int score = (seenEntries.contains(face(option.entry(), first)) ? 0 : 1)
+                        + (seenExits.contains(face(option.exit(), exitVillage)) ? 0 : 1);
+                if (score > novelty) { selected = j; novelty = score; }
+            }
+            var approach = alternatives.remove(selected);
+            seenEntries.add(face(approach.entry(), first));
+            seenExits.add(face(approach.exit(), exitVillage));
+            var candidate = search.apply(approach);
             if (candidate.buildable()) {
                 if (checkpoint != null) checkpoint.offer(candidate.draft(), candidate.tendency());
                 return publishLanding(original, candidate);
@@ -120,6 +134,13 @@ final class VillageLandingSearch {
             }
         }
         return publishLanding(original, best);
+    }
+
+    private static int face(BlockPos point, BoundingBox village) {
+        if (village == null) return -1;
+        if (point.getX() < village.minX()) return 0;
+        if (point.getX() > village.maxX()) return 1;
+        return point.getZ() < village.minZ() ? 2 : 3;
     }
 
     private record VillageApproach(BlockPos entry, BlockPos exit) {
@@ -157,6 +178,7 @@ final class VillageLandingSearch {
         }
         var candidateConfig = routeConfig;
         var candidateTerrain = routeTerrain;
+        long started = System.nanoTime();
         try {
             var key = new InitialBandSolveReuse.Landing(entry, exit, wetEntry, wetExit);
             var draft = RawPathSearch.measureLanding(connection, key, () -> new RawPathSearch.CandidateSearch(
@@ -167,6 +189,10 @@ final class VillageLandingSearch {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。
                 draft = new RawPathSearch.Draft(draft.path(), 2.0D);
             }
+            LOGGER.info("【村界入口候选比较】 [ROAD-LANDING-CANDIDATE] from={} to={} entry={} exit={} entrySide={} exitSide={} elapsedMs={} result={} deficit={}",
+                    connection.from(), connection.to(), entry, exit, face(entry, first), face(exit, fixedEnd ? null : last),
+                    (System.nanoTime() - started) / 1_000_000L,
+                    draft.path() == null ? "no_path" : draft.deficit() == 0.0D ? "ready" : "needs_profile", draft.deficit());
             return new LandingDraft(approach, draft, RouteProfileTendency.get(connection));
         } finally {
             // 未入选的路线不能把桥隧倾向留给后续精修。

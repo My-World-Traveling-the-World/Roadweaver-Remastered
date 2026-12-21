@@ -107,6 +107,7 @@ final class InitialRoadContinuation {
             stop();
         } catch (ExecutionException | RuntimeException failure) {
             if (TaskFailures.unwrap(failure) instanceof Error fatal) throw fatal;
+            if (TaskFailures.unwrap(failure) instanceof CancellationException) { stop(); return; }
             session.recoverReceipt = true;
             // 只有已选中批次的计算失败可局部让位。读表、恢复回执、发布和线程池故障仍整体退避。
             if (!(failure instanceof ExecutionException) || !session.retries.defer(session.selected, failure)) {
@@ -146,6 +147,15 @@ final class InitialRoadContinuation {
         if (pending.isEmpty()) {
             InitialPlanLifecycleOps.flushAndFinish(level, junctions);
             current = null;
+            return;
+        }
+        var exhausted = retries.exhausted(pending);
+        if (!exhausted.isEmpty()) {
+            for (var edge : exhausted) {
+                if (RuntimeConnectionUpdates.status(level, edge, ConnectionStatus.FAILED, ConnectionStatus.PLANNED))
+                    InitialGenManager.LOGGER.warn("【余路批次连续计算异常已达上限，停止重复枚举】 [INITIAL-CONTINUE-STOP] connection={}->{} attempts={}",
+                            edge.from(), edge.to(), BatchRetries.MAX_ATTEMPTS);
+            }
             return;
         }
         if (completed) InitialGenerationCheckpointStore.recordProgress(level, InitialGenerationStage.ROAD_GENERATION.name(),
@@ -190,7 +200,9 @@ final class InitialRoadContinuation {
     /** 同批共桥、借道边共享到期刻。重选依旧使用当前连接表与粗稿，手绘接管和删除即时生效。 */
     static final class BatchRetries {
         private static final int INTERVAL = 100;
+        private static final int MAX_ATTEMPTS = 3;
         private final HashMap<PlannedPathKey, Long> deadlines = new HashMap<>();
+        private final HashMap<PlannedPathKey, Integer> attempts = new HashMap<>();
         private long tick;
 
         void advanceTick() {
@@ -203,15 +215,23 @@ final class InitialRoadContinuation {
                 if (cause instanceof IOException || cause instanceof InterruptedException
                         || cause instanceof CancellationException || cause instanceof RejectedExecutionException) return false;
             }
-            for (var edge : batch) deadlines.put(PlannedPathKey.of(edge), tick + INTERVAL);
+            for (var edge : batch) {
+                var key = PlannedPathKey.of(edge);
+                deadlines.put(key, tick + INTERVAL);
+                attempts.merge(key, 1, Integer::sum);
+            }
             return true;
         }
 
+        List<StructureConnection> exhausted(List<StructureConnection> pending) {
+            return pending.stream().filter(edge -> attempts.getOrDefault(PlannedPathKey.of(edge), 0) >= MAX_ATTEMPTS).toList();
+        }
+
         List<StructureConnection> ready(List<StructureConnection> pending) {
-            if (deadlines.isEmpty()) return pending;
+            if (deadlines.isEmpty() && attempts.isEmpty()) return pending;
             deadlines.values().removeIf(deadline -> deadline <= tick);
-            if (deadlines.isEmpty()) return pending;
-            return pending.stream().filter(edge -> !deadlines.containsKey(PlannedPathKey.of(edge))).toList();
+            return pending.stream().filter(edge -> !deadlines.containsKey(PlannedPathKey.of(edge))
+                    && attempts.getOrDefault(PlannedPathKey.of(edge), 0) < MAX_ATTEMPTS).toList();
         }
 
         int waitTicks() {

@@ -405,8 +405,8 @@ class RoadDataValidatorFailureModesTest {
             var repaired = RoadDataValidator.repairFinalHeightSteps(cliff);
             assertEquals(heights.getFirst(), repaired.targetY().getFirst(), "不能移走低位或高位的起点");
             assertEquals(heights.getLast(), repaired.targetY().getLast(), "不能移走低位或高位的终点");
-            assertEquals(delta == 3, RoadDataValidator.isValidFinalRoad(repaired),
-                    "只有长度够用时才能在原锁高间接坡");
+            assertTrue(RoadDataValidator.isValidFinalRoad(repaired), "无解处保留缺口后，两侧仍可交付");
+            assertEquals(delta != 3, repaired.hasProtectedGap(), "长度足够时直接接坡，长度不足时隔开断崖");
         }
     }
 }

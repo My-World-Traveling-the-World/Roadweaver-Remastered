@@ -16,6 +16,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
@@ -261,7 +262,8 @@ public final class RoadGenerationService {
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
         // 近端挂接和原路共用本次提交的配置，避免挂接用新路宽重试旧草稿。
         try (var ignored = ConnectionDeletionService.beginTask(level, conn);
-             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
+             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings());
+             var recovery = ConnectionRecoveryBudget.begin()) {
             GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
             if (attempt.outcome().success() || ConnectionDeletionService.shouldAbort(level, conn)) {
                 return attempt;

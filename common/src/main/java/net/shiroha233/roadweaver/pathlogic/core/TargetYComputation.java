@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.SpanRange;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -97,10 +98,17 @@ public final class TargetYComputation {
         boolean[] plannedWholeStepPairs = options.allowSteepApproach() ? plannedWholeStepPairs(request.segments()) : null;
         var prepared = prepare(request);
         Optional<int[]> dpProfile = Optional.empty();
-        if (ProfileSolverMode.fromProperty() != ProfileSolverMode.LEGACY && request.cfg().slopeLimitEnabled()) {
-            dpProfile = solveDp(request, options, prepared, plannedWholeStepPairs);
+        int[] heights;
+        try {
+            if (ProfileSolverMode.fromProperty() != ProfileSolverMode.LEGACY && request.cfg().slopeLimitEnabled()) {
+                dpProfile = solveDp(request, options, prepared, plannedWholeStepPairs);
+            }
+            heights = resolveProfile(request, options, prepared, plannedWholeStepPairs, dpProfile);
+        } catch (ProfileConflict.Rejected failure) {
+            ProfileCandidateScope.rememberFailedSpans(prepared.request().centers(),
+                    request.spans() == null ? List.of() : request.spans());
+            throw failure;
         }
-        int[] heights = resolveProfile(request, options, prepared, plannedWholeStepPairs, dpProfile);
         var result = RoadSpanProfileOps.toIntegerList(heights);
         RoadSpanProfileOps.throwIfInterrupted();
         return result;
