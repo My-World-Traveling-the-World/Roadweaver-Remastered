@@ -60,6 +60,28 @@ class PublishedTopologyTest {
     }
 
     @Test
+    void stackedDuplicateEndpointsExposeFalseProjectedConnectivity(@TempDir Path root) throws Exception {
+        var end = SPAWN.east(48);
+        var lower = new StructureConnection(SPAWN, end, ConnectionStatus.COMPLETED);
+        var upper = new StructureConnection(SPAWN.above(22), end.above(22), ConnectionStatus.COMPLETED);
+        var stacked = List.of(lower, upper);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(road(SPAWN, end, 68), road(SPAWN, end, 90)));
+
+            var published = PublishedPavement.planningView(level, stacked);
+            var verified = InitialNetworkConnectivity.from(published);
+            var gap = published.stream().filter(edge -> edge.status() == ConnectionStatus.PROTECTED_GAP).findFirst().orElseThrow();
+
+            assertEquals(1, published.stream().filter(edge -> edge.status() == ConnectionStatus.COMPLETED).count());
+            assertEquals(1, published.stream().filter(edge -> edge.status() == ConnectionStatus.PROTECTED_GAP).count(),
+                    "两条同投影、相差 22 格的独立路线不能同时保留为完成连接");
+            assertTrue(verified.connected(gap.from(), gap.to()), "纯 X/Z 连通图会借用另一层的完成边");
+            assertFalse(InitialConnectivityRepair.needsSupplement(gap, verified),
+                    "当前开局补边因此会跳过叠层路线的替代选边");
+        });
+    }
+
+    @Test
     void disconnectedCompletedEdgesCannotJoinDifferentPhysicalLayers(@TempDir Path root) throws Exception {
         var first = SPAWN.east(320);
         var junction = first.east(48);
