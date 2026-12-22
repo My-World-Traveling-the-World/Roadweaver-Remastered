@@ -88,6 +88,10 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
     public boolean ownerAlive() { return delegate.ownerAlive(); }
     public boolean isCurrent(P plan) { return delegate.isCurrent(plan); }
     public boolean repairRefusals() { return measure(Phase.REPAIR,delegate::repairRefusals); }
+    public ConstructionChunkTransaction.RepairStep repairRefusalsSlice() {
+        return measure(Phase.REPAIR,delegate::repairRefusalsSlice);
+    }
+    public boolean awaitingRefusalRepair() { return delegate.awaitingRefusalRepair(); }
     public P loadRefreshed() { return measure(Phase.PLAN_READ,delegate::loadRefreshed); }
     public void resetRefusals() { measure(Phase.REPAIR,delegate::resetRefusals); }
     public void decorate() { measure(Phase.DECORATE,delegate::decorate); }

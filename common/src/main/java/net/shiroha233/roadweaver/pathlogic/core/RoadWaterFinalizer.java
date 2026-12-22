@@ -201,14 +201,13 @@ final class RoadWaterFinalizer {
 
         private void retainProtectedGaps() {
             if (!FinalRoadWaterValidator.canRetainProtectedGap(waterValidation) || waterCollision == null) return;
-            // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
+            // 同一轮扫描收集全路幅普通水站，保留其余可用路段，再沿用末次完整复验结果。
             var originalCollision = waterCollision;
-            RoadData gapped = FinalRoadWaterValidator.retainProtectedGapProgress(
-                    rd, rd.roadSegmentList().size(),
-                    candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
+            var recovery = FinalRoadWaterValidator.recoverProtectedGaps(level, rd, cache, streams);
+            RoadData gapped = recovery == null ? null : recovery.road();
             if (gapped == null || !RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache)) return;
             rd = gapped;
-            waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
+            waterValidation = recovery.validation();
             waterCollision = waterValidation.collision();
             LOGGER.warn("【保留河流保护缺口和剩余可用路线】 " + "RoadWeaver retained river protection gaps and preserved remaining route "
                             + "connection={}->{} firstSegment={} pos={} source={}",

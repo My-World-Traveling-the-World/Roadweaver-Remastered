@@ -19,6 +19,8 @@ import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
@@ -62,6 +64,9 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private RoadSliceConstruction.SliceWork activeSlice;
     private Iterator<Decoration> pendingDecorations;
     private RoadDensityStamp decorationStamp;
+    private final long epoch = ThreadPoolManager.currentEpoch();
+    private ConstructionGapWrite<RefusalCommit> refusalWrite;
+    private RoadChunkPlan repairedPlan;
 
     RoadChunkConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
             RandomSource random, ModConfig cfg, RoadChunkPlan checkedPlan) {
@@ -112,6 +117,10 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     @Override public boolean isCurrent(RoadChunkPlan plan) {
         // 只读版本检查，缓存失效或计划换代均交回原队列重新读取。
         return !incremental || RoadWorldgenPlanCache.peek(server, currentChunk, cfg) == plan;
+    }
+
+    @Override public boolean ownerAlive() {
+        return RoadLifecycle.allowsWrites() && ThreadPoolManager.isEpoch(epoch);
     }
 
     @Override public RoadChunkPlan loadInitial() {
@@ -204,7 +213,58 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         }
         return result == RefusalRepair.APPLIED;
     }
+    @Override public boolean awaitingRefusalRepair() {
+        return refusalWrite != null;
+    }
+    @Override public ConstructionChunkTransaction.RepairStep repairRefusalsSlice() {
+        if (!incremental) return ConstructionChunkTransaction.Access.super.repairRefusalsSlice();
+        try {
+            if (refusalWrite == null) {
+                var reports = refusalReports(refusals);
+                if (reports.isEmpty()) return ConstructionChunkTransaction.RepairStep.UNCHANGED;
+                // 存储层自身用发布锁和关闭标志保护迟到任务，后台缺口提交不再额外持有世界级租约。
+                var lease = RoadConstructionLedger.beginBackgroundCommit(server);
+                refusalWrite = new ConstructionGapWrite<>(
+                        action -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, action),
+                        this::ownerAlive, active -> {
+                            RefusalRepair result = persistRefusalReports(server, reports);
+                            active.run();
+                            RoadChunkPlan refreshed = result == RefusalRepair.APPLIED
+                                    ? RoadWorldgenPlanCache.refreshExisting(server, currentChunk, cfg) : null;
+                            return new RefusalCommit(result, refreshed);
+                        }, lease::close, server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z);
+            }
+            var completed = refusalWrite.poll();
+            if (completed == null) return ConstructionChunkTransaction.RepairStep.PENDING;
+            repairedPlan = completed.refreshed();
+            refusalWrite.close();
+            refusalWrite = null;
+            refusalWriteFailed = completed.result() == RefusalRepair.WRITE_FAILED;
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("construction.refusal_write." + (refusalWriteFailed ? "fail" : "commit"),
+                        server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z,
+                        "result=" + completed.result() + " roads=" + refusals.size());
+            }
+            return completed.result() == RefusalRepair.APPLIED
+                    ? ConstructionChunkTransaction.RepairStep.APPLIED
+                    : ConstructionChunkTransaction.RepairStep.UNCHANGED;
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            if (refusalWrite != null) refusalWrite.close();
+            refusalWrite = null;
+            refusalWriteFailed = true;
+            LOGGER.warn("【施工拒绝缺口后台提交未完成，保留重试】 chunk={}", currentChunk, failure);
+            return ConstructionChunkTransaction.RepairStep.UNCHANGED;
+        }
+    }
     @Override public RoadChunkPlan loadRefreshed() {
+        if (incremental) {
+            RoadChunkPlan plan = repairedPlan;
+            repairedPlan = null;
+            if (plan == null || !isCurrent(plan)) throw new RoadChunkPlan.Deferred();
+            plan.requireAvailable();
+            return plan;
+        }
         // 缺口提交改变版本，不能继续消费回填预检或第一轮计划。
         boolean trace = RoadFlowDiagnostics.enabled();
         long startedAt = trace ? System.nanoTime() : 0L;
@@ -255,9 +315,12 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     }
     private void markCurrentConstruction(long roadFingerprint, Runnable mark) {
         // 计划编译和落块期间可能已发布新路，旧任务不能抢回同指纹的完工或放弃记录。
-        if (!RoadShardStorage.commitConstruction(server, roadFingerprint,
-                constructionVersions.get(roadFingerprint), mark))
-            throw new RoadChunkPlan.Deferred();
+        boolean committed = incremental
+                ? RoadShardStorage.tryCommitConstruction(server, roadFingerprint,
+                        constructionVersions.get(roadFingerprint), mark)
+                : RoadShardStorage.commitConstruction(server, roadFingerprint,
+                        constructionVersions.get(roadFingerprint), mark);
+        if (!committed) throw new RoadChunkPlan.Deferred();
     }
     @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
         // 无法施工的格式错误和已有拒建原因分别结案，其他失败仍保留重试资格。
@@ -309,6 +372,11 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         return !completedRoads.isEmpty();
     }
     @Override public void release() {
+        if (refusalWrite != null) {
+            refusalWrite.close();
+            refusalWrite = null;
+        }
+        repairedPlan = null;
         try {
             // 后续切片延后时也刷新已经实际落块的部分，完成台账仍由提交阶段负责。
             if (!completedRoads.isEmpty()) net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi
@@ -428,10 +496,16 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
 
     /** 缺口写入发布的新版本由事务重新读取，危险原因仍保留到未施工结案。 */
     private enum RefusalRepair { NO_REPLACEMENT, APPLIED, WRITE_FAILED }
+    private record RefusalCommit(RefusalRepair result, RoadChunkPlan refreshed) {}
 
     private static RefusalRepair persistConstructionRefusalGaps(ServerLevel server,
                                                           Map<Long, RefusalAccumulator> refusals) {
-        if (refusals.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
+        return persistRefusalReports(server, refusalReports(refusals));
+    }
+
+    /** 先冻结本轮逐站观察，后台提交不再读取仍由世界线程持有的收集器。 */
+    private static Map<Long, java.util.function.UnaryOperator<RoadData>> refusalReports(
+            Map<Long, RefusalAccumulator> refusals) {
         var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
         for (var accumulator : refusals.values()) {
             if (accumulator.stations().isEmpty()) continue;
@@ -443,6 +517,11 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                 reports.put(accumulator.fingerprint(), report::mergeInto);
             }
         }
+        return Collections.unmodifiableMap(reports);
+    }
+
+    private static RefusalRepair persistRefusalReports(ServerLevel server,
+            Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
         if (reports.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
         try {
             return switch (RoadShardStorage.mergeConstructionGaps(server, reports)) {
@@ -453,7 +532,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 写入失败保留重试资格。版本冲突也不能把尚未保存的缺口按终态放弃。
-            LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", refusals.keySet(), failure);
+            LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", reports.keySet(), failure);
             return RefusalRepair.WRITE_FAILED;
         }
     }

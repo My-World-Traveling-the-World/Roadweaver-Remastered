@@ -158,12 +158,10 @@ final class InitialFinalRoadProcessor {
                 road = original;
             } else {
                 FinalRoadWaterValidator.Collision collision = waterValidation.collision();
-                // 多处独立入水按实际冲突逐站留缺，每站只处理一次。
+                // 正式入口批量扫描水站，注入的离线检查继续使用自己的恢复函数。
                 RoadData gapped = collision != null
                         && FinalRoadWaterValidator.canRetainProtectedGap(waterValidation)
-                        ? FinalRoadWaterValidator.retainProtectedGaps(
-                                road,
-                                checks.water()::apply)
+                        ? checks.waterRecovery().apply(road)
                         : null;
                 if (gapped != null) {
                     road = gapped;

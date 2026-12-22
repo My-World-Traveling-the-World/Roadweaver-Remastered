@@ -9,6 +9,7 @@
 # 2026-12-22：局修按施工站距加密并复用挖填硬限，新增两处导入，删除六处全限定半径查询。
 # 2026-12-22：补边共用分层连通与定稿路面端高；地表局修复用施工扫描，缺口复检沿用取消传播。
 # 2026-12-22：水域恢复复用连接预算与取消检查，局修复用统一列枚举，施工读取定稿掩码撤去桥段重算引用。
+# 2026-12-22：拒建缺口后台提交复用生命周期线程池和世代校验，并用诊断记录排队、写入及交接耗时。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -189,5 +190,5 @@ worldgen -> core 20
 worldgen -> decoration 3
 worldgen -> pathlogic 34
 worldgen -> persistence 9
-worldgen -> runtime 1
-worldgen -> util 6
+worldgen -> runtime 3
+worldgen -> util 7

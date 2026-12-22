@@ -128,6 +128,19 @@ public final class RoadChunkStore implements AutoCloseable {
         }
     }
 
+    /** 已加载施工不能等待另一笔后台写盘，忙时把结案留给原队列重试。 */
+    public boolean tryCommitConstruction(long fingerprint, Object version, Runnable mark) {
+        if (!mutationLock.tryLock()) return false;
+        try {
+            if (!allowsWrites() || readOnlyDegraded || !snapshot.get().matchesConstruction(fingerprint, version))
+                return false;
+            mark.run();
+            return true;
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
     // 发布道路和结案共用停服写闸，避免旧世界的任务在关闭期间更新磁盘。
     private boolean allowsWrites() {
         return !closed && net.shiroha233.roadweaver.runtime.RoadLifecycle.allowsWrites();

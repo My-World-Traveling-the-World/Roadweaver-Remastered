@@ -162,6 +162,11 @@ final class SavedTerrainAccess implements AutoCloseable {
         return terrain.surfaceY(x, z);
     }
 
+    /** 统计正式流体快照对已加载区块入口的查询次数，不触发区块创建。 */
+    int loadedChunkQueries() {
+        return ((ReplayLevel) level).chunks.queries;
+    }
+
     /** 仅提供指定区块的只读体素，供正式流体快照入口读取；不加载或生成其余区块。 */
     void loadBlocks(Map<BlockPos, BlockState> blocks) throws ReflectiveOperationException {
         var replay = (ReplayLevel) level;
@@ -261,8 +266,10 @@ final class SavedTerrainAccess implements AutoCloseable {
         ColumnGenerator generator;
         ChunkGeneratorStructureState state;
         Map<Long, ReplayChunk> loaded;
+        int queries;
         private ReplayChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
         @Override public LevelChunk getChunkNow(int x, int z) {
+            queries++;
             return loaded == null ? null : loaded.get(ChunkPos.asLong(x, z));
         }
         @Override public ChunkGenerator getGenerator() { return generator; }

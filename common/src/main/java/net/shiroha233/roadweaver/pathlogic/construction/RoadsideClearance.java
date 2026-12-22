@@ -48,13 +48,12 @@ public final class RoadsideClearance {
                 parts = decorationParts(world, inputs.currentChunk(), pos);
                 if (parts.isEmpty() || !intersects(inputs, profile, parts)) continue;
                 if (parts.stream().anyMatch(part -> protectedPart(world, inputs.data(), part))) continue;
+                for (BlockPos part : parts) {
+                    world.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+                }
             } catch (RuntimeException failure) {
-                // 归属或保护状态不明时只保留这一件，铺路仍走正常的逐列预检。
-                ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰识别 pos=" + pos, failure);
-                continue;
-            }
-            for (BlockPos part : parts) {
-                world.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+                // 单件识别或清退失败时继续处理其它装饰，铺路仍走正常的逐列预检。
+                ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰清退 pos=" + pos, failure);
             }
         }
     }

@@ -71,7 +71,12 @@ public class PathFeature extends Feature<PathFeatureConfig> {
 
         /** 每次续跑重新确认区块、配置和计划归属。失效时让原队列重新读取当前版本。 */
         public LoadedPlacement advance(ServerLevel server, LevelChunk loaded, long seed, BooleanSupplier expired) {
-            if (loaded == null || !RoadConstructionLedger.isAvailable(server)) {
+            if (loaded == null) {
+                cancel();
+                return LoadedPlacement.DEFERRED;
+            }
+            if (RoadConstructionLedger.backgroundCommitPending(server)) return LoadedPlacement.DEFERRED;
+            if (!RoadConstructionLedger.isAvailable(server)) {
                 cancel();
                 return LoadedPlacement.DEFERRED;
             }
@@ -105,6 +110,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
 
     /** 回填先看当前计划再直接消费同一版本，不在两层各查一次 LRU。 */
     public static LoadedPlacement replayLoadedChunk(ServerLevel server, ChunkPos chunk, long randomSeed) {
+        if (RoadConstructionLedger.backgroundCommitPending(server)) return LoadedPlacement.DEFERRED;
         if (!RoadConstructionLedger.isAvailable(server)) return LoadedPlacement.DEFERRED;
         ModConfig cfg = ConfigService.get().snapshot();
         return replayPlan(() -> RoadWorldgenPlanCache.get(server, chunk, cfg),

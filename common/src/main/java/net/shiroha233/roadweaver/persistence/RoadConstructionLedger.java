@@ -40,6 +40,14 @@ public final class RoadConstructionLedger {
     // 文件被占用时不能让每一站都重读；暂停施工，最多每五秒完整重试一次。
     private static final long READ_RETRY_NANOS = 5_000_000_000L;
     private static final Map<ServerLevel, WorldState> STATES = new ConcurrentHashMap<>();
+    private static final Map<ServerLevel, java.util.concurrent.atomic.AtomicInteger> BACKGROUND_COMMITS =
+            new ConcurrentHashMap<>();
+
+    /** 后台持久化期间让主线程施工入口快速返回，避免等待台账监视器。 */
+    @FunctionalInterface
+    public interface BackgroundCommit extends AutoCloseable {
+        @Override void close();
+    }
 
     private RoadConstructionLedger() {
     }
@@ -48,13 +56,38 @@ public final class RoadConstructionLedger {
         if (isOverworld(level)) state(level);
     }
 
+    /** 在提交排队前登记，不解析台账文件；只有真实后台任务退出时才释放。 */
+    public static BackgroundCommit beginBackgroundCommit(ServerLevel level) {
+        if (!isOverworld(level)) return () -> { };
+        var count = BACKGROUND_COMMITS.compute(level, (ignored, current) -> {
+            var active = current == null ? new java.util.concurrent.atomic.AtomicInteger() : current;
+            active.incrementAndGet();
+            return active;
+        });
+        var released = new AtomicBoolean();
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                BACKGROUND_COMMITS.compute(level, (ignored, current) -> {
+                    if (current != count) return current;
+                    return count.decrementAndGet() == 0 ? null : count;
+                });
+            }
+        };
+    }
+
+    public static boolean backgroundCommitPending(ServerLevel level) {
+        var count = BACKGROUND_COMMITS.get(level);
+        return count != null && count.get() > 0;
+    }
+
     /** 未知完工状态禁止施工，不能仅禁止落盘而让恢复队列重铺旧路。 */
     public static boolean isAvailable(ServerLevel level) {
-        return isOverworld(level) && state(level).isAvailable(System.nanoTime());
+        return isOverworld(level) && !backgroundCommitPending(level)
+                && state(level).isAvailable(System.nanoTime());
     }
 
     public static boolean isComplete(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
-        if (!isOverworld(level) || chunkPos == null) return false;
+        if (!isOverworld(level) || chunkPos == null || backgroundCommitPending(level)) return false;
         return state(level).completed().isComplete(chunkPos, roadFingerprint);
     }
 
@@ -68,7 +101,8 @@ public final class RoadConstructionLedger {
 
     /** 施工调度只需要知道该版本是否还可重试，完工统计仍只看实建记录。 */
     public static boolean isSettled(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
-        return isOverworld(level) && chunkPos != null && state(level).isSettled(chunkPos, roadFingerprint);
+        return isOverworld(level) && chunkPos != null && !backgroundCommitPending(level)
+                && state(level).isSettled(chunkPos, roadFingerprint);
     }
 
     public static void markComplete(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
@@ -97,6 +131,7 @@ public final class RoadConstructionLedger {
     /** 刻末只追加本轮施工结果，任一台账仍脏就保留重试请求。 */
     public static boolean flushBackfill(ServerLevel level) {
         if (!isOverworld(level)) return true;
+        if (backgroundCommitPending(level)) return false;
         WorldState state = STATES.get(level);
         return state == null || state.flushBackfill();
     }

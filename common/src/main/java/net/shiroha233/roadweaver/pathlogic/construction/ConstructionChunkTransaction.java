@@ -5,6 +5,8 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 public final class ConstructionChunkTransaction<P> {
     /** CLOSED表示本次调用结束，包含正常空计划或既定终态放弃，不代表道路完整落成。 */
     public enum State { NEW, RUNNING, CLOSED, CANCELLED, FAILED }
+    /** 增量施工等待后台提交时保留修复阶段，提交完成后才允许刷新或结案。 */
+    public enum RepairStep { PENDING, UNCHANGED, APPLIED }
     public interface Access<P> {
         P loadInitial();
         boolean isEmpty(P plan);
@@ -22,6 +24,11 @@ public final class ConstructionChunkTransaction<P> {
         default boolean prepareSlice(P plan) { prepare(plan); return true; }
         default boolean processSlice(P plan) { process(plan); return true; }
         default boolean decorateSlice() { decorate(); return true; }
+        default RepairStep repairRefusalsSlice() {
+            return repairRefusals() ? RepairStep.APPLIED : RepairStep.UNCHANGED;
+        }
+        /** 自身提交可能已经换掉旧计划，等待期间由提交结果和刷新入口复核新版本。 */
+        default boolean awaitingRefusalRepair() { return false; }
         /** 调度端分别验证世界/区块租约与不可变计划版本，禁止半写旧版继续结案。 */
         default boolean ownerAlive() { return true; }
         default boolean isCurrent(P plan) { return true; }

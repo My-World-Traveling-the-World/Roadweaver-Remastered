@@ -51,6 +51,16 @@ public final class RoadWorldgenPlanCache {
         return session.get(level, chunkPos, planConfig);
     }
 
+    /** 后台缺口提交只刷新仍然打开的会话，关闭后的旧任务不能重新创建计划缓存。 */
+    static RoadChunkPlan refreshExisting(ServerLevel level, ChunkPos chunkPos, ModConfig config) {
+        var session = SESSIONS.get(level);
+        if (session == null) throw new RoadChunkPlan.Deferred();
+        var plan = session.get(level, chunkPos, PlanConfig.from(config));
+        if (SESSIONS.get(level) != session) throw new RoadChunkPlan.Deferred();
+        prepareInputs(plan, config);
+        return plan;
+    }
+
     /** 已加载回填只消费准备好的计划，冷编译交后台，沿用原队列在后续刻重试。 */
     public static RoadChunkPlan prepared(ServerLevel level, ChunkPos chunk, ModConfig config) {
         if (level == null || chunk == null || !Level.OVERWORLD.equals(level.dimension())

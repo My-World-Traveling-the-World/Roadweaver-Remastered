@@ -74,6 +74,12 @@ public final class RoadFileStorage {
         return existing != null && existing.commitConstruction(fingerprint, version, mark);
     }
 
+    public static boolean tryCommitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
+        if (RoadConstructionLedger.backgroundCommitPending(level)) return false;
+        var existing = STORES.get(level);
+        return existing != null && existing.tryCommitConstruction(fingerprint, version, mark);
+    }
+
     public static List<RoadData> queryRect(ServerLevel level,
                                            int minBlockX, int minBlockZ,
                                            int maxBlockX, int maxBlockZ) {

@@ -38,6 +38,118 @@ class ConstructionStationWorkTest {
         }
     }
 
+    @Test void failedOldDecorationRemovalKeepsLaterLampsAndThePavingPassRunning() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        try (var lamps = new LampRemovalWorld(new IllegalStateException("旧路灯清退写入失败"))) {
+            RoadsideClearance.clear(lamps.world, fixture.inputs, fixture.state.profile());
+            assertTrue(lamps.removalCalls > 1, "单件清退失败后仍须继续处理其它旧灯");
+            assertTrue(lamps.blocks.get(lamps.laterBase.above(6)).isAir(), "后面的完整旧灯继续清退");
+            fixture.state.cursor().runAll(fixture.work());
+            assertTrue(fixture.state.completed());
+            assertTrue(fixture.refusals.isEmpty());
+            assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("pave:15:")));
+        }
+    }
+
+    @Test void oldDecorationRemovalPreservesCancellationAndPlanDeferral() {
+        var fixture = new Fixture(0);
+        for (RuntimeException signal : List.of(new java.util.concurrent.CancellationException(), new RoadChunkPlan.Deferred())) {
+            try (var lamps = new LampRemovalWorld(signal)) {
+                assertSame(signal, assertThrows(RuntimeException.class,
+                        () -> RoadsideClearance.clear(lamps.world, fixture.inputs, fixture.state.profile())));
+            }
+        }
+    }
+
+    @Test void oldDecorationRemovalPreservesFatalErrors() {
+        var fixture = new Fixture(0);
+        var fatal = new LinkageError("模拟装饰写入的类链接错误");
+        try (var lamps = new LampRemovalWorld(fatal)) {
+            assertSame(fatal, assertThrows(LinkageError.class,
+                    () -> RoadsideClearance.clear(lamps.world, fixture.inputs, fixture.state.profile())));
+        }
+    }
+
+    /** 两件正式旧灯只让第一件写入失败，覆盖识别成功后的清退边界。 */
+    private static final class LampRemovalWorld implements AutoCloseable {
+        private final HashMap<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks = new HashMap<>();
+        private final BlockPos failingBase = new BlockPos(10, 64, 0);
+        private final BlockPos laterBase = new BlockPos(12, 64, 0);
+        private final Map<net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>,
+                List<net.minecraft.core.Holder<net.minecraft.world.level.block.Block>>> original;
+        private final WorldGenLevel world;
+        private int removalCalls;
+
+        LampRemovalWorld(Throwable failure) {
+            var registry = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+            original = registry.getTags().collect(java.util.stream.Collectors.toMap(
+                    pair -> pair.getFirst(), pair -> pair.getSecond().stream().toList()));
+            original.putIfAbsent(net.minecraft.tags.BlockTags.FENCES, List.of());
+            original.putIfAbsent(net.minecraft.tags.BlockTags.WOODEN_TRAPDOORS, List.of());
+            var tags = new HashMap<>(original);
+            tags.put(net.minecraft.tags.BlockTags.FENCES,
+                    List.of(registry.wrapAsHolder(net.minecraft.world.level.block.Blocks.SPRUCE_FENCE)));
+            tags.put(net.minecraft.tags.BlockTags.WOODEN_TRAPDOORS,
+                    List.of(registry.wrapAsHolder(net.minecraft.world.level.block.Blocks.SPRUCE_TRAPDOOR)));
+            registry.bindTags(tags);
+            addLamp(failingBase);
+            addLamp(laterBase);
+            var biome = net.minecraft.core.Holder.direct(new net.minecraft.world.level.biome.Biome.BiomeBuilder()
+                    .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
+                    .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
+                            .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
+                    .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY)
+                    .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY).build());
+            world = (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                        case "getLevel" -> null;
+                        case "getMinBuildHeight" -> -64;
+                        case "getMaxBuildHeight" -> 320;
+                        case "getSeaLevel" -> 63;
+                        case "getBiome" -> biome;
+                        case "getHeight" -> 64;
+                        case "hasChunk" -> true;
+                        case "getFluidState" -> blocks.getOrDefault(args[0],
+                                net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()).getFluidState();
+                        case "getBlockState" -> blocks.getOrDefault(args[0],
+                                net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+                        case "setBlock" -> {
+                            removalCalls++;
+                            if (((BlockPos) args[0]).getX() == failingBase.getX()) throw failure;
+                            blocks.put(((BlockPos) args[0]).immutable(),
+                                    (net.minecraft.world.level.block.state.BlockState) args[1]);
+                            yield true;
+                        }
+                        default -> throw new AssertionError("旧灯清退不应调用：" + method.getName());
+                    });
+        }
+
+        private void addLamp(BlockPos base) {
+            var types = List.of(net.minecraft.world.level.block.Blocks.STONE_BRICKS,
+                    net.minecraft.world.level.block.Blocks.STONE_BRICK_WALL,
+                    net.minecraft.world.level.block.Blocks.SPRUCE_FENCE,
+                    net.minecraft.world.level.block.Blocks.SPRUCE_FENCE,
+                    net.minecraft.world.level.block.Blocks.STONE_BRICK_WALL,
+                    net.minecraft.world.level.block.Blocks.REDSTONE_LAMP,
+                    net.minecraft.world.level.block.Blocks.DAYLIGHT_DETECTOR);
+            for (int dy = 0; dy < types.size(); dy++) blocks.put(base.above(dy), types.get(dy).defaultBlockState());
+            blocks.put(base.above(6), types.getLast().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.INVERTED, true));
+            blocks.put(base.above(5).south(), net.minecraft.world.level.block.Blocks.SPRUCE_TRAPDOOR.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                            net.minecraft.core.Direction.SOUTH)
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HALF,
+                            net.minecraft.world.level.block.state.properties.Half.TOP));
+        }
+
+        @Override public void close() {
+            var registry = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+            registry.resetTags();
+            registry.bindTags(original);
+        }
+    }
+
     private WorldGenLevel failingDecorationScan(RuntimeException failure) {
         return (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {

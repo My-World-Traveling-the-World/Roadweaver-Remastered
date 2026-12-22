@@ -153,7 +153,9 @@ public final class InitialRoutePersistOps {
                         road -> RoadPlanConsistencyService.reconcile(level, road, roadsideCache, null, streams,
                                 ConfigService.routeSettings().bridgeMinWaterDepth()),
                         road -> timedFinalWaterValidation(level, road, roadsideCache, streams),
-                        road -> timedFinalStructureValidation(level, road, roadsideCache, streams)), automatic);
+                        road -> timedFinalStructureValidation(level, road, roadsideCache, streams),
+                        RoadDataValidator::validateForPublication,
+                        road -> FinalRoadWaterValidator.retainProtectedGaps(level, road, roadsideCache, streams)), automatic);
     }
 
     // 单路发布处理器按实际施工次序执行检查，离线回归可记录各次发布校验的输入。
@@ -161,7 +163,17 @@ public final class InitialRoutePersistOps {
                        java.util.function.UnaryOperator<RoadData> reconcile,
                        java.util.function.Function<RoadData, FinalRoadWaterValidator.ValidationResult> water,
                        java.util.function.Function<RoadData, FinalRoadStructureValidator.ValidationResult> structure,
-                       java.util.function.Function<RoadData, RoadDataValidator.ValidationResult> publication) {
+                       java.util.function.Function<RoadData, RoadDataValidator.ValidationResult> publication,
+                       java.util.function.UnaryOperator<RoadData> waterRecovery) {
+        FinalChecks(java.util.function.UnaryOperator<RoadData> repair,
+                    java.util.function.UnaryOperator<RoadData> reconcile,
+                    java.util.function.Function<RoadData, FinalRoadWaterValidator.ValidationResult> water,
+                    java.util.function.Function<RoadData, FinalRoadStructureValidator.ValidationResult> structure,
+                    java.util.function.Function<RoadData, RoadDataValidator.ValidationResult> publication) {
+            this(repair, reconcile, water, structure, publication,
+                    road -> FinalRoadWaterValidator.retainProtectedGaps(road, water::apply));
+        }
+
         FinalChecks(java.util.function.UnaryOperator<RoadData> repair,
                     java.util.function.UnaryOperator<RoadData> reconcile,
                     java.util.function.Function<RoadData, FinalRoadWaterValidator.ValidationResult> water,

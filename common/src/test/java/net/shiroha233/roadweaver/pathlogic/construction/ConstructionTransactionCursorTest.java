@@ -6,6 +6,77 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionTransactionCursorTest {
+    @Test void pendingGapCommitYieldsOncePerAdvanceAndClaimsTheDurableRevisionBeforeRepainting() {
+        var actual = new AsyncRepair();
+        var cursor = new ConstructionTransactionCursor<>(actual);
+        assertFalse(cursor.advanceUntil(() -> false));
+        assertEquals(ConstructionTransactionCursor.Stage.REPAIR, cursor.stage());
+        assertEquals(1, actual.polls);
+        actual.revision = "new"; // 后台已发布，但刷新计划尚未领取。
+        for (int attempt = 0; attempt < 20; attempt++) {
+            assertFalse(cursor.advanceUntil(() -> false));
+            assertEquals(attempt + 2, actual.polls);
+            assertEquals(ConstructionTransactionCursor.Stage.REPAIR, cursor.stage());
+            assertFalse(actual.events.contains("refresh"));
+            assertFalse(actual.events.contains("ledger"));
+            assertFalse(actual.events.contains("release"));
+        }
+        actual.ready = true;
+        assertTrue(cursor.advanceUntil(() -> false));
+        assertEquals(ConstructionTransactionCursor.Stage.CLOSED, cursor.stage());
+        assertEquals(1, Collections.frequency(actual.events, "refresh"));
+        assertEquals(1, Collections.frequency(actual.events, "process:new"));
+        assertEquals(1, Collections.frequency(actual.events, "ledger"));
+        assertEquals(1, Collections.frequency(actual.events, "release"));
+        assertTrue(actual.events.indexOf("refresh") < actual.events.indexOf("process:new"));
+        assertTrue(actual.events.indexOf("process:new") < actual.events.indexOf("ledger"));
+    }
+
+    @Test void pendingGapCommitCancellationAndAnUnrelatedNewRevisionNeverSettleTheChunk() {
+        for (boolean unloaded : List.of(false, true)) {
+            var actual = new AsyncRepair();
+            var cursor = new ConstructionTransactionCursor<>(actual);
+            assertFalse(cursor.advanceUntil(() -> false));
+            if (unloaded) actual.alive = false;
+            else {
+                actual.ready = true;
+                actual.revision = "foreign";
+            }
+            assertTrue(cursor.advanceUntil(() -> false));
+            assertEquals(ConstructionTransactionCursor.Stage.CANCELLED, cursor.stage());
+            assertFalse(actual.events.contains("reset"));
+            assertFalse(actual.events.contains("process:new"));
+            assertFalse(actual.events.contains("ledger"));
+            assertEquals(1, Collections.frequency(actual.events, "release"));
+            cursor.cancel();
+            assertEquals(1, Collections.frequency(actual.events, "release"));
+        }
+    }
+
+    @Test void asyncRepairTimingCountsPollingWorkAndExcludesTheInterTickWriteWait() {
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        var actual = new AsyncRepair() {
+            @Override public ConstructionChunkTransaction.RepairStep repairRefusalsSlice() {
+                clock.addAndGet(100);
+                return super.repairRefusalsSlice();
+            }
+        };
+        var samples = new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var measured = ConstructionPhaseTiming.wrap(actual, "异步缺口等待", true, clock::get, samples::add);
+        var cursor = new ConstructionTransactionCursor<>(measured);
+        assertFalse(cursor.advanceUntil(() -> false));
+        clock.addAndGet(50_000_000L);
+        assertFalse(cursor.advanceUntil(() -> false));
+        clock.addAndGet(50_000_000L);
+        actual.ready = true;
+        actual.revision = "new";
+        assertTrue(cursor.advanceUntil(() -> false));
+        assertEquals(1, samples.size());
+        assertEquals(100_000_000L, samples.getFirst().waitNanos());
+        assertEquals(300L, samples.getFirst().totalNanos());
+        assertEquals(300L, samples.getFirst().nanos().get(ConstructionPhaseTiming.Phase.REPAIR));
+    }
+
     @Test void neighborPreparationYieldsBetweenChunksAndFinishesBeforeFirstPaint() {
         var prepared = new ArrayList<Integer>();
         var actual = new Fake(0, 1) {
@@ -251,6 +322,23 @@ class ConstructionTransactionCursorTest {
         assertEquals(ConstructionTransactionCursor.Stage.LOAD, cursor.stage());
         cursor.cancel();
         assertEquals(List.of("release"), actual.events);
+    }
+
+    static class AsyncRepair extends Fake {
+        int polls;
+        boolean ready, queued;
+        AsyncRepair() { super(2, 1); }
+        @Override public boolean repairRefusals() {
+            fail("增量提交不得回到同步写盘端口");
+            return false;
+        }
+        @Override public ConstructionChunkTransaction.RepairStep repairRefusalsSlice() {
+            polls++;
+            queued = true;
+            return ready ? ConstructionChunkTransaction.RepairStep.APPLIED
+                    : ConstructionChunkTransaction.RepairStep.PENDING;
+        }
+        @Override public boolean awaitingRefusalRepair() { return queued; }
     }
 
     static class Fake implements ConstructionChunkTransaction.Access<String> {

@@ -26,7 +26,11 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 
 定稿施工共享只读建造帧掩码及高程。可变调用方继续使用独立副本，各区块的认领、拒建位图和游标分别持有。一万站直路的 626 次访问样本中，显式建造帧复制分配 `12,590,112` 字节，只读访问分配 `0` 字节。逐块高程克隆也已撤去，该项原始载荷公式为 `4 × 10,000 × 626 = 25,040,000` 字节，公式未包含对象头。
 
-施工缺口事务按空间索引筛选供体附近支路，再按待查支路的完整占地收集接替供体，读取本次事务的最新版本。不可变快照只重建受影响区块的道路引用数组。`[ROAD-GAP-COMMIT-COST]` 记录 `roads`、`reports`、`updates`、`dependencyCandidates`、`changedChunks`、`prepareMs`、`publishMs` 和 `totalMs`。`dependencyCandidates` 统计进入依赖复核的道路次数，准备阶段仍包含映射复制及顺序筛选。准备耗时含锁等待与缺口传播，发布耗时含快照构造、台账撤销及同步写盘，真实施工收益由 R10 测量。
+施工缺口事务按空间索引筛选供体附近支路，再按待查支路的完整占地收集接替供体，读取本次事务的最新版本。不可变快照只重建受影响区块的道路引用数组。`[ROAD-GAP-COMMIT-COST]` 记录 `roads`、`reports`、`updates`、`dependencyCandidates`、`changedChunks`、`prepareMs`、`publishMs` 和 `totalMs`。`dependencyCandidates` 统计进入依赖复核的道路次数，准备阶段仍包含映射复制及顺序筛选。
+
+增量施工发现缺口后，`RoadChunkConstruction` 冻结报告并提交到 `POSTPROCESS`。游标在后台事务未完成时留在修复阶段并让出当前刻。后台先原子更新供体与受影响支路，再刷新原区块计划；游标取得当前版本后才继续施工。`RoadConstructionLedger` 通过短期提交租约让前台查询和刻末刷盘立即返回，不等待持久化锁。普通同步世界生成入口保持原流程。`construction.refusal_write.*` 分别记录排队、后台工作和总耗时，`[ROAD-GAP-COMMIT-COST]` 中的发布耗时现在对应后台提交路径。实际整刻收益仍需 R10 测量。
+
+普通水恢复一次遍历正式路幅，收集普通水及缺采样冲突，把连续站合并为保护缺口范围，再对候选完整复验。岩浆等危险流体仍沿既有优先级进入专用恢复。`[ROAD-WATER-GAP-BATCH]` 记录扫描站、列、湿列、缺采样列、缺口站与范围数、扫描完整性和最终拒因。测试中的 41 个离散水站及 41 个连续水站均保持其他可用道路，同输入加载流体查询不超过 200 次。该计数用于确认重复整路扫描已经去除，不能换算为真实服务器加速倍数。
 
 - **4ms 软预算 + 单刻 8 区块上限**（`ConstructionTimeBudget` / `LoadedChunkRoadBackfill`）：
   - 主世界自动回填、玩家附近补建、延迟队列与手绘路线施工共用主线程时间预算（默认 `4_000_000 ns = 4 ms`）与单刻上限，在事务步骤和完整站边界检查额度，下一刻从 `ConstructionTransactionCursor` 断点续铺。

@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkChanges;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
@@ -154,6 +155,11 @@ public final class RoadShardStorage {
 
     public static boolean commitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
         return RoadFileStorage.commitConstruction(level, fingerprint, version, mark);
+    }
+
+    public static boolean tryCommitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
+        if (RoadConstructionLedger.backgroundCommitPending(level)) return false;
+        return RoadFileStorage.tryCommitConstruction(level, fingerprint, version, mark);
     }
 
     public static boolean readyForRecovery(ServerLevel level) {

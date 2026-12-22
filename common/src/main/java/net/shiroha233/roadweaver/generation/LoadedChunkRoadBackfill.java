@@ -160,6 +160,7 @@ public final class LoadedChunkRoadBackfill {
         var limits = budget(level);
         boolean resuming = preload != null && limits.owner == preload && limits.replay.pending();
         if (!resuming && (knownLoaded == null ? !limits.allowImmediate() : !limits.allowQueued())) return 0;
+        if (RoadConstructionLedger.backgroundCommitPending(level)) return 0;
         // 手绘/延迟队列的已加载重载也必须经过台账闸门，不能只守最外层公共入口。
         if (!RoadConstructionLedger.isAvailable(level)) {
             limits.cancel();

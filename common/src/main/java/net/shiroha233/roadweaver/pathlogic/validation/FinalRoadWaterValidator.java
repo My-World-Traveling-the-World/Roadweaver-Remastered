@@ -50,9 +50,14 @@ public final class FinalRoadWaterValidator {
                                             RoadData road,
                                             TerrainSamplingCache cache,
                                             StreamsReflowingCompat.SamplingSession streams) {
+        return validate(level, road, cache, streams, null);
+    }
+
+    private static ValidationResult validate(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams, RecoveryScan recovery) {
         long startedAt = System.nanoTime();
         try {
-            return validateImpl(level, road, cache, streams);
+            return validateImpl(level, road, cache, streams, recovery);
         } finally {
             net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats
                     .recordWaterValidation(System.nanoTime() - startedAt);
@@ -62,7 +67,8 @@ public final class FinalRoadWaterValidator {
     private static ValidationResult validateImpl(ServerLevel level,
                                             RoadData road,
                                             TerrainSamplingCache cache,
-                                            StreamsReflowingCompat.SamplingSession streams) {
+                                            StreamsReflowingCompat.SamplingSession streams,
+                                            RecoveryScan recovery) {
         if (level == null || cache == null) return ValidationResult.failure(
                 "missing_context", new Collision(-1, null, Integer.MIN_VALUE,
                         Integer.MIN_VALUE, Integer.MIN_VALUE, null, "missing_context"));
@@ -114,7 +120,7 @@ public final class FinalRoadWaterValidator {
         };
         return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), config.bridgeDeckClearance(), columns,
                 (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
-                fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
+                fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight()), recovery));
     }
 
     /** 缺口回退只需扫一次已加载流体，所有标记完成后再做常规整路水域终验。 */
@@ -253,6 +259,11 @@ public final class FinalRoadWaterValidator {
 
     private static ValidationResult validate(RoadData road, int tunnelClearHeight, int bridgeClearance, ColumnSource columns,
             java.util.function.BiFunction<BlockPos, Boolean, BlockPos> hazards) {
+        return validate(road, tunnelClearHeight, bridgeClearance, columns, hazards, null);
+    }
+
+    private static ValidationResult validate(RoadData road, int tunnelClearHeight, int bridgeClearance, ColumnSource columns,
+            java.util.function.BiFunction<BlockPos, Boolean, BlockPos> hazards, RecoveryScan recovery) {
         if (road == null || columns == null || road.roadSegmentList() == null || road.targetY() == null
                 || road.roadSegmentList().size() != road.targetY().size()) {
             return ValidationResult.failure("invalid_road", new Collision(
@@ -269,15 +280,25 @@ public final class FinalRoadWaterValidator {
         boolean[] culvert = spanMask(road, SpanType.CULVERT, indices);
         boolean[] reused = spanMask(road, SpanType.NETWORK_REUSE, indices);
         boolean[] protectedGap = spanMask(road, SpanType.PROTECTED_GAP, indices);
-        // 累计已检查列和未达到水面下界的列数，出现首个无法豁免的冲突时返回。
+        // 普通终验返回首个冲突；恢复扫描保留逐站原因，危险流体仍优先交给专用恢复。
 
         int checkedColumns = 0;
         int wetColumns = 0;
+        ValidationResult firstFailure = null;
         for (int index = 0; index < size; index++) {
+            if (recovery != null) {
+                TaskFailures.throwIfInterrupted();
+                if (!ConnectionRecoveryBudget.hasTime()) {
+                    recovery.complete = false;
+                    break;
+                }
+                recovery.stations++;
+            }
             if (reused[index] || protectedGap[index]) continue;
             RoadSegmentPlacement segment = road.roadSegmentList().get(index);
             if (segment == null || segment.positions() == null) continue;
             int targetY = road.targetY().get(index);
+            ValidationResult stationFailure = null;
             for (BlockPos position : segment.positions()) {
                 if (position == null) continue;
                 // 岩浆使用独立拒绝原因，不能当作普通水面交给桥涵处理。
@@ -288,12 +309,17 @@ public final class FinalRoadWaterValidator {
                 }
                 WaterColumn column = columns.sample(position.getX(), targetY, position.getZ());
                 checkedColumns++;
+                if (recovery != null) recovery.columns++;
                 if (column == null || !column.available()) {
                     RouteFailureScope.note(
                             RouteFailureScope.Reason.MISSING_INPUT);
-                    return ValidationResult.failure("sample_unavailable",
+                    var missing = ValidationResult.failure("sample_unavailable",
                             new Collision(index, position, targetY, Integer.MIN_VALUE,
                                     Integer.MIN_VALUE, null, "sample_unavailable"));
+                    if (recovery == null) return missing;
+                    recovery.missingColumns++;
+                    if (stationFailure == null) stationFailure = missing;
+                    continue;
                 }
                 if (!column.water()) continue;
                 boolean observed = LOADED_SURFACE_WATER.equals(column.source());
@@ -316,18 +342,27 @@ public final class FinalRoadWaterValidator {
                         : tunnel[index] ? "TUNNEL"
                         : reused[index] ? "NETWORK_REUSE"
                         : protectedGap[index] ? "PROTECTED_GAP" : "ordinary";
-                LOGGER.warn("【普通施工列入水，水域校验失败】 " + "RoadWeaver water validation failed road={}->{} segment={} station={} pos={} reason=ordinary_construction_in_water "
+                if (recovery == null) LOGGER.warn("【普通施工列入水，水域校验失败】 " + "RoadWeaver water validation failed road={}->{} segment={} station={} pos={} reason=ordinary_construction_in_water "
                                 + "targetY={} waterSurfaceY={} bedY={} source={} span={} wetColumns={} checkedColumns={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), index,
                         position.getX() + "," + position.getZ(), position,
                         targetY, column.waterSurfaceY(), column.bedY(), column.source(), spanAt,
                         wetColumns, checkedColumns);
-                return ValidationResult.failure("ordinary_construction_in_water",
+                var wet = ValidationResult.failure("ordinary_construction_in_water",
                         new Collision(index, position, targetY,
                                 column.waterSurfaceY(), column.bedY(), active, column.source()));
+                if (recovery == null) return wet;
+                recovery.wetColumns++;
+                if (stationFailure == null) stationFailure = wet;
+            }
+            if (stationFailure != null) {
+                // 整站扫描完再登记。路肩另一列的危险流体必须先交给专用恢复，不能被普通水缺口隐去。
+                recovery.collisions.add(stationFailure.collision());
+                if (firstFailure == null) firstFailure = stationFailure;
             }
         }
-        if (LOGGER.isDebugEnabled()) {
+        if (firstFailure != null) return firstFailure;
+        if (recovery == null && LOGGER.isDebugEnabled()) {
             LOGGER.debug("【水域校验通过，短跨与涵洞净空已核实】 " + "RoadWeaver water validation passed road={}->{} stations={} checkedColumns={} "
                             + "wetColumns={} (templateBridgeExempt=true)",
                     road.ownerA2dKey(), road.ownerB2dKey(), size, checkedColumns, wetColumns);
@@ -364,6 +399,75 @@ public final class FinalRoadWaterValidator {
     @FunctionalInterface
     public interface WaterValidation {
         ValidationResult validate(RoadData road);
+    }
+
+    /** 批量恢复产生的候选及其末次完整水域复验结果，混合流体可继续交由编排层处理。 */
+    public record GapRecovery(RoadData road, ValidationResult validation) {}
+
+    private static final class RecoveryScan {
+        private final List<Collision> collisions = new ArrayList<>();
+        private int stations;
+        private int columns;
+        private int wetColumns;
+        private int missingColumns;
+        private boolean complete = true;
+    }
+
+    /** 正式世界入口一次收集普通水和缺采样站，连续站合并成范围，最后完整复验剩余道路。 */
+    public static RoadData retainProtectedGaps(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams) {
+        var recovered = recoverProtectedGaps(level, road, cache, streams);
+        return recovered != null && recovered.validation().safe() ? recovered.road() : null;
+    }
+
+    /**
+     * 只改变保护缺口跨度，同一轮共用精采和已加载流体快照。
+     * 洞壳、洞口和普通路幅的危险流体沿既有优先级返回，已经确认的普通水进展可交给下一阶段。
+     */
+    public static GapRecovery recoverProtectedGaps(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams) {
+        TaskFailures.throwIfInterrupted();
+        if (road == null || road.roadSegmentList() == null || !ConnectionRecoveryBudget.hasTime()) return null;
+        int size = road.roadSegmentList().size();
+        boolean[] gaps = spanMask(road, SpanType.PROTECTED_GAP, stationIndices(road));
+        int existing = 0;
+        for (boolean gap : gaps) if (gap) existing++;
+        if (existing == size) return null;
+        var recovery = new RecoveryScan();
+        var scanned = validate(level, road, cache, streams, recovery);
+        if (recovery.collisions.isEmpty()) {
+            // 同站另一侧可能先遇到岩浆，沿用这次真实拒因，让编排层接着处理危险流体。
+            return recovery.complete ? new GapRecovery(road, scanned) : null;
+        }
+        TaskFailures.throwIfInterrupted();
+        if (existing + recovery.collisions.size() >= size) {
+            LOGGER.info("【水域缺口将覆盖整路，保留失败结果】 [ROAD-WATER-GAP-BATCH] owners={}->{} scannedStations={} checkedColumns={} wetColumns={} missingColumns={} newGapStations={} finalSafe=false finalReason=all_stations_gapped",
+                    road.ownerA2dKey(), road.ownerB2dKey(), recovery.stations, recovery.columns,
+                    recovery.wetColumns, recovery.missingColumns, recovery.collisions.size());
+            return null;
+        }
+        var spans = new ArrayList<>(road.spans());
+        int ranges = 0;
+        for (int at = 0; at < recovery.collisions.size();) {
+            int first = recovery.collisions.get(at).segmentIndex();
+            int last = first;
+            while (++at < recovery.collisions.size() && recovery.collisions.get(at).segmentIndex() == last + 1) last++;
+            spans.add(new RoadSpan(road.roadSegmentList().get(first).middlePos(),
+                    road.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP, "fluid"));
+            ranges++;
+        }
+        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), List.copyOf(spans), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var geometry = RoadDataValidator.validateFinalRoad(candidate);
+        if (!geometry.valid()) return null;
+        TaskFailures.throwIfInterrupted();
+        var checked = validate(level, candidate, cache, streams);
+        var first = recovery.collisions.getFirst();
+        LOGGER.info("【水域缺口批量恢复】 [ROAD-WATER-GAP-BATCH] owners={}->{} scannedStations={} checkedColumns={} wetColumns={} missingColumns={} newGapStations={} newGapRanges={} scanComplete={} scanReason={} firstStation={} firstSource={} finalSafe={} finalReason={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), recovery.stations, recovery.columns,
+                recovery.wetColumns, recovery.missingColumns, recovery.collisions.size(), ranges, recovery.complete, scanned.reason(),
+                first.segmentIndex(), first.source(), checked.safe(), checked.reason());
+        return new GapRecovery(candidate, checked);
     }
 
     /** 默认按实际站数限制恢复，每站最多新增一次缺口。 */

@@ -41,10 +41,18 @@ public final class ConstructionTransactionCursor<P> {
             if (access instanceof ConstructionPhaseTiming<?> timing) timing.resume();
             for (int used = 0; used < budget && !terminal(); used++) {
                 // REFRESH专门接纳本事务刚发布的修复版本；其他阶段都核验最近读取的计划。
-                if (!access.ownerAlive() || (checked != null && stage != Stage.REFRESH && !access.isCurrent(checked))) {
+                boolean ownRepair = stage == Stage.REPAIR && access.awaitingRefusalRepair();
+                if (!access.ownerAlive() || (checked != null && stage != Stage.REFRESH
+                        && !ownRepair && !access.isCurrent(checked))) {
                     cancel(); break;
                 }
+                Stage before = stage;
                 step();
+                // 后台提交尚未结束时立即让出，不能在同一刻轮询到预算用尽。
+                if (before == Stage.REPAIR && stage == Stage.REPAIR) {
+                    if (access instanceof ConstructionPhaseTiming<?> timing) timing.pause();
+                    break;
+                }
                 if (expired != null && !terminal() && stage != Stage.REFRESH && expired.getAsBoolean()) {
                     if (access instanceof ConstructionPhaseTiming<?> timing) timing.pause();
                     break;
@@ -67,7 +75,13 @@ public final class ConstructionTransactionCursor<P> {
             }
             case PREPARE -> { if (access.prepareSlice(checked)) stage = Stage.PAINT; }
             case PAINT -> { if (access.processSlice(checked)) stage = Stage.REPAIR; }
-            case REPAIR -> { repaired = access.repairRefusals(); stage = repaired ? Stage.REFRESH : Stage.DECORATE; }
+            case REPAIR -> {
+                var repair = access.repairRefusalsSlice();
+                if (repair != ConstructionChunkTransaction.RepairStep.PENDING) {
+                    repaired = repair == ConstructionChunkTransaction.RepairStep.APPLIED;
+                    stage = repaired ? Stage.REFRESH : Stage.DECORATE;
+                }
+            }
             case REFRESH -> {
                 checked = access.loadRefreshed();
                 // 新鲜空计划仍保留旧证据和拒绝集合；checked独立记录当前版本供后续检查。

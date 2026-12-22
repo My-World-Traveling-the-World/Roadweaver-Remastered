@@ -196,9 +196,23 @@ class ConstructionBudgetWiringTest {
                 + "() -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));"))
                 && commitCompleted.contains("RoadFlowDiagnostics.log(\"construction.ledger.complete\""),
                 "施工完工记录保持原提交入口并输出提交耗时");
-        assertTrue(compact(live.get("markCurrentConstruction").getFirst()).contains(
-                compact("if(!RoadShardStorage.commitConstruction(server,roadFingerprint,constructionVersions.get(roadFingerprint),mark))"
-                        +"throw new RoadChunkPlan.Deferred();")));
+        var markCurrent = compact(live.get("markCurrentConstruction").getFirst());
+        assertTrue(markCurrent.contains(compact("boolean committed = incremental"
+                + "? RoadShardStorage.tryCommitConstruction(server, roadFingerprint,"
+                + "constructionVersions.get(roadFingerprint), mark)"
+                + ": RoadShardStorage.commitConstruction(server, roadFingerprint,"
+                + "constructionVersions.get(roadFingerprint), mark);"))
+                && markCurrent.contains(compact("if(!committed) throw new RoadChunkPlan.Deferred();")),
+                "回填遇后台写锁须延后，世界生成保留原同步记账入口");
+        var incrementalRepair = compact(live.get("repairRefusalsSlice").getFirst());
+        assertTrue(incrementalRepair.contains("RoadConstructionLedger.beginBackgroundCommit(server)")
+                && incrementalRepair.contains("ThreadPoolManager.TaskRole.POSTPROCESS")
+                && incrementalRepair.contains("ConstructionChunkTransaction.RepairStep.PENDING")
+                && incrementalRepair.contains("RoadWorldgenPlanCache.refreshExisting(server,currentChunk,cfg)"),
+                "正式回填应受管理提交、跨刻等待，并只刷新仍然打开的会话");
+        assertTrue(loadRefreshed.contains(compact("if(plan == null || !isCurrent(plan))"
+                + "throw new RoadChunkPlan.Deferred();")),
+                "后台刷新结果须在主线程复核当前版本后消费");
         String notify="if(!completedRoads.isEmpty())net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);";
         // 结案行为有意改变：只有该路的拒建才能停止重试，且施工返回值仍表示真实落块。
         var finish = compact(live.get("finish").getFirst());
