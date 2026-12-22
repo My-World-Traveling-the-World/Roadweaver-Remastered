@@ -8,7 +8,7 @@ R18 将增量施工里已冻结的拒建报告提交移到 `POSTPROCESS`。游�
 
 R19 复核中确认旧道路灯清退的识别、保护判断或 `setBlock` 异常会中止同区块后续道路施工。现在单件清退失败只跳过该装饰，其他道路施工继续。取消和致命错误仍传播。此次离线范围内没有发现额外可复现的通用拒路防御。真实世界卡顿收益、整轮预热倍率以及其他稀有地形仍以 R7 / R10 为准。
 
-道路全量 `verify.ps1` 为 `3775/3775`，Fabric `7/7`，GameTest 源码编译通过，失败、跳过和中止均为零。验证日志为 `build/verification-r17-r19-final-20261222.log`，机器摘要为 `common/build/reports/road-junit/summary.json`。`:fabric:build` 通过，候选包为 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，大小 `8,518,540` 字节，SHA-256 `1A98C7F87A4B9468B80D611198F1B50FC591B09D79B4BA8776780CD442161CDB`。代码与文档同步现有 `main` 分支尚待完成。
+道路全量 `verify.ps1` 为 `3775/3775`，Fabric `7/7`，GameTest 源码编译通过，失败、跳过和中止均为零。验证日志为 `build/verification-r17-r19-final-20261222.log`，机器摘要为 `common/build/reports/road-junit/summary.json`。`:fabric:build` 通过，候选包为 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，大小 `8,518,540` 字节，SHA-256 `1A98C7F87A4B9468B80D611198F1B50FC591B09D79B4BA8776780CD442161CDB`。代码与文档已随 `7bcc37d7` 推送到现有 `main` 分支。
 
 隔离服、Minecraft 和 GameTest runtime 保持暂停，河流 → 长城完成并发布保护 → 道路保持严格串行。
 
