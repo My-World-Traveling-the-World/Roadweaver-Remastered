@@ -73,8 +73,11 @@ final class WallRoadAdapter {
             return biomeExcludesRoadBox(minX, minZ, maxX, maxZ)
                     || blocksVolume(minX, minY, minZ, maxX, maxY, maxZ);
         }
-        return legacyTemplateOverlaps(minX, minY, minZ, maxX, maxY, maxZ,
-                LIVE_TEMPLATE_QUERIES);
+        return legacyTemplateOverlaps(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    static boolean legacyTemplateOverlaps(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        return legacyTemplateOverlaps(minX, minY, minZ, maxX, maxY, maxZ, LIVE_TEMPLATE_QUERIES);
     }
 
     private static boolean hasTemplateQueries() {
@@ -104,7 +107,13 @@ final class WallRoadAdapter {
                 int columnX = (int) x;
                 int columnZ = (int) z;
                 if (queries.biomeExcludesRoad(columnX, columnZ)) return true;
-                if (!queries.coarseMayAffect(columnX, columnZ)) continue;
+                boolean precise;
+                try {
+                    precise = queries.coarseMayAffect(columnX, columnZ);
+                } catch (Throwable failure) {
+                    precise = GreatWallRoadGuard.coarseOnFailure(failure, "template_coarse " + columnX + "," + columnZ);
+                }
+                if (!precise) continue;
                 for (long y = minY; y <= maxY; y++) {
                     if (queries.blocks(columnX, (int) y, columnZ)) return true;
                 }

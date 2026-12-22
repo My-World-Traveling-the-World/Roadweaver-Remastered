@@ -41,8 +41,8 @@ client -> util 1
 command -> map 3
 compat -> api 1
 compat -> core 1
-compat -> util 1
-compat -> worldgen 1
+compat -> util 2
+compat -> worldgen 2
 config -> core 19
 config -> util 3
 decoration -> compat 2
@@ -141,7 +141,7 @@ planning -> runtime 27
 planning -> search 1
 planning -> solverbridge 10
 planning -> topology 2
-planning -> util 24
+planning -> util 25
 route -> core 16
 route -> generation 1
 route -> pathfinding 2
@@ -178,6 +178,7 @@ structures -> config 5
 structures -> core 11
 structures -> pathfinding 6
 structures -> persistence 4
+structures -> util 1
 topology -> metric 3
 util -> core 1
 util -> runtime 1

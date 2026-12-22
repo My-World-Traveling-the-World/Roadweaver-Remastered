@@ -1,5 +1,25 @@
 # RoadWeaver 当前交接
 
+## 2026-12-22 长城查询、网格覆盖与局修采样
+
+本批从 `a736565d` 接续。长城点查询失败后走群系范围和三维体积复核，范围查询失败后退到逐列、逐高程查询。粗筛故障只要求精查，确认空地继续生成，全部未知归为 `MISSING_INPUT`，施工使用 `RoadChunkPlan.Deferred` 交回原重试队列。确认的长城群系及实体继续按实际边界停铺。查询结论分别限流记录，日志包含坐标、结论及异常。
+
+装饰、浮标和路边建筑模板遇到长城输入未知时跳过该装饰。路边模板的公开落块入口已有离线反例，保护查询异常不会继续进入父类区块放置。取消和致命错误继续传播。`PlanningSnapshotUnavailableException` 与施工暂不可用异常统一继承 `RoadInputUnavailableException`，避免在批次结案时误记为确定无路。
+
+粗网格失败后的细化首轮使用 256 格边距，再复用已有 640 格远端地形。窄门反例位于离直线 179 至 181 格处，正反向均在首次 step=4 找到通道。初始粗采样范围沿用 256 格。`LocalRouteSearch` 共用水域预查和后续趟的确认样本，高度表与临河距离按窗口复用，路宽、坡限和施工约束重新验收，缺列仍允许补采。
+
+45 列夹具中预查读两列，首次搜索只补 43 列，下一趟请求零列。113 列含水圆窗在切换洞内走法、水域费用及路宽后，总采样接口请求仍为 113。这里统计接口请求，后端原本就有世界级缓存。`sampleRequests`、`sampleReuse`、`newColumns` 和局部拼接 `totalPlanMs` 可用于继续区分采样准备和求场耗时。
+
+未识别出局部冲突窗口时保留粗稿，交回正常生成与定稿复核，生产入口回归已覆盖。不同切片的起终点各异，仍分别构造圆窗输入和求场，进一步数组复用、缓存接管、主线程施工切片和更早预热留在任务清单中。
+
+最终 `verify.ps1` 道路 `3723/3723`、Fabric `7/7`，失败、跳过、中止均为 `0`，GameTest 源码编译通过。Python parity `5/5`、evidence `28/28`，旧版契约 API `25` 份、资源 `82` 项通过。维护文件 `1479` 份，最大有效行数 `993`，位于测试文件，局修主体为 `794` 有效行。首轮全量只有旧采样计数用例失败，按共享后的实际请求量更新断言后重跑通过，路线和独立验收断言保留。新增模板入口用例后再次完整重跑通过。
+
+依赖基线按实际引用同步，未新增双向包依赖。兼容守卫复用 `TaskFailures`、`RoadChunkPlan.Deferred`，快照和施工不可用异常继承公共输入异常，路边模板识别该异常，水域诊断归入现有 `LocalSearchTrace`。
+
+`:fabric:build`、独立 API 验包和三份 API 坏包负控通过。候选包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,488,106` 字节，SHA-256 `363C6A198D6B7E7CCB7D75B79372B06367518D30C06E6201AB1215BA5DEDB805`。日志为 `build/query-coverage-verify.log`、`build/query-coverage-package.log`、`build/query-coverage-parity.log`、`build/query-coverage-evidence.log` 和 `build/query-coverage-contract.log`。机器结果为 `common/build/reports/road-junit/summary.json`，包摘要为 `build/query-coverage-package-metadata.json`。
+
+隔离服保持暂停，河流、长城保护发布、道路严格串行。剩余离线项包括拓扑回退对照、跨切片输入数组复用评估、缓存接管计数、施工内部让步及更早预热。R10 仍负责 A104 双向整路、整轮预热、首块及整刻施工和真实地图表现。
+
 ## 2026-12-22 上午改动复核后的修复批次
 
 本批从 `5fd5af80` 接续，已修复 R04 下游候选仍按二维判断、局修加密后缺少整幅真实地形复核，以及施工缺口改变相邻铺面的三个问题。详细任务与验证入口见 `TASKS.md` 页首。
@@ -16,7 +36,7 @@ R04 共用 `InitialNetworkConnectivity.componentAtLayer` 的实际可达层。�
 
 `:fabric:build`、独立 API 验包和三份坏包负控通过。当前候选包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,484,418` 字节，SHA-256 `D107D6978B7741AF56D90095DF0DC0C3C2D83DE9D0B916C9FB77C40AE1749044`。日志为 `build/review-repair-final-verify.log`、`build/review-repair-package.log`、`build/review-repair-parity.log`、`build/review-repair-evidence.log`、`build/review-repair-contract.log` 和 `build/review-repair-metrics.log`。
 
-隔离服继续暂停，河流、长城保护发布、道路严格串行。本批只验证离线功能并打包，客户端包尚未替换。剩余离线风险包括长城查询异常误挡、粗细网格覆盖及局修重复采样，具体以任务清单为准。A104 双向整路、整轮预热、首块和整刻施工、真实地图表现仍归 R10。
+隔离服继续暂停，河流、长城保护发布、道路严格串行。该历史批次完成离线功能验证和打包，客户端包尚未替换。长城查询误挡、粗细网格覆盖和局修重复采样已在后续批次处理，结果见页首。A104 双向整路、整轮预热、首块和整刻施工、真实地图表现仍归 R10。
 
 ## 2026-12-22 整幅选边、局修接坡与施工缺口
 
@@ -28,7 +48,7 @@ R04 共用 `InitialNetworkConnectivity.componentAtLayer` 的实际可达层。�
 
 `ConstructionContinuityInspector` 按每列实际铺面高度记录路肩挖填，按超过硬限的量选择修复位置。`PathFinalizeOps` 在二次改线成段失败时恢复首稿和原走廊快照。`ConstructionHeightRepairer` 先尝试补洞、绕行和修坡，再把确实超限的内部普通站合并为 `construction-height-limit` 缺口。`[ROAD-CONSTRUCTION-ROLLBACK]` 表示已恢复首稿，`[ROAD-CONSTRUCTION-GAP]` 给出阶段、冲突站和新增缺口数。桥隧、涵洞、借道和原保护缺口保留各自语义。遇到超限端点或锚点，或者剩余道路不足五站时，候选继续走原回退流程。
 
-后续离线优先复核长城查询异常、粗细网格可达范围及局修重复采样。半开放隧道玻璃误挡已复核撤销。隔离服保持暂停。A104 正反向整路、开局耗时和整刻尖峰留在 R10。
+该历史批次提出的长城查询、粗细网格覆盖和局修复用问题已在页首记录后续结果。半开放隧道玻璃误挡已复核撤销。隔离服保持暂停。A104 正反向整路、开局耗时和整刻尖峰留在 R10。
 
 ## 2026-12-22 上一批全量回归与候选包（5fd5af80）
 
@@ -68,7 +88,7 @@ R10 是当前实机验证范围。当前只完成复测清单和证据方案，�
 
 ### 冻结对象
 
-- 候选道路包为 `0.9.321`，大小 `8,484,418` 字节，SHA-256 为 `D107D6978B7741AF56D90095DF0DC0C3C2D83DE9D0B916C9FB77C40AE1749044`。实际启动前再次校验包摘要。
+- 候选道路包为 `0.9.321`，大小 `8,488,106` 字节，SHA-256 为 `363C6A198D6B7E7CCB7D75B79372B06367518D30C06E6201AB1215BA5DEDB805`。实际启动前再次校验包摘要。
 - 新存档主世界固定种子为 `4012810801942395573`，正向和反向各自使用独立世界或可复现快照。缺失地形、洞壳、建筑保护或长城停铺输入时标记 `INPUT_INCOMPLETE`，不把它记作算法拒路。
 - 河流 → 长城保护发布 → 道路严格串行。只替换当前启用的道路包，其他模组和禁用包不动。
 - 证据根目录建议使用 `_audit/roadweaver-r10-20261222/`，每次运行使用新子目录，禁止复用旧 NBT、旧日志和旧摘要。

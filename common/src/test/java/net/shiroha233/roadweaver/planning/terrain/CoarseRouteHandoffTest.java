@@ -138,7 +138,7 @@ final class CoarseRouteHandoffTest {
                 return RawPathSearch.measure(() -> RawPathSearch.find(null, edge, retry, null, terrain));
             });
             assertNotNull(result.path(), attempts::toString);
-            assertEquals(List.of("4/128", "2/128", "1/128", "4/640"), attempts);
+            assertEquals(List.of("4/256", "2/256", "1/256", "4/640"), attempts);
             assertEquals(edge.from(), result.path().getFirst());
             assertEquals(edge.to(), result.path().getLast());
             assertFalse(ban.intersectsPath(result.path()));
@@ -146,6 +146,37 @@ final class CoarseRouteHandoffTest {
                     && pos.getZ() >= 546 && pos.getZ() <= 550));
         } finally {
             RouteProfileTendency.clear(edge);
+        }
+    }
+
+    @Test void firstFinerGridKeepsTheCoarseCorridorWhenTheOnlyPassageIsBeyond128Blocks() {
+        var edge = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(64, 64, 0));
+        var ban = CorridorBan.villageBoxes(new BoundingBox(24, 55, -300, 40, 90, 178),
+                new BoundingBox(24, 55, 182, 40, 90, 300));
+        var configured = config().forCoarseDetourDisk();
+        configured.setCorridorBan(ban);
+        for (var direction : List.of(edge, new StructureConnection(edge.to(), edge.from()))) {
+            try {
+                var first = RawPathSearch.measure(() -> RawPathSearch.find(null, direction, configured, null,
+                        new PassageTerrain(8, -256, 256)));
+                assertNull(first.path(), "八格节点漏掉 z=179..181 的唯一通道");
+                var attempts = new java.util.ArrayList<String>();
+                var result = CoarseCorridorPlanningAdapter.refineCorridor(8, first, (step, radius) -> {
+                    attempts.add(step + "/" + radius);
+                    var terrain = new PassageTerrain(step, -radius, radius);
+                    return RawPathSearch.measure(() -> RawPathSearch.find(null, direction,
+                            configured.forCoarseRetry(terrain.step(), step, radius), null, terrain));
+                });
+                assertNotNull(result.path(), attempts::toString);
+                assertEquals(List.of("4/256"), attempts);
+                assertEquals(direction.from(), result.path().getFirst());
+                assertEquals(direction.to(), result.path().getLast());
+                assertFalse(ban.intersectsPath(result.path()));
+                assertTrue(result.path().stream().anyMatch(pos -> pos.getX() >= 24 && pos.getX() <= 40
+                        && pos.getZ() >= 179 && pos.getZ() <= 181));
+            } finally {
+                RouteProfileTendency.clear(direction);
+            }
         }
     }
 

@@ -7,26 +7,187 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.InvocationTargetException;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import javax.tools.ToolProvider;
 import net.shiroha233.roadweaver.api.incoming.GreatWallReadinessApi;
 import net.shiroha233.roadweaver.api.outgoing.GreatWallReadiness;
 import net.shiroha233.roadweaver.api.outgoing.GreatWallReadinessRegistry;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** 覆盖长城就绪API的成功、故障和等待状态。 */
 class GreatWallReadinessApiTest {
 
     @Test
-    void wallQueryFailureProtectsTheSiteButPreservesCancellationAndFatalErrors() {
+    void wallQueryFailureRechecksTheSiteAndPreservesCancellationAndFatalErrors() {
         try {
-            assertTrue(GreatWallRoadGuard.protectOnFailure(new IllegalStateException("占地暂不可读")));
+            var unavailable = new IllegalStateException("占地暂不可读");
+            assertFalse(GreatWallRoadGuard.recoverQuery(unavailable, "point 1,64,2", () -> false));
+            assertTrue(GreatWallRoadGuard.recoverQuery(unavailable, "point 1,70,2", () -> true));
+            var pending = assertThrows(RoadChunkPlan.Deferred.class, () ->
+                    GreatWallRoadGuard.recoverQuery(unavailable, "point 1,64,2", () -> { throw unavailable; }));
+            assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(pending));
             var cancelled = new java.util.concurrent.CancellationException();
             assertSame(cancelled, assertThrows(java.util.concurrent.CancellationException.class,
-                    () -> GreatWallRoadGuard.protectOnFailure(new java.util.concurrent.CompletionException(cancelled))));
+                    () -> GreatWallRoadGuard.recoverQuery(new java.util.concurrent.CompletionException(cancelled),
+                            "cancelled", () -> { throw new AssertionError("取消后不能继续查询"); })));
             var fatal = new AssertionError("查询失败");
-            assertSame(fatal, assertThrows(AssertionError.class, () -> GreatWallRoadGuard.protectOnFailure(fatal)));
+            assertSame(fatal, assertThrows(AssertionError.class,
+                    () -> GreatWallRoadGuard.recoverQuery(fatal, "fatal", () -> false)));
         } finally {
             GreatWallRoadGuard.resetDiagnostics();
+        }
+    }
+
+    @Test
+    void brokenCoarseTemplateQueryStillChecksTheActualColumnAndHeight() {
+        var queries = new WallRoadAdapter.TemplateQueries() {
+            @Override public boolean biomeExcludesRoad(int x, int z) { return x == 8 && z == 9; }
+            @Override public boolean coarseMayAffect(int x, int z) { throw new IllegalStateException("粗筛不可用"); }
+            @Override public boolean blocks(int x, int y, int z) { return x == 1 && y == 70 && z == 2; }
+        };
+        try {
+            assertFalse(WallRoadAdapter.legacyTemplateOverlaps(1, 60, 2, 1, 64, 2, queries));
+            assertTrue(WallRoadAdapter.legacyTemplateOverlaps(1, 68, 2, 1, 72, 2, queries));
+            assertTrue(WallRoadAdapter.legacyTemplateOverlaps(8, 60, 9, 8, 64, 9, queries));
+        } finally {
+            GreatWallRoadGuard.resetDiagnostics();
+        }
+    }
+
+    @Test
+    void publicQueriesRecoverUsingIndependentColumnsAndRanges(@TempDir Path folder) throws Exception {
+        try (var loader = linkedGuard(folder)) {
+            var api = loader.loadClass("local.plaincraft.greatwall.api.WallRoadApi");
+            var guard = loader.loadClass(GreatWallRoadGuard.class.getName());
+            api.getField("pointFailure").setBoolean(null, true);
+            assertFalse(query(guard, "blocks", 1, 64, 2));
+            assertFalse(query(guard, "biomeExcludesRoad", 1, 2));
+            assertFalse(query(guard, "blocksWithin", 1, 64, 2, 5));
+            api.getField("entity").setBoolean(null, true);
+            assertTrue(query(guard, "blocks", 1, 70, 2));
+            assertFalse(query(guard, "blocks", 1, 64, 2), "实体高度之外仍应放行");
+            assertTrue(query(guard, "blocksWithin", 1, 70, 2, 5));
+            assertEquals(-2, api.getField("solidMinX").getInt(null), "范围接口自带两格余量，不能再次扩宽");
+            api.getField("biome").setBoolean(null, true);
+            assertTrue(query(guard, "blocks", 8, 1000, 9), "确认的长城群系仍整列停铺");
+
+            api.getField("entity").setBoolean(null, false);
+            api.getField("biome").setBoolean(null, false);
+            api.getField("pointFailure").setBoolean(null, false);
+            api.getField("rangeFailure").setBoolean(null, true);
+            api.getField("coarseFailure").setBoolean(null, true);
+            assertFalse(query(guard, "templateOverlaps", 1, 60, 2, 1, 64, 2));
+            assertFalse(query(guard, "densityBlocks", 1, 64, 2), "粗筛故障后必须由实际列高决定");
+            api.getField("entity").setBoolean(null, true);
+            assertTrue(query(guard, "templateOverlaps", 1, 68, 2, 1, 72, 2));
+        }
+    }
+
+    @Test
+    void unresolvedPublicQueriesDeferPavingAndOnlySkipOptionalDecorations(@TempDir Path folder) throws Exception {
+        try (var loader = linkedGuard(folder)) {
+            var api = loader.loadClass("local.plaincraft.greatwall.api.WallRoadApi");
+            var guard = loader.loadClass(GreatWallRoadGuard.class.getName());
+            api.getField("pointFailure").setBoolean(null, true);
+            api.getField("rangeFailure").setBoolean(null, true);
+            assertThrows(RoadChunkPlan.Deferred.class, () -> query(guard, "blocks", 1, 64, 2));
+            assertThrows(RoadChunkPlan.Deferred.class, () -> query(guard, "biomeExcludesRoad", 1, 2));
+            assertThrows(RoadChunkPlan.Deferred.class, () -> query(guard, "templateOverlaps", 1, 60, 2, 1, 64, 2));
+            var channel = loader.loadClass(GreatWallRoadGuard.Ch.class.getName());
+            var blocksFor = guard.getMethod("blocksFor", channel, int.class, int.class, int.class);
+            for (String name : Arrays.asList("DECO", "BUOY")) {
+                assertTrue((boolean) blocksFor.invoke(null, channel.getField(name).get(null), 1, 64, 2));
+            }
+            var within = guard.getMethod("blocksWithinFor", channel, int.class, int.class, int.class, int.class);
+            assertTrue((boolean) within.invoke(null, channel.getField("DECO").get(null), 1, 64, 2, 3));
+            var failed = assertThrows(InvocationTargetException.class,
+                    () -> blocksFor.invoke(null, channel.getField("SURFACE").get(null), 1, 64, 2));
+            assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(failed.getCause()));
+        }
+    }
+
+    @Test
+    void unknownWallQueriesSkipTheRoadsideTemplateBeforeEnteringWorldGeneration(@TempDir Path folder) throws Exception {
+        try (var loader = linkedGuard(folder)) {
+            var api = loader.loadClass("local.plaincraft.greatwall.api.WallRoadApi");
+            api.getField("pointFailure").setBoolean(null, true);
+            api.getField("rangeFailure").setBoolean(null, true);
+            var type = loader.loadClass("net.shiroha233.roadweaver.structures.pieces.SimpleTemplatePiece");
+            var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+            unsafe.setAccessible(true);
+            var template = ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(type);
+            var bounds = net.minecraft.world.level.levelgen.structure.StructurePiece.class.getDeclaredField("boundingBox");
+            bounds.setAccessible(true);
+            bounds.set(template, new net.minecraft.world.level.levelgen.structure.BoundingBox(1, 60, 2, 1, 64, 2));
+            // 未提供真实世界，进入父类放置就会失败，必须在公开落块入口直接跳过可选模板。
+            var place = Arrays.stream(type.getDeclaredMethods()).filter(method -> method.getName().equals("postProcess"))
+                    .findFirst().orElseThrow();
+            place.invoke(template, new Object[7]);
+        }
+    }
+
+    /** 隔离加载真实道路和模板入口，只替换长城公开 API，避免修改进程中的守卫状态。 */
+    private static URLClassLoader linkedGuard(Path folder) throws Exception {
+        var source = folder.resolve("WallRoadApi.java");
+        Files.writeString(source, """
+                package local.plaincraft.greatwall.api;
+                public final class WallRoadApi {
+                    public static boolean pointFailure, rangeFailure, coarseFailure, entity, biome;
+                    public static int solidMinX;
+                    private static void point() { if (pointFailure) throw new IllegalStateException("点查询故障"); }
+                    private static void range() { if (rangeFailure) throw new IllegalStateException("范围查询故障"); }
+                    public static boolean blocks(int x, int y, int z) { point(); return entity && y == 70; }
+                    public static boolean blocksWithin(int x, int y, int z, int radius) { return blocks(x, y, z); }
+                    public static boolean biomeExcludesRoad(int x, int z) { point(); return biome && x == 8 && z == 9; }
+                    public static boolean biomeExcludesRoad(int x, int z, int radius) { return biomeExcludesRoad(x, z); }
+                    public static boolean biomeExcludesRoadBox(int x0, int z0, int x1, int z1) {
+                        range(); return biome && x0 <= 8 && x1 >= 8 && z0 <= 9 && z1 >= 9;
+                    }
+                    public static boolean blocksVolume(int x0, int y0, int z0, int x1, int y1, int z1) {
+                        range(); solidMinX = x0; return entity && y0 <= 70 && y1 >= 70;
+                    }
+                    public static boolean coarseMayAffect(int x, int z) {
+                        if (coarseFailure) throw new IllegalStateException("粗筛故障"); return entity;
+                    }
+                }
+                """);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-encoding", "UTF-8", "-d", folder.toString(), source.toString()));
+        var urls = new java.net.URL[]{folder.toUri().toURL(), GreatWallRoadGuard.class.getProtectionDomain().getCodeSource().getLocation()};
+        return new URLClassLoader(urls, GreatWallReadinessApiTest.class.getClassLoader()) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith(GreatWallRoadGuard.class.getName()) || name.startsWith(WallRoadAdapter.class.getName())
+                        || name.equals("net.shiroha233.roadweaver.structures.pieces.SimpleTemplatePiece")
+                        || name.equals("local.plaincraft.greatwall.api.WallRoadApi")) {
+                    synchronized (getClassLoadingLock(name)) {
+                        var loaded = findLoadedClass(name);
+                        if (loaded == null) loaded = findClass(name);
+                        if (resolve) resolveClass(loaded);
+                        return loaded;
+                    }
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+    }
+
+    private static boolean query(Class<?> guard, String method, int... coordinates) throws Exception {
+        var parameters = Collections.nCopies(coordinates.length, int.class).toArray(Class<?>[]::new);
+        try {
+            return (boolean) guard.getMethod(method, parameters).invoke(null, Arrays.stream(coordinates).boxed().toArray());
+        } catch (InvocationTargetException wrapped) {
+            if (wrapped.getCause() instanceof RuntimeException failure) throw failure;
+            if (wrapped.getCause() instanceof Error failure) throw failure;
+            throw wrapped;
         }
     }
 

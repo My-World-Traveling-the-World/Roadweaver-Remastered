@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,11 +49,11 @@ final class LocalRouteSearch {
     private final AccurateHeightSampler sampler;
     private final PathfindingCostConfig config;
     private final Window window;
+    private final Map<Long, AccurateHeightSample> sampledColumns = new Long2ObjectOpenHashMap<>();
     private Terrain terrain;
 
-    // 同一窗口内可切换走法和边障碍，路幅、坡限、结构净距或水价改变则重新准备。
-    private record TerrainInputs(Bounds bounds, int roadWidth, int profilePerTwo, int structureClearance,
-            boolean localStructureDetour, WaterCostModel.LocalCosts costs) {}
+    // 路宽、坡限和费用各趟独立，只有采样范围与离网端点会改变地形请求。
+    private record TerrainInputs(Bounds bounds, boolean pinnedEndpoints) {}
 
     private record Terrain(TerrainInputs inputs,
             Map<Long, AccurateHeightSample> samples, Long2ObjectOpenHashMap<Integer> heights, int[] riverDistances) {}
@@ -203,24 +204,37 @@ final class LocalRouteSearch {
 
     /** 水域预查早于搜索窗口，单独记录这里的采样异常，原异常由调用方处理。 */
     private boolean checkCorridorWater() {
-        if (!diagnosticsEnabled()) return corridorTouchesWater(original, sampler);
         long start = System.nanoTime();
         try {
-            boolean wet = corridorTouchesWater(original, sampler);
-            long elapsedUs = (System.nanoTime() - start) / 1_000L;
-            String scope = original.getFirst() + "->" + original.getLast();
-            if (RoadFlowDiagnostics.enabled()) {
-                RoadFlowDiagnostics.log("route.local_search.water_precheck", scope,
-                        "stations=" + original.size() + " wet=" + wet + " sample_us=" + elapsedUs);
-            } else {
-                AccurateGradeRepairPlanner.LOGGER.info("【局修走廊水域预查】 [ROAD-LOCAL-WATER] start={} goal={} stations={} wet={} sampleUs={}",
-                        original.getFirst(), original.getLast(), original.size(), wet, elapsedUs);
-            }
+            int previousColumns = sampledColumns.size();
+            var samples = sampleColumns(original, null);
+            boolean wet = original.stream().anyMatch(pos -> WaterCostModel.isWetColumn(
+                    samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()))));
+            LocalSearchTrace.waterPrecheck(original, wet, start, sampledColumns.size() - previousColumns);
             return wet;
         } catch (RuntimeException failure) {
             traceFailure("water", failure, start);
             throw failure;
         }
+    }
+
+    /** 水域预查与各趟搜索共用已确认样本，只请求缺列，不缓存未命中。 */
+    private Map<Long, AccurateHeightSample> sampleColumns(Collection<BlockPos> requests, LocalSearchTrace trace) {
+        var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(requests.size());
+        var missing = new ArrayList<BlockPos>();
+        for (var position : requests) {
+            long column = key(position.getX(), position.getZ());
+            var sample = sampledColumns.get(column);
+            if (sample == null) missing.add(position);
+            else samples.put(column, sample);
+        }
+        if (trace != null) trace.sampled = missing.size();
+        if (!missing.isEmpty()) {
+            var fresh = sampler.samplePositions(missing);
+            sampledColumns.putAll(fresh);
+            samples.putAll(fresh);
+        }
+        return samples;
     }
 
     /** 后端缺列会在返回采样表之前抛出异常，保留原消息中的坐标和中断状态。 */
@@ -252,20 +266,6 @@ final class LocalRouteSearch {
                 + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
     }
 
-    /** 走廊水深大于一格时启用前置陆路比选，无可检查路径时仍尝试。 */
-    static boolean corridorTouchesWater(List<BlockPos> original, AccurateHeightSampler sampler) {
-        if (original == null || original.size() < 2 || sampler == null) return true;
-        List<BlockPos> requests = new ArrayList<>(original.size());
-        for (BlockPos pos : original) {
-            if (pos != null) requests.add(pos);
-        }
-        if (requests.isEmpty()) return true;
-        Map<Long, AccurateHeightSample> samples = sampler.samplePositions(requests);
-        for (BlockPos pos : requests) {
-            if (WaterCostModel.isWetColumn(samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ())))) return true;
-        }
-        return false;
-    }
     /** 单趟搜索，禁水开关仅用于前置陆路比选。 */
     static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
             PathfindingCostConfig config, Window window, Constraints constraints, boolean wetBlocked,
@@ -360,7 +360,7 @@ final class LocalRouteSearch {
             searchStartedAt = System.nanoTime();
             waterCosts = WaterCostModel.captureLocalCosts();
             boolean localStructureDetour = constraints.localStructureDetour();
-            var inputs = new TerrainInputs(bounds, roadWidth, profilePerTwo, structureClearance, localStructureDetour, waterCosts);
+            var inputs = new TerrainInputs(bounds, pinnedEndpoints);
             if (terrain != null && !terrain.inputs().equals(inputs)) terrain = null;
             var requests = terrain == null
                     ? bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints) : null;
@@ -391,7 +391,7 @@ final class LocalRouteSearch {
             lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();
             if (terrain == null) {
                 if (trace != null) trace.startSampling();
-                samples = sampler.samplePositions(requests);
+                samples = sampleColumns(requests, trace);
                 if (trace != null) trace.endSampling();
                 TaskFailures.throwIfInterrupted();
                 heights = new Long2ObjectOpenHashMap<>(columns);
@@ -401,17 +401,18 @@ final class LocalRouteSearch {
                     if (sample != null) heights.put(column, Integer.valueOf(sampler.surfaceHeight(sample)));
                     else if (trace != null) trace.missing(request);
                 }
-                riverDistanceField = waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0
-                        ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
-                // 缺列允许下一趟补采，避免把暂时缺失的接点永久判为无路。
-                if (heights.size() == columns) terrain = new Terrain(inputs, samples, heights, riverDistanceField);
-                else RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
+                riverDistanceField = null;
             } else {
                 samples = terrain.samples();
                 heights = terrain.heights();
                 riverDistanceField = terrain.riverDistances();
                 if (trace != null) trace.reused = true;
             }
+            if (riverDistanceField == null && waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0)
+                riverDistanceField = WaterCostModel.buildRiverDistanceField(bounds, step, samples);
+            // 缺列允许下一趟补采；水价改变只重算费用或首次需要的距离场。
+            if (heights.size() == columns) terrain = new Terrain(inputs, samples, heights, riverDistanceField);
+            else RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
             riverDistanceGridW = riverDistanceField == null ? 0
                     : (bounds.maxX() - bounds.minX()) / step + 1;
 

@@ -5,6 +5,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -12,7 +15,7 @@ import org.slf4j.LoggerFactory;
  * 道路侧访问长城只读守卫的唯一入口。
  *
  * <p>通过编译期只读API查询长城占地，未安装时由 {@link WallRoadAdapter} 的可用性检测跳过。
- * 模板粗筛和精确写块查询遇到普通故障时均保留保护，避免在未知占地上施工。
+ * 普通查询故障改用独立范围查询复核，仍未知时交回输入重试，避免制造永久停铺缺口。
  */
 public final class GreatWallRoadGuard {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/GreatWallRoadGuard");
@@ -27,7 +30,7 @@ public final class GreatWallRoadGuard {
     private static final Map<Ch, AtomicLong> SKIPS = new ConcurrentHashMap<>();
     private static final Set<Long> CONTACT_CELLS = ConcurrentHashMap.newKeySet();
     private static volatile boolean blockedLogged;
-    private static volatile boolean failureLogged;
+    private static final Map<String, AtomicLong> QUERY_FAILURES = new ConcurrentHashMap<>();
 
     private GreatWallRoadGuard() {
     }
@@ -64,7 +67,7 @@ public final class GreatWallRoadGuard {
         CONTACT_CELLS.clear();
         SKIPS.clear();
         blockedLogged = false;
-        failureLogged = false;
+        QUERY_FAILURES.clear();
         coarseHits = 0L;
     }
 
@@ -78,7 +81,8 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            return protectOnFailure(failure);
+            return recoverQuery(failure, "point " + x + "," + y + "," + z,
+                    () -> WallRoadAdapter.templateOverlaps(x, y, z, x, y, z));
         }
     }
 
@@ -88,18 +92,37 @@ public final class GreatWallRoadGuard {
         try {
             return WallRoadAdapter.biomeExcludesRoad(x, z);
         } catch (Throwable failure) {
-            return protectOnFailure(failure);
+            return recoverQuery(failure, "biome " + x + "," + z,
+                    () -> WallRoadAdapter.biomeExcludesRoadBox(x, z, x, z));
         }
     }
 
-    /** 查询故障时保留墙体，取消及致命错误交还调用方。 */
-    static boolean protectOnFailure(Throwable failure) {
-        net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
-        if (!failureLogged) {
-            failureLogged = true;
-            LOGGER.warn("【长城保护查询失败，本次保留墙体】 {}", failure.toString());
+    /** 只有独立查询确认的实体才算阻挡，两路都未知时由原施工队列或规划入口重试。 */
+    static boolean recoverQuery(Throwable failure, String query, BooleanSupplier fallback) {
+        TaskFailures.rethrowIfCancelledOrFatal(failure);
+        try {
+            boolean stopped = fallback.getAsBoolean();
+            noteQueryFailure(query, stopped ? "confirmed_hit" : "confirmed_clear", failure);
+            return stopped;
+        } catch (Throwable unavailable) {
+            TaskFailures.rethrowIfCancelledOrFatal(unavailable);
+            noteQueryFailure(query, "unknown_retry", unavailable);
+            throw new RoadChunkPlan.Deferred();
         }
+    }
+
+    /** 粗筛未知只要求精查，不能直接当作实体或群系命中。 */
+    static boolean coarseOnFailure(Throwable failure, String query) {
+        TaskFailures.rethrowIfCancelledOrFatal(failure);
+        noteQueryFailure(query, "precise_required", failure);
         return true;
+    }
+
+    private static void noteQueryFailure(String query, String outcome, Throwable failure) {
+        long count = QUERY_FAILURES.computeIfAbsent(outcome, unused -> new AtomicLong()).incrementAndGet();
+        if ((count & (count - 1)) == 0)
+            LOGGER.warn("【长城查询异常复核】 [ROAD-WALL-QUERY] count={} query={} outcome={} error={}",
+                    count, query, outcome, failure.toString());
     }
 
     /** 同上，余量自定义（灯柱/路牌这类横向有伸展的道具用 3）。 */
@@ -111,13 +134,31 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            return protectOnFailure(failure);
+            return recoverQuery(failure, "radius " + x + "," + y + "," + z + " r=" + radius, () -> {
+                long biomeReach = Math.max(0, radius);
+                // 实体范围接口自带两格余量，复核时扣除该余量，保持原调用半径。
+                long solidReach = Math.max(0, radius - 2L);
+                return WallRoadAdapter.biomeExcludesRoadBox(coordinate(x - biomeReach), coordinate(z - biomeReach),
+                        coordinate(x + biomeReach), coordinate(z + biomeReach))
+                        || WallRoadAdapter.blocksVolume(coordinate(x - solidReach), y, coordinate(z - solidReach),
+                                coordinate(x + solidReach), y, coordinate(z + solidReach));
+            });
         }
+    }
+
+    private static int coordinate(long value) {
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, value));
     }
 
     /** 带通道标记的 blocks（用于计数与交界点上报）。 */
     public static boolean blocksFor(Ch ch, int x, int y, int z) {
-        boolean stopped = blocks(x, y, z);
+        boolean stopped;
+        try {
+            stopped = blocks(x, y, z);
+        } catch (RoadChunkPlan.Deferred unavailable) {
+            if (ch != Ch.DECO && ch != Ch.BUOY) throw unavailable;
+            return true;
+        }
         if (stopped) {
             note(ch);
             if (ch == Ch.SURFACE) recordContact(x, y, z);
@@ -127,7 +168,13 @@ public final class GreatWallRoadGuard {
 
     /** 带通道标记的 blocksWithin。 */
     public static boolean blocksWithinFor(Ch ch, int x, int y, int z, int radius) {
-        boolean stopped = blocksWithin(x, y, z, radius);
+        boolean stopped;
+        try {
+            stopped = blocksWithin(x, y, z, radius);
+        } catch (RoadChunkPlan.Deferred unavailable) {
+            if (ch != Ch.DECO && ch != Ch.BUOY) throw unavailable;
+            return true;
+        }
         if (stopped) note(ch);
         return stopped;
     }
@@ -140,7 +187,7 @@ public final class GreatWallRoadGuard {
             if (hit) noteCoarseHit();
             return hit;
         } catch (Throwable failure) {
-            return protectOnFailure(failure);
+            return coarseOnFailure(failure, "coarse " + x + "," + z);
         }
     }
 
@@ -152,7 +199,9 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            return protectOnFailure(failure);
+            return recoverQuery(failure, "template " + minX + "," + minY + "," + minZ
+                            + ".." + maxX + "," + maxY + "," + maxZ,
+                    () -> WallRoadAdapter.legacyTemplateOverlaps(minX, minY, minZ, maxX, maxY, maxZ));
         }
     }
 

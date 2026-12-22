@@ -81,7 +81,7 @@ public final class RoadChunkPlan {
         if (!isAvailable()) throw new Deferred();
     }
 
-    public static final class Deferred extends RuntimeException {
+    public static final class Deferred extends net.shiroha233.roadweaver.util.RoadInputUnavailableException {
         // 已有编译失败诊断；正常重试不重复构造异常栈或把临时状态报成施工失败。
         public Deferred() { super("道路区块计划暂不可用", null, false, false); }
     }

@@ -67,18 +67,18 @@ final class HeightDetourGeometryTest {
             }));
             assertTrue(rejected.size() > 3, "完整验收遭拒后仍应使用本窗口的剩余额度");
             assertFalse(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
-            assertEquals(113 + path.size(), requests.get() - before, "禁水和过水两趟只采一次半径十二的圆窗");
+            assertEquals(113, requests.get() - before, "预查与禁水、过水搜索共用半径十二圆窗的全部列");
             var route = search.findLocalRoute(tunnel, candidate -> true);
             assertNotNull(route);
             assertTrue(route.stream().allMatch(p -> p.getZ() == 0), "洞内走法仍须执行自己的障碍检查");
             assertEquals(rejected.getFirst(), route, "地表已拒的路线在新走法中仍能独立验收");
-            assertEquals(113 + 2 * path.size(), requests.get() - before, "切换走法只重查原走廊水深");
+            assertEquals(113, requests.get() - before, "切换洞内走法继续复用预查列和窗口高度");
             settings.planning().setRiverProximityRadius(0);
             assertNotNull(search.findLocalRoute(tunnel, null));
-            assertEquals(2 * 113 + 3 * path.size(), requests.get() - before, "水价改变须重新准备距离场和列");
+            assertEquals(113, requests.get() - before, "水价改变只更新费用和所需距离场，不必重查地形列");
             var wider = new LocalRouteSearch.Constraints(tunnel.obstacle(), true, 0, 100, false, 5, 1);
             assertNotNull(search.findLocalRoute(wider, null));
-            assertEquals(3 * 113 + 4 * path.size(), requests.get() - before, "改变路幅后不能沿用上一组施工约束的缓存");
+            assertEquals(113, requests.get() - before, "改变路幅继续复用地形，各趟仍重新执行施工约束");
         } finally {
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
             SearchBudgetPolicy.consumeLocalSearchDiag();

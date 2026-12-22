@@ -171,12 +171,10 @@ public final class RouteRefinementOps {
                     : ConflictWindowOps.conflictSamplingWindows(level, connection, padding,
                             originalPath, failure == null ? null : failure.repairCenter());
             if (localWindows.isEmpty()) {
-                RoadPlanningService.LOGGER.warn("【没有识别出局部冲突，跳过大范围端点扫描】 " + "RoadWeaver local route refinement skipped broad endpoint scan: "
-                                + "no local conflict was identified connection={}->{}",
+                RoadPlanningService.LOGGER.warn("【没有识别出局部冲突，保留粗稿交回定稿复核】 " + "RoadWeaver local route refinement skipped broad endpoint scan: "
+                                + "no local conflict was identified action=retain_draft connection={}->{}",
                         connection.from(), connection.to());
-                // 没有局部修复窗口时交给有界候补阶段，避免把局修变成整路重复生成。
-
-                PlannedPathCache.discard(level, key);
+                // 未定位冲突不能证明粗稿无效，后续生成仍按正式施工约束复核。
                 continue;
             }
             originalPaths.put(connection, PlannedRoute.freeze(originalPath));
@@ -331,6 +329,7 @@ public final class RouteRefinementOps {
                         new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
                 int candidateIndex = 0;
                 long lastPlanMillis = 0L;
+                long totalPlanMillis = 0L;
                 for (LocalRouteSlice slice : slices) {
                     if (!ConnectionRecoveryBudget.hasTime()) break;
                     candidateIndex++;
@@ -350,15 +349,16 @@ public final class RouteRefinementOps {
                         result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
                     } finally {
                         lastPlanMillis = (System.nanoTime() - planStartedAt) / 1_000_000L;
+                        totalPlanMillis += lastPlanMillis;
                     }
                     List<BlockPos> localPath = result.paths().get(localConnection);
                     if (localPath == null || localPath.size() < 2) {
                         RoadPlanningService.LOGGER.info("【局部拼接未找到路径，拒绝该候选】 " + "RoadWeaver local splice rejected no_path candidate={}/{} step={} radius={} "
-                                        + "bounds=[{},{} -> {},{}] slice={}..{} localEndpoints={}->{} planMs={} connection={}->{}",
+                                        + "bounds=[{},{} -> {},{}] slice={}..{} localEndpoints={}->{} planMs={} totalPlanMs={} connection={}->{}",
                                 candidateIndex, slices.size(), localStep, window.radius(),
                                 bounds[0], bounds[1], bounds[2], bounds[3],
                                 slice.startIndex(), slice.endIndex(), slice.start(), slice.end(),
-                                lastPlanMillis, connection.from(), connection.to());
+                                lastPlanMillis, totalPlanMillis, connection.from(), connection.to());
                         continue;
                     }
                     List<BlockPos> merged = RoadPlanningService.spliceRouteSlice(originalPath, slice.startIndex(),
@@ -369,14 +369,15 @@ public final class RouteRefinementOps {
                             Map.of(connection, merged));
                     currentPath.set(merged);
                     RoadPlanningService.LOGGER.info("【局部路径拼接已接受】 " + "RoadWeaver local splice accepted: candidate={}/{} step={} radius={} "
-                                    + "localNodes={} routeNodes={} -> {} planMs={} connection={}->{}",
+                                    + "localNodes={} routeNodes={} -> {} planMs={} totalPlanMs={} connection={}->{}",
                             candidateIndex, slices.size(), localStep, window.radius(), localPath.size(),
-                            originalPath.size(), merged.size(), lastPlanMillis,
+                            originalPath.size(), merged.size(), lastPlanMillis, totalPlanMillis,
                             connection.from(), connection.to());
                     return;
                 }
                 throw new NoSplicePath(profileFailure, window, "local splice planner returned no usable candidate path"
                         + " center=" + window.center() + " radius=" + window.radius()
+                        + " attempted=" + candidateIndex + "/" + slices.size() + " totalPlanMs=" + totalPlanMillis
                         + " bounds=" + java.util.Arrays.toString(bounds)
                         + " connection=" + connection.from() + "->" + connection.to());
             }

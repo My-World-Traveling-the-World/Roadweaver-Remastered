@@ -91,6 +91,10 @@ class ConnectionRecoveryBudgetTest {
         assertEquals(RouteFailureScope.Reason.NO_FEASIBLE, RouteFailureScope.reason(conflict));
         assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(
                 new java.util.concurrent.CompletionException(new java.io.IOException("模拟缺输入"))));
+        assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(
+                new net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException("快照待补齐")));
+        assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(
+                new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred()));
         assertEquals(RouteFailureScope.Reason.DEADLINE, RouteFailureScope.classify(new java.util.concurrent.TimeoutException()));
         assertEquals(RouteFailureScope.Reason.ERROR, RouteFailureScope.classify(new IllegalStateException()));
         assertThrows(CancellationException.class, () -> RouteFailureScope.classify(new CancellationException()));

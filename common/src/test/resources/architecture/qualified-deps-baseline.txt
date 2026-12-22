@@ -11,7 +11,7 @@ client -> persistence 1
 client -> route 31
 client -> runtime 2
 client -> util 1
-compat -> util 7
+compat -> util 6
 config -> pathfinding 8
 decoration -> compat 16
 decoration -> core 1
@@ -46,7 +46,7 @@ pathlogic -> persistence 2
 pathlogic -> planning 1
 pathlogic -> runtime 3
 pathlogic -> search 1
-pathlogic -> util 11
+pathlogic -> util 12
 pathlogic -> worldgen 9
 persistence -> core 1
 persistence -> runtime 1
@@ -79,4 +79,4 @@ worldgen -> api 1
 worldgen -> config 1
 worldgen -> pathlogic 1
 worldgen -> persistence 2
-worldgen -> util 4
+worldgen -> util 5

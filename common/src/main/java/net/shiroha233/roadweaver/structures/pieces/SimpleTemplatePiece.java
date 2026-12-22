@@ -36,6 +36,7 @@ import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.structures.data.LootConfig;
 import net.shiroha233.roadweaver.structures.data.MobSpawnRule;
+import net.shiroha233.roadweaver.util.RoadInputUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -129,8 +130,15 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                            BoundingBox box,
                            ChunkPos chunkPos,
                            BlockPos pivot) {
-        if (overlapsWallGuard()) {
-            LOGGER.warn("【模板占地与长城保护范围重叠，跳过模板】 " + "RoadWeaver template skipped: wall guard overlap template={} at {}",
+        try {
+            if (overlapsWallGuard()) {
+                LOGGER.warn("【模板占地与长城保护范围重叠，跳过模板】 " + "RoadWeaver template skipped: wall guard overlap template={} at {}",
+                        templateId, templatePosition);
+                return;
+            }
+        } catch (RoadInputUnavailableException unavailable) {
+            // 路边建筑属于可选装饰，保护输入未知时跳过模板，不中断区块生成。
+            LOGGER.warn("【长城保护暂未确认，跳过本次路边模板】 template={} at {} reason=wall_input_unavailable",
                     templateId, templatePosition);
             return;
         }

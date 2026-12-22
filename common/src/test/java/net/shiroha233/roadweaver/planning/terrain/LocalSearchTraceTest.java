@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
@@ -92,6 +93,7 @@ final class LocalSearchTraceTest {
         String stopped = lines.getFirst();
         assertTrue(stopped.contains("stop=no_path"), stopped);
         assertTrue(stopped.contains("requested=45 terrain=sampled"), stopped);
+        assertTrue(stopped.contains("sampleRequests=43 sampleReuse=2"), stopped);
         assertTrue(stopped.contains("obstacle=8 "), stopped);
         assertTrue(stopped.contains("offered=0 "), stopped);
         var route = search.findLocalRoute(open(), candidate -> true);
@@ -105,6 +107,32 @@ final class LocalSearchTraceTest {
         System.clearProperty(LocalSearchTrace.PROPERTY);
         assertEquals(route, search.findLocalRoute(open(), candidate -> true));
         assertEquals(2, lines.size());
+    }
+
+    @Test void changingConstructionConstraintsReusesTerrainButRechecksTheRoute() {
+        var settings = ConfigService.routeSettings().snapshot();
+        settings.planning().setRiverProximityPenalty(0);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var blocked = new LocalRouteSearch.Constraints((from, to) -> true, false, 0,
+                    Integer.MIN_VALUE, false, 3, 1);
+            assertNull(search.findLocalRoute(blocked, null));
+            settings.planning().setRiverProximityPenalty(8);
+            var wider = new LocalRouteSearch.Constraints((from, to) -> false, false, 4,
+                    Integer.MIN_VALUE, true, 5, 2);
+            assertNotNull(search.findLocalRoute(wider, candidate -> true));
+            String found = lines.getLast();
+            assertTrue(found.contains("terrain=reused"), found);
+            assertTrue(found.contains("sampleRequests=0 sampleReuse=45"), found);
+            assertTrue(found.contains("accepted=1 rejected=0"), found);
+        }
+    }
+
+    @Test void missingPrecheckColumnCanBeFilledOnTheNextAttempt() {
+        omitGoal = true;
+        assertThrows(IllegalStateException.class, () -> search.findLocalRoute(open(), candidate -> true));
+        omitGoal = false;
+        assertNotNull(search.findLocalRoute(open(), candidate -> true));
+        assertTrue(lines.getLast().contains("stop=found"), lines.toString());
     }
 
     @Test void missingSampleReportsTheBackendColumnAndPropagates() {

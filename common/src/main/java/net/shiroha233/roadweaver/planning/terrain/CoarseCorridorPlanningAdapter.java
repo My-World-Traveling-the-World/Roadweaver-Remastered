@@ -47,7 +47,6 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final boolean DRAFT_TIMINGS = Boolean.getBoolean("roadweaver.draftTimings");
     static final int FIRST_RADIUS = 256;
     static final int RETRY_RADIUS = 640;
-    private static final int FINE_RETRY_RADIUS = 128;
     private static final int MAX_FRONTIER_TILES = 6;
 
     @Override
@@ -416,10 +415,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         }
     }
 
-    /** 先找附近入口，近处逐格仍不通才回到已采过的远端走廊。 */
+    /** 细化至少保留首轮粗网格范围，附近逐格仍不通才回到已采的远端走廊。 */
     static RawPathSearch.Draft refineCorridor(int initialStep, RawPathSearch.Draft first,
             java.util.function.BiFunction<Integer, Integer, RawPathSearch.Draft> search) {
-        for (int radius : new int[]{FINE_RETRY_RADIUS, RETRY_RADIUS}) {
+        for (int radius : new int[]{FIRST_RADIUS, RETRY_RADIUS}) {
             int step = initialStep;
             while (step > 1) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException();

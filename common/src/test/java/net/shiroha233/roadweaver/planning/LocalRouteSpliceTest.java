@@ -2,14 +2,21 @@ package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
@@ -17,7 +24,9 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute.Mode;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,6 +35,46 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
+    @Test
+    @SuppressWarnings("unchecked")
+    void missingConflictWindowKeepsTheDraftForTheNormalGenerationRetry() throws Exception {
+        var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafe.setAccessible(true);
+        var level = (DraftLevel) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(DraftLevel.class);
+        var connection = new StructureConnection(point(-8, 0), point(8, 0));
+        var path = List.of(connection.from(), point(0, 0), connection.to());
+        // 只装入内存粗稿，不读写世界或启动服务器。缺少存档指纹时生产入口也会使用这份内存稿。
+        var entryType = Class.forName(PlannedPathCache.class.getName() + "$Entry");
+        var entryConstructor = entryType.getDeclaredConstructor(String.class, List.class);
+        entryConstructor.setAccessible(true);
+        var memory = new ConcurrentHashMap<PlannedPathKey, Object>();
+        var key = PlannedPathKey.of(connection);
+        memory.put(key, entryConstructor.newInstance("", path));
+        var worldsField = PlannedPathCache.class.getDeclaredField("BY_LEVEL");
+        worldsField.setAccessible(true);
+        var worlds = (Map<ServerLevel, Object>) worldsField.get(null);
+        worlds.put(level, memory);
+        var settings = ConfigService.captureRouteSettings();
+        settings.structurePrediction().setStructureAvoidanceEnabled(false);
+        try (var ignored = ConfigService.useRouteSettings(settings)) {
+            RouteRefinementOps.refineInitialRoutesAsync(level, List.of(connection), 4, 2, Map.of()).join();
+            var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+            assertEquals(path, PlannedPathCache.find(level, connection, mode,
+                    settings.pathfindingCost().withPathGridStep(4)).orElseThrow());
+        } finally {
+            PlannedPathCache.clear(level);
+            TerrainSamplingSessions.clear(level);
+        }
+    }
+
+    /** 只提供内存粗稿读取需要的维度，任何真实世界访问均暴露为缺输入。 */
+    private static final class DraftLevel extends ServerLevel {
+        private DraftLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+        @Override public long getSeed() { return 20261222L; }
+        @Override public MinecraftServer getServer() { throw new IllegalStateException("离线粗稿没有服务器"); }
+    }
+
     @Test
     void onlyEndpointSlopeDeficitsRequestFullWidthUnitGuidance() {
         var base = new PathfindingCostConfig();
