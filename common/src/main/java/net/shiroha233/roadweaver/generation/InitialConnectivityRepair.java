@@ -39,7 +39,7 @@ final class InitialConnectivityRepair {
         var topology = InitialNetworkConnectivity.from(settled);
         var candidates = new ArrayList<StructureConnection>();
         var owners = new HashMap<PlannedPathKey, StructureConnection>();
-        var reservedEndpoints = new HashSet<Long>();
+        var reservedTargets = new HashSet<Long>();
         int inspected = 0;
         for (StructureConnection failed : targets) {
             // 失败和缺口共享八次检查、四条候补。已接通、手绘和删除的原边均免占预算。
@@ -53,11 +53,15 @@ final class InitialConnectivityRepair {
                 long from = flatKey(candidate.from().getX(), candidate.from().getZ());
                 long to = flatKey(candidate.to().getX(), candidate.to().getZ());
                 var key = PlannedPathKey.of(candidate);
-                if (reservedEndpoints.contains(from) || reservedEndpoints.contains(to)
+                long failedFrom = flatKey(failed.from().getX(), failed.from().getZ());
+                long failedTo = flatKey(failed.to().getX(), failed.to().getZ());
+                long target = from == failedFrom || from == failedTo ? to : from;
+                if (reservedTargets.contains(target)
                         || topology.connectedAtLayer(candidate.from(), candidate.to())
                         || owners.putIfAbsent(key, failed) != null) continue;
-                reservedEndpoints.add(from);
-                reservedEndpoints.add(to);
+                // 同一失败边允许共享游离端点，才能在第一条替代路线失败后继续尝试其它方向。
+                // 只锁定替代目标，避免不同失败边争抢同一接入点。
+                reservedTargets.add(target);
                 candidates.add(candidate);
                 if (candidates.size() >= MAX_CANDIDATES) break;
             }

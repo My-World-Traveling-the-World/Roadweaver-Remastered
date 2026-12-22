@@ -26,8 +26,8 @@ import java.util.Set;
 
 /** 为失败连接寻找有界替代端点与路线。 */
 public final class ConnectionFallbackService {
-    /** 每条失败路只选确定的替代候选，避免多轮换点与并发拓扑竞争。 */
-    public static final int MAX_CANDIDATES = 1;
+    /** 每条失败路最多保留三条确定候选，失败后允许继续尝试其它方向。 */
+    public static final int MAX_CANDIDATES = 3;
     private static final int SEARCH_RADIUS_BLOCKS = 1024;
 
     private ConnectionFallbackService() {
@@ -145,7 +145,8 @@ public final class ConnectionFallbackService {
         }
         graph.positions().forEach(candidatePositions::putIfAbsent);
 
-        Candidate best = null;
+        List<Candidate> forward = new ArrayList<>();
+        List<Candidate> rear = new ArrayList<>();
         for (BlockPos position : candidatePositions.values()) {
             if (position == null) continue;
             BlockPos candidate = flat(position);
@@ -157,16 +158,22 @@ public final class ConnectionFallbackService {
 
             int priority = candidatePriority(candidateKey, anchorComponent, graph);
             int sidePriority = directionSidePriority(failed, looseEndpoint, candidate);
-            // 开局只接已验收的对侧分量，允许最后从侧后方绕回。运行期避开反向活跃路线的循环依赖。
-            if (!requireAnchorComponent && sidePriority >= 2) continue;
             var replacement = new StructureConnection(looseEndpoint, candidate);
             long distance = horizontalDistanceSquared(looseEndpoint, candidate);
             if (distance > (long) radius * radius || occupied.contains(PlanningUtils.topologyKey(replacement))) continue;
             var next = new Candidate(replacement, priority, distance, sidePriority);
-            // 只有有望胜出的候选才查询禁用和失败历史；被排除不消耗名额。
-            if ((best == null || ORDER.compare(next, best) < 0) && allowed.test(replacement)) best = next;
+            if (!allowed.test(replacement)) continue;
+            if (!requireAnchorComponent && sidePriority >= 2) rear.add(next);
+            else forward.add(next);
         }
-        return best == null ? List.of() : List.of(best.connection());
+        // 运行期继续只交付一条同向候选，避免反向活跃路线形成循环依赖。
+        // 开局补边有已验收的对侧分量约束，可以保留三条候选，失败后继续尝试其它方向。
+        if (!requireAnchorComponent) {
+            if (forward.isEmpty()) return List.of();
+            return forward.stream().sorted(ORDER).limit(1).map(Candidate::connection).toList();
+        }
+        List<Candidate> ranked = forward;
+        return ranked.stream().sorted(ORDER).limit(MAX_CANDIDATES).map(Candidate::connection).toList();
     }
 
     private static final Comparator<Candidate> ORDER = Comparator.comparingInt(Candidate::sidePriority)

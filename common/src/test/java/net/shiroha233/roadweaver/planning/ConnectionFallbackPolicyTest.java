@@ -13,21 +13,27 @@ public final class ConnectionFallbackPolicyTest {
     }
 
     public static void main(String[] args) {
-        testOnlyOneCandidateIsReturned();
+        testBoundedAlternativesAreReturnedInStableOrder();
         testSameSideCandidateWinsAndOppositeSideIsRejected();
+        testRearDetourRemainsRuntimeGuarded();
         testGeneratingEndpointIsReserved();
         System.out.println("ConnectionFallbackPolicyTest: PASS");
     }
 
-    private static void testOnlyOneCandidateIsReturned() {
+    private static void testBoundedAlternativesAreReturnedInStableOrder() {
         StructureConnection failed = connection(0, 0, 100, 0, ConnectionStatus.FAILED);
         List<StructureConnection> ranked = ConnectionFallbackService.rankCandidates(
                 failed,
                 List.of(pos(80, 0), pos(80, 20), pos(80, -20)),
-                Set.of(PlanningUtils.pos2dKey(pos(-100, 0))),
-                List.of(support(0, 0, -100, 0)),
-                List.of());
-        require(ranked.size() <= 1, "fallback returned more than one candidate");
+                Set.of(),
+                List.of(support(0, 0, 80, 0), support(0, 0, 80, 20), support(0, 0, 80, -20)),
+                List.of(), true, 200);
+        require(ranked.size() == ConnectionFallbackService.MAX_CANDIDATES,
+                "fallback did not retain bounded alternatives");
+        require(sameXZ(ranked.get(0).to(), 80, 0), "nearest forward candidate was not first");
+        require(!sameXZ(ranked.get(0).to(), ranked.get(1).to())
+                        && !sameXZ(ranked.get(1).to(), ranked.get(2).to()),
+                "fallback alternatives repeated an endpoint");
     }
 
     private static void testSameSideCandidateWinsAndOppositeSideIsRejected() {
@@ -44,6 +50,17 @@ public final class ConnectionFallbackPolicyTest {
         BlockPos selected = ranked.getFirst().to();
         require(selected.getX() == 80 && selected.getZ() == 0,
                 "opposite-side candidate outranked same-side continuation");
+    }
+
+    private static void testRearDetourRemainsRuntimeGuarded() {
+        StructureConnection failed = connection(0, 0, 100, 0, ConnectionStatus.FAILED);
+        List<StructureConnection> ranked = ConnectionFallbackService.rankCandidates(
+                failed,
+                List.of(pos(200, 0)),
+                Set.of(PlanningUtils.pos2dKey(pos(-100, 0))),
+                List.of(support(0, 0, -100, 0)),
+                List.of());
+        require(ranked.isEmpty(), "runtime fallback admitted an unbounded rear detour");
     }
 
     private static void testGeneratingEndpointIsReserved() {
@@ -76,5 +93,13 @@ public final class ConnectionFallbackPolicyTest {
 
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
+    }
+
+    private static boolean sameXZ(BlockPos position, int x, int z) {
+        return position.getX() == x && position.getZ() == z;
+    }
+
+    private static boolean sameXZ(BlockPos position, BlockPos other) {
+        return position.getX() == other.getX() && position.getZ() == other.getZ();
     }
 }

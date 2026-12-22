@@ -120,6 +120,50 @@ class SpawnFirstRoutesTest {
     }
 
     @Test
+    void coarseQualityPrefersBuildableGentleDetourBeforeShortSteepRoute() {
+        var eastVillage = SPAWN.east(40);
+        var northVillage = SPAWN.north(40);
+        var steep = new StructureConnection(SPAWN.atY(0), eastVillage.atY(0));
+        var gentle = new StructureConnection(SPAWN.atY(0), northVillage.atY(0));
+        var tasks = List.of(steep, gentle);
+        var paths = Map.of(
+                steep, List.<BlockPos>of(SPAWN.atY(64), SPAWN.east(20).atY(84), eastVillage.atY(64)),
+                gentle, List.<BlockPos>of(SPAWN.atY(64), SPAWN.west(40).atY(66),
+                        SPAWN.west(20).north(20).atY(67), northVillage.atY(68)));
+        var split = SpawnFirstRoutes.chooseAfterCoarse(SPAWN, Set.of(pos2dKey(eastVillage), pos2dKey(northVillage)),
+                tasks, List.of(), paths, 3, 0);
+        assertEquals(List.of(gentle), split.first(), "粗稿质量排序应先看坡度和可施工性，最后才看长度");
+        assertEquals(List.of(steep), split.remaining());
+    }
+
+    @Test
+    void coarseQualityRejectsAZeroHorizontalVerticalJumpBeforeComparingLength() {
+        var westVillage = SPAWN.west(12);
+        var southVillage = SPAWN.south(80);
+        var verticalJump = new StructureConnection(SPAWN.atY(0), westVillage.atY(0));
+        var valid = new StructureConnection(SPAWN.atY(0), southVillage.atY(0));
+        var tasks = List.of(verticalJump, valid);
+        var paths = Map.of(
+                verticalJump, List.<BlockPos>of(SPAWN.atY(64), SPAWN.above(12), westVillage.atY(64)),
+                valid, List.<BlockPos>of(SPAWN.atY(64), SPAWN.south(40).atY(66), southVillage.atY(64)));
+        var split = SpawnFirstRoutes.chooseAfterCoarse(SPAWN, Set.of(pos2dKey(westVillage), pos2dKey(southVillage)),
+                tasks, List.of(), paths, 3, 0);
+        assertEquals(List.of(valid), split.first(), "不可施工的垂直跳站不能因为距离短而优先");
+    }
+
+    @Test
+    void coarseQualityTreatsCompletedApproachAsNeutralAndKeepsThePendingVillageLeg() {
+        var junction = SPAWN.east(24);
+        var village = junction.east(40);
+        var completed = new StructureConnection(SPAWN.atY(0), junction.atY(0), ConnectionStatus.COMPLETED);
+        var pending = new StructureConnection(junction.atY(0), village.atY(0));
+        var paths = Map.of(pending, List.<BlockPos>of(junction.atY(64), junction.east(20).atY(65), village.atY(64)));
+        var split = SpawnFirstRoutes.chooseAfterCoarse(SPAWN, Set.of(pos2dKey(village)), List.of(pending),
+                List.of(completed), paths, 3, 0);
+        assertEquals(List.of(pending), split.first());
+    }
+
+    @Test
     void preselectionOnlyExpandsOnceAlongPotentialSharedCrossings() {
         var first = new StructureConnection(SPAWN, SPAWN.east(1800));
         var parallel = new StructureConnection(SPAWN.north(536), first.to().north(536));

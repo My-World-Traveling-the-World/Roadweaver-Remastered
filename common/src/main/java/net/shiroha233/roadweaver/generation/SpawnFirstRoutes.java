@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.EnumMap;
 
 import static net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey;
 
@@ -38,9 +39,45 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         return select(level, tasks, connections, false);
     }
 
+    /**
+     * 开局只为粗采样保留出生点周围的四个主方向候选。
+     * 这里不判断最终路线优劣，真正的质量排序必须等粗稿带回高程和桥隧信息后进行。
+     */
+    public static SpawnFirstRoutes preselectDirections(ServerLevel level, List<StructureConnection> tasks,
+                                                       List<StructureConnection> connections) {
+        SpawnFirstRoutes base = select(level, tasks, connections, false);
+        if (base.connected() || base.first().isEmpty() || tasks.size() <= base.first().size()) return base;
+
+        Set<StructureConnection> eligible = automatic(level, tasks);
+        if (eligible.isEmpty()) return base;
+        BlockPos spawn = level.getSharedSpawnPos();
+        EnumMap<Direction, StructureConnection> directional = new EnumMap<>(Direction.class);
+        for (StructureConnection edge : eligible) {
+            Direction direction = directionFrom(spawn, edge);
+            if (direction == Direction.UNKNOWN) continue;
+            StructureConnection previous = directional.get(direction);
+            if (previous == null || compareDistance(spawn, edge, previous) < 0) {
+                directional.put(direction, edge);
+            }
+        }
+        Set<StructureConnection> selected = new HashSet<>(base.first());
+        selected.addAll(directional.values());
+        if (selected.size() <= base.first().size()) return base;
+
+        List<StructureConnection> first = tasks.stream().filter(selected::contains).toList();
+        List<StructureConnection> remaining = tasks.stream().filter(edge -> !selected.contains(edge)).toList();
+        return new SpawnFirstRoutes(first, remaining, false);
+    }
+
     public static SpawnFirstRoutes select(ServerLevel level, List<StructureConnection> tasks,
                                          List<StructureConnection> connections) {
         return select(level, tasks, connections, true);
+    }
+
+    /** 粗采样已经交付路径草稿后，按四方向质量选择首批路线。 */
+    public static SpawnFirstRoutes selectAfterCoarse(ServerLevel level, List<StructureConnection> tasks,
+                                                     List<StructureConnection> connections) {
+        return select(level, tasks, connections, true, true);
     }
 
     /** 只认可当前采样模式和配置下的有效粗稿，缺稿的批次要先准备结构与地形。 */
@@ -93,6 +130,12 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
 
     private static SpawnFirstRoutes select(ServerLevel level, List<StructureConnection> tasks,
                                           List<StructureConnection> connections, boolean readCache) {
+        return select(level, tasks, connections, readCache, false);
+    }
+
+    private static SpawnFirstRoutes select(ServerLevel level, List<StructureConnection> tasks,
+                                           List<StructureConnection> connections, boolean readCache,
+                                           boolean preferQuality) {
         BlockPos spawn = level.getSharedSpawnPos();
         var existing = new PublishedPavement(level, connections);
         var villages = existing.villages();
@@ -107,8 +150,13 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             TaskFailures.throwIfInterrupted();
             paths.put(edge, readDraft.apply(edge));
         }
+        int shareRadius = readCache ? 0 : shareRadius(settings);
+        if (preferQuality && readCache) {
+            return chooseAfterCoarse(spawn, villages, tasks, existing.confirmed(), paths,
+                    settings.roadAppearance().roadWidth(), shareRadius);
+        }
         return choose(spawn, villages, tasks, existing.confirmed(), paths, settings.roadAppearance().roadWidth(),
-                readCache ? 0 : shareRadius(settings));
+                shareRadius);
     }
 
     private static int shareRadius(ModConfig settings) {
@@ -160,6 +208,216 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             else remaining.add(edge);
         }
         return new SpawnFirstRoutes(List.copyOf(first), List.copyOf(remaining), false);
+    }
+
+    /** 粗稿齐备后再比较路线质量，长度只作为最后的稳定性排序项。 */
+    static SpawnFirstRoutes chooseAfterCoarse(BlockPos spawn, Set<Long> villages,
+                                              List<StructureConnection> tasks,
+                                              List<StructureConnection> existing,
+                                              Map<StructureConnection, List<BlockPos>> paths,
+                                              int width, int preselectShareRadius) {
+        if (paths.values().stream().noneMatch(path -> path != null && path.size() >= 2)) {
+            return choose(spawn, villages, tasks, existing, paths, width, preselectShareRadius);
+        }
+        var graph = new HashMap<Long, List<StructureConnection>>();
+        for (var edge : existing) {
+            if (edge.status() == ConnectionStatus.COMPLETED) link(graph, edge);
+        }
+        for (var edge : tasks) {
+            if (edge.status() == ConnectionStatus.PLANNED && paths.containsKey(edge)) link(graph, edge);
+        }
+        QualityCandidate best = bestQualityCandidate(spawn, villages, graph, paths);
+        if (best == null || best.score.missing() > 0) {
+            return choose(spawn, villages, tasks, existing, paths, width, preselectShareRadius);
+        }
+
+        var selected = new HashSet<StructureConnection>();
+        for (var step = best.state; step.edge != null; step = step.previous) {
+            if (step.edge.status() == ConnectionStatus.PLANNED) selected.add(step.edge);
+        }
+        if (selected.isEmpty()) return choose(spawn, villages, tasks, existing, paths, width, preselectShareRadius);
+        if (selected.size() < paths.size()) includeRelated(sharedSections(paths, Math.max(1, width)), selected);
+        var first = new ArrayList<StructureConnection>();
+        var remaining = new ArrayList<StructureConnection>();
+        for (var edge : tasks) {
+            if (selected.contains(edge)) first.add(edge);
+            else remaining.add(edge);
+        }
+        return new SpawnFirstRoutes(List.copyOf(first), List.copyOf(remaining), false);
+    }
+
+    private static QualityCandidate bestQualityCandidate(BlockPos spawn, Set<Long> villages,
+                                                         Map<Long, List<StructureConnection>> graph,
+                                                         Map<StructureConnection, List<BlockPos>> paths) {
+        long spawnKey = pos2dKey(spawn);
+        ArrayDeque<QualityState> queue = new ArrayDeque<>();
+        queue.add(new QualityState(spawnKey, 0, 0, 0, 0, 0, 0, 0, Direction.UNKNOWN,
+                null, null, Set.of(spawnKey), Set.of()));
+        EnumMap<Direction, QualityCandidate> byDirection = new EnumMap<>(Direction.class);
+        QualityCandidate unknown = null;
+        int explored = 0;
+        while (!queue.isEmpty() && explored++ < 4096) {
+            QualityState current = queue.removeFirst();
+            if (current.node != spawnKey && villages.contains(current.node)) {
+                var candidate = new QualityCandidate(current, current.score(spawn, current.node));
+                if (current.direction == Direction.UNKNOWN) unknown = better(unknown, candidate);
+                else byDirection.merge(current.direction, candidate, SpawnFirstRoutes::better);
+                continue;
+            }
+            if (current.used.size() >= 24) continue;
+            List<StructureConnection> edges = new ArrayList<>(graph.getOrDefault(current.node, List.of()));
+            edges.sort(SpawnFirstRoutes::compareStableEdge);
+            for (var edge : edges) {
+                if (current.used.contains(edge)) continue;
+                long other = current.node == pos2dKey(edge.from()) ? pos2dKey(edge.to()) : pos2dKey(edge.from());
+                if (current.nodes.contains(other)) continue;
+                List<BlockPos> path = paths.getOrDefault(edge, List.of());
+                RouteMetrics metrics = RouteMetrics.of(edge, path);
+                boolean build = edge.status() == ConnectionStatus.PLANNED;
+                Direction direction = current.direction == Direction.UNKNOWN
+                        ? directionFrom(spawn, edge) : current.direction;
+                Set<Long> nodes = new HashSet<>(current.nodes);
+                nodes.add(other);
+                Set<StructureConnection> used = new HashSet<>(current.used);
+                used.add(edge);
+                queue.addLast(current.extend(other, edge, metrics, build, direction, nodes, used));
+            }
+        }
+        QualityCandidate best = unknown;
+        for (QualityCandidate candidate : byDirection.values()) best = better(best, candidate);
+        return best;
+    }
+
+    private static QualityCandidate better(QualityCandidate left, QualityCandidate right) {
+        if (left == null) return right;
+        if (right == null) return left;
+        return QUALITY_ORDER.compare(left.score, right.score) <= 0 ? left : right;
+    }
+
+    private static final Comparator<QualityScore> QUALITY_ORDER = Comparator
+            .comparingInt(QualityScore::missing)
+            .thenComparingInt(QualityScore::hardFailures)
+            .thenComparingDouble(QualityScore::maxGrade)
+            .thenComparingDouble(QualityScore::gradeEnergy)
+            .thenComparingDouble(QualityScore::detour)
+            .thenComparingInt(QualityScore::complexity)
+            .thenComparingInt(QualityScore::turns)
+            .thenComparingDouble(QualityScore::length)
+            .thenComparingInt(score -> score.direction.ordinal())
+            .thenComparingLong(QualityScore::node);
+
+    private record QualityCandidate(QualityState state, QualityScore score) {}
+
+    private record QualityState(long node, int missing, int hardFailures, double maxGrade,
+                                double gradeEnergy, double length, int turns, int complexity,
+                                Direction direction, QualityState previous, StructureConnection edge,
+                                Set<Long> nodes, Set<StructureConnection> used) {
+        QualityState extend(long next, StructureConnection edge, RouteMetrics metrics, boolean build,
+                            Direction firstDirection, Set<Long> nextNodes, Set<StructureConnection> nextUsed) {
+            int nextMissing = missing + (build && !metrics.valid ? 1 : 0);
+            return new QualityState(next,
+                    nextMissing,
+                    hardFailures + (build ? metrics.hardFailures : 0),
+                    build ? Math.max(maxGrade, metrics.maxGrade) : maxGrade,
+                    gradeEnergy + (build ? metrics.gradeEnergy : 0),
+                    length + metrics.length,
+                    turns + (build ? metrics.turns : 0),
+                    complexity + (build ? metrics.complexity : 0),
+                    firstDirection, this, edge, nextNodes, nextUsed);
+        }
+
+        QualityScore score(BlockPos spawn, long destination) {
+            double direct = Math.max(1.0, horizontal(spawn, posFrom2dKey(destination)));
+            return new QualityScore(missing, hardFailures, maxGrade, gradeEnergy,
+                    length / direct, complexity, turns, length, direction, destination);
+        }
+    }
+
+    private record QualityScore(int missing, int hardFailures, double maxGrade, double gradeEnergy,
+                                double detour, int complexity, int turns, double length,
+                                Direction direction, long node) {}
+
+    private record RouteMetrics(boolean valid, int hardFailures, double maxGrade,
+                                double gradeEnergy, double length, int turns, int complexity) {
+        static RouteMetrics of(StructureConnection edge, List<BlockPos> path) {
+            if (path == null || path.size() < 2) {
+                return new RouteMetrics(false, 1, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                        horizontal(edge.from(), edge.to()), 0, 0);
+            }
+            double length = 0;
+            double gradeEnergy = 0;
+            double maxGrade = 0;
+            int hardFailures = 0;
+            int turns = 0;
+            int previousDx = 0;
+            int previousDz = 0;
+            for (int i = 1; i < path.size(); i++) {
+                BlockPos a = path.get(i - 1);
+                BlockPos b = path.get(i);
+                double horizontal = horizontal(a, b);
+                double dy = Math.abs((double) b.getY() - a.getY());
+                if (horizontal == 0 && dy > 0) hardFailures++;
+                double grade = horizontal == 0 ? (dy > 0 ? Double.POSITIVE_INFINITY : 0) : dy / horizontal;
+                maxGrade = Math.max(maxGrade, grade);
+                gradeEnergy += grade * grade * Math.max(1.0, horizontal);
+                length += horizontal;
+                int dx = Integer.compare(b.getX(), a.getX());
+                int dz = Integer.compare(b.getZ(), a.getZ());
+                if ((previousDx != 0 || previousDz != 0) && (dx != previousDx || dz != previousDz)) turns++;
+                previousDx = dx;
+                previousDz = dz;
+            }
+            int complexity = 0;
+            if (path instanceof PlannedRoute route) {
+                for (int i = 0; i < route.size(); i++) {
+                    complexity += switch (route.modeAt(i)) {
+                        case ROAD -> 0;
+                        case CULVERT, SHORT_CROSSING -> 1;
+                        case BRIDGE -> 2;
+                        case TUNNEL -> 3;
+                    };
+                }
+            }
+            return new RouteMetrics(true, hardFailures, maxGrade, gradeEnergy, length, turns, complexity);
+        }
+    }
+
+    private enum Direction { NORTH, EAST, SOUTH, WEST, UNKNOWN }
+
+    private static Direction directionFrom(BlockPos spawn, StructureConnection edge) {
+        long spawnKey = pos2dKey(spawn);
+        BlockPos target;
+        if (pos2dKey(edge.from()) == spawnKey) target = edge.to();
+        else if (pos2dKey(edge.to()) == spawnKey) target = edge.from();
+        else target = horizontal(spawn, edge.from()) <= horizontal(spawn, edge.to()) ? edge.from() : edge.to();
+        return directionFrom(spawn, target);
+    }
+
+    private static Direction directionFrom(BlockPos spawn, BlockPos target) {
+        int dx = target.getX() - spawn.getX();
+        int dz = target.getZ() - spawn.getZ();
+        if (dx == 0 && dz == 0) return Direction.UNKNOWN;
+        if (Math.abs(dx) >= Math.abs(dz)) return dx >= 0 ? Direction.EAST : Direction.WEST;
+        return dz >= 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    private static int compareDistance(BlockPos spawn, StructureConnection left, StructureConnection right) {
+        int result = Double.compare(Math.min(horizontal(spawn, left.from()), horizontal(spawn, left.to())),
+                Math.min(horizontal(spawn, right.from()), horizontal(spawn, right.to())));
+        return result != 0 ? result : compareStableEdge(left, right);
+    }
+
+    private static int compareStableEdge(StructureConnection left, StructureConnection right) {
+        long leftA = Math.min(pos2dKey(left.from()), pos2dKey(left.to()));
+        long rightA = Math.min(pos2dKey(right.from()), pos2dKey(right.to()));
+        int result = Long.compare(leftA, rightA);
+        if (result != 0) return result;
+        return Long.compare(Math.max(pos2dKey(left.from()), pos2dKey(left.to())),
+                Math.max(pos2dKey(right.from()), pos2dKey(right.to())));
+    }
+
+    private static BlockPos posFrom2dKey(long key) {
+        return new BlockPos((int) (key >> 32), 0, (int) key);
     }
 
     private static void link(Map<Long, List<StructureConnection>> graph, StructureConnection edge) {

@@ -1,5 +1,29 @@
 # RoadWeaver 当前交接
 
+## 2026-12-22 R04 替代选边离线收口
+
+本批继续保持隔离服暂停，只处理可离线验证的替代选边缺口。`ConnectionFallbackService` 在开局补边中最多保留三条候选，按原方向优先后保留其它方向。运行期仍只交付一条同向候选，避免后方候选形成循环。
+
+`InitialConnectivityRepair` 改为只预留替代目标，不再占用失败连接的游离端点。同一游离端点因此可以依次尝试多个候选，另一个缺口仍不能抢占已预留的目标。新增回归覆盖候选稳定排序、同向优先、运行期反向候选限制和替代目标预留。
+
+JDK 21 `verify.ps1` 全绿，道路 `3691/3691`、Fabric `7/7`，失败、跳过、中止均为 `0`，GameTest 源码编译通过。针对性 `connectionFallbackPolicyRegression` 通过，源码规模为 `1475` 份，最大有效行数 `993`。日志见 `build/offline-fallback-suite.log`、`build/offline-fallback-verify.log` 和 `build/offline-fallback-package.log`。
+
+`:fabric:build` 通过。发布包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,472,100` 字节，SHA-256 为 `9090D8C010A732B9032807261D7F5F7A339BA8803E37BE460F7A6418C50491C5`。sources 包为 `3,096,862` 字节，SHA-256 为 `792DD2AB9BD3E831CCA3CB2A6DEDA920F16BCB8DD8FB513350A0663446A63FBD`。本批未替换客户端启用包。
+
+本批未重新部署客户端模组，也未启动隔离服。R10 的 A104 双向整路、整轮预热、首块施工、整刻耗时和真实地图显示继续等待实机回放。
+
+## 2026-12-22 开局四方向质量选线接入粗采样
+
+本批按用户确认的方案修改。隔离服保持暂停，未启动 Minecraft 或 GameTest runtime，未重新打包和部署客户端模组。
+
+`AdaptivePlanningSession` 现在调用 `SpawnFirstRoutes.preselectDirections`。拓扑阶段只保留出生点周围最多四个主方向候选进入首轮粗采样，候选仍按原任务顺序交给后续批次，手绘路线和既有连通规则不变。这里不提前用距离判断最终优劣，避免粗采样前把山地、湖泊或不可施工方向锁死。
+
+`InitialRoadGenerationCoordinator` 在粗稿缓存交付后调用 `SpawnFirstRoutes.selectAfterCoarse`。质量排序顺序是完整粗稿和基本可施工性、最大局部坡度、累计坡度能量、绕行率、桥隧复杂度、转向次数、水平长度。长度只用于最后的稳定性打散。已有完成道路只计入接近里程，不把缺少新粗稿当成失败。粗稿不完整时回退原有首村拓扑选择，保留缺口和后续续建入口。
+
+新增回归覆盖短直陡坡与长绕行缓坡、零水平垂直跳站、已有完成接近段三种场景。JDK 21 `verify.ps1` 通过，道路 `3691/3691`、Fabric `7/7`，失败、跳过、中止均为 `0`。Python parity `5/5`、evidence `28/28`，旧版契约覆盖 API `25` 份和资源 `82` 项，错误为 `0`。验证日志为 `build/verify-20261222-four-direction.log`、`build/four-direction-python-parity.log`、`build/four-direction-python-evidence.log` 和 `build/four-direction-legacy-contract.log`。
+
+本批没有修改坡度上限、施工拒因或局部修复出口。真实四方向路线、当前包 A104 整路、整轮预热和整刻施工耗时仍需要 R10 实机回放确认。
+
 ## 2026-12-22 R04 叠层拓扑离线核验
 
 R04 现在以已完成道路的端点高度进行补边连通遍历。`InitialConnectivityRepair.needsSupplement`、候补预筛和候补生成后的提交复核统一调用 `connectedAtLayer`。二维 `connected` 继续用于不涉及实际补边接入的路网汇总。

@@ -69,13 +69,14 @@ final class InitialRoadGenerationCoordinator {
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, total);
         while (!pending.isEmpty()) {
             // 每轮先用上一批落库后的实际铺面核对首村，再选候补，避免在两轮交界重复建立连通索引。
-            var split = prioritize ? SpawnFirstRoutes.select(level, pending, connections)
+            var split = prioritize ? SpawnFirstRoutes.selectAfterCoarse(level, pending, connections)
                     : new SpawnFirstRoutes(pending, List.of(), false);
             if (split.connected()) break;
             if (RoadFlowDiagnostics.enabled()) {
                 RoadFlowDiagnostics.log("initial.wave.begin", level.dimension().location().toString(),
                         "requested=" + split.first().size() + " remaining=" + split.remaining().size()
-                                + " spawn_connected=" + split.connected());
+                                + " spawn_connected=" + split.connected()
+                                + " selection=" + (prioritize ? "coarse_quality" : "default"));
             }
             if (!riversNotified) InitialGenManager.awaitGreatWallPrewarm(level);
             var published = generate(split.first(), connections, ThreadPoolManager.currentEpoch());

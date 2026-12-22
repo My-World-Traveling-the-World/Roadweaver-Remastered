@@ -184,9 +184,9 @@ final class AdaptivePlanningSession {
         if (!spawnFirst || region.incoming().isEmpty()) return region;
         ThreadPoolManager.requireCurrentEpoch(epoch);
         var pending = state.pendingTopology(level, existingSnapshot, region.incoming());
-        var split = SpawnFirstRoutes.preselect(level, pending, existingSnapshot);
+        var split = SpawnFirstRoutes.preselectDirections(level, pending, existingSnapshot);
         var selected = region.firstBatch(split);
-        RoadPlanningService.LOGGER.info("【开局预选出生点到首村的待建走廊】 [PLAN-SPAWN-FIRST] round={} pending={} candidates={} selected={} connected={}",
+        RoadPlanningService.LOGGER.info("【开局粗采样前保留四方向候选】 [PLAN-SPAWN-FIRST] round={} pending={} candidates={} selected={} connected={}",
                 state.rounds(), pending.size(), region.incoming().size(), selected.terrainTasks().size(), split.connected());
         return selected;
     }

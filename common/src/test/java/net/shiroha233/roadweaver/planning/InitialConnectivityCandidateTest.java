@@ -57,8 +57,11 @@ final class InitialConnectivityCandidateTest {
         var rear = village.east(32);
         var existing = List.of(new StructureConnection(spawn, rear, ConnectionStatus.COMPLETED),
                 new StructureConnection(spawn, forward, ConnectionStatus.COMPLETED));
-        assertEquals(List.of(new StructureConnection(village, forward)), ConnectionFallbackService.rankCandidates(
-                failed, List.of(), Set.of(), existing, List.of(), true, 256));
+        var choices = ConnectionFallbackService.rankCandidates(
+                failed, List.of(), Set.of(), existing, List.of(), true, 256);
+        assertEquals(new StructureConnection(village, forward), choices.getFirst());
+        assertTrue(choices.stream().anyMatch(edge -> edge.to().getX() == rear.getX()
+                && edge.to().getZ() == rear.getZ()), "开局候补没有保留后方替代方向");
     }
 
     @Test void excludedFirstCandidateLeavesOneEligibleReplacement() {
