@@ -4,6 +4,9 @@
 # 2026-12-21：生成与精修向运行期台账交接连接预算；断面缺口恢复读取核心跨度、硬界并保留取消语义。
 # 2026-12-21：失败分类沿用诊断工具依赖，util 单向读取核心剖面见证；未增加双向包依赖。
 # 2026-12-22：R04 分层连通复用核心 MAX_HEIGHT_STEP 与铺面接坡容差。
+# 2026-12-22：施工高度失败回退读取道路最小站数并构造有原因的保护缺口。
+# 2026-12-22：开局选边复用施工横断面挖填上限，避免粗规划硬编码另一份阈值。
+# 2026-12-22：局修按施工站距加密并复用挖填硬限，新增两处导入，删除六处全限定半径查询。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -96,7 +99,7 @@ pathfinding -> runtime 14
 pathfinding -> util 4
 pathlogic -> compat 25
 pathlogic -> config 92
-pathlogic -> core 369
+pathlogic -> core 372
 pathlogic -> decoration 30
 pathlogic -> generation 19
 pathlogic -> pathfinding 91
@@ -129,7 +132,7 @@ planning -> map 2
 planning -> metric 3
 planning -> network 1
 planning -> pathfinding 68
-planning -> pathlogic 62
+planning -> pathlogic 64
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
@@ -164,7 +167,7 @@ solverbridge -> config 4
 solverbridge -> core 2
 solverbridge -> metric 14
 solverbridge -> pathfinding 12
-solverbridge -> pathlogic 8
+solverbridge -> pathlogic 9
 solverbridge -> pipeline 3
 solverbridge -> topology 1
 solverbridge -> util 1

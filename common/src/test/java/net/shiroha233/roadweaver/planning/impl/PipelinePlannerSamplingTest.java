@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.planning.impl;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
@@ -17,6 +18,37 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PipelinePlannerSamplingTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void wideRoadAvoidsHighShouldersButKeepsTheOnlyPass(boolean bothSides) {
+        var a = new BlockPos(0, 64, 0);
+        var b = new BlockPos(96, 64, 0);
+        var c = new BlockPos(48, 64, 80);
+        var points = List.of(a, b, c);
+        var settings = ConfigService.captureRouteSettings().snapshot();
+        // 关闭中心坡罚，单独验证路幅对开局选边的影响。采样时修改宽度只能影响下轮。
+        settings.pathfindingCost().setFinslerGradeWeight(0);
+        settings.roadAppearance().setRoadWidth(1);
+        var planner = new PipelinePlanner(8, () -> request -> {
+            settings.roadAppearance().setRoadWidth(9);
+            int[] heights = new int[request.sampleCount()];
+            for (int i = 0; i < heights.length; i++) {
+                int x = request.blockX(i), z = request.blockZ(i);
+                boolean shoulder = z == -8 || bothSides && z == 8;
+                heights[i] = x >= 24 && x <= 72 && shoulder ? 88 : 64;
+            }
+            return new AccurateHeightGrid(request, heights, heights, heights);
+        });
+        try (var ignored = ConfigService.useRouteSettings(settings)) {
+            var narrow = planner.plan(points, 128);
+            var wide = planner.plan(points, 128);
+            assertTrue(narrow.stream().anyMatch(edge -> !edge.from().equals(c) && !edge.to().equals(c)));
+            assertEquals(2, wide.size());
+            assertTrue(wide.stream().allMatch(edge -> edge.from().equals(c) || edge.to().equals(c)));
+            assertEquals(1, planner.plan(List.of(a, b), 128).size(), "窄口是唯一通道时仍应下发连接");
+        }
+    }
+
     @org.junit.jupiter.api.Test
     void duplicateColumnsKeepTheirFirstThreeDimensionalRepresentativeAndConnectionOrder() {
         var planner = flatPlanner();

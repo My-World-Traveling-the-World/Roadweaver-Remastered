@@ -25,6 +25,47 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 施工时用已解码的模板验证村口占地，区块查询和挖填快照必须认出同一处建筑。 */
 class WorldgenVillageProtectionTest {
     @Test
+    void unknownStructureSnapshotDoesNotBlockWorldgenDecoration() throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var level = (TestLevel) ((sun.misc.Unsafe) field.get(null)).allocateInstance(TestLevel.class);
+        var position = new BlockPos(32, 70, -16);
+        long chunk = new ChunkPos(position).toLong();
+        ChunkEntry previous = StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(chunk);
+        boolean enabled = ConfigService.get().structureAvoidanceEnabled();
+        try {
+            ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(true);
+            assertFalse(WorldgenAvoidance.shouldAvoid(level, position),
+                    "未准备结构快照时不能让装饰暂时阻断道路区域");
+            assertSame(ChunkEntry.UNREADY, StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(chunk));
+            var owner = new StructureOwnerKey(chunk, "test:tower");
+            var piece = new OwnedStructureBox(owner, BoundingBox.fromCorners(position, position),
+                    Map.of(position, Blocks.STONE_BRICKS.defaultBlockState()));
+            StructureAvoidanceService.indexConstructionBoxes(List.of(piece));
+            StructureAvoidanceService.mergeConstructionBoxes(chunk, List.of());
+            assertTrue(WorldgenAvoidance.shouldAvoid(level, position), "迟到的空预加载不能擦掉塔楼");
+            assertFalse(WorldgenAvoidance.shouldAvoid(level, position.east()));
+        } finally {
+            ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(enabled);
+            if (previous == null) StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(chunk);
+            else StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(chunk, previous);
+        }
+    }
+
+    @Test
+    void pendingChunkStillProtectsVerifiedVillageTemplateAtTheRightHeight() throws Exception {
+        var wall = new BlockPos(34, 71, -12);
+        var village = new StructureOwnerKey(new ChunkPos(wall).toLong(), "minecraft:village_plains");
+        try (var scene = new Scene(village, wall, Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()))) {
+            StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(scene.chunk);
+            assertTrue(WorldgenAvoidance.shouldAvoidConstruction(scene.level, wall.below(), scene.road));
+            scene.assertProtected(wall, true);
+            scene.assertProtected(wall.below(), false);
+            assertFalse(WorldgenAvoidance.shouldAvoidConstruction(scene.level, wall.east(), scene.road));
+        }
+    }
+
+    @Test
     void savedVillageFenceEaveAndWindowRemainProtectedAtEndpoint() throws Exception {
         // 09278 沙滩村第90片的丛林木栅栏由处理器换为相同连接方向的椰木栅栏。
         var fence = new BlockPos(-1651, 64, 1213);

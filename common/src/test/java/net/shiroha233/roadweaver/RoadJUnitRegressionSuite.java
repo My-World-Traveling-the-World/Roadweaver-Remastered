@@ -447,6 +447,8 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.HeightDetourGeometryTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.LocalRepairConstraintsTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.LocalSearchTraceTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.LocalCandidateFrontiersTest"),
@@ -745,6 +747,7 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.SavedTerrainExportTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.LocalSurfaceProfilePrefilterTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.StructureRepairCandidateTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.pathcalc.ConstructionHeightGapFallbackTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedProfileContinuationTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LegacyFinalGradeTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.VillageDryApproachTest"))

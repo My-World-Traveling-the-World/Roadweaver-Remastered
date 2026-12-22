@@ -120,7 +120,8 @@ public final class Road {
                             + " submittedPath=" + (submittedPath != null)
                             + " width=" + genConfig.effectiveRoadWidth(0));
         }
-        try (var capture = RoadTerrainCapture.begin(
+        try (var settings = ConfigService.useRouteWidth(genConfig.effectiveRoadWidth(0));
+             var capture = RoadTerrainCapture.begin(
                      level, connection.from(), connection.to(), genConfig.effectiveRoadWidth(0),
                      () -> ConfigService.coarseReplayInputs(genConfig.pathfinding()));
              var recovery = ConnectionRecoveryBudget.begin()) {

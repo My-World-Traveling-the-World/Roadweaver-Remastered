@@ -131,6 +131,6 @@ class SideFillProfileRepairTest {
         }
         return new ConstructionContinuity(conflict != null, caps, LOW_SIDE_STATION,
                 conflict == null ? 0 : conflict.reliefLift(), Math.max(0, y - centerY),
-                Math.max(0, centerY - y), LOW_SIDE_STATION, 3, new int[]{sideY});
+                Math.max(0, centerY - y), LOW_SIDE_STATION, 3, new int[]{sideY}, null);
     }
 }

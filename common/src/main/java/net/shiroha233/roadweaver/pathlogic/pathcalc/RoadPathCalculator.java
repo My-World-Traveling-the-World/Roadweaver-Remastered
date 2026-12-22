@@ -77,8 +77,19 @@ public final class RoadPathCalculator {
                                           int maxCutDepth,
                                           int conflictSegment,
                                           int sampledColumns,
-                                          int[] minimumTerrainBySegment) {
+                                          int[] minimumTerrainBySegment,
+                                          int[] sideFloors) {
         boolean unsafeSideFill() { return sideCaps != null; }
+
+        int lowestBuildableY(int i) {
+            int lower = minimumTerrainBySegment[i] - MAX_BUILDABLE_CENTER_CUT_DEPTH;
+            return sideFloors == null ? lower : Math.max(lower, sideFloors[i]);
+        }
+
+        int highestBuildableY(int i, int target) {
+            int upper = minimumTerrainBySegment[i] + MAX_BUILDABLE_CENTER_FILL_DEPTH;
+            return sideCaps != null && sideCaps[i] < target ? Math.min(upper, sideCaps[i]) : upper;
+        }
     }
 
     private RoadPathCalculator() {}
@@ -137,7 +148,10 @@ public final class RoadPathCalculator {
                 return repaired;
             }
             long interfaceStartedAt = System.nanoTime();
-            RoadData changed = repairNetworkMergeInterfaces(road, level, cache, connection);
+            RoadData changed;
+            try (var settings = ConfigService.useRouteWidth(road.width())) {
+                changed = repairNetworkMergeInterfaces(road, level, cache, connection);
+            }
             logMergeRepairTiming("interfaces", road, changed, shortcutMs, continuityMs,
                     (System.nanoTime() - interfaceStartedAt) / 1_000_000L,
                     (System.nanoTime() - startedAt) / 1_000_000L);
@@ -292,11 +306,15 @@ public final class RoadPathCalculator {
                                                        ServerLevel level,
                                                        TerrainSamplingCache cache,
                                                        StructureConnection connection) {
-        RoadData result = ConstructionHeightRepairer.repair(road, level, cache, connection);
-        if (result != null && result != road && level != null && connection != null
-                && !result.roadSegmentList().equals(road.roadSegmentList())) {
-            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    result.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+        if (road == null) return null;
+        RoadData result;
+        try (var settings = ConfigService.useRouteWidth(road.width())) {
+            result = ConstructionHeightRepairer.repair(road, level, cache, connection);
+            // 只为最终采用的走廊刷新一次，失败的改线不能替换原路的结构证据。
+            if (result != null && result != road && !result.roadSegmentList().equals(road.roadSegmentList())) {
+                PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                        result.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+            }
         }
         // 记录修复前后真实端点高程，定位边界锁高丢失的阶段。
 

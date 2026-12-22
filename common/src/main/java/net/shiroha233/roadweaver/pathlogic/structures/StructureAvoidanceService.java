@@ -257,16 +257,22 @@ public final class StructureAvoidanceService {
             int maxChunkZ = box.maxZ() >> 4;
             for (int cx = minChunkX; cx <= maxChunkX; cx++) {
                 for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                    long key = ChunkPos.asLong(cx, cz);
-                    synchronized (StructureAvoidanceCache.CHUNK_BBOX_CACHE) {
-                        ChunkEntry existing = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(key);
-                        Set<OwnedStructureBox> merged = new HashSet<>();
-                        if (existing != null && existing.ready) merged.addAll(existing.boxes);
-                        merged.add(owned);
-                        StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(key, new ChunkEntry(Set.copyOf(merged), true));
-                    }
+                    mergeConstructionBoxes(ChunkPos.asLong(cx, cz), List.of(owned));
                 }
             }
+        }
+    }
+
+    /** 同一区块的规划索引、生成线程和迟到的预加载结果互补，空结果不能覆盖已经确认的建筑。 */
+    static ChunkEntry mergeConstructionBoxes(long key, Collection<OwnedStructureBox> boxes) {
+        synchronized (StructureAvoidanceCache.CHUNK_BBOX_CACHE) {
+            var existing = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(key);
+            if (existing != null && existing.ready && existing.boxes.containsAll(boxes)) return existing;
+            var merged = new HashSet<>(boxes);
+            if (existing != null && existing.ready) merged.addAll(existing.boxes);
+            var entry = new ChunkEntry(Set.copyOf(merged), true);
+            StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(key, entry);
+            return entry;
         }
     }
 
@@ -387,13 +393,13 @@ public final class StructureAvoidanceService {
                 .whenComplete((boxes, failure) -> {
                     try {
                         if (!ThreadPoolManager.isEpoch(epoch) || failure != null) {
-                            StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(key);
+                            // 失败只结束本次请求。未就绪项可重试，已发布的快照由区块失效流程清理。
                             if (failure != null) shared.completeExceptionally(failure);
                             else shared.completeExceptionally(new java.util.concurrent.CancellationException(
                                     "RoadWeaver world epoch changed while preloading " + new ChunkPos(cx, cz)));
                             return;
                         }
-                        StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(key, new ChunkEntry(Set.copyOf(boxes), true));
+                        mergeConstructionBoxes(key, boxes);
                         shared.complete(boxes);
                     } finally {
                         StructureAvoidanceCache.IN_FLIGHT_RUNTIME_PRELOADS.remove(preloadKey, shared);

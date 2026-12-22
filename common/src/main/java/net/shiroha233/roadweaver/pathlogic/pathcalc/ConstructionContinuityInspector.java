@@ -1,4 +1,4 @@
-/* 文件职责：采样道路实际施工列并汇总中心挖填与整幅侧填约束。 */
+/* 文件职责：采样实际施工列，按站记录中心及两侧路肩的挖填约束。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
 import net.minecraft.core.BlockPos;
@@ -49,11 +49,13 @@ final class ConstructionContinuityInspector {
         private int maxFill;
         private int maxCut;
         private int conflictSegment = -1;
+        private int largestExcess = Integer.MIN_VALUE;
         private int sideConflictStation = -1;
         private int reliefStation = -1;
         private int reliefLift;
         private OrdinaryFillPreflight.Conflict sideConflict;
         private int[] sideCaps;
+        private int[] sideFloors;
 
         private Scan(RoadData road, ServerLevel level, TerrainSamplingCache cache, boolean recordConflict) {
             this.road = road;
@@ -133,16 +135,24 @@ final class ConstructionContinuityInspector {
             int fillDepth = Math.max(0, targetY - terrainY);
             if (fillDepth > maxFill) {
                 maxFill = fillDepth;
-                conflictSegment = index;
+                noteConflict(index, fillDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH);
             }
             int cutDepth = Math.max(0, terrainY - targetY);
             if (cutDepth > maxCut) {
                 maxCut = cutDepth;
-                if (cutDepth > maxFill) conflictSegment = index;
+                noteConflict(index, cutDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH);
             }
             if (canInterpolate && segment.positions() != null && segment.positions().size() > 1
                     && segment.positions().stream().noneMatch(Objects::isNull)) {
                 inspectPavingColumns(index, segment, targetY);
+            }
+        }
+
+        /** 按超限量选绕行中心，避免可施工的十格路堑掩盖九格深填方。 */
+        private void noteConflict(int index, int excess) {
+            if (excess > largestExcess) {
+                largestExcess = excess;
+                conflictSegment = index;
             }
         }
 
@@ -155,9 +165,18 @@ final class ConstructionContinuityInspector {
                 var ground = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
                 if (ground == null || ground.worldSurfaceWg() > ground.oceanFloorWg()) continue;
                 int depth = accurate.surfaceHeight(ground) - heights[i];
+                int excess = depth - RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH;
+                if (excess > 0) {
+                    // 记录抬高这站所需的下界。弯道外侧铺面可能低于中心，不能只看全路最大值。
+                    if (sideFloors == null) {
+                        sideFloors = new int[segmentCount];
+                        Arrays.fill(sideFloors, Integer.MIN_VALUE);
+                    }
+                    sideFloors[index] = Math.max(sideFloors[index], targetY + excess);
+                }
                 if (depth > maxCut) {
                     maxCut = depth;
-                    if (depth > maxFill) conflictSegment = index;
+                    noteConflict(index, excess);
                 }
             }
             var unsafe = OrdinaryFillPreflight.deepestConflict(segment.middlePos(), segment.positions(), heights, column -> {
@@ -203,7 +222,7 @@ final class ConstructionContinuityInspector {
 
         private RoadPathCalculator.ConstructionContinuity result(boolean requiresRepair, int sampledColumns) {
             return new RoadPathCalculator.ConstructionContinuity(requiresRepair, sideCaps, reliefStation,
-                    reliefLift, maxFill, maxCut, conflictSegment, sampledColumns, minimumTerrain);
+                    reliefLift, maxFill, maxCut, conflictSegment, sampledColumns, minimumTerrain, sideFloors);
         }
     }
 }

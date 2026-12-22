@@ -36,7 +36,7 @@ public final class ProfileSurfaceRepair {
     /** 同一路线的冲突窗口沿用本轮路宽、采样缓存和寻路配置。 */
     public ProfileSurfaceRepair(int width, ServerLevel level, StructureConnection connection,
             TerrainSamplingCache cache, PathfindingCostConfig config) {
-        this.width = width;
+        this.width = AccurateGradeRepairPlanner.effectiveRoadWidth(width);
         this.level = level;
         this.connection = connection;
         this.cache = cache;
@@ -207,7 +207,7 @@ public final class ProfileSurfaceRepair {
 
     private LocalRouteSearch.Constraints constraints(List<BlockPos> original, ExteriorRouteContext exterior,
             boolean tunnel, int perTwo) {
-        int clearance = ObstacleJudge.planningRoadRadius();
+        int clearance = (width + 1) / 2;
         int floor = Integer.MIN_VALUE;
         if (tunnel) {
             int lowerEnd = Math.min(original.getFirst().getY(), original.getLast().getY());

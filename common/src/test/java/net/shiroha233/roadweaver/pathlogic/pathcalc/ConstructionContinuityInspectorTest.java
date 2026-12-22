@@ -76,7 +76,7 @@ final class ConstructionContinuityInspectorTest {
         caps[30] = 79;
         var fixed = new boolean[41];
         fixed[20] = true;
-        var scan = new RoadPathCalculator.ConstructionContinuity(true, caps, -1, 0, 6, 11, 10, 41, terrain);
+        var scan = new RoadPathCalculator.ConstructionContinuity(true, caps, -1, 0, 6, 11, 10, 41, terrain, null);
         var result = ConstructionHeightRepairer.fitEarthwork(profile, scan, fixed);
         for (int station : List.of(0, 1, 20, 40)) assertEquals(profile.get(station), result.get(station));
         assertEquals(81, result.get(10).getY());
@@ -118,7 +118,7 @@ final class ConstructionContinuityInspectorTest {
         }
     }
 
-    private static TerrainSamplingCache cacheWith(java.util.function.ToIntFunction<BlockPos> height) throws Exception {
+    static TerrainSamplingCache cacheWith(java.util.function.ToIntFunction<BlockPos> height) throws Exception {
         TerrainSamplingCache cache = new TerrainSamplingCache();
         Field samplerField = TerrainSamplingCache.class.getDeclaredField("accurateSampler");
         samplerField.setAccessible(true);
@@ -155,7 +155,7 @@ final class ConstructionContinuityInspectorTest {
         return constructor.newInstance(null, backend);
     }
 
-    private static ServerLevel emptyLevel() throws Exception {
+    static ServerLevel emptyLevel() throws Exception {
         Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         unsafeField.setAccessible(true);
         return (ServerLevel) ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(ServerLevel.class);

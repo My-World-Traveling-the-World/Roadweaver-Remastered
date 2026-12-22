@@ -1,4 +1,4 @@
-/* 文件职责：世界生成期的结构避让入口：按活的区块占用数据判定，与规划期的 PlanningSnapshot 相对；含准备、标记与失效。 */
+/* 文件职责：为道路施工和装饰查询区块结构占地，管理预加载、走廊标记与失效。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -26,29 +26,17 @@ import java.util.concurrent.ExecutorService;
 
 
 /**
- * 世界生成期的结构避让查询。
- *
- * <h2>它是谁在问</h2>
- * <p>区块生成（worldgen worker）在铺每一个方块前会问一句「这里要不要避开结构」。
- * 这是<b>最热的调用路径</b>：一局开局要问几十万次，且跑在 C2ME 的多个 worker 线程上。</p>
- *
- * <h2>★ 为什么这里绝对不能调 getChunk</h2>
- * <p>世界生成期的区块状态是「半成品」，从 worker 线程去 {@code ServerChunkCache#getChunk}
- * 会死锁或读到不一致的数据。所以只读<b>当前 worldgen region 已经暴露</b>的区块，
- * 拿不到就当「未知」——宁可少避让一次，也不许把生成线程卡住。</p>
- *
- * <h2>分级放行</h2>
- * <p>{@code shouldAvoid} 三档：已验证建筑（必避）/ 施工带（看配置）/ 已准备（精确）。
- * 分档是为了让最热的路径只付最便宜的那档代价。</p>
- *
+ * 生成线程同步等待区块可能与自身形成循环等待。这里只读已有区块，
+ * 缺失时异步补录，期间沿用规划快照中已确认的模板占地。
  */
 public final class WorldgenAvoidance {
     public static boolean shouldAvoid(WorldGenLevel world, BlockPos pos) {
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) {
-            return false;
-        }
-        if (world == null || pos == null) return false;
+        return shouldAvoidConstruction(world, pos, null);
+    }
 
+    /** 施工保留端点归属，装饰传空道路，按全部建筑的实际占地避让。 */
+    public static boolean shouldAvoidConstruction(WorldGenLevel world, BlockPos pos, RoadData road) {
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ServerLevel level = world.getLevel();
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return false;
 
@@ -59,31 +47,14 @@ public final class WorldgenAvoidance {
 
         if (entry == null || !entry.ready) {
             ChunkEntry resolved = resolveWorldgenEntry(world, cx, cz);
-            if (resolved != null) {
-                synchronized (StructureAvoidanceCache.CHUNK_BBOX_CACHE) {
-                    ChunkEntry prepared = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(key);
-                    Set<OwnedStructureBox> merged = new HashSet<>(resolved.boxes);
-                    if (prepared != null && prepared.ready) merged.addAll(prepared.boxes);
-                    entry = new ChunkEntry(Set.copyOf(merged), true);
-                    StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(key, entry);
-                }
+            if (resolved == null) {
+                StructureAvoidanceService.requestMainThreadPreload(level, cx, cz, key);
+                entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(key);
+            } else {
+                entry = StructureAvoidanceService.mergeConstructionBoxes(key, resolved.boxes);
             }
         }
-        if (entry == null || !entry.ready) {
-            StructureAvoidanceService.requestMainThreadPreload(level, cx, cz, key);
-            // 生成区域无法解析结构引用时暂留该列，避免首次装饰在异步缓存就绪前切入建筑。
-
-            return true;
-        }
-        if (entry.boxes.isEmpty()) return false;
-
-        for (OwnedStructureBox owned : entry.boxes) {
-            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(), pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW,
-                    pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)) {
-                return true;
-            }
-        }
-        return false;
+        return intersectsPrepared(entry, world, pos, road, false);
     }
 
     public static boolean shouldAvoidAny(WorldGenLevel world, Iterable<BlockPos> positions) {
@@ -93,14 +64,6 @@ public final class WorldgenAvoidance {
             }
         }
         return false;
-    }
-
-    /** 施工复用规划时的端点结构归属，避免端点在两个阶段得到不同豁免。 */
-    public static boolean shouldAvoidConstruction(WorldGenLevel world, BlockPos pos, RoadData road) {
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled() || world == null || pos == null) return false;
-        ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
-        if (entry == null || !entry.ready) return shouldAvoid(world, pos);
-        return intersectsPrepared(entry, world, pos, road, false);
     }
 
     /** 全路隧道准入只查结构快照，不触发区块加载。 */
@@ -120,9 +83,12 @@ public final class WorldgenAvoidance {
     /** 村口仅放行空地和可清理覆盖物。既有村道、墙体和屋檐都按实际模板位置保留。 */
     private static boolean intersectsPrepared(ChunkEntry entry, WorldGenLevel world, BlockPos pos,
                                               RoadData road, boolean exact) {
-        if (entry == null || !entry.ready || entry.boxes.isEmpty()) return false;
         int minY = exact ? pos.getY() : pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
         int maxY = exact ? pos.getY() : pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE;
+        if (entry == null || !entry.ready) {
+            return road != null && verifiedInSnapshot(world, pos, road, minY, maxY);
+        }
+        if (entry.boxes.isEmpty()) return false;
         Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) {
@@ -140,10 +106,13 @@ public final class WorldgenAvoidance {
                                                             RoadData road) {
         if (world == null || pos == null || road == null
                 || !ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
+        return verifiedInSnapshot(world, pos, road, pos.getY(), pos.getY());
+    }
+
+    private static boolean verifiedInSnapshot(WorldGenLevel world, BlockPos pos, RoadData road, int minY, int maxY) {
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(world.getLevel(), road));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return false;
-        return isVerifiedBuilding(snapshot.findConstructionCollision(
-                pos.getX(), pos.getZ(), pos.getY(), pos.getY(), pos.getY()));
+        return isVerifiedBuilding(snapshot.findConstructionCollision(pos.getX(), pos.getZ(), minY, maxY, minY));
     }
 
     static boolean isVerifiedBuilding(OwnedStructureBox owned) {
@@ -203,13 +172,7 @@ public final class WorldgenAvoidance {
         if (!Level.OVERWORLD.equals(world.getLevel().dimension())) return;
         ChunkEntry resolved = resolveWorldgenEntry(world, chunkPos.x, chunkPos.z);
         if (resolved == null) return;
-        long key = chunkPos.toLong();
-        synchronized (StructureAvoidanceCache.CHUNK_BBOX_CACHE) {
-            ChunkEntry existing = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(key);
-            Set<OwnedStructureBox> merged = new HashSet<>(resolved.boxes);
-            if (existing != null && existing.ready) merged.addAll(existing.boxes);
-            StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(key, new ChunkEntry(Set.copyOf(merged), true));
-        }
+        StructureAvoidanceService.mergeConstructionBoxes(chunkPos.toLong(), resolved.boxes);
     }
 
     /** 登记已准备的道路走廊，供施工阶段复用保护证据。 */

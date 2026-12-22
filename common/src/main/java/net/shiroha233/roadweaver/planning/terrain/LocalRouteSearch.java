@@ -115,6 +115,34 @@ final class LocalRouteSearch {
         return new LocalRouteSearch(original, sampler, config, window).findLocalRoute(constraints, accept);
     }
 
+    /** 普通局修在同一轮预算内验收地表纵坡。洞层高度已由三维搜索确定，沿用逐边坡限。 */
+    List<BlockPos> findRepairRoute(Constraints constraints) {
+        if (constraints.allowTunnel() || constraints.profilePerTwo() < 0) {
+            return findLocalRoute(constraints, null);
+        }
+        class SurfaceProfile {
+            List<BlockPos> accepted;
+
+            boolean check(List<BlockPos> route) {
+                var profile = AccurateGradeRepairPlanner.projectSurface(route, constraints.profilePerTwo());
+                if (profile == null) return false;
+                // 改高或加密后可能碰到先前从上方掠过的建筑，按新高程复核整幅。
+                if (!profile.equals(route)) {
+                    for (int i = 1; i < profile.size(); i++) {
+                        var from = profile.get(i - 1);
+                        var to = profile.get(i);
+                        if (ConflictDetector.edgeIntersectsProtected(from, to, constraints.structureClearance())
+                                || constraints.obstacle().blocked(from, to)) return false;
+                    }
+                }
+                accepted = profile;
+                return true;
+            }
+        }
+        var profile = new SurfaceProfile();
+        return findLocalRoute(constraints, profile::check) == null ? null : profile.accepted;
+    }
+
     List<BlockPos> findLocalRoute(Constraints constraints, Predicate<List<BlockPos>> accept) {
         TaskFailures.throwIfInterrupted();
         var budget = new SearchBudget();

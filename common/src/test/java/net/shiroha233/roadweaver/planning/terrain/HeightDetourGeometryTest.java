@@ -748,7 +748,7 @@ final class HeightDetourGeometryTest {
         return sampledTunnelTerrain((x, z) -> x == 8 ? 64 : 100);
     }
 
-    private static AccurateHeightSampler sampledTunnelTerrain(java.util.function.ToIntBiFunction<Integer, Integer> height)
+    static AccurateHeightSampler sampledTunnelTerrain(java.util.function.ToIntBiFunction<Integer, Integer> height)
             throws ReflectiveOperationException {
         return sampledTunnelTerrain(height, (x, z) -> false);
     }

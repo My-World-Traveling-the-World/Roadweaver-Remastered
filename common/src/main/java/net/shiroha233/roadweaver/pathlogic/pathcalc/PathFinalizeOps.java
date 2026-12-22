@@ -99,7 +99,9 @@ public final class PathFinalizeOps {
         if (rawPath == null || rawPath.size() < 2) {
             return PathCalculationResult.failure();
         }
-        return new FinalizationRun(width, level, cache, terrain, pathCfg, connection).run(rawPath);
+        try (var settings = ConfigService.useRouteWidth(width)) {
+            return new FinalizationRun(width, level, cache, terrain, pathCfg, connection).run(rawPath);
+        }
     }
 
     private static final class FinalizationRun {
@@ -213,14 +215,20 @@ public final class PathFinalizeOps {
                 return false;
             }
 
-            List<RoadSegmentPlacement> adjusted = applyVerticalRepair(segments, repaired);
-            if (adjusted != null) {
-                if (adjusted == segments) return true;
-                segments = adjusted;
-                return applyConnectionStops();
+            var previous = segments;
+            var adjusted = applyVerticalRepair(previous, repaired);
+            if (adjusted == previous) return true;
+            segments = adjusted == null ? buildSegments(repaired, null, connection) : adjusted;
+            if (applyConnectionStops() && segments != null) return true;
+
+            // 二次改线无法栅格化或被端点建筑完全裁掉时，首稿仍可进入正式求坡、桥隧与保护缺口处理。
+            segments = previous;
+            if (connection != null) {
+                refreshPlanningSnapshot(level, connection, constructionCenters);
             }
-            segments = buildSegments(repaired, null, connection);
-            return applyConnectionStops();
+            RoadPathCalculator.LOGGER.warn("【施工中心线改线成段失败，恢复首稿继续定稿】 [ROAD-CONSTRUCTION-ROLLBACK] stations={} connection={}",
+                    previous.size(), connection);
+            return true;
         }
 
         private void buildFallbackSegments() {

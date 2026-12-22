@@ -177,10 +177,11 @@ public final class StructureRepair {
                 int floor = tunnel ? SearchBudgetPolicy.localDetourTunnelFloor(level, center) : Integer.MIN_VALUE;
                 var window = new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), 2, box, center);
                 // 输入是已求坡的施工剖面，接回时必须保留三维端点，不能把洞口重新吸到地表网格。
-                var constraints = new LocalRouteSearch.Constraints(obstacle, tunnel, bodyRadius, floor, tunnel,
-                        ConfigService.routeSettings().roadAppearance().roadWidth(), -1);
-                var candidate = smoothCandidateGrade(LocalRouteSearch.findLocalRoute(
-                        slice.path(), sampler, config, window, constraints, null));
+                var constraints = AccurateGradeRepairPlanner.localRouteConstraints(
+                        obstacle, tunnel, bodyRadius, floor, tunnel,
+                        ConfigService.routeSettings().roadAppearance().roadWidth());
+                var search = new LocalRouteSearch(slice.path(), sampler, config, window);
+                var candidate = smoothCandidateGrade(search.findRepairRoute(constraints));
                 boolean accepted = RepairAcceptance.isStructureRepairAccepted(slice.path(), candidate, bodyRadius);
                 logCandidate(slice, stage, candidate, accepted);
                 return accepted ? candidate : null;

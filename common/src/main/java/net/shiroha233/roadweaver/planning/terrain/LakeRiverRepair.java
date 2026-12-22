@@ -48,11 +48,11 @@ public final class LakeRiverRepair {
         Map<Long, Boolean> lakeCache = new HashMap<>();
         LakeLookup lakes = (x, z) -> lakeCache.computeIfAbsent(
                 key(x, z), ignored -> streams.sampleLake(x, z).present());
+        int width = AccurateGradeRepairPlanner.effectiveRoadWidth(roadWidth);
         Map<Long, Boolean> lakeClearanceCache = new HashMap<>();
         LakeLookup lakeClearance = ConflictDetector.expandedLakeLookup(
-                lakes, Math.max(1, roadWidth), AccurateGradeRepairPlanner.LAKE_REROUTE_CLEARANCE_BLOCKS, lakeClearanceCache);
+                lakes, width, AccurateGradeRepairPlanner.LAKE_REROUTE_CLEARANCE_BLOCKS, lakeClearanceCache);
         HeightLookup terrain = sampler::surfaceHeight;
-        int width = Math.max(1, roadWidth);
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < AccurateGradeRepairPlanner.MAX_LAKE_REPAIRS) {
@@ -68,10 +68,12 @@ public final class LakeRiverRepair {
             boolean accepted;
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                candidate = LocalRouteSearch.findLocalRoute(original, sampler, config,
-                        new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), Math.max(1, config.effectivePathGridStep()), null, null),
-                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsMask(from, to, lakeClearance), false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
-                        null);
+                int step = Math.max(1, config.effectivePathGridStep());
+                var window = new LocalRouteSearch.Window(Math.max(step, localDetourBlocks), step, null, null);
+                var search = new LocalRouteSearch(original, sampler, config, window);
+                candidate = search.findRepairRoute(AccurateGradeRepairPlanner.localRouteConstraints(
+                        (from, to) -> ConflictDetector.edgeIntersectsMask(from, to, lakeClearance),
+                        false, 0, Integer.MIN_VALUE, false, width));
                 accepted = RepairAcceptance.isLakeRepairAccepted(
                         candidate, width, lakes, terrain, lakeClearance);
             }
@@ -119,16 +121,17 @@ public final class LakeRiverRepair {
                     StreamsReflowingCompat.RiverColumn column = streams.sample(x, z);
                     return column.isUnknown() || column.inChannel();
                 });
-        int width = Math.max(1, roadWidth);
+        int width = AccurateGradeRepairPlanner.effectiveRoadWidth(roadWidth);
         int margin = Math.max(1, localDetourBlocks);
         return repairRiverIntersections(accuratePath, width, margin, channels, original -> {
             PathfindingCostConfig fine = config.withPathGridStep(1);
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                return LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                        new LocalRouteSearch.Window(margin, 1, null, null),
-                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels), false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
-                        null);
+                var search = new LocalRouteSearch(original, sampler, fine,
+                        new LocalRouteSearch.Window(margin, 1, null, null));
+                return search.findRepairRoute(AccurateGradeRepairPlanner.localRouteConstraints(
+                        (from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels),
+                        false, 0, Integer.MIN_VALUE, false, width));
             }
         });
     }

@@ -83,7 +83,9 @@ public final class PipelinePlanner implements NetworkPlanner {
         checkInterrupted();
 
         // 长采样开始前捕获偏好，玩家在菜单保存时不能让同一次拓扑中途换度量。
-        var routeConfig = ConfigService.get().pathfindingCost().snapshot();
+        var settings = ConfigService.routeSettings();
+        int roadWidth = settings.roadAppearance().roadWidth();
+        var routeConfig = settings.pathfindingCost().snapshot();
         routeConfig.sanitize();
         var sites = Sites.collect(points);
         if (sites.nodes().size() < 2) {
@@ -98,7 +100,8 @@ public final class PipelinePlanner implements NetworkPlanner {
         checkInterrupted();
         // 建树和逐路寻路读取同一组主算法权重。
         FinslerMetric metric = ConfiguredRouteSolvers.metric(
-                routeConfig, surface.terrain(), ObstacleField.NONE, null, null);
+                routeConfig, surface.terrain(), ObstacleField.NONE,
+                ConfiguredRouteSolvers.shoulderCost(surface.terrain(), roadWidth), null);
         var topology = selectTopology(sites, metric, BUILDABILITY_SHADOW ? surface : null, maxEdgeLenBlocks);
         checkInterrupted();
         reportTerrain(surface.terrain());

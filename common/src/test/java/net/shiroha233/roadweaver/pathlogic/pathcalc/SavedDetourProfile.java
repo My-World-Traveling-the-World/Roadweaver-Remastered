@@ -41,6 +41,6 @@ public final class SavedDetourProfile {
             if (caps == null) caps = profile.clone();
             caps[i] -= conflict.depth() - conflict.limit();
         }
-        return new RoadPathCalculator.ConstructionContinuity(caps != null, caps, -1, 0, 0, 0, -1, 0, null);
+        return new RoadPathCalculator.ConstructionContinuity(caps != null, caps, -1, 0, 0, 0, -1, 0, null, null);
     }
 }
