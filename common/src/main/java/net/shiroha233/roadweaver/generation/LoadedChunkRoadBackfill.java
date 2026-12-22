@@ -245,7 +245,15 @@ public final class LoadedChunkRoadBackfill {
         long key = budget.replay.key();
         if (!budget.pendingBackfill() || !budget.claim(key)) return 0;
         var chunk = level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key));
-        if (chunk == null || DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk.getPos())) {
+        if (chunk == null) {
+            // 游标随即取消，此处只报一次卸载，避免把续跑入口调用误认成有效施工。
+            String world = level.dimension().location() + "/level-" + Integer.toHexString(System.identityHashCode(level));
+            RoadFlowDiagnostics.log("deferred-construction-resume", world,
+                    "event=unloaded chunk=" + new ChunkPos(key));
+            budget.cancel();
+            return 0;
+        }
+        if (DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk.getPos())) {
             budget.cancel();
             return 0;
         }

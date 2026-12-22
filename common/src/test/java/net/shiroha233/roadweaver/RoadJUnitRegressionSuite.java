@@ -383,6 +383,8 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.generation.DeferredChunkQueueTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.generation.InitialRoadCoverageTimingTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.PlannedPathPrewarmTimingTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.DeferredConstructionCooldownTimingTest"),
                         org.junit.platform.engine.discovery.DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.generation.RoadCommitReplayTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.SpawnRoadReplayTest"),

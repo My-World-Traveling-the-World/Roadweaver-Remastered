@@ -56,7 +56,7 @@ public final class RoadTaskExecutor {
         if (RoadGenerationService.runtimePausedForDimension) return;
         RoadGenerationService.CURRENT_TICK++;
         if (RoadGenerationService.PLANNED_PATH_PREWARM_STARTED.compareAndSet(false, true)) {
-            ThreadPoolManager.submit(ThreadPoolManager.TaskRole.MAP_READ, () -> RoadGenerationService.prewarmPlannedPaths(level));
+            RoadGenerationService.submitPlannedPathPrewarm(level);
         }
 
         boolean exemptPause = updatePlayerRoutePriority(level);

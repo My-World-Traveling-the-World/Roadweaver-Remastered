@@ -114,6 +114,7 @@ public final class RoadGenerationService {
         runtimeBudget = new RuntimeGenerationBudget();
         PLAYER_LIST_CACHE.clear();
         runtimePausedForDimension = false;
+        PLANNED_PATH_PREWARM_STARTED.set(false);
         PlannedPathCache.clearAll();
         CoarseTerrainTileCache.clearAll();
         WorldgenAvoidance.clearAll();
@@ -469,20 +470,43 @@ public final class RoadGenerationService {
     // ==================== 队列刷新 ====================
 
     /** 重开后的粗路径预热走IO通道并使用相同模式指纹，避免首批tick逐文件冷读。 */
-    static void prewarmPlannedPaths(ServerLevel level) {
-        if (level == null || !Level.OVERWORLD.equals(level.dimension()) || RoadLifecycle.isStopping()) return;
+    static void submitPlannedPathPrewarm(ServerLevel level) {
         long epoch = ThreadPoolManager.currentEpoch();
+        String world = level.dimension().location() + "/level-" + Integer.toHexString(System.identityHashCode(level));
+        var timing = new PlannedPathPrewarmTiming(epoch, world);
+        try {
+            // 保持 MAP_READ 通道；关联完成结果才能观察尚未开跑就被换代取消的任务。
+            ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.MAP_READ, () -> {
+                timing.start();
+                prewarmPlannedPaths(level, epoch, timing);
+            }).whenComplete((ignored, failure) -> timing.finish(failure,
+                    ThreadPoolManager.isEpoch(epoch) && !RoadLifecycle.isStopping()));
+        } catch (RuntimeException | Error failure) {
+            timing.finish(failure, ThreadPoolManager.isEpoch(epoch) && !RoadLifecycle.isStopping());
+            throw failure;
+        }
+    }
+
+    private static void prewarmPlannedPaths(ServerLevel level, long epoch, PlannedPathPrewarmTiming timing) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         var active = WorldDataProvider.getInstance().connectionSnapshot(level).active();
+        timing.connections(active.size());
         if (active.isEmpty()) return;
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
         var readDraft = PlannedPathCache.batchReader(level, mode, ConfigService.get().pathfindingCost());
         int warmed = 0;
         for (StructureConnection connection : active) {
-            if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
-            if (InitialGenManager.reservedForContinuation(level, connection)) continue;
-            readDraft.apply(connection);
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            if (InitialGenManager.reservedForContinuation(level, connection)) {
+                timing.reserved();
+                continue;
+            }
+            timing.reading();
+            var path = readDraft.apply(connection);
+            timing.read(path);
             warmed++;
         }
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         LOGGER.info("【已在服务端线程外预热规划路径】 " + "RoadWeaver prewarmed planned paths off the server thread: connections={}", warmed);
     }
 

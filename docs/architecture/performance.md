@@ -25,10 +25,20 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 ## 2. 跨刻分块施工预算与后台预备
 
 - **4ms 软预算 + 单刻 8 区块上限**（`ConstructionTimeBudget` / `LoadedChunkRoadBackfill`）：
-  - 主世界自动回填、玩家附近补建、延迟队列与手绘路线施工共用主线程时间预算（默认 `4_000_000 ns = 4 ms`）与单刻上限，在完整站之间让出主线程，下一刻从 `ConstructionTransactionCursor` 断点续铺。
-  - **注意**：`4ms` 为**操作完成后的软预算检查**，单个耗时较高的首用计划编译、结构查询或大型装饰件仍可能超出 4ms。
+  - 主世界自动回填、玩家附近补建、延迟队列与手绘路线施工共用主线程时间预算（默认 `4_000_000 ns = 4 ms`）与单刻上限，在事务步骤和完整站边界检查额度，下一刻从 `ConstructionTransactionCursor` 断点续铺。
+  - 单次世界调用、计划准备或单站桥隧铺面可能超过 4 ms。阶段诊断记录 `maxCallNs` 和 `callsOver4ms`，后续依各阶段单步数据决定是否继续拆分。
 - **后台施工计划预热（`RoadConstructionPrewarm`）**：
   - 将冷区块的施工计划编译、不可变建造帧与跨度掩码提前移至后台线程池（单会话最多 `8` 项在途工作），减少主线程首次回填卡顿；当计划版本、配置或世界会话改变时自动作废。
+
+### 已存路线预热与延迟施工冷却日志
+
+启用 `-Droadweaver.roadFlowDiagnostics=on` 并保留 INFO 日志后，`phase=planned-path-prewarm` 记录 `submitted`、`start` 和 `complete` / `cancel` / `error`。`scope` 含世界对象、运行代次和任务编号，`queueUs` 与 `executionUs` 分别统计排队和执行时间。尚未开始就取消的任务将执行时间记为 `-1`。`attempted` 是读取次数，`loaded` 是取得非空粗稿的次数，`missing` 是空结果次数，`reserved` 是留给后台续建而跳过的连接数。任务完成只表示本次已存粗稿读取结束。
+
+`phase=deferred-construction-cooldown` 合并相同原因的冷却窗口，累计 100 个实际冷却刻或遇到原因切换、恢复选块、队列排空、世界清理时输出。`scheduledTicks` 是安排的冷却刻数，`observedTicks` 是实际经过的冷却刻数。`skippedNewBatchTicks` 记录跳过新一轮选块，`resumeAttemptTicks` 记录尝试续跑已有切片，`skippedWithoutResumeTicks` 记录本服务既跳过选块又没有续跑切片的刻数。最后一项的范围仅为延迟施工服务，判断服务器空闲仍需整刻数据。
+
+冷却原因包括 `waiting-loaded-chunks`、`no-buildable-chunk`、`slice-pending`、`unsettled-construction` 和 `batch-interval`。`pendingStart` / `pending` 保留待办变化，`waitingProbes` 统计选块时遇到未加载区块的探测次数，同一区块可被多次探测。这些日志观察既有队列节奏，调度调整依 R10 实际等待和施工阶段数据决定。
+
+续跑时区块已卸载会记录一次 `phase=deferred-construction-resume event=unloaded` 并释放对应游标，待办仍保留供后续重试。实际落块量继续由施工回填日志确认。
 
 ---
 
@@ -46,6 +56,7 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 
 | JVM 参数 | 作用 |
 | --- | --- |
+| `-Droadweaver.roadFlowDiagnostics=on` | 输出全链路阶段，并记录已存路线预热排队、执行、终态及延迟施工冷却汇总。 |
 | `-Droadweaver.draftTimings=true` | 输出各路首次求解、草稿复用原因及补采统计。 |
 | `-Droadweaver.structureStartTimings=true` | 输出分结构集起点解析量与耗时。 |
 | `-Droadweaver.serverTickTimings=on` | 每 200 刻及停服时输出服务端完整 Tick 的 P50/P95/P99/Max 与超 `50ms` 刻数。 |

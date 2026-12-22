@@ -1764,6 +1764,14 @@
     }
   },
   "approvedApiChanges": {
+    "api/src/main/java/net/shiroha233/roadweaver/api/outgoing/RoadLoadSnapshot.java": {
+      "sha256": "069d08950919bd832c64982561356e6d8d1e635e0c68af8a7af742aee4a974a6",
+      "reason": "API-REG-01 在公开构造入口复制来源列表，修复调用方修改原列表会改变已发布快照的问题；公开签名保留，WorldgenPreviewContractTest 覆盖原列表修改与返回列表不可变。"
+    },
+    "api/src/main/java/net/shiroha233/roadweaver/api/outgoing/RoadLoadSignalsRegistry.java": {
+      "sha256": "b11a785d28cf05e65bf2534e1edeab0866eb4ed78eb21462dcb91d8d51be44ae",
+      "reason": "API-REG-01 由 RoadLoadSnapshot 构造器统一复制来源列表，注册表删除重复复制；聚合结果与公开签名保留，公共 API 全量契约及下游回归验证。"
+    },
     "api/src/main/java/net/shiroha233/roadweaver/api/RoadWeaverApi.java": {
       "sha256": "247c6ae804f553ce896193db80f27ce5eefc8ef1dc1a15437a98a077384c289f",
       "reason": "API-RACE-01 安装和卸载后端均迁移生命周期订阅；公开签名保留，ReadinessRaceContractTest 验证在途撤销和后端替换。"

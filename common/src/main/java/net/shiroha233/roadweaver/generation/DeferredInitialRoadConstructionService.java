@@ -35,7 +35,7 @@ public final class DeferredInitialRoadConstructionService {
 
     public static void enqueue(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return;
-        State state = STATES.computeIfAbsent(level, ignored -> new State());
+        State state = STATES.computeIfAbsent(level, State::new);
         // 逐键入队，不让大批规划持锁到整张路网入队完。
         for (long key : chunkKeys) state.pending.add(key);
         RoadWorldgenPlanCache.prewarm(level, chunkKeys, ConfigService.get().snapshot());
@@ -56,7 +56,7 @@ public final class DeferredInitialRoadConstructionService {
         if (snapshot == null || snapshot.isEmpty()) return 0;
         Set<Long> chunkKeys = snapshot.constructionChunkKeys();
         if (chunkKeys.isEmpty()) return 0;
-        State state = STATES.computeIfAbsent(level, ignored -> new State());
+        State state = STATES.computeIfAbsent(level, State::new);
         state.coverage.includeSnapshot(snapshot.entries().size(), chunkKeys.size(), System.nanoTime());
         enqueue(level, chunkKeys);
         LOGGER.info("【初始道路整网施工已入队】 [INITIAL-ROAD-COVERAGE-QUEUED] roads={} chunks={} pending={}",
@@ -67,7 +67,7 @@ public final class DeferredInitialRoadConstructionService {
     /** 内存队列不会写入存档，重开时由已存道路和施工台账补回未完工键。 */
     public static void recover(ServerLevel level) {
         if (!isOverworld(level)) return;
-        State state = STATES.computeIfAbsent(level, ignored -> new State());
+        State state = STATES.computeIfAbsent(level, State::new);
         RoadWorldgenPlanCache.prewarmClasses(level);
         // 启动时文件占用不能被解释成所有道路未施工；tick 会在完整重读后补做恢复。
         if (!RoadConstructionLedger.isAvailable(level) || !RoadShardStorage.readyForRecovery(level)) {
@@ -122,11 +122,11 @@ public final class DeferredInitialRoadConstructionService {
     }
 
     static LoadedChunkRoadBackfill.BackfillBudget budget(ServerLevel level) {
-        return STATES.computeIfAbsent(level, ignored -> new State()).budget;
+        return STATES.computeIfAbsent(level, State::new).budget;
     }
 
     static DeferredChunkQueue queue(ServerLevel level) {
-        return STATES.computeIfAbsent(level, ignored -> new State()).pending;
+        return STATES.computeIfAbsent(level, State::new).pending;
     }
 
     /** 同一刻的手绘、玩家和延迟回填合并提交。没有新任务时仍处理失败重试。 */
@@ -150,7 +150,9 @@ public final class DeferredInitialRoadConstructionService {
         boolean cooling = state.cooldownTicks > 0;
         if (cooling) state.cooldownTicks--;
         int resumed = 0;
-        if (state.budget.pendingBackfill()) {
+        int resumedSettled = 0;
+        boolean resumedSlice = state.budget.pendingBackfill();
+        if (resumedSlice) {
             var budget = LoadedChunkRoadBackfill.budget(level);
             long key = budget.replay.key();
             long expected = state.pending.version(key);
@@ -159,10 +161,11 @@ public final class DeferredInitialRoadConstructionService {
                 recordFirstCoveragePlacement(state, resumed);
                 if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key, expected)) {
                     state.completed++;
-                    logDrainedIfIdle(level, state, resumed, 1);
+                    resumedSettled = 1;
                 }
             } catch (RuntimeException failure) {
                 budget.cancel();
+                if (cooling) state.cooldownTiming.tick(false, true, state.pending.size());
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
                 LOGGER.warn("【续跑区块复核失败，保留待办重试】 chunk={}", new ChunkPos(key), failure);
                 return resumed;
@@ -170,19 +173,31 @@ public final class DeferredInitialRoadConstructionService {
         }
         if (state.needsRecovery) {
             recover(level);
-            if (state.needsRecovery) return resumed;
+            if (state.needsRecovery) {
+                if (cooling) state.cooldownTiming.tick(false, resumedSlice, state.pending.size());
+                return resumed;
+            }
         }
-        if (state.pending.isEmpty() || cooling) return resumed;
+        if (state.pending.isEmpty() || cooling) {
+            if (cooling) state.cooldownTiming.tick(!state.pending.isEmpty(), resumedSlice, state.pending.size());
+            if (state.pending.isEmpty()) {
+                state.cooldownTiming.flush("queue-drained", 0);
+                logDrainedIfIdle(level, state, resumed, resumedSettled);
+            }
+            return resumed;
+        }
         // 其他入口已用完额度时保留原队首，下一刻立即重试。
         var budget = LoadedChunkRoadBackfill.budget(level);
         if (!budget.allowQueued()) return resumed;
         long startedAt = TIMINGS ? System.nanoTime() : 0;
         // 按选中顺序保留本次服务端线程已拿到的 FULL 区块，回填不再重查加载状态。
         var loadedForThisDrain = new LinkedHashMap<Long, LevelChunk>();
+        int[] waitingProbes = {0};
         var selection = state.pending.select(key -> {
             // 事件与施工之间可能卸载；只有当前可取的区块才查台账或施工。
             LevelChunk loaded = level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key));
             if (loaded == null) {
+                waitingProbes[0]++;
                 return DeferredChunkQueue.Probe.WAITING;
             }
             if (isComplete(level, key)) return DeferredChunkQueue.Probe.SETTLED;
@@ -199,6 +214,8 @@ public final class DeferredInitialRoadConstructionService {
         state.completed += settled;
         if (sample.isEmpty()) {
             state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
+            String reason = waitingProbes[0] > 0 ? "waiting-loaded-chunks" : "no-buildable-chunk";
+            state.cooldownTiming.begin(reason, state.cooldownTicks, state.pending.size(), waitingProbes[0]);
             logDrainedIfIdle(level, state, 0, settled);
             return resumed;
         }
@@ -208,6 +225,9 @@ public final class DeferredInitialRoadConstructionService {
         int settledNow = state.pending.settle(sample, attempted, key -> isComplete(level, key), selection.revision());
         state.completed += settledNow;
         state.cooldownTicks = cooldown(sample.size(), attempted.size(), settledNow, budget.pendingBackfill());
+        String reason = budget.pendingBackfill() ? "slice-pending"
+                : settledNow == 0 ? "unsettled-construction" : "batch-interval";
+        state.cooldownTiming.begin(reason, state.cooldownTicks, state.pending.size(), waitingProbes[0]);
         LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
                 state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
@@ -232,6 +252,7 @@ public final class DeferredInitialRoadConstructionService {
 
     private static void logDrainedIfIdle(ServerLevel level, State state, int placed, int settled) {
         if (!state.pending.isEmpty() || state.total <= 0) return;
+        state.cooldownTiming.flush("queue-drained", 0);
         LOGGER.info("【延迟施工队列已排空】 " + "RoadWeaver deferred initial construction queue is empty: settled={} lastPlaced={} lastSettled={}",
                 state.completed, placed, settled);
         if (state.coverage.active()) {
@@ -247,12 +268,18 @@ public final class DeferredInitialRoadConstructionService {
     public static void clear(ServerLevel level) {
         if (level != null) {
             State state = STATES.remove(level);
-            if (state != null) state.budget.cancel();
+            if (state != null) {
+                state.cooldownTiming.flush("world-cleared", state.pending.size());
+                state.budget.cancel();
+            }
         }
     }
 
     public static void clearAll() {
-        STATES.values().forEach(state -> state.budget.cancel());
+        STATES.values().forEach(state -> {
+            state.cooldownTiming.flush("world-cleared", state.pending.size());
+            state.budget.cancel();
+        });
         STATES.clear();
     }
 
@@ -316,9 +343,13 @@ public final class DeferredInitialRoadConstructionService {
         private boolean needsRecovery;
         /** 只对整网覆盖批次记录首块与排空耗时，普通运行期增量不混入开局指标。 */
         private final InitialRoadCoverageTiming coverage = new InitialRoadCoverageTiming();
+        /** 连续同因退避合并统计，续跑切片与空等分别计数。 */
+        private final DeferredConstructionCooldownTiming cooldownTiming;
 
-        private State() {
+        private State(ServerLevel level) {
             total = 0;
+            String world = level.dimension().location() + "/level-" + Integer.toHexString(System.identityHashCode(level));
+            cooldownTiming = new DeferredConstructionCooldownTiming(world);
         }
     }
 }
