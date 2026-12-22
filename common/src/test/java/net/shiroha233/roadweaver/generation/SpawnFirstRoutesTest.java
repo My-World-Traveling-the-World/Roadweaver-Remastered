@@ -120,6 +120,75 @@ class SpawnFirstRoutesTest {
     }
 
     @Test
+    void directionalPreselectionKeepsTheWholeAlternativeVillageChain() {
+        var firstJunction = SPAWN.north(400);
+        var secondJunction = SPAWN.north(1000);
+        var northVillage = SPAWN.north(1700);
+        var northA = new StructureConnection(SPAWN, firstJunction);
+        var northB = new StructureConnection(secondJunction, firstJunction);
+        var northC = new StructureConnection(secondJunction, northVillage);
+        var unrelated = new StructureConnection(SPAWN.west(5000), SPAWN.west(6000));
+        var tasks = List.of(DIRECT, northB, unrelated, northA, northC);
+        var villages = Set.of(pos2dKey(VILLAGE), pos2dKey(northVillage));
+        for (var order : List.of(tasks, tasks.reversed())) {
+            var selected = SpawnFirstRoutes.chooseDirections(SPAWN, villages, order, List.of(), Set.copyOf(tasks), 3, 0);
+            assertEquals(order.stream().filter(edge -> edge != unrelated).toList(), selected.first());
+            assertEquals(List.of(unrelated), selected.remaining());
+            var drafts = new HashMap<StructureConnection, List<BlockPos>>();
+            for (var edge : selected.first()) drafts.put(edge, List.of(edge.from().atY(64), edge.to().atY(64)));
+            drafts.put(DIRECT, List.of(SPAWN.atY(64), SPAWN.east(20).atY(84), VILLAGE.atY(64)));
+            var quality = SpawnFirstRoutes.chooseAfterCoarse(SPAWN, villages, order, List.of(), drafts, 3, 0);
+            assertEquals(order.stream().filter(edge -> edge != DIRECT && edge != unrelated).toList(), quality.first(),
+                    "粗采后的缓坡质量比较必须拿到通向北村的全部草稿");
+        }
+    }
+
+    @Test
+    void singleExistingExitKeepsItsVillageChainWithoutInventingOtherDirections() {
+        var approach = new StructureConnection(SPAWN, GATE);
+        var exit = new StructureConnection(GATE, VILLAGE);
+        var manual = new StructureConnection(SPAWN, SPAWN.north(40));
+        var orphan = new StructureConnection(SPAWN.south(100), SPAWN.south(400));
+        var tasks = List.of(manual, approach, orphan, exit);
+        var selected = SpawnFirstRoutes.chooseDirections(SPAWN, VILLAGES, tasks, List.of(),
+                Set.of(approach, exit, orphan), 3, 0);
+        assertEquals(List.of(approach, exit), selected.first());
+        assertEquals(List.of(manual, orphan), selected.remaining());
+    }
+
+    @Test
+    void qualityComparisonReusesEdgeMetricsWhenManyVillagePathsShareTheSameGrid() {
+        var tasks = new java.util.ArrayList<StructureConnection>();
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        for (int x = 0; x < 5; x++) {
+            for (int z = 0; z < 5; z++) {
+                var from = SPAWN.offset(x * 64, 0, z * 64);
+                var endpoints = new java.util.ArrayList<BlockPos>();
+                if (x < 4) endpoints.add(from.east(64));
+                if (z < 4) endpoints.add(from.south(64));
+                for (var to : endpoints) {
+                    var edge = new StructureConnection(from, to);
+                    tasks.add(edge);
+                    paths.put(edge, new java.util.AbstractList<>() {
+                        @Override public int size() { return 65; }
+                        @Override public BlockPos get(int index) {
+                            reads.incrementAndGet();
+                            return from.offset((to.getX() - from.getX()) * index / 64, 0,
+                                    (to.getZ() - from.getZ()) * index / 64).atY(64);
+                        }
+                    });
+                }
+            }
+        }
+        var result = SpawnFirstRoutes.chooseAfterCoarse(SPAWN, Set.of(pos2dKey(SPAWN.offset(256, 0, 256))),
+                tasks, List.of(), paths, 3, 0);
+        assertFalse(result.first().isEmpty());
+        assertTrue(reads.get() <= tasks.size() * 65 * 8,
+                "每边只统计一次质量，另保留共享路段识别所需的线性访问，不能随候选链数重复扫稿");
+    }
+
+    @Test
     void coarseQualityPrefersBuildableGentleDetourBeforeShortSteepRoute() {
         var eastVillage = SPAWN.east(40);
         var northVillage = SPAWN.north(40);
@@ -179,6 +248,8 @@ class SpawnFirstRoutesTest {
         var split = SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 24);
         assertEquals(List.of(parallel, crossing, first, sameExit), split.first());
         assertEquals(List.of(further, player, otherExit), split.remaining());
+        assertEquals(split, SpawnFirstRoutes.chooseDirections(SPAWN, villages, tasks, List.of(), paths.keySet(), 3, 24),
+                "四方向完整链确定后只扩一圈共桥候选，不能把上一圈继续当主路扩散");
         assertEquals(List.of(first), SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 0).first());
         paths.replaceAll((edge, path) -> List.of(edge.from(), edge.to()));
         assertEquals(List.of(first), SpawnFirstRoutes.choose(SPAWN, villages, tasks, List.of(), paths, 3, 0).first());

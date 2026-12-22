@@ -66,6 +66,22 @@ class WorldgenVillageProtectionTest {
     }
 
     @Test
+    void readyEmptyOrPartialChunkCannotEraseVerifiedTemplateVoxels() throws Exception {
+        var wall = new BlockPos(34, 71, -12);
+        var village = new StructureOwnerKey(new ChunkPos(wall).toLong(), "minecraft:village_plains");
+        try (var scene = new Scene(village, wall, Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()))) {
+            for (var pieces : List.of(Set.<OwnedStructureBox>of(), Set.of(new OwnedStructureBox(
+                    village, BoundingBox.fromCorners(wall.east(4), wall.east(4)),
+                    Map.of(wall.east(4), Blocks.STONE_BRICKS.defaultBlockState()))))) {
+                StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(scene.chunk, new ChunkEntry(pieces, true));
+                scene.assertProtected(wall, true);
+                scene.assertProtected(wall.below(), false);
+                scene.assertProtected(wall.south(), false);
+            }
+        }
+    }
+
+    @Test
     void savedVillageFenceEaveAndWindowRemainProtectedAtEndpoint() throws Exception {
         // 09278 沙滩村第90片的丛林木栅栏由处理器换为相同连接方向的椰木栅栏。
         var fence = new BlockPos(-1651, 64, 1213);

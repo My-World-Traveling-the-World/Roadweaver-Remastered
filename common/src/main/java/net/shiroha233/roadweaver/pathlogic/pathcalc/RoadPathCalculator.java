@@ -415,6 +415,12 @@ public final class RoadPathCalculator {
         return isBuildableContinuity(inspectConstructionContinuity(road, level, cache, false));
     }
 
+    /** 地表局修加密后按真实列求坡，完整路幅可施工才返回该窗口。 */
+    public static List<BlockPos> projectSurfaceProfile(List<BlockPos> route, int width, int perTwo,
+                                                      AccurateHeightSampler sampler) {
+        return SurfaceProfileProjection.project(route, width, perTwo, sampler);
+    }
+
     static RoadData repairSideFillProfile(RoadData road, ConstructionContinuity initial, boolean[] physicalSpans,
             Function<RoadData, ConstructionContinuity> inspect) {
         var appearance = ConfigService.routeSettings().roadAppearance();

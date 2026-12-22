@@ -12,6 +12,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class InitialConnectivityCandidateTest {
     @Test
+    void projectedUpperLoopCannotHideAnAvailableGroundLevelReplacement() {
+        var anchor = new BlockPos(0, 68, 0);
+        var loose = anchor.east(100);
+        var upper = new BlockPos(50, 90, -50);
+        var ground = new BlockPos(40, 68, 30);
+        var failed = new StructureConnection(anchor, loose, ConnectionStatus.PROTECTED_GAP);
+        var existing = List.of(failed,
+                new StructureConnection(anchor.atY(90), upper, ConnectionStatus.COMPLETED),
+                new StructureConnection(upper, loose.atY(90), ConnectionStatus.COMPLETED),
+                new StructureConnection(anchor, ground, ConnectionStatus.COMPLETED));
+        for (var order : List.of(existing, existing.reversed())) {
+            var choices = ConnectionFallbackService.rankCandidates(failed, List.of(ground.atY(0), upper),
+                    Set.of(), order, List.of(), true, 200);
+            assertEquals(List.of(new StructureConnection(loose, ground)), choices);
+            var topology = InitialNetworkConnectivity.from(order);
+            assertFalse(topology.connectedAtLayer(choices.getFirst().from(), choices.getFirst().to()));
+            topology.join(choices.getFirst());
+            assertTrue(topology.connectedAtLayer(anchor, loose));
+        }
+    }
+
+    @Test
+    void upperPendingEndpointDoesNotReserveTheGroundReplacement() {
+        var anchor = new BlockPos(0, 68, 0);
+        var loose = anchor.east(100);
+        var ground = anchor.east(40).south(30);
+        var failed = new StructureConnection(anchor, loose, ConnectionStatus.FAILED);
+        var existing = List.of(new StructureConnection(anchor, ground, ConnectionStatus.COMPLETED),
+                new StructureConnection(ground.atY(90), ground.east(20).atY(90), ConnectionStatus.GENERATING));
+        assertEquals(List.of(new StructureConnection(loose, ground)), ConnectionFallbackService.rankCandidates(
+                failed, List.of(), Set.of(), existing, List.of(), true, 200));
+    }
+
+    @Test
     void startupCanReconnectFromTheOtherEndpointToTheConfirmedComponent() {
         var west = BlockPos.ZERO;
         var east = west.east(80);

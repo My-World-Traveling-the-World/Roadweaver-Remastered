@@ -45,23 +45,46 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
      */
     public static SpawnFirstRoutes preselectDirections(ServerLevel level, List<StructureConnection> tasks,
                                                        List<StructureConnection> connections) {
-        SpawnFirstRoutes base = select(level, tasks, connections, false);
-        if (base.connected() || base.first().isEmpty() || tasks.size() <= base.first().size()) return base;
+        var existing = new PublishedPavement(level, connections);
+        if (existing.villages().isEmpty()) return all(tasks);
+        if (existing.reachesVillage()) return new SpawnFirstRoutes(List.of(), List.copyOf(tasks), true);
+        var settings = ConfigService.routeSettings();
+        return chooseDirections(level.getSharedSpawnPos(), existing.villages(), tasks, connections,
+                automatic(level, tasks), settings.roadAppearance().roadWidth(), shareRadius(settings));
+    }
 
-        Set<StructureConnection> eligible = automatic(level, tasks);
-        if (eligible.isEmpty()) return base;
-        BlockPos spawn = level.getSharedSpawnPos();
-        EnumMap<Direction, StructureConnection> directional = new EnumMap<>(Direction.class);
-        for (StructureConnection edge : eligible) {
-            Direction direction = directionFrom(spawn, edge);
+    /** 每个现有出生点出口保留一条完整首村链，不能只采第一段而漏掉通向村庄的后半段。 */
+    static SpawnFirstRoutes chooseDirections(BlockPos spawn, Set<Long> villages,
+            List<StructureConnection> tasks, List<StructureConnection> existing,
+            Set<StructureConnection> eligible, int width, int shareRadius) {
+        var paths = new HashMap<StructureConnection, List<BlockPos>>();
+        for (var edge : tasks) {
+            if (eligible.contains(edge)) paths.put(edge, List.of());
+        }
+        var base = choose(spawn, villages, tasks, existing, paths, width, 0);
+        if (base.first().isEmpty() || tasks.size() <= base.first().size()) return base;
+        var graph = new HashMap<Long, List<StructureConnection>>();
+        for (var edge : existing) {
+            if (edge.status() == ConnectionStatus.COMPLETED) link(graph, edge);
+        }
+        for (var edge : tasks) {
+            if (edge.status() == ConnectionStatus.PLANNED && paths.containsKey(edge)) link(graph, edge);
+        }
+        long root = pos2dKey(spawn);
+        Set<StructureConnection> selected = new HashSet<>(base.first());
+        for (Direction direction : Direction.values()) {
             if (direction == Direction.UNKNOWN) continue;
-            StructureConnection previous = directional.get(direction);
-            if (previous == null || compareDistance(spawn, edge, previous) < 0) {
-                directional.put(direction, edge);
+            var exits = graph.getOrDefault(root, List.of()).stream()
+                    .filter(edge -> directionFrom(spawn, edge) == direction).toList();
+            if (exits.isEmpty()) continue;
+            var directional = new HashMap<>(graph);
+            directional.put(root, exits);
+            var target = nearestVillage(root, villages, directional, paths, false);
+            for (var step = target; step != null && step.edge != null; step = step.previous) {
+                if (step.edge.status() == ConnectionStatus.PLANNED) selected.add(step.edge);
             }
         }
-        Set<StructureConnection> selected = new HashSet<>(base.first());
-        selected.addAll(directional.values());
+        if (shareRadius > 0) includeBridgeCandidates(paths.keySet(), selected, shareRadius);
         if (selected.size() <= base.first().size()) return base;
 
         List<StructureConnection> first = tasks.stream().filter(selected::contains).toList();
@@ -254,9 +277,11 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         queue.add(new QualityState(spawnKey, 0, 0, 0, 0, 0, 0, 0, Direction.UNKNOWN,
                 null, null, Set.of(spawnKey), Set.of()));
         EnumMap<Direction, QualityCandidate> byDirection = new EnumMap<>(Direction.class);
+        var metricsByEdge = new HashMap<StructureConnection, RouteMetrics>();
         QualityCandidate unknown = null;
         int explored = 0;
         while (!queue.isEmpty() && explored++ < 4096) {
+            TaskFailures.throwIfInterrupted();
             QualityState current = queue.removeFirst();
             if (current.node != spawnKey && villages.contains(current.node)) {
                 var candidate = new QualityCandidate(current, current.score(spawn, current.node));
@@ -271,8 +296,8 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
                 if (current.used.contains(edge)) continue;
                 long other = current.node == pos2dKey(edge.from()) ? pos2dKey(edge.to()) : pos2dKey(edge.from());
                 if (current.nodes.contains(other)) continue;
-                List<BlockPos> path = paths.getOrDefault(edge, List.of());
-                RouteMetrics metrics = RouteMetrics.of(edge, path);
+                RouteMetrics metrics = metricsByEdge.computeIfAbsent(edge,
+                        next -> RouteMetrics.of(next, paths.getOrDefault(next, List.of())));
                 boolean build = edge.status() == ConnectionStatus.PLANNED;
                 Direction direction = current.direction == Direction.UNKNOWN
                         ? directionFrom(spawn, edge) : current.direction;
@@ -399,12 +424,6 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         if (dx == 0 && dz == 0) return Direction.UNKNOWN;
         if (Math.abs(dx) >= Math.abs(dz)) return dx >= 0 ? Direction.EAST : Direction.WEST;
         return dz >= 0 ? Direction.SOUTH : Direction.NORTH;
-    }
-
-    private static int compareDistance(BlockPos spawn, StructureConnection left, StructureConnection right) {
-        int result = Double.compare(Math.min(horizontal(spawn, left.from()), horizontal(spawn, left.to())),
-                Math.min(horizontal(spawn, right.from()), horizontal(spawn, right.to())));
-        return result != 0 ? result : compareStableEdge(left, right);
     }
 
     private static int compareStableEdge(StructureConnection left, StructureConnection right) {

@@ -13,8 +13,6 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -74,9 +72,9 @@ public final class AccurateGradeRepairPlanner {
     private AccurateGradeRepairPlanner() {
     }
 
-    /** 已定稿的宽路不能因配置调窄而在局修中只检查部分路肩。 */
+    /** 已知路宽按本道路复核，未传路宽的窗口继承本轮快照。 */
     static int effectiveRoadWidth(int requestedWidth) {
-        return Math.max(1, Math.max(requestedWidth, ConfigService.routeSettings().roadAppearance().roadWidth()));
+        return Math.max(1, requestedWidth > 0 ? requestedWidth : ConfigService.routeSettings().roadAppearance().roadWidth());
     }
 
     /** 局部改线沿用整路求解的有效路宽和当前配置坡限。 */
@@ -219,18 +217,6 @@ public final class AccurateGradeRepairPlanner {
         lower[0] = upper[0] = start.getY();
         lower[target.length - 1] = upper[target.length - 1] = end.getY();
         return projectWindow(candidate, target, lower, upper, CoarseHeightAwarePlanner.ordinaryGradePerTwo());
-    }
-
-    /** 地表搜索只给出平面走向。先按逐格里程接坡，保留两端原高程，内站只允许普通路的挖填范围。 */
-    static List<BlockPos> projectSurface(List<BlockPos> route, int perTwo) {
-        var stations = PathPostProcessor.densifyStationGaps(route, 1);
-        int[] target = stations.stream().mapToInt(BlockPos::getY).toArray();
-        int[] lower = target.clone(), upper = target.clone();
-        for (int i = 1; i < target.length - 1; i++) {
-            lower[i] -= RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
-            upper[i] += RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH;
-        }
-        return projectWindow(stations, target, lower, upper, perTwo);
     }
 
     private static List<BlockPos> projectWindow(List<BlockPos> candidate, int[] target, int[] lower,

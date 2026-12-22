@@ -89,6 +89,44 @@ final class InitialNetworkConnectivityTest {
     }
 
     @Test
+    void replacementConnectivityUsesTheGeneratedDeckHeightInEitherStationOrder() {
+        var edge = new StructureConnection(new BlockPos(0, 68, 0), new BlockPos(30, 68, 0));
+        var centers = IntStream.rangeClosed(2, 28).mapToObj(edge.from()::east).toList();
+        for (var order : List.of(centers, centers.reversed())) {
+            var segments = order.stream().map(pos -> new RoadSegmentPlacement(pos, List.of(pos))).toList();
+            var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(),
+                    Collections.nCopies(segments.size(), 90), 0, 30);
+            var completed = PublishedPavement.atRoadHeight(edge, road);
+            assertEquals(edge.from().atY(90), completed.from());
+            assertEquals(edge.to().atY(90), completed.to());
+            var topology = InitialNetworkConnectivity.from(List.of());
+            topology.join(completed);
+            assertFalse(topology.connectedAtLayer(edge.from(), edge.to()),
+                    "规划端点的旧高度不能代替刚生成的高层路面，提前停止地面候补");
+            assertTrue(topology.connectedAtLayer(completed.from(), completed.to()));
+        }
+    }
+
+    @Test
+    void successfulReplacementStopsOtherCandidatesButAnUpperRoadDoesNot() {
+        var anchor = new BlockPos(0, 68, 0);
+        var loose = new BlockPos(100, 68, 0);
+        var firstTarget = new BlockPos(20, 68, -30);
+        var secondTarget = new BlockPos(20, 68, 30);
+        var failed = new StructureConnection(anchor, loose, ConnectionStatus.FAILED);
+        var first = new StructureConnection(loose, firstTarget);
+        var second = new StructureConnection(loose, secondTarget);
+        var topology = InitialNetworkConnectivity.from(List.of(failed,
+                new StructureConnection(anchor, firstTarget, ConnectionStatus.COMPLETED),
+                new StructureConnection(anchor, secondTarget, ConnectionStatus.COMPLETED)));
+        assertTrue(InitialConnectivityRepair.needsCandidate(failed, second, topology));
+        topology.join(new StructureConnection(first.from().atY(90), first.to().atY(90)));
+        assertTrue(InitialConnectivityRepair.needsCandidate(failed, second, topology), "高架不能取消地面候补");
+        topology.join(first);
+        assertFalse(InitialConnectivityRepair.needsCandidate(failed, second, topology), "原连接已接通后停止额外预热和施工");
+    }
+
+    @Test
     void exhaustedDisconnectedEdgeNeedsSupplementWithoutProfileConflict() {
         var connected = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(16), ConnectionStatus.COMPLETED);
         var failed = new StructureConnection(BlockPos.ZERO.east(32), BlockPos.ZERO.east(48), ConnectionStatus.FAILED);

@@ -31,6 +31,13 @@ final class ConstructionContinuityInspector {
         return new Scan(road, level, cache, recordConflict).run();
     }
 
+    /** 局修候选复用正式铺面与挖填规则，采样来自当前窗口，不写正式路线的冲突提示。 */
+    static RoadPathCalculator.ConstructionContinuity inspect(RoadData road, AccurateHeightSampler sampler) {
+        var scan = new Scan(road, null, null, false);
+        scan.accurate = sampler;
+        return scan.run();
+    }
+
     private static final class Scan {
         private final RoadData road;
         private final ServerLevel level;
@@ -69,12 +76,12 @@ final class ConstructionContinuityInspector {
         }
 
         private RoadPathCalculator.ConstructionContinuity run() {
-            if (segmentCount == 0 || level == null || cache == null) {
+            if (segmentCount == 0 || accurate == null && (level == null || cache == null)) {
                 return result(false, 0);
             }
             bypass = RoadPathCalculator.physicalBypassMask(road);
             collectSampleColumns();
-            accurate = cache.getAccurateSampler(level);
+            if (accurate == null) accurate = cache.getAccurateSampler(level);
             samples = accurate.samplePositions(uniqueColumns.values());
             prepareInterpolation();
             inspectStations();
@@ -188,7 +195,7 @@ final class ConstructionContinuityInspector {
             if (sideCaps == null) sideCaps = profile.clone();
             sideCaps[index] = targetY - (unsafe.depth() - unsafe.limit());
             if (reliefLift == 0 && unsafe.reliefLift() > 0
-                    && targetY + unsafe.reliefLift() < level.getMaxBuildHeight()) {
+                    && (level == null || targetY + unsafe.reliefLift() < level.getMaxBuildHeight())) {
                 reliefStation = index;
                 reliefLift = unsafe.reliefLift();
             }

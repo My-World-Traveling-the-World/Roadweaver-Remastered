@@ -80,6 +80,14 @@ public final class PublishedPavement {
     /** 完成边可参与候选排序，最终替代待建边前仍须核对缺口外的实际通路。 */
     List<StructureConnection> confirmed() { return List.copyOf(confirmed.values()); }
 
+    /** 按正式铺面还原结构端高，兼容反向保存和村界收口，保留原连接的平面归属。 */
+    public static StructureConnection atRoadHeight(StructureConnection edge, RoadData road) {
+        var from = RoadTaskExecutor.nearestEnd(edge.from(), road);
+        var to = RoadTaskExecutor.nearestEnd(edge.to(), road);
+        return new StructureConnection(from == null ? edge.from() : edge.from().atY(from.getY()),
+                to == null ? edge.to() : edge.to().atY(to.getY()), edge.status());
+    }
+
     /** 仅修正本次规划所见的连通依据。施工可能晚于连接表发布，同一归属也可能另有完整道路。 */
     public static List<StructureConnection> planningView(ServerLevel level, List<StructureConnection> connections) {
         if (connections == null || connections.stream().noneMatch(edge -> edge.status() == ConnectionStatus.COMPLETED)) {

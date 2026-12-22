@@ -7,6 +7,7 @@
 # 2026-12-22：施工高度失败回退读取道路最小站数并构造有原因的保护缺口。
 # 2026-12-22：开局选边复用施工横断面挖填上限，避免粗规划硬编码另一份阈值。
 # 2026-12-22：局修按施工站距加密并复用挖填硬限，新增两处导入，删除六处全限定半径查询。
+# 2026-12-22：补边共用分层连通与定稿路面端高；地表局修复用施工扫描，缺口复检沿用取消传播。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -99,17 +100,17 @@ pathfinding -> runtime 14
 pathfinding -> util 4
 pathlogic -> compat 25
 pathlogic -> config 92
-pathlogic -> core 372
+pathlogic -> core 374
 pathlogic -> decoration 30
 pathlogic -> generation 19
-pathlogic -> pathfinding 91
+pathlogic -> pathfinding 92
 pathlogic -> persistence 22
 pathlogic -> planning 30
 pathlogic -> runtime 23
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 45
+pathlogic -> util 46
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38
@@ -127,12 +128,12 @@ planning -> compat 13
 planning -> config 72
 planning -> core 98
 planning -> decoration 1
-planning -> generation 13
+planning -> generation 14
 planning -> map 2
 planning -> metric 3
 planning -> network 1
 planning -> pathfinding 68
-planning -> pathlogic 64
+planning -> pathlogic 63
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2

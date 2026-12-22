@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -39,7 +40,7 @@ final class InitialConnectivityRepair {
         var topology = InitialNetworkConnectivity.from(settled);
         var candidates = new ArrayList<StructureConnection>();
         var owners = new HashMap<PlannedPathKey, StructureConnection>();
-        var reservedTargets = new HashSet<Long>();
+        var reservedTargets = new HashSet<BlockPos>();
         int inspected = 0;
         for (StructureConnection failed : targets) {
             // 失败和缺口共享八次检查、四条候补。已接通、手绘和删除的原边均免占预算。
@@ -51,12 +52,11 @@ final class InitialConnectivityRepair {
                     level, failed, settled, edgeLengthLimit)) {
                 if (!automatic.test(candidate)) continue;
                 long from = flatKey(candidate.from().getX(), candidate.from().getZ());
-                long to = flatKey(candidate.to().getX(), candidate.to().getZ());
                 var key = PlannedPathKey.of(candidate);
                 long failedFrom = flatKey(failed.from().getX(), failed.from().getZ());
                 long failedTo = flatKey(failed.to().getX(), failed.to().getZ());
-                long target = from == failedFrom || from == failedTo ? to : from;
-                if (reservedTargets.contains(target)
+                var target = from == failedFrom || from == failedTo ? candidate.to() : candidate.from();
+                if (reservedTargets.stream().anyMatch(endpoint -> InitialNetworkConnectivity.sameLayer(endpoint, target))
                         || topology.connectedAtLayer(candidate.from(), candidate.to())
                         || owners.putIfAbsent(key, failed) != null) continue;
                 // 同一失败边允许共享游离端点，才能在第一条替代路线失败后继续尝试其它方向。
@@ -74,44 +74,71 @@ final class InitialConnectivityRepair {
         SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "candidate_refinement_step_" + step);
         var retained = new ArrayList<StructureConnection>();
         int rejected = 0;
+        int attempted = 0;
+        int skipped = 0;
         try {
-            // 新候补没有旧走廊，粗搜前也要有两端的结构证据，不能等到成路后才查建筑。
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
-            // 重试已有草稿时继续允许只修冲突窗口。
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates,
-                    step, step, java.util.Map.of(), new RouteRefinementOps.UnitRetryDrafts(routes.recoveryBudgets)));
-            SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
-            var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step, false, routes.recoveryBudgets);
-            // 预热和求坡期间玩家仍可接管原边或候补边，重新读取本轮终验的归属。
-            var afterGeneration = InitialNetworkAttachment.automaticEdges(level);
             for (StructureConnection candidate : candidates) {
                 var key = PlannedPathKey.of(candidate);
-                var result = batch.results().get(key);
-                boolean suppressed = !afterGeneration.test(owners.get(key)) || !afterGeneration.test(candidate);
+                var owner = owners.get(key);
+                var active = InitialNetworkAttachment.automaticEdges(level);
+                if (!active.test(owner) || !active.test(candidate) || !needsCandidate(owner, candidate, topology)) {
+                    skipped++;
+                    continue;
+                }
+                attempted++;
+                GenResult result;
+                try {
+                    result = generateCandidate(level, candidate, routes, step);
+                } catch (ExecutionException failure) {
+                    net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    rejected++;
+                    InitialGenManager.LOGGER.warn("【开局补边候选执行失败，继续余下候选】 [INITIAL-CONNECTIVITY-CANDIDATE-FAILED] from={} to={}",
+                            candidate.from(), candidate.to(), failure.getCause());
+                    continue;
+                }
+                // 预热和求坡期间玩家仍可接管原边或候补边，提交前重新读取归属。
+                var afterGeneration = InitialNetworkAttachment.automaticEdges(level);
+                boolean suppressed = !afterGeneration.test(owner) || !afterGeneration.test(candidate);
                 if (suppressed || !usable(candidate, result)) {
                     rejected++;
                     // 用户删除、取消或关服不是高程不合格，不能记成下次永不重试的负样本。
                     if (!suppressed && provenRejection(candidate, result)) {
-                        StructureFileStorage.recordFailedFallbackAttempt(level, owners.get(key), candidate);
+                        StructureFileStorage.recordFailedFallbackAttempt(level, owner, candidate);
                     }
                     continue;
                 }
-                if (topology.connectedAtLayer(candidate.from(), candidate.to())) continue;
+                var completed = PublishedPavement.atRoadHeight(candidate, result.road());
+                if (topology.connectedAtLayer(completed.from(), completed.to())) continue;
                 // 补边只扩展路网，保留原稿及其缺口状态，候补随本批道路一起终验落盘。
-                topology.join(candidate);
+                topology.join(completed);
                 routes.generatedRoads.add(result.road());
-                retained.add(candidate);
+                retained.add(completed);
             }
-            InitialGenManager.LOGGER.info("【开局补边提交终态验收】 [INITIAL-CONNECTIVITY-REPAIR] inspected={} attempted={} retained={} rejected={} step={}",
-                    inspected, candidates.size(), retained.size(), rejected, step);
-        } catch (ExecutionException failure) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
-            rejected = candidates.size();
-            InitialGenManager.LOGGER.warn("【开局补边未完成，保留既有道路计划】 [INITIAL-CONNECTIVITY-REPAIR-FAILED]", failure.getCause());
+            InitialGenManager.LOGGER.info("【开局补边提交终态验收】 [INITIAL-CONNECTIVITY-REPAIR] inspected={} attempted={} retained={} rejected={} skipped={} step={}",
+                    inspected, attempted, retained.size(), rejected, skipped, step);
         } finally {
             SamplingTelemetry.settleRoutePhase(phase, retained.size(), rejected, 0, 0, "finished");
         }
         return List.copyOf(retained);
+    }
+
+    /** 每条候补独立准备与提交，上一条接通后不再为同一断口预热其它走廊。 */
+    private static GenResult generateCandidate(ServerLevel level, StructureConnection candidate,
+            InitialRouteBatch routes, int step) throws ExecutionException, InterruptedException {
+        var single = List.of(candidate);
+        SamplingTelemetry.setRoutePhaseOperation(SamplingTelemetry.RoutePhase.CANDIDATE, "sampling");
+        InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, single));
+        InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, single,
+                step, step, Map.of(), new RouteRefinementOps.UnitRetryDrafts(routes.recoveryBudgets)));
+        SamplingTelemetry.setRoutePhaseOperation(SamplingTelemetry.RoutePhase.CANDIDATE, "generating");
+        var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, single, step, false, routes.recoveryBudgets);
+        return batch.results().get(PlannedPathKey.of(candidate));
+    }
+
+    /** 原断口仍未接通，且本候补确实能扩展当前铺面分量时才继续消耗恢复预算。 */
+    static boolean needsCandidate(StructureConnection owner, StructureConnection candidate,
+            InitialNetworkConnectivity topology) {
+        return needsSupplement(owner, topology) && needsSupplement(candidate, topology);
     }
 
     /** 先补未成路的连接，再按原任务顺序检查内部缺口。以当前选中的成果为准，借道成功时原稿只供回退。 */
@@ -174,7 +201,8 @@ final class InitialConnectivityRepair {
                         ? new StructureConnection(edge.from(), edge.to(), ConnectionStatus.FAILED) : edge);
                 continue;
             }
-            var effective = result.effectiveConnection() == null ? edge : result.effectiveConnection();
+            var effective = PublishedPavement.atRoadHeight(
+                    result.effectiveConnection() == null ? edge : result.effectiveConnection(), result.road());
             settled.add(new StructureConnection(effective.from(), effective.to(),
                     result.road().hasProtectedGap() ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED));
         }

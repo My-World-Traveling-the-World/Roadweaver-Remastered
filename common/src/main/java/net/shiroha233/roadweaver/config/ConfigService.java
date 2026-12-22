@@ -91,13 +91,12 @@ public final class ConfigService {
         return current == null ? get().snapshot() : current;
     }
 
-    /** 合路或重修可能带入更宽的旧路。只扩宽当前任务的副本，嵌套局修和并行窗口沿用同一口径。 */
+    /** 合路或重修沿用该路的实际宽度，嵌套局修和并行窗口共用副本，退出后恢复外层配置。 */
     public static RouteScope useRouteWidth(int width) {
         ModConfig current = ROUTE.get();
-        if (current != null && current.roadAppearance().roadWidth() >= width) return () -> {};
+        if (width <= 0 || current != null && current.roadAppearance().roadWidth() == width) return () -> {};
         ModConfig settings = routeSettings().snapshot();
-        var appearance = settings.roadAppearance();
-        appearance.setRoadWidth(Math.max(width, appearance.roadWidth()));
+        settings.roadAppearance().setRoadWidth(width);
         return useRouteSettings(settings);
     }
 

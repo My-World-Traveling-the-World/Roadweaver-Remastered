@@ -12,6 +12,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -117,14 +118,15 @@ final class LocalRouteSearch {
 
     /** 普通局修在同一轮预算内验收地表纵坡。洞层高度已由三维搜索确定，沿用逐边坡限。 */
     List<BlockPos> findRepairRoute(Constraints constraints) {
-        if (constraints.allowTunnel() || constraints.profilePerTwo() < 0) {
+        if (constraints.allowTunnel()) {
             return findLocalRoute(constraints, null);
         }
         class SurfaceProfile {
             List<BlockPos> accepted;
 
             boolean check(List<BlockPos> route) {
-                var profile = AccurateGradeRepairPlanner.projectSurface(route, constraints.profilePerTwo());
+                var profile = RoadPathCalculator.projectSurfaceProfile(
+                        route, constraints.roadWidth(), constraints.profilePerTwo(), sampler);
                 if (profile == null) return false;
                 // 改高或加密后可能碰到先前从上方掠过的建筑，按新高程复核整幅。
                 if (!profile.equals(route)) {

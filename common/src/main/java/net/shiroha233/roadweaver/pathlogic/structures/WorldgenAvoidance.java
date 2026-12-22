@@ -88,7 +88,6 @@ public final class WorldgenAvoidance {
         if (entry == null || !entry.ready) {
             return road != null && verifiedInSnapshot(world, pos, road, minY, maxY);
         }
-        if (entry.boxes.isEmpty()) return false;
         Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) {
@@ -97,7 +96,8 @@ public final class WorldgenAvoidance {
             } else if (StructureAvoidanceService.intersectsConstructionBand(
                     owned, pos.getX(), pos.getZ(), minY, maxY)) return true;
         }
-        return false;
+        // 当前块只拿到部分结构或被标记为空时，仍保留规划期已确认的模板体素。
+        return road != null && verifiedInSnapshot(world, pos, road, minY, maxY);
     }
 
     /** 只有已解码模板体素才算确认建筑；回落盒需进一步解析，不能直接制造施工缺口。 */

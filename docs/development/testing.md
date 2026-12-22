@@ -9,7 +9,7 @@ RoadWeaver Remastered 的测试体系分为 **离线 JUnit 核心回归**、**Fa
 > ⚠️ **注意**：`common/build.gradle` 中标准 `test` 任务通过 `exclude '**/*'` 禁用默认扫描，并显式依赖自定义的 **`roadJUnitRegressionSuite`**（`JavaExec` 入口 `net.shiroha233.roadweaver.RoadJUnitRegressionSuite`）。执行测试请直接运行该任务或 `:common:test`。
 
 ```powershell
-# 运行完整的 3400+ 项离线 JUnit 回归（含算法、持久化、路由、配置一致性与架构守卫）
+# 运行完整离线 JUnit 回归（含算法、持久化、路由、配置一致性与架构守卫）
 ./gradlew :common:roadJUnitRegressionSuite
 
 # 若在非 Windows 环境跳过 Windows 文件共享锁用例，可传 --portable 参数：

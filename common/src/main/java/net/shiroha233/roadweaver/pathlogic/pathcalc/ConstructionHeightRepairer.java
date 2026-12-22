@@ -5,6 +5,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.FillConfl
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -27,6 +28,7 @@ import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 复用每个候选已经计算的施工连续性，避免末次出口重复采样整路。 */
 final class ConstructionHeightRepairer {
@@ -71,13 +73,27 @@ final class ConstructionHeightRepairer {
 
         RoadData repaired = repairLocalGeometry(road, continuity, originalProfile, level, cache, connection, fine, cfg);
         if (repaired == null) repaired = repairProfile(road, continuity, originalProfile, level, cache, connection, fine);
-        if (repaired == null) repaired = retainUnbuildableSections(road, continuity, "local-and-profile-repair");
+        if (repaired == null) repaired = retainUnbuildableSections(road, continuity, level, cache, "local-and-profile-repair");
         if (repaired != null) RoadPathCalculator.CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
         return repaired;
     }
 
-    /** 局修仍无法施工时，只跳过实际超限站，保留冲突窗口外的道路。 */
-    static RoadData retainConstructionGaps(RoadData road, ConstructionContinuity continuity) {
+    /** 缺口会改变邻站的对角铺面，复检后只追加新出现的真实超限站，直到剩余路幅可施工。 */
+    static RoadData retainConstructionGaps(RoadData road, ConstructionContinuity continuity,
+            Function<RoadData, ConstructionContinuity> inspect) {
+        RoadData candidate = road;
+        while (true) {
+            TaskFailures.throwIfInterrupted();
+            candidate = addConstructionGaps(candidate, continuity);
+            if (candidate == null) return null;
+            continuity = inspect.apply(candidate);
+            if (RoadPathCalculator.isBuildableContinuity(continuity)) return candidate;
+            // 每轮至少新增一站缺口，已跳过的站不会再次加入，剩余路段不足时由下一轮停止。
+        }
+    }
+
+    /** 仅从当前施工扫描中提取超限站，桥隧、接点和既有缺口沿用原跨度。 */
+    private static RoadData addConstructionGaps(RoadData road, ConstructionContinuity continuity) {
         int size = road.roadSegmentList().size();
         if (size <= RoadConstants.MIN_ROAD_STATIONS || RoadPathCalculator.isBuildableContinuity(continuity)) return null;
         var masks = ConstructionSpanMasks.of(road, 0);
@@ -110,8 +126,9 @@ final class ConstructionHeightRepairer {
     }
 
     private static RoadData retainUnbuildableSections(
-            RoadData road, ConstructionContinuity continuity, String stage) {
-        RoadData gapped = retainConstructionGaps(road, continuity);
+            RoadData road, ConstructionContinuity continuity, ServerLevel level, TerrainSamplingCache cache, String stage) {
+        RoadData gapped = retainConstructionGaps(road, continuity,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
         if (gapped != null) {
             RoadPathCalculator.LOGGER.warn(
                     "【局部施工修复失败，保留带原因的施工缺口】 [ROAD-CONSTRUCTION-GAP] stage={} owners={}->{} conflictSegment={} maxCutDepth={} maxFillDepth={} addedGapSpans={}",
@@ -307,7 +324,7 @@ final class ConstructionHeightRepairer {
                     repairedContinuity.maxCutDepth(), RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH,
                     repairedContinuity.maxFillDepth(), RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH,
                     repairedContinuity.conflictSegment(), conflict);
-            return retainUnbuildableSections(candidate, repairedContinuity, "profile-repair");
+            return retainUnbuildableSections(candidate, repairedContinuity, level, cache, "profile-repair");
         }
         if (!acceptable(candidate, repairedContinuity)) return null;
         RoadPathCalculator.LOGGER.info("【局部连续性和高度修复已接受】 " + "RoadWeaver accepted local continuity/height repair owners={} -> {} nodes={} -> {}",

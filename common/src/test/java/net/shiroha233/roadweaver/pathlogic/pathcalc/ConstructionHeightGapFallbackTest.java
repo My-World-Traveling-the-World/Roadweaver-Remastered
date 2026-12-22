@@ -27,11 +27,13 @@ class ConstructionHeightGapFallbackTest {
     @Test
     void failedEarthworkRepairKeepsTheRestOfTheRoadAndPublishesOneReasonedGap() throws Exception {
         RoadData road = flatRoad(9);
-        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, emptyLevel(),
-                cacheWith(p -> p.getX() == 4 ? 55 : p.getX() == 7 ? 74 : 64), false);
+        var level = emptyLevel();
+        var cache = cacheWith(p -> p.getX() == 4 ? 55 : p.getX() == 7 ? 74 : 64);
+        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
         assertEquals(4, continuity.conflictSegment(), "允许的十格明挖不能掩盖超限填方");
 
-        RoadData gapped = ConstructionHeightRepairer.retainConstructionGaps(road, continuity);
+        RoadData gapped = ConstructionHeightRepairer.retainConstructionGaps(road, continuity,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
 
         assertNotNull(gapped);
         assertEquals(road.roadSegmentList(), gapped.roadSegmentList());
@@ -57,7 +59,8 @@ class ConstructionHeightGapFallbackTest {
         });
         var level = emptyLevel();
         var scan = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
-        var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan);
+        var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
         assertNotNull(gapped);
         assertEquals(List.of(bridge, wall, new RoadSpan(centers.get(9), centers.get(9),
                 SpanType.PROTECTED_GAP, "construction-height-limit")), gapped.spans());
@@ -71,19 +74,23 @@ class ConstructionHeightGapFallbackTest {
         RoadData road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
                 base.roadSegmentList(), List.of(new RoadSpan(centers.get(3), centers.get(5), SpanType.BRIDGE)),
                 base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
-        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, emptyLevel(),
-                cacheWith(p -> p.getX() == 4 ? 40 : 64), false);
+        var level = emptyLevel();
+        var cache = cacheWith(p -> p.getX() == 4 ? 40 : 64);
+        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
 
-        assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, continuity));
+        assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, continuity,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false)));
     }
 
     @Test
     void nearlyWholeRouteConflictIsNotPublishedAsAUsableRoad() throws Exception {
         RoadData road = flatRoad(9);
-        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, emptyLevel(),
-                cacheWith(p -> p.getX() > 0 && p.getX() < 8 ? 40 : 64), false);
+        var level = emptyLevel();
+        var cache = cacheWith(p -> p.getX() > 0 && p.getX() < 8 ? 40 : 64);
+        var continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
 
-        assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, continuity));
+        assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, continuity,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false)));
     }
 
     @Test
@@ -101,7 +108,8 @@ class ConstructionHeightGapFallbackTest {
                 default -> 64;
             });
             var scan = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
-            var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan);
+            var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan,
+                    candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
             assertNotNull(gapped);
             assertEquals(2, gapped.spans().size());
             var mask = RoadPathCalculator.physicalBypassMask(gapped);
@@ -113,13 +121,61 @@ class ConstructionHeightGapFallbackTest {
     }
 
     @Test
+    void newGapRechecksTheChangedDiagonalPavingBeforeKeepingTheRoute() throws Exception {
+        var centers = java.util.stream.IntStream.range(0, 15)
+                .mapToObj(i -> new BlockPos(i * 2, 64 + i / 3, i)).toList();
+        var segments = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var road = new RoadData(5, 0, List.of(), List.of(), segments, List.of(), heights, 0, 1);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
+        var terrain = new java.util.HashMap<Long, Integer>();
+        for (int i = 0; i < centers.size(); i++) {
+            var paving = net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner
+                    .ordinaryRoadHeights(centers, heights.stream().mapToInt(Integer::intValue).toArray(), masks, segments.get(i), i);
+            for (int j = 0; j < paving.length; j++) {
+                var pos = segments.get(i).positions().get(j);
+                terrain.merge(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(
+                        pos.getX(), pos.getZ()), paving[j] + 10, Math::min);
+            }
+        }
+        for (var center : centers) {
+            terrain.put(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(
+                    center.getX(), center.getZ()), center.getY());
+        }
+        var gap = centers.get(3);
+        terrain.put(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(gap.getX(), gap.getZ()), gap.getY() - 9);
+        var cache = cacheWith(p -> terrain.getOrDefault(
+                net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(p.getX(), p.getZ()), 64));
+        var level = emptyLevel();
+        for (var order : List.of(segments, segments.reversed())) {
+            var orderedHeights = order.stream().map(segment -> segment.middlePos().getY()).toList();
+            var ordered = new RoadData(5, 0, List.of(), List.of(), order, List.of(), orderedHeights, 0, 1);
+            var scan = RoadPathCalculator.inspectConstructionContinuity(ordered, level, cache, false);
+            assertEquals(gap, order.get(scan.conflictSegment()).middlePos());
+            var singleGap = new RoadData(5, 0, List.of(), List.of(), order,
+                    List.of(new RoadSpan(gap, gap, SpanType.PROTECTED_GAP, "construction-height-limit")), orderedHeights, 0, 1);
+            assertFalse(RoadPathCalculator.hasBuildableConstructionHeight(singleGap, level, cache),
+                    "只跳过原冲突站后，邻站的对角路面下降会把十格明挖变成十一格");
+
+            var gapped = ConstructionHeightRepairer.retainConstructionGaps(ordered, scan,
+                    candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
+            assertNotNull(gapped);
+            assertTrue(RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache));
+            assertTrue(RoadDataValidator.validateForPublication(gapped).valid());
+            assertTrue(gapped.spans().stream().allMatch(span -> "construction-height-limit".equals(span.reason())));
+        }
+    }
+
+    @Test
     void safeFillIsNotGappedAndAnUnresolvedEndpointCannotHideBehindAnotherGap() throws Exception {
         var road = flatRoad(9);
+        var level = emptyLevel();
         for (int endpoint : List.of(64, 50)) {
-            var scan = RoadPathCalculator.inspectConstructionContinuity(road, emptyLevel(),
-                    cacheWith(p -> p.getX() == 0 ? endpoint : p.getX() == 4 ? endpoint - 3 : 64), false);
+            var cache = cacheWith(p -> p.getX() == 0 ? endpoint : p.getX() == 4 ? endpoint - 3 : 64);
+            var scan = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
             assertTrue(scan.requiresRepair());
-            assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, scan));
+            assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, scan,
+                    candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false)));
         }
     }
 

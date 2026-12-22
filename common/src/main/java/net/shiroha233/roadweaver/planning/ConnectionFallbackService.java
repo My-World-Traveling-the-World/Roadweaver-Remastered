@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.generation.InitialNetworkConnectivity;
 import net.shiroha233.roadweaver.generation.PublishedPavement;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
@@ -74,8 +75,8 @@ public final class ConnectionFallbackService {
             BlockPos from = PlanningUtils.posFrom2dKey(road.ownerA2dKey());
             BlockPos to = PlanningUtils.posFrom2dKey(road.ownerB2dKey());
             if (!same2d(from, to) && !StructureFileStorage.isConnectionSuppressed(level, from, to)) {
-                persisted.add(new StructureConnection(from, to, road.hasProtectedGap()
-                        ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED));
+                persisted.add(PublishedPavement.atRoadHeight(new StructureConnection(from, to, road.hasProtectedGap()
+                        ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED), road));
             }
         }
         return rankCandidates(failed, snapshotPositions, manualKeys, existing, persisted, startup, radius,
@@ -117,7 +118,7 @@ public final class ConnectionFallbackService {
         if ((manual.contains(fromKey) && manual.contains(toKey)) || manual.contains(looseKey)) {
             return List.of();
         }
-        BlockPos anchorEndpoint = same2d(looseEndpoint, failed.from()) ? flat(failed.to()) : flat(failed.from());
+        BlockPos anchorEndpoint = same2d(looseEndpoint, failed.from()) ? failed.to() : failed.from();
         long anchorKey = PlanningUtils.pos2dKey(anchorEndpoint);
 
         NetworkGraph graph = new NetworkGraph();
@@ -127,16 +128,19 @@ public final class ConnectionFallbackService {
 
         Set<Long> looseComponent = graph.component(looseKey);
         Set<Long> anchorComponent = graph.component(anchorKey);
-        if (requireAnchorComponent && anchorComponent.contains(looseKey)) return List.of();
+        Set<BlockPos> looseLayers = requireAnchorComponent ? graph.layers.componentAtLayer(looseEndpoint) : Set.of();
+        Set<BlockPos> anchorLayers = requireAnchorComponent ? graph.layers.componentAtLayer(anchorEndpoint) : Set.of();
+        if (requireAnchorComponent && anchorLayers.stream()
+                .anyMatch(endpoint -> InitialNetworkConnectivity.sameLayer(endpoint, looseEndpoint))) return List.of();
         // 规划中和生成中的端点保留占位，候补不等待其它路线端点，避免任务互相依赖。
 
-        Set<Long> reservedEndpoints = new HashSet<>();
+        Set<BlockPos> reservedEndpoints = new HashSet<>();
         for (StructureConnection connection : current) {
             if (connection == null || PlanningUtils.topologyKey(connection).equals(PlanningUtils.topologyKey(failed))) continue;
             if (connection.status() == ConnectionStatus.GENERATING
                     || connection.status() == ConnectionStatus.PLANNED) {
-                reservedEndpoints.add(PlanningUtils.pos2dKey(connection.from()));
-                reservedEndpoints.add(PlanningUtils.pos2dKey(connection.to()));
+                reservedEndpoints.add(requireAnchorComponent ? connection.from() : flat(connection.from()));
+                reservedEndpoints.add(requireAnchorComponent ? connection.to() : flat(connection.to()));
             }
         }
         LinkedHashMap<Long, BlockPos> candidatePositions = new LinkedHashMap<>();
@@ -146,15 +150,16 @@ public final class ConnectionFallbackService {
         graph.positions().forEach(candidatePositions::putIfAbsent);
 
         List<Candidate> forward = new ArrayList<>();
-        List<Candidate> rear = new ArrayList<>();
-        for (BlockPos position : candidatePositions.values()) {
+        Collection<BlockPos> positions = requireAnchorComponent ? anchorLayers : candidatePositions.values();
+        for (BlockPos position : positions) {
             if (position == null) continue;
-            BlockPos candidate = flat(position);
+            BlockPos candidate = requireAnchorComponent ? position : flat(position);
             long candidateKey = PlanningUtils.pos2dKey(candidate);
             if (candidateKey == fromKey || candidateKey == toKey || manual.contains(candidateKey)
-                    || reservedEndpoints.contains(candidateKey)) continue;
-            if (looseComponent.contains(candidateKey)) continue;
-            if (requireAnchorComponent && !anchorComponent.contains(candidateKey)) continue;
+                    || reservedEndpoints.stream().anyMatch(endpoint -> InitialNetworkConnectivity.sameLayer(endpoint, candidate))) continue;
+            if (requireAnchorComponent ? looseLayers.stream()
+                    .anyMatch(endpoint -> InitialNetworkConnectivity.sameLayer(endpoint, candidate))
+                    : looseComponent.contains(candidateKey)) continue;
 
             int priority = candidatePriority(candidateKey, anchorComponent, graph);
             int sidePriority = directionSidePriority(failed, looseEndpoint, candidate);
@@ -163,8 +168,7 @@ public final class ConnectionFallbackService {
             if (distance > (long) radius * radius || occupied.contains(PlanningUtils.topologyKey(replacement))) continue;
             var next = new Candidate(replacement, priority, distance, sidePriority);
             if (!allowed.test(replacement)) continue;
-            if (!requireAnchorComponent && sidePriority >= 2) rear.add(next);
-            else forward.add(next);
+            if (requireAnchorComponent || sidePriority < 2) forward.add(next);
         }
         // 运行期继续只交付一条同向候选，避免反向活跃路线形成循环依赖。
         // 开局补边有已验收的对侧分量约束，可以保留三条候选，失败后继续尝试其它方向。
@@ -178,7 +182,8 @@ public final class ConnectionFallbackService {
 
     private static final Comparator<Candidate> ORDER = Comparator.comparingInt(Candidate::sidePriority)
             .thenComparingInt(Candidate::priority).thenComparingLong(Candidate::score)
-            .thenComparingLong(c -> PlanningUtils.edgeKey(c.connection().from(), c.connection().to()));
+            .thenComparingLong(c -> PlanningUtils.edgeKey(c.connection().from(), c.connection().to()))
+            .thenComparingInt(c -> c.connection().to().getY());
 
     private static void addConnections(NetworkGraph graph,
                                        Set<PlannedPathKey> occupied,
@@ -242,7 +247,8 @@ public final class ConnectionFallbackService {
         int fromDegree = viableDegree(failed.from(), failed, existing, confirmedOnly);
         int toDegree = viableDegree(failed.to(), failed, existing, confirmedOnly);
         // 有效连接数相同时以连接终点作为可替换端点。
-        return toDegree <= fromDegree ? flat(failed.to()) : flat(failed.from());
+        BlockPos selected = toDegree <= fromDegree ? failed.to() : failed.from();
+        return confirmedOnly ? selected : flat(selected);
     }
 
     private static int viableDegree(BlockPos endpoint,
@@ -256,7 +262,10 @@ public final class ConnectionFallbackService {
                     || connection.status() == ConnectionStatus.FILTERED
                     || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;
             if (confirmedOnly && connection.status() != ConnectionStatus.COMPLETED) continue;
-            if (same2d(endpoint, connection.from()) || same2d(endpoint, connection.to())) degree++;
+            if (confirmedOnly
+                    ? InitialNetworkConnectivity.sameLayer(endpoint, connection.from())
+                            || InitialNetworkConnectivity.sameLayer(endpoint, connection.to())
+                    : same2d(endpoint, connection.from()) || same2d(endpoint, connection.to())) degree++;
         }
         return degree;
     }
@@ -286,12 +295,14 @@ public final class ConnectionFallbackService {
     }
 
     private static final class NetworkGraph {
+        private final InitialNetworkConnectivity layers = InitialNetworkConnectivity.from(List.of());
         private final HashMap<Long, Set<Long>> adjacency = new HashMap<>();
         private final LinkedHashMap<Long, BlockPos> positions = new LinkedHashMap<>();
         private final Set<Long> activeNodes = new HashSet<>();
         private final Set<Long> confirmedNodes = new HashSet<>();
 
         void add(BlockPos from, BlockPos to, boolean confirmed) {
+            if (confirmed) layers.join(new StructureConnection(from, to, ConnectionStatus.COMPLETED));
             BlockPos first = flat(from);
             BlockPos second = flat(to);
             long firstKey = PlanningUtils.pos2dKey(first);

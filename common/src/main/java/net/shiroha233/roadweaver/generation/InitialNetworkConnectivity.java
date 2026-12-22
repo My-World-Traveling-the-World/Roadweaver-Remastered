@@ -63,21 +63,26 @@ public final class InitialNetworkConnectivity {
     /** 已完成道路替代补边时，要求每个投影接点的铺面高程可以实际相接。 */
     public boolean connectedAtLayer(BlockPos from, BlockPos to) {
         if (sameLayer(from, to)) return true;
+        if (!connected(from, to)) return false;
+        return componentAtLayer(from).stream().anyMatch(endpoint -> sameLayer(endpoint, to));
+    }
+
+    /** 一轮候补共用实际可达端点，保留同列的不同铺面高度。 */
+    public Set<BlockPos> componentAtLayer(BlockPos from) {
         var pending = new ArrayDeque<BlockPos>();
-        var visited = new HashSet<LayerNode>();
+        var visited = new HashSet<BlockPos>();
         pending.add(from);
-        visited.add(LayerNode.of(from));
+        visited.add(from);
         while (!pending.isEmpty()) {
             var current = pending.removeFirst();
-            if (sameLayer(current, to)) return true;
             for (var edge : trustedEdgesByEndpoint.getOrDefault(key(current), List.of())) {
                 var first = edge.from();
                 var next = sameLayer(current, first) ? edge.to()
                         : sameLayer(current, edge.to()) ? first : null;
-                if (next != null && visited.add(LayerNode.of(next))) pending.addLast(next);
+                if (next != null && visited.add(next)) pending.addLast(next);
             }
         }
-        return false;
+        return Set.copyOf(visited);
     }
 
     /** 按大小合并并做路径压缩，几十万条边也不依赖递归栈。 */
@@ -110,15 +115,10 @@ public final class InitialNetworkConnectivity {
         return (long) position.getX() << 32 | position.getZ() & 0xffffffffL;
     }
 
-    private static boolean sameLayer(BlockPos first, BlockPos second) {
+    /** 未记录高度的旧拓扑端点以零表示，已知高度按实际接坡容差比较。 */
+    public static boolean sameLayer(BlockPos first, BlockPos second) {
         return key(first) == key(second) && (first.getY() == 0 || second.getY() == 0
                 || Math.abs((long) first.getY() - second.getY()) <= RoadConstants.MAX_HEIGHT_STEP);
-    }
-
-    private record LayerNode(long key, int y) {
-        private static LayerNode of(BlockPos position) {
-            return new LayerNode(InitialNetworkConnectivity.key(position), position.getY());
-        }
     }
 
     private static Node root(Node node) {
