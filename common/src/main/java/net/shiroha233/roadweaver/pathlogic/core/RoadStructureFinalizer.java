@@ -225,9 +225,11 @@ final class RoadStructureFinalizer {
                         rebuiltWater.reason(), attempt + 1, rawStart, rawEnd);
                 return null;
             }
-            // 绕开建筑不能把危险流体或缺采样伪报为普通水域缺口。
-            RoadData gappedWater = "ordinary_construction_in_water".equals(rebuiltWater.reason())
-                    ? FinalRoadWaterValidator.retainProtectedGapAt(rebuilt, collision.segmentIndex())
+            // 普通水域或缺采样只影响当前站，危险流体仍不能转成保护缺口。
+            RoadData gappedWater = FinalRoadWaterValidator.canRetainProtectedGap(rebuiltWater)
+                    ? FinalRoadWaterValidator.retainProtectedGaps(rebuilt,
+                            FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
+                            candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams))
                     : null;
             if (gappedWater == null || !FinalRoadWaterValidator.validate(level, gappedWater, cache, streams).safe()) {
                 LOGGER.warn("【绕行后无法保留水域保护缺口，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water gap retention failed "

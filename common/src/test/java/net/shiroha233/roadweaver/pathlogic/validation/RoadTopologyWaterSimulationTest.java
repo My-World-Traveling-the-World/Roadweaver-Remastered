@@ -24,6 +24,7 @@ public final class RoadTopologyWaterSimulationTest {
         testLongBridge();
         testTunnelRoofAtRiverbed();
         testWaterProtectionGap();
+        testUnavailableWaterSampleBecomesLocalGap();
         testFourthSmallHeightStepBecomesGap();
         System.out.println("RoadTopologyWaterSimulationTest: PASS");
     }
@@ -81,6 +82,26 @@ public final class RoadTopologyWaterSimulationTest {
         require(FinalRoadWaterValidator.validate(gapped, 2,
                         RoadTopologyWaterSimulationTest::riverAtX2).safe(),
                 "protected water gap still rejected the remaining road");
+    }
+
+    private static void testUnavailableWaterSampleBecomesLocalGap() {
+        RoadData ordinary = road(line(5), List.of());
+        var failed = FinalRoadWaterValidator.validate(ordinary, 2,
+                (x, z) -> x == 2 ? FinalRoadWaterValidator.WaterColumn.unavailable()
+                        : FinalRoadWaterValidator.WaterColumn.dry());
+        require(!failed.safe() && "sample_unavailable".equals(failed.reason()),
+                "missing water sample did not retain its specific failure reason");
+        RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(ordinary,
+                FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
+                candidate -> FinalRoadWaterValidator.validate(candidate, 2,
+                        (x, z) -> x == 2 ? FinalRoadWaterValidator.WaterColumn.unavailable()
+                                : FinalRoadWaterValidator.WaterColumn.dry()));
+        require(gapped != null && gapped.hasProtectedGap(),
+                "missing water sample rejected the whole road instead of marking one local gap");
+        require(FinalRoadWaterValidator.validate(gapped, 2,
+                        (x, z) -> x == 2 ? FinalRoadWaterValidator.WaterColumn.unavailable()
+                                : FinalRoadWaterValidator.WaterColumn.dry()).safe(),
+                "remaining road still failed after the unavailable station became a gap");
     }
 
     private static void testFourthSmallHeightStepBecomesGap() {

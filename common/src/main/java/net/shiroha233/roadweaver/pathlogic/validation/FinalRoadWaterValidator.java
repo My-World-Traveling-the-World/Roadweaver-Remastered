@@ -350,8 +350,14 @@ public final class FinalRoadWaterValidator {
                 road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /** 常规水域回退的保护缺口尝试上限，按标记站数计。 */
+    /** 普通涉水和缺采样回退共用的保护缺口尝试上限，按标记站数计。 */
     public static final int MAX_PROTECTED_GAP_FALLBACK = 4;
+
+    /** 普通涉水与单列缺采样都可以局部留缺口，危险流体和无效道路仍拒绝。 */
+    public static boolean canRetainProtectedGap(ValidationResult result) {
+        return result != null && ("ordinary_construction_in_water".equals(result.reason())
+                || "sample_unavailable".equals(result.reason()));
+    }
 
     /** 保护缺口兜底用的水校验入口（便于在循环里反复校验）。 */
     @FunctionalInterface
@@ -360,8 +366,8 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 逐次将普通入水冲突站标为保护缺口，每次标记后检查道路数据。尝试次数取传入上限且至少一次。
-     * 至少成功标记一站后再做一次整路水域复验，仅在复验通过时返回候选，其他情况返回空引用。
+     * 逐次将普通水冲突或缺采样站标为保护缺口，每次标记后检查道路数据。
+     * 尝试次数取传入上限且至少一次，最后再次检查剩余路段水域。
      */
     public static RoadData retainProtectedGaps(RoadData road, int maxGaps, WaterValidation validation) {
         if (road == null || validation == null) return null;
@@ -371,7 +377,7 @@ public final class FinalRoadWaterValidator {
         while (marked < limit) {
             ValidationResult result = validation.validate(current);
             if (result == null || result.safe()) break;
-            if (!"ordinary_construction_in_water".equals(result.reason())) break;
+            if (!canRetainProtectedGap(result)) break;
             Collision collision = result.collision();
             if (collision == null) break;
             RoadData gapped = retainProtectedGapAt(current, collision.segmentIndex());

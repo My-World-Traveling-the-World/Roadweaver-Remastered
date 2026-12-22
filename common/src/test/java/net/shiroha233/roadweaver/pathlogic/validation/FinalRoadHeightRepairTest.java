@@ -6,6 +6,7 @@ import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -66,30 +67,38 @@ class FinalRoadHeightRepairTest {
     }
 
     @Test
-    void aSingleTwoBlockCliffIsRepairedBeforePublicationInEitherDirection() {
+    void aFewTwoBlockStepsAreAcceptedWithinTheExistingExceptionBudget() {
         var heights = List.of(100, 100, 100, 102, 102, 102);
         for (var slope : List.of(heights, heights.reversed())) {
             var cliff = road(slope, null, 0, 0);
             var result = RoadDataValidator.validateForPublication(cliff);
-            assertEquals("invalid-height-step", result.reason());
-            assertEquals(3, result.index());
+            assertTrue(result.valid(), result::detail);
             var repaired = FinalRoadHeightRepair.repair(cliff, p -> 101);
             assertTrue(RoadDataValidator.validateForPublication(repaired).valid());
             assertEquals(slope.getFirst(), repaired.targetY().getFirst());
             assertEquals(slope.getLast(), repaired.targetY().getLast());
-            assertTrue(repaired.targetY().contains(101));
             assertTrue(repaired.spans().isEmpty());
         }
     }
 
     @Test
-    void eightUnitStepsCannotCoverTenBlocksOfRise() {
+    void fourthAdjacentTwoBlockStepStillUsesTheExistingLimit() {
+        var road = road(List.of(100, 102, 100, 102, 100), null, 0, 0);
+        assertEquals("invalid-height-step", RoadDataValidator.validateFinalRoad(road).reason());
+    }
+
+    @Test
+    void tenBlocksOfRiseCanUseThreeTwoBlockStepsWithoutCreatingAGap() {
         var road = road(List.of(64, 66, 68, 70, 70, 70, 72, 72, 74), null, 0, 0);
         assertEquals("invalid-height-step", RoadDataValidator.validateFinalRoad(road).reason());
         var repaired = RoadDataValidator.repairFinalHeightSteps(road);
         assertEquals(64, repaired.targetY().getFirst());
         assertEquals(74, repaired.targetY().getLast());
-        assertTrue(repaired.hasProtectedGap());
+        assertFalse(repaired.hasProtectedGap());
+        long twoBlockSteps = java.util.stream.IntStream.range(1, repaired.targetY().size())
+                .filter(index -> Math.abs(repaired.targetY().get(index) - repaired.targetY().get(index - 1)) == 2)
+                .count();
+        assertTrue(twoBlockSteps <= RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS);
         assertTrue(RoadDataValidator.validateForPublication(repaired).valid());
     }
 

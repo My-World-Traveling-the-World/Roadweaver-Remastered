@@ -342,7 +342,7 @@ public final class RoadDataValidator {
         return null;
     }
 
-    /** 硬断层优先。相邻施工站之间无处补台阶，首次两格跳变就交给末次接坡。 */
+    /** 保留有限的两格跳变额度，超过额度后再交给末次接坡或局部缺口处理。 */
     private static ValidationResult validateHeightSteps(RoadData road, boolean[] protectedGap) {
         var segments = road.roadSegmentList();
         var targetY = road.targetY();
@@ -354,13 +354,8 @@ public final class RoadDataValidator {
                 if (heightStep > RoadConstants.MAX_HEIGHT_STEP + 1) {
                     return heightStepFailure("height-step-over-hard-limit", segments, targetY, i, heightStep);
                 }
-                if (firstExcessStep < 0) {
-                    var previous = segments.get(i - 1).middlePos();
-                    var current = segments.get(i).middlePos();
-                    boolean adjacent = Math.abs(previous.getX() - current.getX()) <= 1
-                            && Math.abs(previous.getZ() - current.getZ()) <= 1;
-                    if (adjacent || ++heightStepExceptions > RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS) firstExcessStep = i;
-                }
+                if (firstExcessStep < 0
+                        && ++heightStepExceptions > RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS) firstExcessStep = i;
             }
         }
         if (firstExcessStep > 0) {

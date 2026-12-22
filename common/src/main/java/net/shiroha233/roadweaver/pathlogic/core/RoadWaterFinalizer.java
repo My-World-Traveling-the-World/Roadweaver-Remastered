@@ -192,7 +192,7 @@ final class RoadWaterFinalizer {
         }
 
         private void retainProtectedGaps() {
-            if (!"ordinary_construction_in_water".equals(waterValidation.reason()) || waterCollision == null) return;
+            if (!FinalRoadWaterValidator.canRetainProtectedGap(waterValidation) || waterCollision == null) return;
             // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
             var originalCollision = waterCollision;
             RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(

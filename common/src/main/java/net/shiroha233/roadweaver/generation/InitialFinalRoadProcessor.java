@@ -160,7 +160,7 @@ final class InitialFinalRoadProcessor {
                 FinalRoadWaterValidator.Collision collision = waterValidation.collision();
                 // 多处独立入水按循环保留缺口，数量超过既有上限时交回规划。
                 RoadData gapped = collision != null
-                        && "ordinary_construction_in_water".equals(waterValidation.reason())
+                        && FinalRoadWaterValidator.canRetainProtectedGap(waterValidation)
                         ? FinalRoadWaterValidator.retainProtectedGaps(
                                 road, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                                 checks.water()::apply)

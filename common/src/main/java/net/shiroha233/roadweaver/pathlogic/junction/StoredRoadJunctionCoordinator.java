@@ -136,7 +136,7 @@ public final class StoredRoadJunctionCoordinator {
         if (!net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.hasBuildableConstructionHeight(road, level, cache)) return null;
         var water = FinalRoadWaterValidator.validate(level, road, cache, streams);
         if (!water.safe()) {
-            if (!retainWaterGaps || !"ordinary_construction_in_water".equals(water.reason())) return null;
+            if (!retainWaterGaps || !FinalRoadWaterValidator.canRetainProtectedGap(water)) return null;
             road = FinalRoadWaterValidator.retainProtectedGaps(road, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                     candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
             if (road == null) return null;
