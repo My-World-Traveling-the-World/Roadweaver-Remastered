@@ -2,11 +2,13 @@
 
 ## 2026-12-22 R04 叠层拓扑离线核验
 
-本轮在 `PublishedTopologyTest` 增加了同一对 X/Z 端点分别位于 Y=68 与 Y=90 的叠层路线回放。生产的 `PublishedPavement.planningView` 只确认其中一层，另一层成为 `PROTECTED_GAP`。后续二维连通图仍借用另一层的已完成端点，`InitialConnectivityRepair.needsSupplement` 返回无需补边，证明 R04 不是纯粹的抽象表示问题。
+R04 现在以已完成道路的端点高度进行补边连通遍历。`InitialConnectivityRepair.needsSupplement`、候补预筛和候补生成后的提交复核统一调用 `connectedAtLayer`。二维 `connected` 继续用于不涉及实际补边接入的路网汇总。
 
-这个离线反例确认了一个有条件的主世界风险：若两条独立道路的整对水平端点重合且高度差超过接坡容差，补边会把一个楼层的完成路面误认成另一层已连通。普通主世界是否会自然产生这种端点布局尚无真实样本，因此不能把它外推为普遍拒路原因。仅共享一个投影交点、远端不同的立交回归仍判为不连通。后续 R04 应为补边和连通判断保留实际层身份，再补一端重合和候选顺序变换用例。
+回归覆盖 Y=68 与 Y=90 的同对端点路线，以及两条高层完成边在不同 X/Z 位置分别接入低层缺口的单端重合场景。两端输入顺序正反变化时，低层连接都保持待补边。`generation -> core` 依赖基线由 91 更新为 92，新增读取与铺面接坡一致的 `MAX_HEIGHT_STEP`，双向依赖守卫通过。
 
-JDK 21 `verify.ps1` 通过，道路 `3687/3687`、Fabric `7/7`，失败、跳过和中止均为零，GameTest 源码编译通过。隔离服保持暂停，未启动 Minecraft 或 GameTest runtime。本轮只改了测试和文档，没有重新打包模组。详细状态同步在 `TASKS.md` 顶部。
+只读检查本机两个可用 Overworld 存档 `20261129  1137`、`20261129  2206`。每份有 36 个结构位置和未锁高 Y=0 的连接端点，分别有 12、15 条持久化道路。没有重复结构 X/Z、重复连接端点对或重复道路 owner 对，现存数据未出现叠层补边样本。两份存档时间为 2026-11-29，不能据此推断新存档实时生成频率。
+
+JDK 21 `verify.ps1` 全绿，道路 `3688/3688`、Fabric `7/7`，失败、跳过、中止为零，GameTest 源码编译通过。Python 回归 `33/33`，旧版 API `25` 份 / 资源 `82` 项契约、验证入口门槛 `18` 例和重试 `3` 例通过。维护源码检查 `1475` 份、最大有效行 `993`。隔离服保持暂停，未启动 Minecraft 或 GameTest runtime，也未重新打包或部署。R04 离线修复已完成，真实运行频率仍归 R10。
 
 ## 2026-12-22 R05–R09 离线收尾交接
 
@@ -20,7 +22,7 @@ JDK 21 `verify.ps1` 道路回归 `3686/3686`，Fabric `7/7`，失败、跳过和
 
 本批验证日志位于 `build/remainder1222/`，机器结果继续写入 `common/build/reports/road-junit/summary.json`。正式 JAR `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 `8,456,478` 字节，SHA-256 `C987AFF695BB1FCB046B9593307D05FD8A2521FD62FA978BD007F2138BF818E8`。sources JAR 为 `3,093,562` 字节，SHA-256 `83892F91D11675F7B66193FF5F1567CD8C8AAFFE78B8E6B3D4AE4C03C819E0E3`。未部署客户端包，未启动隔离服或 GameTest runtime。
 
-离线 R05–R09 范围已收尾。此前 R04 未发现叠层反例的结论已由本页最新离线夹具修正，条件性补边误判已登记待修。剩余完整 A104、整轮预热、施工耗时和客户端表现属于 R10 实机验证。
+离线 R05–R09 范围已收尾。此前 R04 的叠层补边误判已在本页最顶部修复，后续剩余工作是 R04 的真实失联替代选边与更大绕行覆盖。完整 A104、整轮预热、施工耗时和客户端表现属于 R10 实机验证。
 
 ## 2026-12-21 跨层选边与借道缺口交接
 
@@ -48,7 +50,7 @@ JDK 21 `verify.ps1` 道路回归 `3683/3683`、Fabric `7/7` 通过，失败、�
 
 `RoadChunkStore.mergeConstructionGaps` 跳过过期或无效报告，提交其余有效缺口。仍有报告需要重试时返回 `FAILED`，其中的 `changedChunks` 可以非空。`RoadShardStorage` 根据实际变更刷新施工缓存和地图。有效缺口一次写入，过期道路随新施工计划重试。共桥及借道依赖组的缺口传播、原因持久化和有界重规划继续保留在 R06。
 
-新增日志为 `ROAD-ROUTE-ATTEMPT`、`ROAD-ROUTE-FINAL`、`ROAD-GAP-RETRY` 和 `ROAD-GAP-COMMIT`。R03 已补齐本次范围的分类与消费，R04 继续处理跨层身份和真实替代选边，R05–R09 其余离线任务见 `TASKS.md`。当前 A104、整轮预热和整刻耗时归 R10，等待完整录制与实机。
+新增日志为 `ROAD-ROUTE-ATTEMPT`、`ROAD-ROUTE-FINAL`、`ROAD-GAP-RETRY` 和 `ROAD-GAP-COMMIT`。R03 已补齐本次范围的分类与消费。R04 的分层补边连通已在本页最新交接中完成，真实失联替代选边与更大绕行覆盖仍在 `TASKS.md`。当前 A104、整轮预热和整刻耗时归 R10，等待完整录制与实机。
 
 针对性回归 `113/113`，最终 `verify.ps1` 道路 `3669/3669`、Fabric `7/7`，失败、跳过和中止均为零，GameTest 源码编译通过。Python `33/33`、旧版契约 `25` 份 API / `82` 项资源通过。维护源码 `1475` 份、最大有效行 `993`，最大文件仍为测试 `CoarseSurfacePreferenceTest.java`。`:fabric:build`、独立 API 验包及三份坏包负控通过。GameTest 运行期、A104 当前包整路和整刻耗时继续等待 R10。
 

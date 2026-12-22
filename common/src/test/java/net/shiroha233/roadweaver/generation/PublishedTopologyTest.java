@@ -76,8 +76,35 @@ class PublishedTopologyTest {
             assertEquals(1, published.stream().filter(edge -> edge.status() == ConnectionStatus.PROTECTED_GAP).count(),
                     "两条同投影、相差 22 格的独立路线不能同时保留为完成连接");
             assertTrue(verified.connected(gap.from(), gap.to()), "纯 X/Z 连通图会借用另一层的完成边");
-            assertFalse(InitialConnectivityRepair.needsSupplement(gap, verified),
-                    "当前开局补边因此会跳过叠层路线的替代选边");
+            assertFalse(verified.connectedAtLayer(gap.from(), gap.to()), "另一层的完成边不能证明本层已连通");
+            assertTrue(InitialConnectivityRepair.needsSupplement(gap, verified),
+                    "叠层路线应继续进入替代选边");
+        });
+    }
+
+    @Test
+    void singleOverlappingEndpointCannotJoinDifferentLayersAcrossInputOrders(@TempDir Path root) throws Exception {
+        var first = SPAWN.east(320);
+        var junction = first.east(48);
+        var end = first.east(96);
+        var lower = new StructureConnection(first.atY(68), end.atY(68), ConnectionStatus.COMPLETED);
+        var upperFirst = new StructureConnection(first.atY(90), junction.atY(90), ConnectionStatus.COMPLETED);
+        var upperSecond = new StructureConnection(junction.atY(90), end.atY(90), ConnectionStatus.COMPLETED);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(road(first, junction, 90), road(junction, end, 90)));
+            for (var edges : List.of(List.of(lower, upperFirst, upperSecond),
+                    List.of(upperSecond, upperFirst, lower))) {
+                var published = PublishedPavement.planningView(level, edges);
+                var gap = published.stream().filter(edge -> PlannedPathKey.of(edge).equals(PlannedPathKey.of(lower)))
+                        .findFirst().orElseThrow();
+                var topology = InitialNetworkConnectivity.from(published);
+
+                assertEquals(ConnectionStatus.PROTECTED_GAP, gap.status());
+                assertEquals(2, published.stream().filter(edge -> edge.status() == ConnectionStatus.COMPLETED).count());
+                assertTrue(topology.connected(gap.from(), gap.to()), "兼容二维图仍显示投影连通");
+                assertFalse(topology.connectedAtLayer(gap.from(), gap.to()), "两侧各有一次投影接点，但高层不能替代地面路线");
+                assertTrue(InitialConnectivityRepair.needsSupplement(gap, topology));
+            }
         });
     }
 

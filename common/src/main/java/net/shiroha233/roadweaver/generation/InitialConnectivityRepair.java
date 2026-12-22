@@ -54,7 +54,7 @@ final class InitialConnectivityRepair {
                 long to = flatKey(candidate.to().getX(), candidate.to().getZ());
                 var key = PlannedPathKey.of(candidate);
                 if (reservedEndpoints.contains(from) || reservedEndpoints.contains(to)
-                        || topology.connected(candidate.from(), candidate.to())
+                        || topology.connectedAtLayer(candidate.from(), candidate.to())
                         || owners.putIfAbsent(key, failed) != null) continue;
                 reservedEndpoints.add(from);
                 reservedEndpoints.add(to);
@@ -92,7 +92,7 @@ final class InitialConnectivityRepair {
                     }
                     continue;
                 }
-                if (topology.connected(candidate.from(), candidate.to())) continue;
+                if (topology.connectedAtLayer(candidate.from(), candidate.to())) continue;
                 // 补边只扩展路网，保留原稿及其缺口状态，候补随本批道路一起终验落盘。
                 topology.join(candidate);
                 routes.generatedRoads.add(result.road());
@@ -135,7 +135,7 @@ final class InitialConnectivityRepair {
 
     static boolean needsSupplement(StructureConnection failed, InitialNetworkConnectivity topology) {
         return failed != null && failed.from() != null && failed.to() != null
-                && !topology.connected(failed.from(), failed.to());
+                && !topology.connectedAtLayer(failed.from(), failed.to());
     }
 
     /** 求坡冲突与可修复建筑缺口才影响后续选边，长城停铺单独保留。 */

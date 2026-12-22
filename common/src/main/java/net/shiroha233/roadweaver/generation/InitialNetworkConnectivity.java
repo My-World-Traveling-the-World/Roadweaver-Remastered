@@ -1,11 +1,15 @@
 /* 文件职责：按已验收的端点边统计连通性，保护缺口和失败只贡献端点，不连接两个分量。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 
@@ -13,6 +17,7 @@ public final class InitialNetworkConnectivity {
     record Summary(int endpoints, int components, int largest, int spawnComponent) {}
 
     private final Map<Long, Node> nodes = new HashMap<>();
+    private final Map<Long, List<StructureConnection>> trustedEdgesByEndpoint = new HashMap<>();
     private int components;
     private int largest;
 
@@ -55,8 +60,30 @@ public final class InitialNetworkConnectivity {
         return first != null && second != null && root(first) == root(second);
     }
 
+    /** 已完成道路替代补边时，要求每个投影接点的铺面高程可以实际相接。 */
+    public boolean connectedAtLayer(BlockPos from, BlockPos to) {
+        if (sameLayer(from, to)) return true;
+        var pending = new ArrayDeque<BlockPos>();
+        var visited = new HashSet<LayerNode>();
+        pending.add(from);
+        visited.add(LayerNode.of(from));
+        while (!pending.isEmpty()) {
+            var current = pending.removeFirst();
+            if (sameLayer(current, to)) return true;
+            for (var edge : trustedEdgesByEndpoint.getOrDefault(key(current), List.of())) {
+                var first = edge.from();
+                var next = sameLayer(current, first) ? edge.to()
+                        : sameLayer(current, edge.to()) ? first : null;
+                if (next != null && visited.add(LayerNode.of(next))) pending.addLast(next);
+            }
+        }
+        return false;
+    }
+
     /** 按大小合并并做路径压缩，几十万条边也不依赖递归栈。 */
     public void join(StructureConnection edge) {
+        trustedEdgesByEndpoint.computeIfAbsent(key(edge.from()), ignored -> new java.util.ArrayList<>()).add(edge);
+        trustedEdgesByEndpoint.computeIfAbsent(key(edge.to()), ignored -> new java.util.ArrayList<>()).add(edge);
         Node a = root(node(edge.from()));
         Node b = root(node(edge.to()));
         if (a == b) return;
@@ -81,6 +108,17 @@ public final class InitialNetworkConnectivity {
 
     private static long key(BlockPos position) {
         return (long) position.getX() << 32 | position.getZ() & 0xffffffffL;
+    }
+
+    private static boolean sameLayer(BlockPos first, BlockPos second) {
+        return key(first) == key(second) && (first.getY() == 0 || second.getY() == 0
+                || Math.abs((long) first.getY() - second.getY()) <= RoadConstants.MAX_HEIGHT_STEP);
+    }
+
+    private record LayerNode(long key, int y) {
+        private static LayerNode of(BlockPos position) {
+            return new LayerNode(InitialNetworkConnectivity.key(position), position.getY());
+        }
     }
 
     private static Node root(Node node) {
