@@ -114,6 +114,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
     @Test
     void contendedKeyIsLoadedByExactlyOneThread() throws Exception {
         CoarseTerrainTileKey shared = key(1);
+        var timingBefore = CoarseTerrainTileCache.timingSnapshot();
         AtomicInteger loads = new AtomicInteger();
         int threads = 8;
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -140,6 +141,11 @@ final class CoarseTerrainTileCacheConcurrencyTest {
                 assertSame(first, result.get(5, TimeUnit.SECONDS));
             }
             assertEquals(1, loads.get(), "exactly one thread must run the loader");
+            var timing = CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
+            assertEquals(7, timing.inFlightWaits());
+            assertEquals(0, timing.inFlightTimeouts());
+            assertEquals(0, timing.inFlightTakeovers());
+            assertEquals(0, timing.duplicateLoads());
         } finally {
             pool.shutdownNow();
         }
@@ -149,6 +155,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
     void timeoutTakesOverStalledOwner() throws Exception {
         ConfigService.get().planning().setSamplingInFlightTimeoutMs(TEST_TIMEOUT_MS);
         CoarseTerrainTileKey shared = key(2);
+        var timingBefore = CoarseTerrainTileCache.timingSnapshot();
         CountDownLatch ownerStarted = new CountDownLatch(1);
         CountDownLatch releaseOwner = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -173,6 +180,12 @@ final class CoarseTerrainTileCacheConcurrencyTest {
             CoarseTerrainTile takenOver = waiter.get(5, TimeUnit.SECONDS);
             assertNotNull(takenOver);
             assertEquals((short) 80, takenOver.heights()[0]);
+            var timing = CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
+            assertEquals(1, timing.inFlightWaits());
+            assertEquals(1, timing.inFlightTimeouts());
+            assertEquals(1, timing.inFlightTakeovers());
+            assertEquals(1, timing.duplicateLoads(),
+                    "接管时原加载器仍处于运行状态，应记录一次并行重复加载");
 
             // 释放原任务后，它仍可完成自己的瓦片计算。
             releaseOwner.countDown();

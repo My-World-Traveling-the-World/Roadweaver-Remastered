@@ -14,8 +14,10 @@ import org.slf4j.LoggerFactory;
 final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.Access<P> {
     enum Phase { PLAN_READ, PREPARE, PAINT, REPAIR, DECORATE, LEDGER, FINISH, RELEASE }
     record Measurement(String context,boolean failed,Map<Phase,Long> nanos,Map<Phase,Integer> calls,
+                       Map<Phase,Long> maxCallNanos,Map<Phase,Integer> callsOverBudget,
                        long totalNanos, long waitNanos) {}
     private static final Logger LOGGER=LoggerFactory.getLogger("roadweaver");
+    static final long OVER_BUDGET_NANOS=4_000_000L;
     private static final boolean ENABLED = RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(
             System.getProperty("roadweaver.constructionPhaseTimings","off"));
     private final ConstructionChunkTransaction.Access<P> delegate;
@@ -24,6 +26,8 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
     private final Consumer<Measurement> sink;
     private final EnumMap<Phase,Long> nanos=new EnumMap<>(Phase.class);
     private final EnumMap<Phase,Integer> calls=new EnumMap<>(Phase.class);
+    private final EnumMap<Phase,Long> maxCallNanos=new EnumMap<>(Phase.class);
+    private final EnumMap<Phase,Integer> callsOverBudget=new EnumMap<>(Phase.class);
     private final long started;
     private boolean failed,published;
     private boolean paused;
@@ -62,8 +66,13 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
         try { return operation.get(); }
         catch(RuntimeException|Error failure) { failed=true;throw failure; }
         finally {
-            nanos.merge(phase,clock.getAsLong()-start,Long::sum);
+            long elapsed = clock.getAsLong() - start;
+            nanos.merge(phase,elapsed,Long::sum);
             calls.merge(phase,1,Integer::sum);
+            maxCallNanos.merge(phase,elapsed,Math::max);
+            if (elapsed > OVER_BUDGET_NANOS) {
+                callsOverBudget.merge(phase,1,Integer::sum);
+            }
         }
     }
     private void measure(Phase phase,Runnable operation) { measure(phase,()->{operation.run();return null;}); }
@@ -90,6 +99,7 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
             if(!published) {
                 published=true;
                 var result=new Measurement(context,failed,Map.copyOf(nanos),Map.copyOf(calls),
+                        Map.copyOf(maxCallNanos),Map.copyOf(callsOverBudget),
                         clock.getAsLong()-started-waitNanos,waitNanos);
                 try { sink.accept(result); }
                 catch(RuntimeException diagnosticFailure) {
@@ -101,10 +111,11 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
 
     private static void log(Measurement m) {
         // returned只说明同步调用正常返回，台账中的终态放弃也可正常返回，不能写成“建成”。
-        LOGGER.info("【道路施工阶段耗时，正常返回不代表全部建成】 [CHUNK-PHASE-TIMING] chunk={} outcome={} planReadUs={} prepareUs={} paintUs={} repairUs={} decorateUs={} ledgerUs={} finishUs={} releaseUs={} totalUs={} waitUs={}",
+        LOGGER.info("【道路施工阶段耗时与单步超预算统计，正常返回不代表全部建成】 [CHUNK-PHASE-TIMING] chunk={} outcome={} planReadUs={} prepareUs={} paintUs={} repairUs={} decorateUs={} ledgerUs={} finishUs={} releaseUs={} maxCallNs={} callsOver4ms={} totalUs={} waitUs={}",
                 m.context(),m.failed()?"exception":"returned",us(m,Phase.PLAN_READ),us(m,Phase.PREPARE),
                 us(m,Phase.PAINT),us(m,Phase.REPAIR),us(m,Phase.DECORATE),us(m,Phase.LEDGER),
-                us(m,Phase.FINISH),us(m,Phase.RELEASE),m.totalNanos()/1000,m.waitNanos()/1000);
+                us(m,Phase.FINISH),us(m,Phase.RELEASE),m.maxCallNanos(),m.callsOverBudget(),
+                m.totalNanos()/1000,m.waitNanos()/1000);
     }
     private static long us(Measurement m,Phase phase) { return m.nanos().getOrDefault(phase,0L)/1000; }
 }

@@ -53,6 +53,27 @@ class ConstructionChunkTransactionTest {
         assertEquals(actual.events.size(),m.calls().values().stream().mapToInt(Integer::intValue).sum());
         assertEquals(actual.events.size()*20L+10,m.totalNanos());
     }
+    @Test void phaseTimingReportsMaximumCallAndCallsAboveTickBudget() {
+        var measurements=new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var clock=new java.util.concurrent.atomic.AtomicLong();
+        var measured=ConstructionPhaseTiming.wrap(new Fake(false,true,false),"overworld:3,4",true,
+                ()->clock.getAndAdd(5_000_000L),measurements::add);
+        assertTrue(new ConstructionChunkTransaction<>(measured).run());
+        var result=measurements.getFirst();
+        assertEquals(5_000_000L,result.maxCallNanos().get(ConstructionPhaseTiming.Phase.PAINT));
+        assertEquals(2,result.callsOverBudget().get(ConstructionPhaseTiming.Phase.PAINT));
+        assertEquals(result.calls(),result.callsOverBudget(),
+                "每个 5 ms 阶段调用都应计为一次超过 4 ms 预算");
+    }
+    @Test void phaseTimingDoesNotReportCallsAtTheExactBudgetBoundary() {
+        var measurements=new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var clock=new java.util.concurrent.atomic.AtomicLong();
+        var measured=ConstructionPhaseTiming.wrap(new Fake(false,false,false),"overworld:3,4",true,
+                ()->clock.getAndAdd(ConstructionPhaseTiming.OVER_BUDGET_NANOS),measurements::add);
+        assertTrue(new ConstructionChunkTransaction<>(measured).run());
+        assertTrue(measurements.getFirst().callsOverBudget().isEmpty(),
+                "达到 4 ms 正好到预算边界，不算超预算");
+    }
     @Test void failingPhaseRemainsVisibleAndDiagnosticFailureDoesNotMaskOriginal() {
         for(String point:List.of("process:old","ledger","release")) {
             var actual=new Fake(false,false,false);actual.fail=point;

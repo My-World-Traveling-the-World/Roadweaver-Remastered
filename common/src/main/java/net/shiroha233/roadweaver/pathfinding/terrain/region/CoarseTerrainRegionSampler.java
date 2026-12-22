@@ -134,9 +134,11 @@ public final class CoarseTerrainRegionSampler {
                 CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
         CoarseTerrainTileSampler.TimingSnapshot samplerTiming =
                 CoarseTerrainTileSampler.timingSnapshot().minus(samplerTimingBefore);
-        LOGGER.info("【粗地形瓦片读取、计算和持久化耗时】 " + "RoadWeaver coarse terrain load timing: phase={} tiles={} resolved={} memoryHits={} diskHits={} sampled={} diskLoadWorkerMs={} sampleWorkerMs={} persistWorkerMs={} heightBatchWorkerMs={} biomeWorkerMs={} nearWaterWorkerMs={} wallMs={}",
+        LOGGER.info("【粗地形瓦片读取、计算和持久化耗时】 " + "RoadWeaver coarse terrain load timing: phase={} tiles={} resolved={} memoryHits={} diskHits={} sampled={} inFlightWaits={} inFlightTimeouts={} inFlightTakeovers={} duplicateLoads={} diskLoadWorkerMs={} sampleWorkerMs={} persistWorkerMs={} heightBatchWorkerMs={} biomeWorkerMs={} nearWaterWorkerMs={} wallMs={}",
                 initialGeneration ? "initial" : "runtime", keys.size(), tiles.size(),
                 timing.memoryHits(), timing.diskHits(), timing.sampled(),
+                timing.inFlightWaits(), timing.inFlightTimeouts(),
+                timing.inFlightTakeovers(), timing.duplicateLoads(),
                 nanosToMillis(timing.diskLoadNanos()), nanosToMillis(timing.sampleNanos()),
                 nanosToMillis(timing.saveNanos()), nanosToMillis(samplerTiming.heightBatchNanos()),
                 nanosToMillis(samplerTiming.biomeNanos()), nanosToMillis(samplerTiming.nearWaterNanos()),

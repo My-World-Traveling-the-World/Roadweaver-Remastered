@@ -34,12 +34,17 @@ public final class CoarseTerrainTileCache {
     private static final class CacheState {
         final ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> inFlight =
                 new ConcurrentHashMap<>();
+        final ConcurrentHashMap<CoarseTerrainTileKey, Integer> activeLoaders = new ConcurrentHashMap<>();
         final LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = createMemoryShards();
     }
     private static volatile CacheState state = new CacheState();
     private static final AtomicLong TIMING_MEMORY_HITS = new AtomicLong();
     private static final AtomicLong TIMING_DISK_HITS = new AtomicLong();
     private static final AtomicLong TIMING_SAMPLED = new AtomicLong();
+    private static final AtomicLong TIMING_IN_FLIGHT_WAITS = new AtomicLong();
+    private static final AtomicLong TIMING_IN_FLIGHT_TIMEOUTS = new AtomicLong();
+    private static final AtomicLong TIMING_IN_FLIGHT_TAKEOVERS = new AtomicLong();
+    private static final AtomicLong TIMING_DUPLICATE_LOADS = new AtomicLong();
     private static final AtomicLong TIMING_DISK_LOAD_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_SAMPLE_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_SAVE_NANOS = new AtomicLong();
@@ -53,6 +58,10 @@ public final class CoarseTerrainTileCache {
     public record TimingSnapshot(long memoryHits,
                                  long diskHits,
                                  long sampled,
+                                 long inFlightWaits,
+                                 long inFlightTimeouts,
+                                 long inFlightTakeovers,
+                                 long duplicateLoads,
                                  long diskLoadNanos,
                                  long sampleNanos,
                                  long saveNanos) {
@@ -62,6 +71,10 @@ public final class CoarseTerrainTileCache {
                     Math.max(0L, memoryHits - before.memoryHits),
                     Math.max(0L, diskHits - before.diskHits),
                     Math.max(0L, sampled - before.sampled),
+                    Math.max(0L, inFlightWaits - before.inFlightWaits),
+                    Math.max(0L, inFlightTimeouts - before.inFlightTimeouts),
+                    Math.max(0L, inFlightTakeovers - before.inFlightTakeovers),
+                    Math.max(0L, duplicateLoads - before.duplicateLoads),
                     Math.max(0L, diskLoadNanos - before.diskLoadNanos),
                     Math.max(0L, sampleNanos - before.sampleNanos),
                     Math.max(0L, saveNanos - before.saveNanos));
@@ -71,6 +84,8 @@ public final class CoarseTerrainTileCache {
     public static TimingSnapshot timingSnapshot() {
         return new TimingSnapshot(
                 TIMING_MEMORY_HITS.get(), TIMING_DISK_HITS.get(), TIMING_SAMPLED.get(),
+                TIMING_IN_FLIGHT_WAITS.get(), TIMING_IN_FLIGHT_TIMEOUTS.get(),
+                TIMING_IN_FLIGHT_TAKEOVERS.get(), TIMING_DUPLICATE_LOADS.get(),
                 TIMING_DISK_LOAD_NANOS.get(), TIMING_SAMPLE_NANOS.get(), TIMING_SAVE_NANOS.get());
     }
 
@@ -129,20 +144,25 @@ public final class CoarseTerrainTileCache {
                     return null;
                 case TAKE_OVER:
                     // 成功移除停滞项后由当前线程接管加载；另一线程先接管时对其结果再做一次有界等待。
-
                     CompletableFuture<CoarseTerrainTile> raced = request.inFlight.putIfAbsent(key, future);
                     if (raced != null) {
                         AwaitResult second = awaitExisting(request, key, raced);
                         if (second.outcome() == AwaitOutcome.COMPLETED) return second.tile();
                         return null;
                     }
+                    TIMING_IN_FLIGHT_TAKEOVERS.incrementAndGet();
                     break;
             }
         }
 
         OWNED_KEYS.get().add(key);
+        boolean loaderStarted = false;
         try {
             ensureCurrentGeneration(request);
+            if (beginLoader(request, key) > 1) {
+                TIMING_DUPLICATE_LOADS.incrementAndGet();
+            }
+            loaderStarted = true;
             CoarseTerrainTile loaded = loader.get();
             ensureCurrentGeneration(request);
             future.complete(loaded);
@@ -156,6 +176,7 @@ public final class CoarseTerrainTileCache {
             LOGGER.warn("加载粗采样地形瓦片失败 tile=[{},{}]", key.tileX(), key.tileZ(), t);
             return null;
         } finally {
+            if (loaderStarted) finishLoader(request, key);
             OWNED_KEYS.get().remove(key);
             request.inFlight.remove(key, future);
         }
@@ -163,12 +184,14 @@ public final class CoarseTerrainTileCache {
 
     private static AwaitResult awaitExisting(CacheState request, CoarseTerrainTileKey key,
                                              CompletableFuture<CoarseTerrainTile> existing) {
+        TIMING_IN_FLIGHT_WAITS.incrementAndGet();
         long timeoutMs = inFlightTimeoutMs();
         try {
             CoarseTerrainTile tile = existing.get(timeoutMs, TimeUnit.MILLISECONDS);
             ensureCurrentGeneration(request);
             return new AwaitResult(AwaitOutcome.COMPLETED, tile);
         } catch (TimeoutException timedOut) {
+            TIMING_IN_FLIGHT_TIMEOUTS.incrementAndGet();
             // 加载者长期停滞时尝试移除并接管；原加载者已完成导致移除失败时返回缓存未命中。
 
             if (request.inFlight.remove(key, existing)) {
@@ -283,5 +306,13 @@ public final class CoarseTerrainTileCache {
             ensureCurrentGeneration(request);
             shard.put(key, tile);
         }
+    }
+
+    private static int beginLoader(CacheState request, CoarseTerrainTileKey key) {
+        return request.activeLoaders.compute(key, (ignored, active) -> active == null ? 1 : active + 1);
+    }
+
+    private static void finishLoader(CacheState request, CoarseTerrainTileKey key) {
+        request.activeLoaders.computeIfPresent(key, (ignored, active) -> active <= 1 ? null : active - 1);
     }
 }
