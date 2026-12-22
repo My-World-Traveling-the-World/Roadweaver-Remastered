@@ -61,6 +61,62 @@ class RoadSnapshotReuseTest {
                 List.of(), List.of(start.getY(), end.getY()), 1, 2);
     }
 
+    @Test void dependencyCandidatesExcludeDistantRoadsAndKeepOverlappingLayersAndColumns() {
+        var donor = road(new BlockPos(-8, 64, -8), new BlockPos(-7, 64, -8));
+        var upper = road(new BlockPos(-8, 90, -8), new BlockPos(-7, 90, -8));
+        var farCenter = new BlockPos(1_000, 64, 1_000);
+        var footprintAtDonor = new RoadData(1, 0, List.of(), List.of(), List.of(
+                new RoadSegmentPlacement(farCenter, List.of(farCenter, donor.roadSegmentList().getFirst().middlePos()))),
+                List.of(), List.of(64), 3, 4);
+        var roads = new ArrayList<>(List.of(donor, upper, footprintAtDonor));
+        for (int i = 0; i < 500; i++) {
+            roads.add(road(new BlockPos(2_000 + i * 64, 64, 100), new BlockPos(2_001 + i * 64, 64, 100)));
+        }
+        var snapshot = RoadSnapshot.from(roads);
+        assertEquals(Set.of(RoadFingerprint.compute(donor), RoadFingerprint.compute(upper),
+                        RoadFingerprint.compute(footprintAtDonor)), snapshot.overlappingRoadFingerprints(donor),
+                "粗筛保留同区块上下层和外伸路幅，逐站高程仍由依赖验证器判断");
+        assertTrue(snapshot.overlappingRoadFingerprints(null).isEmpty());
+    }
+
+    @Test void replacementIndexMatchesFullRebuildAndSharesUnchangedChunkArrays() {
+        var roads = new ArrayList<RoadData>();
+        for (int i = 0; i < 20; i++) {
+            roads.add(road(new BlockPos(i * 12 - 120, 64, 0), new BlockPos(i * 12 - 116, 64, 0)));
+        }
+        var previous = RoadSnapshot.from(roads);
+        var random = new Random(451_229);
+        for (int step = 0; step < 80; step++) {
+            var entries = new LinkedHashMap<>(previous.entries());
+            var affected = new LinkedHashSet<Long>();
+            if (!entries.isEmpty()) {
+                var key = new ArrayList<>(entries.keySet()).get(random.nextInt(entries.size()));
+                affected.addAll(entries.remove(key).footprint().chunkKeys());
+            }
+            if (step % 3 != 0) {
+                int x = random.nextInt(400) - 200;
+                var replacement = road(new BlockPos(x, 64, step), new BlockPos(x + 4, 64, step));
+                var created = RoadSnapshot.from(List.of(replacement)).entries().values().iterator().next();
+                var superseded = entries.remove(created.fingerprint());
+                if (superseded != null) affected.addAll(superseded.footprint().chunkKeys());
+                entries.put(created.fingerprint(), created);
+                affected.addAll(created.footprint().chunkKeys());
+            }
+            var incremental = RoadSnapshot.fromEntryChanges(previous, entries, affected);
+            var rebuilt = RoadSnapshot.fromEntryMap(entries);
+            assertEquals(rebuilt.all(), incremental.all());
+            assertEquals(rebuilt.chunkReferences().keySet(), incremental.chunkReferences().keySet());
+            for (var chunk : rebuilt.chunkReferences().entrySet()) {
+                assertArrayEquals(chunk.getValue(), incremental.chunkReferences().get(chunk.getKey()),
+                        "替换、删除和新键碰撞后的道路顺序须与完整重建相同");
+                if (!affected.contains(chunk.getKey())) {
+                    assertSame(previous.chunkReferences().get(chunk.getKey()), incremental.chunkReferences().get(chunk.getKey()));
+                }
+            }
+            previous = incremental;
+        }
+    }
+
     @Test void truncatedNbtHeaderIsQuarantinedWithoutAffectingFilesystemReadFailures(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var read = RoadSnapshotFiles.class.getDeclaredMethod("readRoadFile", java.nio.file.Path.class);

@@ -18,7 +18,7 @@ import java.util.function.Consumer;
 public class BridgeSegment {
     private static final int LANDING_TREAD_STATIONS = 8;
     private static final int CURVED_LANDING_TREAD_STATIONS = 16;
-    // 每站只存曲线引用；运行期掩码由区块持有，不跨区块缓存可变结果。
+    // 每站只存定稿曲线引用，构造结束后施工线程只读，认领和拒建状态归各区块。
     private final Line[] linesByStation;
     private final boolean[] landing;
     private final Map<Integer, List<LandingPavement>> landingPavement = new LinkedHashMap<>();

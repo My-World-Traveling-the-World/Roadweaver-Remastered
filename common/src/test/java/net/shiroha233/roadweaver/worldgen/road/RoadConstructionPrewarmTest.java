@@ -48,6 +48,8 @@ class RoadConstructionPrewarmTest {
         copy[25] = 900;
         var next = RoadSliceConstruction.PreparedGeometry.of(road, frame, config.snapshot());
         assertSame(line, next.bridge().getLine(25));
+        assertSame(geometry.profile(), next.profile(), "相同定稿在各区块共享只读高程");
+        assertSame(frame.isBridge(), BuildFrame.of(slice.fingerprint(), stations, road.spans(), config).isBridge());
         assertEquals(64, next.copyProfile()[25], "一个区块的高度修正不得污染邻块");
         var shoulder = stations.getFirst().middlePos().above(5);
         assertFalse(line.isApproachVolume(shoulder));

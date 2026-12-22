@@ -62,6 +62,51 @@ final class RoadDependencyTransactionTest {
         }
     }
 
+    @Test void alternateDeckAcrossChunkBoundarySupportsAnotherColumnOfTheSameBorrowedStation() {
+        var donor = columnRoad(15, List.of(15), 1, 1, 2);
+        var branch = withSpan(columnRoad(16, List.of(15, 16), 3, 3, 4),
+                2, 7, SpanType.NETWORK_REUSE, "");
+        var alternate = columnRoad(17, List.of(16), 1, 5, 6);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(List.of(donor, branch, alternate));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, store.mergeConstructionGaps(java.util.Map.of(
+                    RoadFingerprint.compute(donor), new ConstructionGapReport(donor, List.of(4))::mergeInto)).outcome());
+            assertEquals(branch, store.loadByFingerprint(RoadFingerprint.compute(branch)),
+                    "同一横断面的另一列仍有相邻区块供体，借道站继续保留");
+        }
+        try (var store = new RoadChunkStore(root)) {
+            assertEquals(branch, store.loadByFingerprint(RoadFingerprint.compute(branch)));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, store.mergeConstructionGaps(java.util.Map.of(
+                    RoadFingerprint.compute(alternate),
+                    new ConstructionGapReport(alternate, List.of(4))::mergeInto)).outcome());
+        }
+        try (var store = new RoadChunkStore(root)) {
+            assertTrue(hasGap(store.loadByFingerprint(RoadFingerprint.compute(branch)), 4, "dependency-lost-support"),
+                    "两个供体都拒建后才持久化支路缺口");
+        }
+    }
+
+    @Test void donorGapKeepsUnrelatedRoadsAndPersistsTheLocalDependencyGroup() {
+        var donor = bridge(road(64, 1, 2, false));
+        var branch = road(64, 3, 4, true);
+        var roads = new java.util.ArrayList<>(List.of(donor, branch));
+        for (int i = 0; i < 100; i++) {
+            roads.add(roadAt(64, 10 + 2L * i, 11 + 2L * i, line(1_000 + i * 64, 1_012 + i * 64, 100)));
+        }
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(roads);
+            assertEquals(2, store.peekSnapshot().overlappingRoadFingerprints(donor).size());
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, store.mergeConstructionGaps(java.util.Map.of(
+                    RoadFingerprint.compute(donor), new ConstructionGapReport(donor, List.of(4, 5))::mergeInto)).outcome());
+        }
+        try (var store = new RoadChunkStore(root)) {
+            assertTrue(hasGap(store.loadByFingerprint(RoadFingerprint.compute(branch)), 4, "dependency-lost-support"));
+            for (var road : roads.subList(2, roads.size())) {
+                assertEquals(road, store.loadByFingerprint(RoadFingerprint.compute(road)));
+            }
+        }
+    }
+
     @Test void simultaneousDonorRefusalsPropagateAcrossRoadsAndKeepDirectReasons() {
         var donor = roadAt(64, 1, 2, line(0, 12, 0));
         var branch = roadAt(64, 3, 4, join(line(0, 4, 1), line(4, 8, 0), line(8, 12, 1)));
@@ -380,5 +425,14 @@ final class RoadDependencyTransactionTest {
                 SpanType.NETWORK_REUSE)) : List.<RoadSpan>of();
         return new RoadData(3, 0, List.of(), List.of(), stations, spans,
                 Collections.nCopies(12, height), a, b);
+    }
+
+    /** 跨区块边界的平行路允许通过同一横断面的不同列接替支撑。 */
+    private static RoadData columnRoad(int centerX, List<Integer> columns, int width, long a, long b) {
+        var stations = IntStream.range(32, 44).mapToObj(z -> new RoadSegmentPlacement(
+                new BlockPos(centerX, 64, z),
+                columns.stream().map(x -> new BlockPos(x, 64, z)).toList())).toList();
+        return new RoadData(width, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(stations.size(), 64), a, b);
     }
 }

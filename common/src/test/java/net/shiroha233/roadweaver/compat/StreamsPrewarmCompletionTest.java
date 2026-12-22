@@ -12,6 +12,55 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 注入执行器控制完成相对入表的先后，不靠多跑几次碰竞争窗口。 */
 class StreamsPrewarmCompletionTest {
+    @Test void sessionQueriesEachColumnOnceBeforeSchedulingAndRetriesOnTheNextCall() throws Exception {
+        var queries = new ArrayList<String>();
+        var builds = new AtomicInteger();
+        var failNext = new java.util.concurrent.atomic.AtomicBoolean();
+        var access = new StreamsPlanAccess() {
+            public Object open(net.minecraft.server.level.ServerLevel level) { return null; }
+            public StreamsReflowingCompat.RiverColumn column(Object session, int x, int z) { throw new AssertionError(); }
+            public StreamsReflowingCompat.LakeColumn lake(Object session, int x, int z) { throw new AssertionError(); }
+            public List<?> platesNear(Object session, double x, double z, double radius) {
+                assertEquals(64.0D, radius, "去重不改变预热邻域");
+                queries.add((int) x + "," + (int) z);
+                if (failNext.compareAndSet(true, false)) throw new IllegalStateException("邻板查询暂时失败");
+                return List.of("共享板块");
+            }
+            public void prewarm(Object session, Object plate) { builds.incrementAndGet(); }
+        };
+        var constructor = StreamsReflowingCompat.SamplingSession.class
+                .getDeclaredConstructor(StreamsPlanAccess.class, Object.class, boolean.class);
+        constructor.setAccessible(true);
+        var session = constructor.newInstance(access, new Object(), false);
+        var logField = StreamsReflowingCompat.class.getDeclaredField("FAILURE_LOGGED");
+        logField.setAccessible(true);
+        var logged = (java.util.concurrent.atomic.AtomicBoolean) logField.get(null);
+        boolean previousLogged = logged.get();
+        var positions = java.util.Arrays.asList(new net.minecraft.core.BlockPos(1, 64, -2), null,
+                new net.minecraft.core.BlockPos(1, 100, -2), new net.minecraft.core.BlockPos(-2, 64, 1),
+                new net.minecraft.core.BlockPos(1, 64, -2));
+        try {
+            session.prewarm(positions);
+            assertEquals(List.of("1,-2", "-2,1"), queries);
+            assertEquals(1, builds.get(), "全部邻板查询结束后仍等待共享板块构建完成");
+            session.prewarm(positions);
+            assertEquals(List.of("1,-2", "-2,1", "1,-2", "-2,1"), queries,
+                    "仅对单次输入去重，后续调用仍可复查与重试");
+            assertEquals(1, builds.get(), "成功的板块构建继续按原代次共享");
+            var strict = session.getClass().getDeclaredMethod("prewarmStrict", List.class, String.class);
+            strict.setAccessible(true);
+            failNext.set(true);
+            var failed = assertThrows(InvocationTargetException.class, () -> strict.invoke(session, positions, "去重回归"));
+            assertInstanceOf(IllegalStateException.class, assertInstanceOf(CompletionException.class, failed.getCause()).getCause());
+            assertDoesNotThrow(() -> strict.invoke(session, positions, "去重回归重试"));
+            assertEquals(7, queries.size(), "失败只查询首列，重试仍完整查询两个不同的列");
+            assertEquals(1, builds.get());
+        } finally {
+            StreamsReflowingCompat.clearPrewarmState();
+            logged.set(previousLogged);
+        }
+    }
+
     @Test void immediateFailureIsEvictedAfterInsertionAndCanRetry() {
         var builds = new AtomicInteger();
         var coordinator = create(Runnable::run, builds, true, generation());

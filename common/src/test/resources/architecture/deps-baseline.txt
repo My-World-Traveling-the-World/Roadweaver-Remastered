@@ -8,6 +8,7 @@
 # 2026-12-22：开局选边复用施工横断面挖填上限，避免粗规划硬编码另一份阈值。
 # 2026-12-22：局修按施工站距加密并复用挖填硬限，新增两处导入，删除六处全限定半径查询。
 # 2026-12-22：补边共用分层连通与定稿路面端高；地表局修复用施工扫描，缺口复检沿用取消传播。
+# 2026-12-22：水域恢复复用连接预算与取消检查，局修复用统一列枚举，施工读取定稿掩码撤去桥段重算引用。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -106,11 +107,11 @@ pathlogic -> generation 19
 pathlogic -> pathfinding 92
 pathlogic -> persistence 22
 pathlogic -> planning 30
-pathlogic -> runtime 23
+pathlogic -> runtime 25
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 46
+pathlogic -> util 47
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38
@@ -132,7 +133,7 @@ planning -> generation 14
 planning -> map 2
 planning -> metric 3
 planning -> network 1
-planning -> pathfinding 68
+planning -> pathfinding 69
 planning -> pathlogic 63
 planning -> persistence 19
 planning -> pipeline 2
@@ -186,7 +187,7 @@ worldgen -> api 1
 worldgen -> config 8
 worldgen -> core 20
 worldgen -> decoration 3
-worldgen -> pathlogic 35
+worldgen -> pathlogic 34
 worldgen -> persistence 9
 worldgen -> runtime 1
 worldgen -> util 6

@@ -34,6 +34,21 @@ class ConstructionStationCursorTest {
         var failed=new ConstructionSliceState(8,4,i->i);failed.fail();failed.cursor().runAll(i->{});assertFalse(failed.completed());
         var cancelled=new ConstructionSliceState(8,4,i->i);cancelled.cursor().advance(8,()->false,i->fail());assertFalse(cancelled.completed());
     }
+    @Test void refusalBitsUseRoadStationIndicesAndRemainLocalToEachSlice() {
+        var first = new ConstructionSliceState(10_000, 2, i -> 9_998 + i);
+        var second = new ConstructionSliceState(10_000, 2, i -> 9_998 + i);
+        first.refuse(9_999);
+        assertTrue(first.refused(9_999));
+        assertFalse(first.refused(9_998));
+        assertFalse(second.refused(9_999));
+        assertThrows(IndexOutOfBoundsException.class, () -> first.refuse(10_000));
+        assertThrows(IndexOutOfBoundsException.class, () -> first.refused(-1));
+        first.cursor().runAll(i -> {});
+        second.cursor().runAll(i -> {});
+        assertFalse(first.completed());
+        assertTrue(second.completed());
+    }
+
     private static void station(List<String> events,Random random,int i) {
         events.add("write:"+i+":"+random.nextInt());if(i%6==0)events.add("refuse:"+i);events.add("decorate:"+i+":"+random.nextInt());
     }

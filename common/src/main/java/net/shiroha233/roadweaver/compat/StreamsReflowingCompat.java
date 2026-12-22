@@ -387,9 +387,11 @@ public final class StreamsReflowingCompat {
             if (!isAvailable() || positions == null || positions.isEmpty()) return;
 
             Set<Object> plates = new LinkedHashSet<>();
+            var queriedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
             try {
                 for (BlockPos pos : positions) {
-                    if (pos == null) continue;
+                    // 板块邻域仅由 XZ 决定，同次预热的共端点与不同高度列只查询一次。
+                    if (pos == null || !queriedColumns.add(CoordKeys.blockXz(pos.getX(), pos.getZ()))) continue;
                     for (Object plate : access.platesNear(engine, pos.getX(), pos.getZ(), PREWARM_RADIUS)) {
                         if (plate != null) plates.add(plate);
                     }

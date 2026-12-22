@@ -137,7 +137,7 @@ public final class StoredRoadJunctionCoordinator {
         var water = FinalRoadWaterValidator.validate(level, road, cache, streams);
         if (!water.safe()) {
             if (!retainWaterGaps || !FinalRoadWaterValidator.canRetainProtectedGap(water)) return null;
-            road = FinalRoadWaterValidator.retainProtectedGaps(road, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
+            road = FinalRoadWaterValidator.retainProtectedGaps(road,
                     candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
             if (road == null) return null;
         }

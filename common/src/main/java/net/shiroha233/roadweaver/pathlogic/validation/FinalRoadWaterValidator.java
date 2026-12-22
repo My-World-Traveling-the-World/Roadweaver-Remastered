@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.pathlogic.validation;
 
 import net.shiroha233.roadweaver.util.RouteFailureScope;
+import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -339,19 +341,18 @@ public final class FinalRoadWaterValidator {
                 || index < 0 || index >= road.roadSegmentList().size()) return null;
         BlockPos point = road.roadSegmentList().get(index).middlePos();
         if (point == null) return null;
+        if (spanMask(road, SpanType.PROTECTED_GAP, stationIndices(road))[index]) return road;
+        return withProtectedGapAt(road, point);
+    }
+
+    private static RoadData withProtectedGapAt(RoadData road, BlockPos point) {
         List<RoadSpan> spans = new java.util.ArrayList<>(road.spans() == null
                 ? List.of() : road.spans());
-        boolean exists = spans.stream().anyMatch(span -> span != null
-                && span.type() == SpanType.PROTECTED_GAP
-                && point.equals(span.start()) && point.equals(span.end()));
-        if (!exists) spans.add(new RoadSpan(point, point, SpanType.PROTECTED_GAP, "fluid"));
+        spans.add(new RoadSpan(point, point, SpanType.PROTECTED_GAP, "fluid"));
         return new RoadData(road.width(), road.roadType(), road.materials(),
                 road.slabMaterials(), road.roadSegmentList(), List.copyOf(spans),
                 road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
-
-    /** 普通涉水和缺采样回退共用的保护缺口尝试上限，按标记站数计。 */
-    public static final int MAX_PROTECTED_GAP_FALLBACK = 4;
 
     /** 普通涉水与单列缺采样都可以局部留缺口，危险流体和无效道路仍拒绝。 */
     public static boolean canRetainProtectedGap(ValidationResult result) {
@@ -365,30 +366,54 @@ public final class FinalRoadWaterValidator {
         ValidationResult validate(RoadData road);
     }
 
-    /**
-     * 逐次将普通水冲突或缺采样站标为保护缺口，每次标记后检查道路数据。
-     * 尝试次数取传入上限且至少一次，最后再次检查剩余路段水域。
-     */
+    /** 默认按实际站数限制恢复，每站最多新增一次缺口。 */
+    public static RoadData retainProtectedGaps(RoadData road, WaterValidation validation) {
+        return road == null ? null : retainProtectedGaps(road, road.roadSegmentList().size(), validation);
+    }
+
+    /** 显式额度调用仍要求剩余道路完整通过水域校验，部分进展由独立入口交回编排层。 */
     public static RoadData retainProtectedGaps(RoadData road, int maxGaps, WaterValidation validation) {
+        RoadData current = retainProtectedGapProgress(road, maxGaps, validation);
+        if (current == null) return null;
+        ValidationResult finalResult = validation.validate(current);
+        return finalResult != null && finalResult.safe() ? current : null;
+    }
+
+    /**
+     * 只隔离已确认的普通涉水或缺采样站。遇到另一类流体时交回局部进展，供后续恢复继续使用。
+     * 站数、连接剩余预算、已有缺口与无进展检查共同保证有限结束，全部停铺不能成为成功候选。
+     */
+    public static RoadData retainProtectedGapProgress(RoadData road, int maxGaps, WaterValidation validation) {
         if (road == null || validation == null) return null;
         RoadData current = road;
         int marked = 0;
-        int limit = Math.max(1, maxGaps);
-        while (marked < limit) {
+        int size = road.roadSegmentList().size();
+        boolean[] gaps = spanMask(road, SpanType.PROTECTED_GAP, stationIndices(road));
+        int gapCount = 0;
+        for (boolean gap : gaps) if (gap) gapCount++;
+        if (gapCount == size) return null;
+        int limit = Math.min(size, Math.max(1, maxGaps));
+        while (marked < limit && ConnectionRecoveryBudget.hasTime()) {
+            TaskFailures.throwIfInterrupted();
             ValidationResult result = validation.validate(current);
-            if (result == null || result.safe()) break;
+            if (result == null) break;
+            if (result.safe()) return current;
             if (!canRetainProtectedGap(result)) break;
             Collision collision = result.collision();
             if (collision == null) break;
-            RoadData gapped = retainProtectedGapAt(current, collision.segmentIndex());
-            if (gapped == null || gapped == current) break;
+            int at = collision.segmentIndex();
+            if (at < 0 || at >= size || gaps[at] || gapCount + 1 == size) break;
+            BlockPos point = current.roadSegmentList().get(at).middlePos();
+            if (point == null) break;
+            RoadData gapped = withProtectedGapAt(current, point);
             if (!RoadDataValidator.validateFinalRoad(gapped).valid()) break;
+            gaps[at] = true;
+            gapCount++;
             current = gapped;
             marked++;
         }
         if (marked == 0 || current == road) return null;
-        ValidationResult finalResult = validation.validate(current);
-        return finalResult != null && finalResult.safe() ? current : null;
+        return current;
     }
 
     private static RoadSpanStationIndex stationIndices(RoadData road) {

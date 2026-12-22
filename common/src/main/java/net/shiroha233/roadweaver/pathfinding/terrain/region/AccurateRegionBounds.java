@@ -33,8 +33,8 @@ public record AccurateRegionBounds(int minX,
         int z0 = alignDown(Math.min(minBlockZ, maxBlockZ), safeStep);
         int x1 = alignUp(Math.max(minBlockX, maxBlockX), safeStep);
         int z1 = alignUp(Math.max(minBlockZ, maxBlockZ), safeStep);
-        int width = Math.addExact(Math.floorDiv(x1 - x0, safeStep), 1);
-        int height = Math.addExact(Math.floorDiv(z1 - z0, safeStep), 1);
+        int width = Math.toIntExact(Math.floorDiv((long) x1 - x0, safeStep) + 1);
+        int height = Math.toIntExact(Math.floorDiv((long) z1 - z0, safeStep) + 1);
         return new AccurateRegionBounds(x0, z0, x1, z1, safeStep, width, height);
     }
 
@@ -85,11 +85,14 @@ public record AccurateRegionBounds(int minX,
     }
 
     private static int alignDown(int value, int step) {
-        return Math.floorDiv(value, step) * step;
+        long aligned = Math.floorDiv((long) value, step) * step;
+        // 整数边界外没有可表示的采样列，只保留边界内的世界网格；真实接点独立补采。
+        return Math.toIntExact(aligned < Integer.MIN_VALUE ? aligned + step : aligned);
     }
 
     private static int alignUp(int value, int step) {
-        return -Math.floorDiv(-value, step) * step;
+        long aligned = -Math.floorDiv(-(long) value, step) * step;
+        return Math.toIntExact(aligned > Integer.MAX_VALUE ? aligned - step : aligned);
     }
 
     private static int clamp(int value, int min, int max) {

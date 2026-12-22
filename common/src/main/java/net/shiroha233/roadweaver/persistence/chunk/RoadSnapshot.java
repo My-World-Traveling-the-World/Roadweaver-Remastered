@@ -23,11 +23,41 @@ public final class RoadSnapshot {
     private final Map<Long, long[]> chunkReferences;
 
     private RoadSnapshot(LinkedHashMap<Long, Entry> source) {
-        LinkedHashMap<Long, Entry> copiedEntries = new LinkedHashMap<>(source.size());
-        for (Map.Entry<Long, Entry> entry : source.entrySet()) {
-            copiedEntries.put(entry.getKey(), entry.getValue());
-        }
+        this(source, null, Set.of());
+    }
+
+    private RoadSnapshot(LinkedHashMap<Long, Entry> source, RoadSnapshot previous, Set<Long> affectedChunks) {
+        LinkedHashMap<Long, Entry> copiedEntries = new LinkedHashMap<>(source);
         this.entries = Collections.unmodifiableMap(copiedEntries);
+
+        if (previous != null) {
+            var chunks = new LinkedHashMap<>(previous.chunkReferences);
+            var updated = new ArrayList<Entry>();
+            for (var entry : copiedEntries.entrySet()) {
+                if (previous.entries.get(entry.getKey()) != entry.getValue()) updated.add(entry.getValue());
+            }
+            // 未受影响的倒排数组本身不可变，继续共享。更新道路位于新条目顺序的尾部。
+            for (long chunk : affectedChunks) {
+                var references = new LongArrayBuilder();
+                long[] old = previous.chunkReferences.get(chunk);
+                if (old != null) {
+                    for (long fingerprint : old) {
+                        if (copiedEntries.containsKey(fingerprint)
+                                && copiedEntries.get(fingerprint) == previous.entries.get(fingerprint)) {
+                            references.add(fingerprint);
+                        }
+                    }
+                }
+                for (var entry : updated) {
+                    if (entry.footprint().chunkKeys().contains(chunk)) references.add(entry.fingerprint());
+                }
+                long[] frozen = references.toArray();
+                if (frozen.length == 0) chunks.remove(chunk);
+                else chunks.put(chunk, frozen);
+            }
+            this.chunkReferences = Collections.unmodifiableMap(chunks);
+            return;
+        }
 
         LinkedHashMap<Long, LongArrayBuilder> mutableChunks = new LinkedHashMap<>();
         for (Entry entry : copiedEntries.values()) {
@@ -74,6 +104,12 @@ public final class RoadSnapshot {
 
     static RoadSnapshot fromEntryMap(LinkedHashMap<Long, Entry> entries) {
         return entries == null || entries.isEmpty() ? EMPTY : new RoadSnapshot(entries);
+    }
+
+    /** 替换事务已收集旧新占地并集，只重建这些区块的引用，其余数组沿用上一快照。 */
+    static RoadSnapshot fromEntryChanges(RoadSnapshot previous, LinkedHashMap<Long, Entry> entries,
+                                         Set<Long> affectedChunks) {
+        return entries.isEmpty() ? EMPTY : new RoadSnapshot(entries, previous, affectedChunks);
     }
 
     public boolean isEmpty() {
@@ -217,6 +253,21 @@ public final class RoadSnapshot {
 
     Map<Long, long[]> chunkReferences() {
         return chunkReferences;
+    }
+
+    /** 失去路面支撑的站必与旧供体同列，先按其施工占地筛选可能借道或接替的道路。 */
+    Set<Long> overlappingRoadFingerprints(RoadData road) {
+        if (road == null) return Set.of();
+        var entry = entries.get(RoadFingerprint.compute(road));
+        var footprint = entry != null && entry.road() == road
+                ? entry.footprint() : RoadFootprint.forConstruction(road);
+        var result = new LinkedHashSet<Long>();
+        for (long chunk : footprint.chunkKeys()) {
+            long[] references = chunkReferences.get(chunk);
+            if (references == null) continue;
+            for (long fingerprint : references) result.add(fingerprint);
+        }
+        return result;
     }
 
     public static final class Entry {

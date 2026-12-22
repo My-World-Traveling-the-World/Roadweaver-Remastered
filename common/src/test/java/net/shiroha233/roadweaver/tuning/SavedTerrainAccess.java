@@ -24,9 +24,12 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
@@ -159,6 +162,35 @@ final class SavedTerrainAccess implements AutoCloseable {
         return terrain.surfaceY(x, z);
     }
 
+    /** 仅提供指定区块的只读体素，供正式流体快照入口读取；不加载或生成其余区块。 */
+    void loadBlocks(Map<BlockPos, BlockState> blocks) throws ReflectiveOperationException {
+        var replay = (ReplayLevel) level;
+        replay.chunks.loaded = new LinkedHashMap<>();
+        for (var entry : blocks.entrySet()) {
+            long key = ChunkPos.asLong(entry.getKey().getX() >> 4, entry.getKey().getZ() >> 4);
+            var chunk = replay.chunks.loaded.get(key);
+            if (chunk == null) {
+                chunk = allocate(ReplayChunk.class);
+                chunk.terrain = terrain;
+                chunk.position = new ChunkPos(key);
+                chunk.blocks = new LinkedHashMap<>();
+                chunk.firstSectionY = Math.floorDiv(replay.range.minY(), 16);
+                chunk.sections = new LevelChunkSection[
+                        Math.floorDiv(replay.range.maxYExclusive() - 1, 16) - chunk.firstSectionY + 1];
+                for (int i = 0; i < chunk.sections.length; i++) {
+                    var states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                            PalettedContainer.Strategy.SECTION_STATES);
+                    chunk.sections[i] = new LevelChunkSection(states, null);
+                }
+                replay.chunks.loaded.put(key, chunk);
+            }
+            var point = entry.getKey();
+            chunk.blocks.put(point.immutable(), entry.getValue());
+            chunk.sections[Math.floorDiv(point.getY(), 16) - chunk.firstSectionY]
+                    .setBlockState(point.getX() & 15, point.getY() & 15, point.getZ() & 15, entry.getValue());
+        }
+    }
+
     private void requireColumn(int x, int z) {
         if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少施工或修坡列 " + x + "," + z);
     }
@@ -228,12 +260,41 @@ final class SavedTerrainAccess implements AutoCloseable {
     private static final class ReplayChunks extends ServerChunkCache {
         ColumnGenerator generator;
         ChunkGeneratorStructureState state;
+        Map<Long, ReplayChunk> loaded;
         private ReplayChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
-        @Override public LevelChunk getChunkNow(int x, int z) { return null; }
+        @Override public LevelChunk getChunkNow(int x, int z) {
+            return loaded == null ? null : loaded.get(ChunkPos.asLong(x, z));
+        }
         @Override public ChunkGenerator getGenerator() { return generator; }
         @Override public ChunkGeneratorStructureState getGeneratorState() { return state; }
         @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
             throw new UnsupportedOperationException("离线定稿回放禁止加载或生成区块");
+        }
+    }
+
+    /** 区块只读查询沿用 CSV 地层，指定体素另外进入正式节快照。 */
+    private static final class ReplayChunk extends LevelChunk {
+        RealTerrain terrain;
+        ChunkPos position;
+        Map<BlockPos, BlockState> blocks;
+        LevelChunkSection[] sections;
+        int firstSectionY;
+        private ReplayChunk() { super(null, new ChunkPos(0, 0)); }
+        @Override public ChunkPos getPos() { return position; }
+        @Override public LevelChunkSection[] getSections() { return sections; }
+        @Override public int getSectionYFromSectionIndex(int index) { return firstSectionY + index; }
+        @Override public int getMinBuildHeight() { return firstSectionY * 16; }
+        @Override public int getHeight() { return sections.length * 16; }
+        @Override public int getHeight(Heightmap.Types type, int x, int z) {
+            return terrain.surfaceY(position.getMinBlockX() + (x & 15), position.getMinBlockZ() + (z & 15)) - 1;
+        }
+        @Override public BlockState getBlockState(BlockPos point) {
+            var explicit = blocks.get(point);
+            if (explicit != null) return explicit;
+            int floor = terrain.floorY(point.getX(), point.getZ());
+            int surface = terrain.surfaceY(point.getX(), point.getZ());
+            return (point.getY() < floor ? Blocks.STONE : point.getY() < surface ? Blocks.WATER : Blocks.AIR)
+                    .defaultBlockState();
         }
     }
 

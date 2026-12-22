@@ -16,6 +16,52 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test void safeWaterRecoveryIsIdempotentAndDoesNotGrowExistingGaps() {
+        var road = recoveryRoad();
+        assertSame(road, FinalRoadWaterValidator.retainProtectedGaps(road,
+                candidate -> FinalRoadWaterValidator.ValidationResult.success()));
+        var gapped = FinalRoadWaterValidator.retainProtectedGapAt(road, 2);
+        assertSame(gapped, FinalRoadWaterValidator.retainProtectedGapAt(gapped, 2));
+        assertSame(gapped, FinalRoadWaterValidator.retainProtectedGaps(gapped,
+                candidate -> FinalRoadWaterValidator.ValidationResult.success()));
+    }
+
+    @Test void repeatedCollisionStopsWithoutRetryingAnAlreadyGappedStation() {
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        var result = FinalRoadWaterValidator.retainProtectedGaps(recoveryRoad(), candidate -> {
+            count.incrementAndGet();
+            return wetFailure(2);
+        });
+        assertNull(result);
+        assertEquals(3, count.get());
+    }
+
+    @Test void explicitlyBoundedRecoveryAndAllWetRoadNeverPublishPartialSuccess() {
+        var road = recoveryRoad();
+        assertNull(FinalRoadWaterValidator.retainProtectedGaps(road, 1, candidate -> {
+            var masks = ConstructionSpanMasks.of(candidate, 0);
+            return wetFailure(masks.protectedGapAt(1) ? 3 : 1);
+        }));
+        assertNull(FinalRoadWaterValidator.retainProtectedGaps(road, candidate -> {
+            var masks = ConstructionSpanMasks.of(candidate, 0);
+            for (int i = 0; i < 7; i++) if (!masks.protectedGapAt(i)) return wetFailure(i);
+            return FinalRoadWaterValidator.ValidationResult.success();
+        }));
+    }
+
+    private static RoadData recoveryRoad() {
+        var stations = IntStream.range(0, 7).mapToObj(i -> new BlockPos(i, 64, 0))
+                .map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        return new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(7, 64), 1, 2);
+    }
+
+    private static FinalRoadWaterValidator.ValidationResult wetFailure(int index) {
+        return new FinalRoadWaterValidator.ValidationResult(false, "ordinary_construction_in_water",
+                new FinalRoadWaterValidator.Collision(index, new BlockPos(index, 64, 0),
+                        64, 66, 60, null, "test"));
+    }
+
     @Test void changingDeckClearanceOnlyAffectsTheNextRoad() {
         var centers = IntStream.range(0, 7).mapToObj(i -> new BlockPos(i, 66, 0)).toList();
         var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();

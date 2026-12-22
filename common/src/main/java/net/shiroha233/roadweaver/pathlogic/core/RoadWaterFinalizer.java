@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -94,9 +95,16 @@ final class RoadWaterFinalizer {
                 tryRiverRepair();
                 tryObservedCrossing();
                 tryCulvert();
-                retainProtectedGaps();
             }
-            tryLoadedFluidRepair();
+            // 每轮必须新增保护缺口或完成绕行，后一阶段始终沿用前一阶段已经验过的局部进展。
+            for (int pass = 0; !waterValidation.safe() && pass < rd.roadSegmentList().size()
+                    && ConnectionRecoveryBudget.hasTime(); pass++) {
+                TaskFailures.throwIfInterrupted();
+                RoadData before = rd;
+                retainProtectedGaps();
+                tryLoadedFluidRepair();
+                if (rd == before) break;
+            }
             recordValidation();
             return waterValidation.safe() ? rd : rejectRoad();
         }
@@ -195,8 +203,8 @@ final class RoadWaterFinalizer {
             if (!FinalRoadWaterValidator.canRetainProtectedGap(waterValidation) || waterCollision == null) return;
             // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
             var originalCollision = waterCollision;
-            RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(
-                    rd, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
+            RoadData gapped = FinalRoadWaterValidator.retainProtectedGapProgress(
+                    rd, rd.roadSegmentList().size(),
                     candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
             if (gapped == null || !RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache)) return;
             rd = gapped;
@@ -214,8 +222,9 @@ final class RoadWaterFinalizer {
             var detour = LoadedFluidRoadRepair.tryRepair(level, connection, rd, cache, streams, waterValidation);
             if (detour == rd) return;
             rd = detour;
-            waterValidation = FinalRoadWaterValidator.ValidationResult.success();
-            waterCollision = null;
+            // 有害流体留缺可能仍剩普通涉水，必须保留真实拒因再交回下一轮。
+            waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
+            waterCollision = waterValidation.collision();
         }
 
         private void recordValidation() {

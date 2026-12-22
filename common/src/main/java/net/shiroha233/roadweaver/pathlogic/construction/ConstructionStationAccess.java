@@ -35,7 +35,7 @@ public interface ConstructionStationAccess {
                 : BridgeSegmentPlanner.ConstructionResult.RETRY;
     }
 
-    /** 同步消费隧道计划，返回前完成本站回调或向外传播异常。 */
+    /** 同步消费隧道计划，只读定稿高程，返回前完成本站回调或向外传播异常。 */
     void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, Consumer<TunnelPlan> consumer, ChunkPos chunk);
     int terrain(int x, int z);

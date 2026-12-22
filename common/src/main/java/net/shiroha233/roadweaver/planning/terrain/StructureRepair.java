@@ -159,28 +159,30 @@ public final class StructureRepair {
 
             AcceptedRepair findCandidate() {
                 for (RepairSlice slice : slices) {
+                    var window = new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks),
+                            2, box, center);
+                    // 只共享这个切片的地形输入，各阶段仍建立自己的搜索预算、约束和接纳结果。
+                    var search = new LocalRouteSearch(slice.path(), sampler, config, window);
                     // 地表无解仍须尝试可下穿的隧道与盒外硬绕行。
                     for (CandidateStage stage : CandidateStage.values()) {
                         if (stage == CandidateStage.HARD_DETOUR && box == null) continue;
-                        List<BlockPos> candidate = tryCandidate(slice, stage);
+                        List<BlockPos> candidate = tryCandidate(slice, stage, search);
                         if (candidate != null) return new AcceptedRepair(slice, candidate);
                     }
                 }
                 return null;
             }
 
-            private List<BlockPos> tryCandidate(RepairSlice slice, CandidateStage stage) {
+            private List<BlockPos> tryCandidate(RepairSlice slice, CandidateStage stage, LocalRouteSearch search) {
                 boolean tunnel = stage == CandidateStage.TUNNEL;
                 tunnelSearchUsed |= tunnel;
                 EdgeObstacle obstacle = stage == CandidateStage.HARD_DETOUR
                         ? (from, to) -> AccurateGradeRepairPlanner.pointInsideBox(box, to) : EdgeObstacle.NONE;
                 int floor = tunnel ? SearchBudgetPolicy.localDetourTunnelFloor(level, center) : Integer.MIN_VALUE;
-                var window = new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), 2, box, center);
                 // 输入是已求坡的施工剖面，接回时必须保留三维端点，不能把洞口重新吸到地表网格。
                 var constraints = AccurateGradeRepairPlanner.localRouteConstraints(
                         obstacle, tunnel, bodyRadius, floor, tunnel,
                         ConfigService.routeSettings().roadAppearance().roadWidth());
-                var search = new LocalRouteSearch(slice.path(), sampler, config, window);
                 var candidate = smoothCandidateGrade(search.findRepairRoute(constraints));
                 boolean accepted = RepairAcceptance.isStructureRepairAccepted(slice.path(), candidate, bodyRadius);
                 logCandidate(slice, stage, candidate, accepted);

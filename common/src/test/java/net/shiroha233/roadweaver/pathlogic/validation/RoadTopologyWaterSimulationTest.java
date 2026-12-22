@@ -92,7 +92,6 @@ public final class RoadTopologyWaterSimulationTest {
         require(!failed.safe() && "sample_unavailable".equals(failed.reason()),
                 "missing water sample did not retain its specific failure reason");
         RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(ordinary,
-                FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                 candidate -> FinalRoadWaterValidator.validate(candidate, 2,
                         (x, z) -> x == 2 ? FinalRoadWaterValidator.WaterColumn.unavailable()
                                 : FinalRoadWaterValidator.WaterColumn.dry()));

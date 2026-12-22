@@ -48,15 +48,13 @@ class ConstructionBudgetWiringTest {
         assertTrue(body.contains("!logPairs") && body.contains("index.afterInts(i, radius)"),"必须保留完整DEBUG并实际消费有序候选");
         assertTrue(body.contains("nearby.getInt(pair)"),"不能计算候选后仍忽略索引输出");
     }
-    @Test void roadConstructionUsesReadOnlySpanMasksAndKeepsMutableHeightAndBridgeCopies() throws Exception {
+    @Test void roadConstructionUsesFinalizedSpanMasks() throws Exception {
         var bodies=methods("worldgen/road/RoadSliceConstruction.java").get("processRoadSlice");assertNotNull(bodies);assertEquals(1,bodies.size());
         var station = methods("pathlogic/construction/ConstructionStationWork.java");
         String body=bodies.getFirst()+methods("worldgen/road/RoadSliceConstruction.java").get("prepare").getFirst()+station.get("accept").getFirst()+station.get("buildPavement").getFirst();
         assertTrue(body.contains("ConstructionSpanMasks.of(data, cfg.bridgeRampSegments())"),"生产必须按同一冻结道路和坡道配置复用");
         for(String call:List.of("networkReuseAt(i)","protectedGapAt(i)","preserveGradeAt(i)","directCrossingAt(i)","tunnelAt(i)"))
             assertTrue(body.contains("spanMasks."+call) || body.contains("inputs.spanMasks()."+call),"生产必须实际消费掩码: "+call);
-        assertTrue(body.contains("buildFrame.copyForUser()"),"运行期桥晋级必须持有独立可变副本");
-        assertTrue(body.contains("geometry.copyProfile()"),"铺装使用片段自有高程，不能跨区块共享可变数组");
     }
 
     @Test void liveConstructionSharesStationOrderAndKeepsFinalizationOutsideIt() throws Exception {

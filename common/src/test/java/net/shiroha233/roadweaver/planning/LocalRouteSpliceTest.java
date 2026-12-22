@@ -23,6 +23,10 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.PlannedRoute.Mode;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;
@@ -35,6 +39,77 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
+    @Test
+    @SuppressWarnings("unchecked")
+    void conflictPrefetchUsesTheWorldGridEvenWhenWindowCentersAreOffGrid() throws Exception {
+        var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafe.setAccessible(true);
+        var level = (DraftLevel) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(DraftLevel.class);
+        var columns = new java.util.HashSet<Long>();
+        var backend = new AccurateHeightBackend() {
+            public Map<Long, AccurateHeightChunk> sampleChunks(
+                    java.util.Collection<Long> chunks) { throw new AssertionError("圆窗只按列采样"); }
+            public Map<Long, AccurateHeightSample> samplePositions(
+                    java.util.Collection<BlockPos> positions) {
+                var samples = new java.util.HashMap<Long, AccurateHeightSample>();
+                for (var position : positions) {
+                    long key = AccurateHeightSample.key(
+                            position.getX(), position.getZ());
+                    columns.add(key);
+                    samples.put(key, new AccurateHeightSample(64, 64, 64));
+                }
+                return samples;
+            }
+            public String backendName() { return "prefetch-grid-test"; }
+        };
+        var type = AccurateHeightSampler.class;
+        var constructor = type.getDeclaredConstructor(ServerLevel.class,
+                AccurateHeightBackend.class);
+        constructor.setAccessible(true);
+        var field = type.getDeclaredField("SHARED_SAMPLERS");
+        field.setAccessible(true);
+        var shared = (Map<ServerLevel, AccurateHeightSampler>) field.get(null);
+        var previous = shared.remove(level);
+        var connection = new StructureConnection(point(-8, 0), point(8, 0));
+        try {
+            for (int[] scene : List.of(new int[]{1, 1, 12, 2}, new int[]{-3, -7, 13, 4},
+                    new int[]{5, -6, 7, 1}, new int[]{Integer.MAX_VALUE - 2, Integer.MIN_VALUE + 2, 8, 3})) {
+                columns.clear();
+                var sampler = constructor.newInstance(null, backend);
+                shared.put(level, sampler);
+                var center = new BlockPos(scene[0], 64, scene[1]);
+                int radius = scene[2];
+                int step = scene[3];
+                var expected = new java.util.HashSet<Long>();
+                // 独立逐格枚举世界网格，避免与被测预取共用同一个边界实现。
+                for (long x = Math.max(Integer.MIN_VALUE, (long) scene[0] - radius);
+                        x <= Math.min(Integer.MAX_VALUE, (long) scene[0] + radius); x++) {
+                    for (long z = Math.max(Integer.MIN_VALUE, (long) scene[1] - radius);
+                            z <= Math.min(Integer.MAX_VALUE, (long) scene[1] + radius); z++) {
+                        long dx = x - scene[0];
+                        long dz = z - scene[1];
+                        if (Math.floorMod(x, step) == 0 && Math.floorMod(z, step) == 0
+                                && dx * dx + dz * dz <= (long) radius * radius) {
+                            expected.add(AccurateHeightSample.key((int) x, (int) z));
+                        }
+                    }
+                }
+                try {
+                    RouteRefinementOps.prefetchConflictWindowsAsync(level, Map.of(connection,
+                            List.of(ConflictWindowOps.windowForConflictCenter(center, radius))), step)
+                            .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                    assertEquals(expected, columns, "预取必须与正式规划使用相同的世界网格 " + java.util.Arrays.toString(scene));
+                } finally {
+                    shared.remove(level);
+                    sampler.clear();
+                }
+            }
+        } finally {
+            shared.remove(level);
+            if (previous != null) shared.put(level, previous);
+        }
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void missingConflictWindowKeepsTheDraftForTheNormalGenerationRetry() throws Exception {

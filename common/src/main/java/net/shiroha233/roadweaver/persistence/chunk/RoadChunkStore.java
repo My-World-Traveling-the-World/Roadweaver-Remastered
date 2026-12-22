@@ -435,7 +435,7 @@ public final class RoadChunkStore implements AutoCloseable {
                 affectedChunks.addAll(created.footprint().chunkKeys());
             }
             var reopened = new LinkedHashSet<Long>();
-            if (!changed || !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affectedChunks,
+            if (!changed || !publish(previous, RoadSnapshot.fromEntryChanges(previous, entries, affectedChunks), nextGeneration, affectedChunks,
                     rewrittenRoads, replacementTargets, reopened))
                 return RoadChunkChanges.EMPTY;
             return RoadChunkChanges.committed(Set.of(), affectedChunks, reopened);
@@ -446,6 +446,7 @@ public final class RoadChunkStore implements AutoCloseable {
 
     /** 施工线程只报告拒建站。持锁读最新道路，避免用区块持有的旧副本覆盖同路的缺口。 */
     public GapCommit mergeConstructionGaps(java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
+        long started = System.nanoTime();
         mutationLock.lock();
         try {
             ensureLoadedLocked();
@@ -454,6 +455,8 @@ public final class RoadChunkStore implements AutoCloseable {
             var afterRoads = new LinkedHashMap<Long, RoadData>();
             for (var entry : current.entries().entrySet()) afterRoads.put(entry.getKey(), entry.getValue().road());
             var changes = new ArrayList<RoadChange>(reports.size());
+            var updatedFingerprints = new LinkedHashSet<Long>();
+            long dependencyCandidates = 0;
             int retryReports = 0;
             for (var report : reports.entrySet()) {
                 long fingerprint = report.getKey();
@@ -468,6 +471,7 @@ public final class RoadChunkStore implements AutoCloseable {
                 }
                 if (updated != road) {
                     afterRoads.put(fingerprint, updated);
+                    updatedFingerprints.add(fingerprint);
                     changes.add(new RoadChange(road, updated));
                 }
             }
@@ -475,13 +479,26 @@ public final class RoadChunkStore implements AutoCloseable {
             // 同一事务把借道供体与失去支撑的分支一起改成可见缺口，避免重开后分支仍跳过施工。
             for (int cursor = 0; cursor < changes.size(); cursor++) {
                 var change = changes.get(cursor);
-                var roads = List.copyOf(afterRoads.values());
-                for (var entry : new ArrayList<>(afterRoads.entrySet())) {
+                var candidates = new LinkedHashSet<>(current.overlappingRoadFingerprints(change.before()));
+                // 本事务的新版本可能改变占地，始终补入，不能仅相信旧快照的空间索引。
+                candidates.addAll(updatedFingerprints);
+                var nearby = new ArrayList<Map.Entry<Long, RoadData>>(candidates.size());
+                for (var entry : afterRoads.entrySet()) {
+                    if (candidates.contains(entry.getKey())) nearby.add(Map.entry(entry.getKey(), entry.getValue()));
+                }
+                // 同一借道横断面可在另一列接触相邻区块供体，支撑集合须覆盖待查支路的完整占地。
+                var supportCandidates = new LinkedHashSet<>(updatedFingerprints);
+                for (var entry : nearby) {
+                    supportCandidates.addAll(current.overlappingRoadFingerprints(entry.getValue()));
+                }
+                var supportingRoads = supportCandidates.stream().map(afterRoads::get).toList();
+                dependencyCandidates += nearby.size();
+                for (var entry : nearby) {
                     long fingerprint = entry.getKey();
                     RoadData branch = entry.getValue();
                     if (branch == change.before() || branch == change.after()) continue;
                     var lost = NetworkJunctionDependencies.reuseStationsLosingSupport(
-                            change.before(), change.after(), branch, roads);
+                            change.before(), change.after(), branch, supportingRoads);
                     RoadData updated = NetworkJunctionDependencies.retainLostReuseGaps(branch, lost);
                     if (updated == branch) continue;
                     if (!RoadDataValidator.isValidFinalRoad(updated)) {
@@ -490,6 +507,7 @@ public final class RoadChunkStore implements AutoCloseable {
                         return new GapCommit(GapOutcome.FAILED, Set.of());
                     }
                     afterRoads.put(fingerprint, updated);
+                    updatedFingerprints.add(fingerprint);
                     changes.add(new RoadChange(branch, updated));
                 }
             }
@@ -500,7 +518,14 @@ public final class RoadChunkStore implements AutoCloseable {
                 if (old != entry.getValue()) replacements.add(new RoadReplacement(entry.getKey(), entry.getValue()));
             }
             if (replacements.isEmpty()) return new GapCommit(retryReports == 0 ? GapOutcome.UNCHANGED : GapOutcome.FAILED, Set.of());
+            long preparedAt = System.nanoTime();
             var changed = replaceValidatedRoads(replacements, true).changed();
+            long finishedAt = System.nanoTime();
+            // 发布耗时包括快照、台账撤销和同步落盘，仍是事务内不可暂停的一段。
+            LOGGER.info("【施工缺口事务完成】 [ROAD-GAP-COMMIT-COST] roads={} reports={} updates={} dependencyCandidates={} changedChunks={} prepareMs={} publishMs={} totalMs={}",
+                    current.entries().size(), reports.size(), replacements.size(), dependencyCandidates,
+                    changed.size(), (preparedAt - started) / 1_000_000L,
+                    (finishedAt - preparedAt) / 1_000_000L, (finishedAt - started) / 1_000_000L);
             if (retryReports > 0) LOGGER.info("【施工缺口按有效报告提交，其余道路保留重试】 [ROAD-GAP-COMMIT] reports={} updates={} retry={} changedChunks={}",
                     reports.size(), replacements.size(), retryReports, changed.size());
             return new GapCommit(retryReports > 0 || changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);

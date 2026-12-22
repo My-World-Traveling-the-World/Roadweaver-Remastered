@@ -129,6 +129,12 @@ class StructureRepairCandidateTest {
     void surfaceWithoutAPathStillReachesTheTunnelCandidate() throws Exception {
         // 横墙贯穿整个搜索圆，地表无法绕开，下方仍保留可连续接回两端的通道。
         try (var scene = new RepairScene(wall(-40, 40, 64), 64)) {
+            var requestsField = net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats.class
+                    .getDeclaredField("totalRequests");
+            requestsField.setAccessible(true);
+            var requests = (java.util.concurrent.atomic.AtomicLong) requestsField.get(null);
+            long beforeRequests = requests.get();
+            long beforeColumns = net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats.getTotalBaseHeightSamples();
             var result = scene.repair();
             assertNull(result.lastRejectedCenter(), "地表无路不能跳过可用的隧道候选");
             assertNull(result.lastRejectionReason());
@@ -138,6 +144,10 @@ class StructureRepairCandidateTest {
             assertTrue(result.path().stream().anyMatch(position -> position.getY() < 58),
                     "路径应下穿墙体并为正式建筑净空留出高度");
             scene.assertClear(result.path());
+            long computed = net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats.getTotalBaseHeightSamples() - beforeColumns;
+            long repeated = requests.get() - beforeRequests - computed;
+            assertTrue(repeated < scene.path.size(),
+                    "地表与隧道候选只允许接点核对重复请求，不能重新准备整个窗口，重复列=" + repeated);
         }
     }
 

@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.AccurateTerrainRegionSampler;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalRouteSlice;
@@ -429,20 +430,17 @@ public final class RouteRefinementOps {
             for (LocalSamplingWindow window : windows) {
                 if (window == null || window.center() == null || window.radius() <= 0) continue;
                 int radius = window.radius();
-                long radiusSquared = (long) radius * radius;
                 int minX = PlanningBoundsOps.saturatingAdd(window.center().getX(), -radius);
                 int maxX = PlanningBoundsOps.saturatingAdd(window.center().getX(), radius);
                 int minZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), -radius);
                 int maxZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), radius);
-                for (long z = minZ; z <= maxZ; z += localStep) {
-                    TaskFailures.throwIfInterrupted();
-                    for (long x = minX; x <= maxX; x += localStep) {
-                        long dx = x - window.center().getX();
-                        long dz = z - window.center().getZ();
-                        if (dx * dx + dz * dz <= radiusSquared && unique.add(
-                                net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key((int) x, (int) z))) {
-                            positions.add(new BlockPos((int) x, 0, (int) z));
-                        }
+                var bounds = AccurateTerrainRegionSampler.alignedBounds(minX, minZ, maxX, maxZ, localStep);
+                // 与局部规划共用世界对齐圆窗，离网接点由实际切片按原坐标补采。
+                for (BlockPos position : AccurateTerrainRegionSampler.maskedPositions(
+                        bounds, window.center(), radius, null, null)) {
+                    if (unique.add(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(
+                            position.getX(), position.getZ()))) {
+                        positions.add(position);
                     }
                 }
             }

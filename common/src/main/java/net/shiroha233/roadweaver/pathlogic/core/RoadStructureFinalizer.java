@@ -228,7 +228,6 @@ final class RoadStructureFinalizer {
             // 普通水域或缺采样只影响当前站，危险流体仍不能转成保护缺口。
             RoadData gappedWater = FinalRoadWaterValidator.canRetainProtectedGap(rebuiltWater)
                     ? FinalRoadWaterValidator.retainProtectedGaps(rebuilt,
-                            FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                             candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams))
                     : null;
             if (gappedWater == null || !FinalRoadWaterValidator.validate(level, gappedWater, cache, streams).safe()) {

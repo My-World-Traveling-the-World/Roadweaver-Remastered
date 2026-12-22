@@ -135,6 +135,9 @@ class ConstructionStationWorkTest {
         int events=0;
         for(int mode=0;mode<4;mode++)for(int batch=1;batch<=24;batch++) {
             Fixture old=new Fixture(mode),now=new Fixture(mode);
+            var publishedProfile = now.state.profile().clone();
+            var publishedBridge = now.inputs.isBridge().clone();
+            var publishedSkipped = now.inputs.skipSegments().clone();
             boolean completed=FrozenConstructionStationWork.run(old.inputs,old.state,old.access,
                     old::claim,old.decorations,old.random,old.refusals);
             var work=now.work();
@@ -146,6 +149,9 @@ class ConstructionStationWorkTest {
             assertEquals(old.events.stream().filter(event -> !event.equals("sign:10")).toList(), now.events);
             assertEquals(old.refusals,now.refusals);
             assertEquals(completed,now.state.completed());
+            assertArrayEquals(publishedProfile, now.state.profile(), "各批次施工不得回写定稿高程");
+            assertArrayEquals(publishedBridge, now.inputs.isBridge(), "桥拒建和重试不得修改共享桥掩码");
+            assertArrayEquals(publishedSkipped, now.inputs.skipSegments(), "拒建应保存在切片状态内");
             for(int i=0;i<24;i++)assertEquals(old.state.refused(i),now.state.refused(i));
             assertEquals(old.random.nextLong(),now.random.nextLong());events+=now.events.size();
             assertTrue(now.events.stream().anyMatch(e->e.startsWith("pave:")));

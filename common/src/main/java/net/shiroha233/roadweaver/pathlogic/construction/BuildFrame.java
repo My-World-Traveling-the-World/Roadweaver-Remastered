@@ -33,15 +33,10 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
  * 已冻结列表和坐标；本缓存也允许独立站列表输入，因此仍核对有序中心，不只相信指纹。
  * 指纹负责分桶，桥参数与跨度进入键，正向中心站序仍须匹配；修改缓存依赖输入应创建新道路。</p>
  *
- * <h2>★ 为什么必须深拷贝出去</h2>
- * <p>{@code RangeResult} 里装的是 {@code boolean[]} 与 {@code List<int[]>} ——
- * <b>可变数组</b>。区块生成里会按需要就地改这些掩码；如果把缓存里的同一份数组发出去，
- * 第二个区块就会读到被第一个区块改过的掩码。那种 bug 只在「同一区块附近生成顺序特殊」
- * 时出现，极难复现。</p>
- *
- * <p>所以每次 {@link Frames#copyForUser()} 都深拷贝：两个 {@code boolean[]} 各 clone，
- * {@code int[]} 逐个 clone。拷贝量是每区块 2n+b 个基本类型，相对重算可以忽略，
- * 但换来的是「共享的是不可变值」这条硬保证。</p>
+ * <h2>只读施工与可变副本</h2>
+ * <p>定稿施工只读取桥、跳过掩码和桥范围，跨区块共用同一份缓存输入。
+ * 需要修改数组的调用方使用 {@link Frames#copyForUser()} 取得独立副本。
+ * 施工中的拒建和认领由各切片单独保存，不回写规划掩码。</p>
  *
  * <h2>缓存容量</h2>
  * <p>容量超过阈值时调用ConcurrentHashMap.clear，保持现有整表淘汰策略。
@@ -119,9 +114,7 @@ public final class BuildFrame {
         /**
          * 发一份可以随便改的副本给调用方。
          *
-         * <p><b>生产路径只应使用本方法</b>，不要直接用上面三个访问器 —— 理由见类内「访问器的使用纪律」。</p>
-         *
-         * <p>深拷贝是刻意的 —— 见类注释「为什么必须深拷贝出去」。</p>
+         * <p>需要修改规划掩码或桥范围时使用此方法。只读施工直接复用访问器，避免每块复制整条路。</p>
          */
         public BridgeRangeCalculator.RangeResult copyForUser() {
             List<int[]> ranges = new ArrayList<>(mergedRanges.size());

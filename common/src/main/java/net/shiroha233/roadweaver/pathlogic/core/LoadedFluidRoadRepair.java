@@ -65,7 +65,7 @@ public final class LoadedFluidRoadRepair {
                 candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
                         && accept.test(candidate));
         if (bypass != road) return bypass;
-        return retainHazardGaps(road, collisions, validate);
+        return retainHazardGaps(road, collisions, validate, true);
     }
 
     /** 先让各处可接坡的隧道独立下穿，再从已经降坡的路线上绕过余下的岩浆。整路复验后才发布。 */
@@ -184,6 +184,12 @@ public final class LoadedFluidRoadRepair {
     /** 合并已确认的事故站和洞口两侧安全余量，再终验整条剩余道路。 */
     static RoadData retainHazardGaps(RoadData road, List<FinalRoadWaterValidator.Collision> collisions,
             FinalRoadWaterValidator.WaterValidation validate) {
+        return retainHazardGaps(road, collisions, validate, false);
+    }
+
+    /** 编排层可接收已隔离危险流体的进展，再处理剩余普通水域。独立调用仍要求整路通过。 */
+    private static RoadData retainHazardGaps(RoadData road, List<FinalRoadWaterValidator.Collision> collisions,
+            FinalRoadWaterValidator.WaterValidation validate, boolean retainWaterProgress) {
         if (collisions.isEmpty()) return road;
         long startedAt = System.nanoTime();
         int size = road.roadSegmentList().size();
@@ -225,11 +231,12 @@ public final class LoadedFluidRoadRepair {
         var geometry = RoadDataValidator.validateFinalRoad(candidate);
         if (!geometry.valid()) return rejectGap(road, geometry.reason(), geometry.index());
         var result = validate.validate(candidate);
-        if (!result.safe()) return rejectGap(road, result.reason(),
+        boolean pendingWater = retainWaterProgress && FinalRoadWaterValidator.canRetainProtectedGap(result);
+        if (!result.safe() && !pendingWater) return rejectGap(road, result.reason(),
                 result.collision() == null ? -1 : result.collision().segmentIndex());
-        Road.LOGGER.info("【有害流体局部缺口复验通过】 [ROAD-FLUID-GAP] owners={}->{} stations={} ranges={} collisions={} budget={} elapsedMs={} result=validated",
+        Road.LOGGER.info("【有害流体局部缺口已记录】 [ROAD-FLUID-GAP] owners={}->{} stations={} ranges={} collisions={} budget={} elapsedMs={} result={}",
                 road.ownerA2dKey(), road.ownerB2dKey(), marked.cardinality(), ranges, collisions.size(), limit,
-                (System.nanoTime() - startedAt) / 1_000_000L);
+                (System.nanoTime() - startedAt) / 1_000_000L, pendingWater ? "pending_water_recovery" : "validated");
         return candidate;
     }
 

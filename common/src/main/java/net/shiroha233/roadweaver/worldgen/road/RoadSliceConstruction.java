@@ -14,7 +14,6 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder;
 import net.shiroha233.roadweaver.pathlogic.bridge.SharedBridgeConstruction;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
@@ -54,7 +53,7 @@ final class RoadSliceConstruction {
         PreparedGeometry.of(road, frame, config);
     }
 
-    /** 桥面曲线、接坡与模板避让列由已定稿道路计算一次，区块线程只读取独立剖面副本。 */
+    /** 桥面曲线、接坡与模板避让列由已定稿道路计算一次，区块线程共用只读剖面。 */
     static final class PreparedGeometry {
         private final BuildFrame.Frames frame;
         private final int roadClear;
@@ -87,6 +86,9 @@ final class RoadSliceConstruction {
         }
 
         int[] copyProfile() { return profile.clone(); }
+
+        /** 同包施工只读此数组，需改高程的调用方仍取独立副本。 */
+        int[] profile() { return profile; }
 
         BridgeSegment bridge() { return bridge; }
     }
@@ -236,7 +238,7 @@ final class RoadSliceConstruction {
 
     }
 
-    /** 按定稿准备独立掩码和高程副本，供本站施工及桥头收尾共同读取。 */
+    /** 按定稿共享只读掩码和高程，拒建、认领与桥头收尾状态归本切片。 */
     private PreparedSlice prepare(RoadData data, RoadChunkSlice slice) {
         boolean bridgeEnabled = cfg.bridgeEnabled();
         int roadType = data.roadType();
@@ -244,14 +246,13 @@ final class RoadSliceConstruction {
         List<BlockState> materials = data.materials();
         List<BlockState> slabMaterials = data.slabMaterials();
         var segments = data.roadSegmentList();
-        // 各区块拥有独立的桥段掩码，曲线、模板避让和桥头踏步只读共享。
+        // 掩码、曲线、模板避让和桥头踏步均由定稿生成，区块只读取。
         BuildFrame.Frames buildFrame = BuildFrame.of(slice.fingerprint(), segments, data.spans(), cfg);
         List<BlockPos> middlePositions = buildFrame.middlePositions();
         // 区块施工只读取已发布跨度，现场新增水体按拒建记账，不能另选桥端或改高。
-        BridgeRangeCalculator.RangeResult res = buildFrame.copyForUser();
-        boolean[] isBridge = res.isBridge();
-        List<int[]> bridgeRanges = res.mergedRanges();
-        boolean[] skipSegments = res.skipSegments();
+        boolean[] isBridge = buildFrame.isBridge();
+        List<int[]> bridgeRanges = buildFrame.mergedRanges();
+        boolean[] skipSegments = buildFrame.skipSegments();
         // 只读跨度按定稿复用，区块单独持有施工状态。
         var spanMasks = ConstructionSpanMasks.of(
                 data, cfg.bridgeRampSegments());
@@ -275,14 +276,14 @@ final class RoadSliceConstruction {
                 true,
                 BridgeConstructionWater.originalTerrain(server));
 
-        // 请求共用同一配置、掩码与桥段，高程副本由本切片的施工状态独立持有。
+        // 请求共用同一配置、掩码、桥段和高程，切片状态只记录施工结果。
         var inputs = new ConstructionStationWork.Inputs(
                 data, slice.fingerprint(), currentChunk, slice, cfg, bridgeEnabled, roadType, roadWidth,
                 materials, slabMaterials, segments, middlePositions, isBridge, bridgeRanges, skipSegments,
                 spanMasks, useBuoysInstead, useBuoysWhenSkipped, buoyMarkersForBridge, buoyMarkersForSkipped,
                 bridgeSegment, bridgeCtx, buildFrame);
 
-        return new PreparedSlice(inputs, geometry.copyProfile());
+        return new PreparedSlice(inputs, geometry.profile());
     }
 
     private record PreparedSlice(ConstructionStationWork.Inputs inputs, int[] profile) {}

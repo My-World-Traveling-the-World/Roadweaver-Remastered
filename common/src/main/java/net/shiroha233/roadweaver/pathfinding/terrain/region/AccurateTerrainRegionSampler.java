@@ -95,11 +95,15 @@ public final class AccurateTerrainRegionSampler {
         return columns.region(bounds, center, radius, routeStart, routeGoal);
     }
 
-    private static ArrayList<BlockPos> maskedPositions(AccurateRegionBounds bounds, BlockPos center,
+    /** 预取与正式采样共用同一列顺序，接点另外保留原坐标。 */
+    public static ArrayList<BlockPos> maskedPositions(AccurateRegionBounds bounds, BlockPos center,
             int radius, BlockPos routeStart, BlockPos routeGoal) {
         ArrayList<BlockPos> positions = new ArrayList<>();
         long radiusSquared = (long) radius * radius;
         for (int row = 0; row < bounds.height(); row++) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new java.util.concurrent.CancellationException("local sampling interrupted");
+            }
             int z = bounds.blockZAt(row);
             long dz = (long) z - center.getZ();
             for (int column = 0; column < bounds.width(); column++) {

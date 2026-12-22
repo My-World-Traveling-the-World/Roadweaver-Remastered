@@ -13,6 +13,35 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 验证圆窗补采的实际端点与相邻网格的地形证据能分别读出。 */
 final class AccurateTerrainRegionTest {
     @Test
+    void alignedCircleAddsActualEndpointsWithoutChangingTheWorldGrid() {
+        var center = new BlockPos(-3, 64, 1);
+        var bounds = AccurateTerrainRegionSampler.alignedBounds(-15, -11, 9, 13, 4);
+        var start = new BlockPos(-7, 70, 1);
+        var goal = new BlockPos(15, 72, 3);
+        var columns = AccurateTerrainRegionSampler.maskedPositions(bounds, center, 12, start, goal);
+        assertEquals(start.atY(0), columns.get(columns.size() - 2));
+        assertEquals(goal.atY(0), columns.getLast(), "圆外和离网接点仍按原坐标补采");
+        assertTrue(columns.subList(0, columns.size() - 2).stream().allMatch(position ->
+                Math.floorMod(position.getX(), 4) == 0 && Math.floorMod(position.getZ(), 4) == 0
+                        && Math.pow((long) position.getX() - center.getX(), 2)
+                        + Math.pow((long) position.getZ() - center.getZ(), 2) <= 144));
+        assertEquals(AccurateTerrainRegionSampler.maskedPositions(bounds, center, 12, null, null),
+                columns.subList(0, columns.size() - 2), "端点补采不改变圆窗的网格和顺序");
+    }
+
+    @Test
+    void integerBoundaryAlignmentKeepsRepresentableWorldMultiples() {
+        var bounds = AccurateRegionBounds.aligned(Integer.MIN_VALUE, Integer.MAX_VALUE - 8,
+                Integer.MIN_VALUE + 8, Integer.MAX_VALUE, 3);
+        assertEquals(-2147483646, bounds.minX());
+        assertEquals(-2147483640, bounds.maxX());
+        assertEquals(2147483637, bounds.minZ());
+        assertEquals(2147483646, bounds.maxZ());
+        assertEquals(3, bounds.width());
+        assertEquals(4, bounds.height());
+    }
+
+    @Test
     void offGridEndpointsKeepSeparateColumnsWhenBothRoundToTheSameGridNode() {
         var bounds = AccurateRegionBounds.aligned(-8, -8, 8, 8, 8);
         var start = new BlockPos(-2, 94, -1);

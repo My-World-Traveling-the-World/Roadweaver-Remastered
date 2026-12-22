@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
@@ -23,8 +24,11 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
     /** 局部候选只展开冲突圆窗，并按原坐标补采拼接端点。 */
     static AccurateTerrainRegion sampleLocalTerrain(ServerLevel level, TerrainSamplingCache cache, BlockPos center,
             int radius, int step, BlockPos start, BlockPos end) {
-        var bounds = AccurateTerrainRegionSampler.alignedBounds(center.getX() - radius, center.getZ() - radius,
-                center.getX() + radius, center.getZ() + radius, step);
+        var bounds = AccurateTerrainRegionSampler.alignedBounds(
+                PlanningBoundsOps.saturatingAdd(center.getX(), -radius),
+                PlanningBoundsOps.saturatingAdd(center.getZ(), -radius),
+                PlanningBoundsOps.saturatingAdd(center.getX(), radius),
+                PlanningBoundsOps.saturatingAdd(center.getZ(), radius), step);
         return AccurateTerrainRegionSampler.sampleAcceleratedMasked(level, cache, bounds, center, radius, start, end);
     }
 
