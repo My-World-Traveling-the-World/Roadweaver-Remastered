@@ -125,8 +125,13 @@ final class JunctionBatchCoordinator {
 
         private MergeResult awaitCandidate(MergeWork item, CompletableFuture<MergeResult> future) {
             try {
-                return future.get(ExistingRoadJunctionService.junctionRefineTimeoutMs(),
-                        java.util.concurrent.TimeUnit.MILLISECONDS);
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+                        ExistingRoadJunctionService.junctionRefineTimeoutMs());
+                // 精修会回投流体和地表快照，不能用阻塞 get 占住处理这些任务的服务端线程。
+                if (!future.isDone()) access.runServerTasksUntil(() -> future.isDone()
+                        || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
+                return future.get(Math.max(0L, deadline - System.nanoTime()),
+                        java.util.concurrent.TimeUnit.NANOSECONDS);
             } catch (java.util.concurrent.TimeoutException timedOut) {
                 ExistingRoadJunctionService.LOGGER.warn("RoadWeaver merged interface check 超时（{}ms）index={} owners={} -> {}; retaining original",
                         ExistingRoadJunctionService.junctionRefineTimeoutMs(), item.index(),

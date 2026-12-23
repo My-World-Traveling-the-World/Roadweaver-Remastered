@@ -10,6 +10,7 @@
 # 2026-12-22：补边共用分层连通与定稿路面端高；地表局修复用施工扫描，缺口复检沿用取消传播。
 # 2026-12-22：水域恢复复用连接预算与取消检查，局修复用统一列枚举，施工读取定稿掩码撤去桥段重算引用。
 # 2026-12-22：拒建缺口后台提交复用生命周期线程池和世代校验，并用诊断记录排队、写入及交接耗时。
+# 2026-12-23：整轮进度按原连接键去重并读取已发布终态，runtime 新增 PlannedPathKey、ConnectionStatus 两处核心类型导入。
 (root) -> api 1
 (root) -> apiimpl 2
 (root) -> command 1
@@ -152,7 +153,7 @@ route -> persistence 3
 route -> planning 1
 runtime -> compat 1
 runtime -> config 5
-runtime -> core 5
+runtime -> core 7
 runtime -> decoration 1
 runtime -> generation 1
 runtime -> pathfinding 11

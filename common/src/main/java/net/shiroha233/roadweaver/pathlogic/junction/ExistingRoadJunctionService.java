@@ -56,6 +56,8 @@ public final class ExistingRoadJunctionService {
     interface BatchAccess extends RoadQuery {
         BatchRefinement openRefinement();
         BraidPrecheck resolveOverlaps(List<RoadData> current, List<RoadData> persisted, boolean[] skip);
+        /** 正式服务端入口等待后台精修时，继续执行其回投的世界读取任务。 */
+        default void runServerTasksUntil(java.util.function.BooleanSupplier ready) {}
     }
 
     interface BatchRefinement extends AutoCloseable {
@@ -66,6 +68,11 @@ public final class ExistingRoadJunctionService {
     }
 
     private record WorldBatchAccess(ServerLevel level) implements BatchAccess {
+        public void runServerTasksUntil(java.util.function.BooleanSupplier ready) {
+            var server = level.getServer();
+            if (server.isSameThread()) server.managedBlock(ready);
+        }
+
         public List<RoadData> query(int minX, int minZ, int maxX, int maxZ) {
             return RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ);
         }

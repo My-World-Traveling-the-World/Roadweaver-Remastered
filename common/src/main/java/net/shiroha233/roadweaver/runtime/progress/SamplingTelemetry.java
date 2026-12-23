@@ -4,6 +4,9 @@ package net.shiroha233.roadweaver.runtime.progress;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.NetworkProgress;
 import net.shiroha233.roadweaver.runtime.progress.InitialRouteTaskDiagnostics;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
@@ -34,6 +37,8 @@ public final class SamplingTelemetry {
     private static final AtomicInteger CONNECTIONS_FAILED = new AtomicInteger();
     private static final AtomicInteger CONNECTIONS_LOCAL_SAMPLING = new AtomicInteger();
     private static final AtomicInteger CONNECTIONS_FALLBACK_CANDIDATES = new AtomicInteger();
+    private static final ConcurrentHashMap<PlannedPathKey, ConnectionStatus> NETWORK_ROUTES = new ConcurrentHashMap<>();
+    private static final AtomicReference<NetworkProgress> NETWORK_PROGRESS = new AtomicReference<>(NetworkProgress.zero());
     private static final AtomicReference<RoutePhase> ROUTE_PHASE = new AtomicReference<>(RoutePhase.ORIGINAL);
     private static final AtomicInteger[] PHASE_TOTAL = phaseCounters();
     private static final AtomicInteger[] PHASE_GENERATING = phaseCounters();
@@ -64,6 +69,8 @@ public final class SamplingTelemetry {
     private static final AtomicInteger TILES_FROM_DISK = new AtomicInteger();
     private static final AtomicInteger COARSE_PATHS_TOTAL = new AtomicInteger();
     private static final AtomicInteger COARSE_PATHS_DONE = new AtomicInteger();
+    private static final AtomicInteger COARSE_PATHS_ACTIVE = new AtomicInteger();
+    private static final AtomicLong COARSE_PATH_PLAN = new AtomicLong();
     private static final AtomicLong EXACT_SAMPLES_TOTAL = new AtomicLong();
     private static final AtomicLong EXACT_SAMPLES_DONE = new AtomicLong();
     private static final AtomicInteger EXACT_PATHS_TOTAL = new AtomicInteger();
@@ -175,6 +182,8 @@ public final class SamplingTelemetry {
         CONNECTIONS_FAILED.set(0);
         CONNECTIONS_LOCAL_SAMPLING.set(0);
         CONNECTIONS_FALLBACK_CANDIDATES.set(0);
+        NETWORK_ROUTES.clear();
+        NETWORK_PROGRESS.set(NetworkProgress.zero());
         ROUTE_PHASE.set(RoutePhase.ORIGINAL);
         resetPhaseCounters();
         for (AtomicBoolean started : PHASE_STARTED) started.set(false);
@@ -190,6 +199,8 @@ public final class SamplingTelemetry {
         TILES_FROM_DISK.set(0);
         COARSE_PATHS_TOTAL.set(0);
         COARSE_PATHS_DONE.set(0);
+        COARSE_PATH_PLAN.incrementAndGet();
+        COARSE_PATHS_ACTIVE.set(0);
         EXACT_SAMPLES_TOTAL.set(0L);
         EXACT_SAMPLES_DONE.set(0L);
         EXACT_PATHS_TOTAL.set(0);
@@ -259,7 +270,30 @@ public final class SamplingTelemetry {
         ACTIVE_WORKERS.set(Math.max(0, generating));
     }
 
-    /** 进入新的路线阶段时计数按本次波次重置，历史结果另行保留。 */
+    /** 整轮路网与当前生成批次分别计数，避免首村单路批次覆盖全网总数。 */
+    public static void beginNetworkPlan(java.util.List<StructureConnection> connections) {
+        NETWORK_ROUTES.clear();
+        for (var connection : connections) NETWORK_ROUTES.put(PlannedPathKey.of(connection), ConnectionStatus.PLANNED);
+        NETWORK_PROGRESS.set(new NetworkProgress(NETWORK_ROUTES.size(), 0, 0, 0, 0));
+    }
+
+    /** 连接表成功发布后才更新整轮结果，同一原连接再次发布直接替换其状态。 */
+    public static void recordNetworkResult(StructureConnection original, ConnectionStatus status) {
+        if (original == null) return;
+        var previous = NETWORK_ROUTES.replace(PlannedPathKey.of(original), status);
+        if (previous != null && previous != status) NETWORK_PROGRESS.set(countNetworkProgress());
+    }
+
+    /** 新批次清空阶段结果；同批次内部的精度重试继续沿用 beginRoutePhase 的累计规则。 */
+    public static void beginRouteBatch() {
+        resetPhaseCounters();
+        for (var started : PHASE_STARTED) started.set(false);
+        ROUTE_PHASE.set(RoutePhase.ORIGINAL);
+        setRoutePhaseOperation(RoutePhase.ORIGINAL, "preparing_routes");
+        setCurrentSamplingStep(resolveConfiguredSamplingStep());
+    }
+
+    /** 同批次的重试保留阶段结果，换批次由 beginRouteBatch 统一重置。 */
     public static void beginRoutePhase(RoutePhase phase, int total) {
         beginRoutePhase(phase, total, "");
     }
@@ -284,8 +318,9 @@ public final class SamplingTelemetry {
         PHASE_GENERATING[index].set(0);
         PHASE_OPERATION[index].set(operation == null || operation.isBlank() ? "idle" : operation);
         if (operation != null && operation.toLowerCase(Locale.ROOT).contains("sampling")) {
-            PHASE_SAMPLING_STEPS[index].set(-1);
+            PHASE_SAMPLING_STEPS[index].set(CURRENT_SAMPLING_STEP.get());
         }
+        if (!isFinished()) CURRENT_OPERATION.set(PHASE_OPERATION[index].get());
     }
 
     public static RoutePhase currentRoutePhase() {
@@ -296,6 +331,7 @@ public final class SamplingTelemetry {
         RoutePhase safe = phase == null ? ROUTE_PHASE.get() : phase;
         PHASE_OPERATION[safe.ordinal()].set(
                 operation == null || operation.isBlank() ? "idle" : operation);
+        if (safe == ROUTE_PHASE.get() && !isFinished()) CURRENT_OPERATION.set(PHASE_OPERATION[safe.ordinal()].get());
     }
 
     public static void routePhaseWorkerStarted() {
@@ -469,6 +505,9 @@ public final class SamplingTelemetry {
         LAST_SAMPLE_SNAPSHOT_AT.set(0L);
         LAST_SAMPLE_SNAPSHOT_COUNT.set(0L);
         SAMPLES_PER_SECOND.set(0.0);
+        LAST_BATCH_SAMPLES.set(0);
+        LAST_BATCH_MILLIS.set(0L);
+        if (ROUTE_GENERATION_LOCKED.get()) setRoutePhaseOperation(ROUTE_PHASE.get(), operation);
         if (operation != null && !operation.isBlank()) {
             CURRENT_OPERATION.set(operation);
         }
@@ -571,14 +610,27 @@ public final class SamplingTelemetry {
                 Math.max(current, Math.min(total, update)));
     }
 
-    public static void setCoarsePathPlan(int totalPaths, String operation) {
-        if (isFinished()) return;
+    public static synchronized long setCoarsePathPlan(int totalPaths, String operation) {
+        if (isFinished()) return -1L;
+        long plan = COARSE_PATH_PLAN.incrementAndGet();
+        COARSE_PATHS_ACTIVE.set(0);
         COARSE_PATHS_TOTAL.set(Math.max(0, totalPaths));
         markPlanned(InitialGenerationStage.COARSE_PATHING);
         COARSE_PATHS_DONE.set(0);
         if (operation != null && !operation.isBlank()) {
             CURRENT_OPERATION.set(operation);
         }
+        if (ROUTE_GENERATION_LOCKED.get()) setRoutePhaseOperation(ROUTE_PHASE.get(), operation);
+        return plan;
+    }
+
+    /** 迟到的旧批次任务不能增加或扣减当前批次的活跃线程。 */
+    public static synchronized void coarsePathWorkerStarted(long plan) {
+        if (!isFinished() && plan == COARSE_PATH_PLAN.get()) COARSE_PATHS_ACTIVE.incrementAndGet();
+    }
+
+    public static synchronized void coarsePathWorkerFinished(long plan) {
+        if (plan == COARSE_PATH_PLAN.get()) COARSE_PATHS_ACTIVE.updateAndGet(value -> Math.max(0, value - 1));
     }
 
     public static void recordCoarsePathDone() {
@@ -666,7 +718,7 @@ public final class SamplingTelemetry {
                 safe(DEVICE_PREFERENCE.get()),
                 safe(FALLBACK_REASON.get()),
                 INITIAL_THREADS.get(),
-                ACTIVE_WORKERS.get(),
+                ACTIVE_WORKERS.get() + COARSE_PATHS_ACTIVE.get(),
                 CURRENT_SAMPLING_STEP.get(),
                 safe(CURRENT_OPERATION.get()),
                 TerrainSamplingStats.getCacheHitRatePercent(),
@@ -679,8 +731,24 @@ public final class SamplingTelemetry {
                 phaseProgress(RoutePhase.LOCAL_REPAIR),
                 phaseProgress(RoutePhase.CANDIDATE),
                 PLANNING_ROUND.get(),
-                java.util.List.copyOf(VISITED_STAGES)
+                java.util.List.copyOf(VISITED_STAGES),
+                NETWORK_PROGRESS.get()
         );
+    }
+
+    /** 发布时重新汇总，渲染每帧只读缓存快照，不扫描整个连接表。 */
+    private static NetworkProgress countNetworkProgress() {
+        int completed = 0, protectedGaps = 0, failed = 0, filtered = 0;
+        for (var status : NETWORK_ROUTES.values()) {
+            switch (status) {
+                case COMPLETED -> completed++;
+                case PROTECTED_GAP -> protectedGaps++;
+                case FAILED -> failed++;
+                case FILTERED -> filtered++;
+                default -> { }
+            }
+        }
+        return new NetworkProgress(NETWORK_ROUTES.size(), completed, protectedGaps, failed, filtered);
     }
 
     private static RoutePhaseProgress phaseProgress(RoutePhase phase) {
@@ -789,13 +857,14 @@ public final class SamplingTelemetry {
     }
 
     private static int roadGenerationPercent() {
-        int total = CONNECTIONS_TOTAL.get();
+        var network = NETWORK_PROGRESS.get();
+        int total = network.total() > 0 ? network.total() : CONNECTIONS_TOTAL.get();
         // 总连接数为零时区分确实无路可建与总数尚未发布，仅前者视为完成。
 
         if (total <= 0) {
             return STAGE_PLANNED[InitialGenerationStage.ROAD_GENERATION.ordinal()].get() ? 100 : 0;
         }
-        int terminal = Math.min(total, Math.max(0,
+        int terminal = network.total() > 0 ? network.processed() : Math.min(total, Math.max(0,
                 CONNECTIONS_DONE.get() + CONNECTIONS_FAILED.get()));
         long activePermille = 0L;
         for (int progress : ROAD_TASK_PROGRESS.values()) {
@@ -877,7 +946,8 @@ public final class SamplingTelemetry {
         for (int step : ROAD_TASK_SAMPLING_STEPS.values()) {
             if (step > 0) minimum = Math.min(minimum, step);
         }
-        CURRENT_SAMPLING_STEP.set(minimum == Integer.MAX_VALUE ? -1 : minimum);
+        CURRENT_SAMPLING_STEP.set(minimum == Integer.MAX_VALUE
+                ? PHASE_SAMPLING_STEPS[ROUTE_PHASE.get().ordinal()].get() : minimum);
     }
 
     private static String resolveDevicePreference() {

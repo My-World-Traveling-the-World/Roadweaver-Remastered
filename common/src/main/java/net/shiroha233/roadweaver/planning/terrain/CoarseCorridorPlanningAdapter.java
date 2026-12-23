@@ -65,7 +65,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         long samplingMillis = elapsedMillis(startedAt);
         checkActive(cancelled);
         SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
-        SamplingTelemetry.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
+        long progressPlan = SamplingTelemetry.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
+        SamplingTelemetry.setCurrentSamplingStep(terrain.bounds().step());
 
         boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
         var session = TerrainSamplingSessions.forLevel(request.level());
@@ -87,9 +88,14 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 Supplier<List<BlockPos>> draftSearch = startup == null ? search
                         : () -> startup.inPass(replay, terrain, terrainIdentity, replayInputs, checkpoint.trace, search);
                 pathFutures.put(connection, CoarsePathTasks.DEFAULT.submit(() -> {
-                    var candidate = RouteProfileTendency.evaluate(connection, () -> route.solve(terrain, draftSearch));
-                    progress.settle(connection);
-                    return candidate;
+                    SamplingTelemetry.coarsePathWorkerStarted(progressPlan);
+                    try {
+                        var candidate = RouteProfileTendency.evaluate(connection, () -> route.solve(terrain, draftSearch));
+                        progress.settle(connection);
+                        return candidate;
+                    } finally {
+                        SamplingTelemetry.coarsePathWorkerFinished(progressPlan);
+                    }
                 }));
             }
             batch = CoarsePathTasks.collectInitialPass(pathFutures, planning.coarsePathWaitTimeoutMs(), request.initialSolvePass(),

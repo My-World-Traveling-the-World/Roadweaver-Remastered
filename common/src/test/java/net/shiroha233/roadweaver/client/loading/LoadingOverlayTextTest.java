@@ -143,11 +143,27 @@ class LoadingOverlayTextTest {
     }
 
     @Test
-    void 只有玩家真会停留的操作才翻译() {
+    void 路线计算和终验操作显示具体中文步骤() {
         assertEquals("等待长城完成", LoadingOverlayText.operationLabel("waiting_for_wall_prewarm"), "case=wall");
-        assertEquals("generating", LoadingOverlayText.operationLabel("generating"),
-                "其余操作标识原样显示");
+        assertEquals("精细生成本批道路", LoadingOverlayText.operationLabel("generating"));
+        assertEquals("计算本批粗路径与入口候选", LoadingOverlayText.operationLabel("computing_coarse_paths"));
+        assertEquals("核对道路水体与流体净空", LoadingOverlayText.operationLabel("road_water_validation"));
         assertEquals("-", LoadingOverlayText.operationLabel(null));
+    }
+
+    @Test
+    void 批次阶段状态区分未开始采样和真实结算() {
+        var empty = net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress.zero();
+        assertEquals("未开始", LoadingOverlayText.routePhaseStatus(empty));
+        var sampling = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
+                1, 0, 0, 0, 0, 0, "sampling", 4);
+        assertEquals("采样中", LoadingOverlayText.routePhaseStatus(sampling));
+        var done = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
+                1, 0, 1, 0, 0, 0, "sampling", 4);
+        assertEquals("已完成", LoadingOverlayText.routePhaseStatus(done), "已结算阶段不继续显示采样中");
+        var handed = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
+                1, 0, 0, 0, 0, 1, "handed_to_local", 4);
+        assertEquals("已转交后续处理", LoadingOverlayText.routePhaseStatus(handed));
     }
 
     // ── 布局行数 ─────────────────────────────────────────────

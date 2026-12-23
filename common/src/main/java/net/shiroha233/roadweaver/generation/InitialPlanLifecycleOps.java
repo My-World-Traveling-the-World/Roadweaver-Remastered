@@ -36,6 +36,9 @@ public final class InitialPlanLifecycleOps {
         var changes = applyBatch(level, updated, batch);
         if (changes.isEmpty()) return;
         provider.setStructureConnections(level, updated);
+        for (var change : changes) {
+            SamplingTelemetry.recordNetworkResult(change.original(), change.updated().status());
+        }
         // 批次在服务端线程提交，当前维度无人时后续开图直接读取已保存结果。
         if (level.players().isEmpty()) return;
         var patches = new MapPatchService.ConnectionBatch();

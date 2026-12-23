@@ -55,7 +55,8 @@ public record InitialGenerationProgressSnapshot(
         RoutePhaseProgress localRepairRoutes,
         RoutePhaseProgress candidateRoutes,
         int planningRound,
-        java.util.List<InitialGenerationStage> visitedStages
+        java.util.List<InitialGenerationStage> visitedStages,
+        NetworkProgress networkRoutes
 ) {
     /** 提供当前阶段的可读子进度，让界面区分等待和实际工作。 */
     public String subProgressLabel() {
@@ -76,13 +77,22 @@ public record InitialGenerationProgressSnapshot(
             case COARSE_SAMPLING -> tilesTotal > 0 ? "瓦片 " + tilesLoaded + "/" + tilesTotal : "";
             case COARSE_PATHING -> exactPathsTotal > 0 ? "路径 " + exactPathsDone + "/" + exactPathsTotal : "";
             case ROAD_GENERATION -> connectionsTotal > 0
-                    ? "路线 " + connectionsDone + "/" + connectionsTotal
+                    ? (networkRoutes.total() > 0
+                            ? "路网已处理 " + networkRoutes.processed() + "/" + networkRoutes.total() + "  本批 "
+                            : "本批路线 ") + connectionsDone + "/" + connectionsTotal
                     : "";
             case POST_PROCESSING -> constructionChunksTotal > 0
                     ? "最终道路 " + constructionChunksDone + "/" + constructionChunksTotal
                     : "";
             case FINISHED -> "";
         };
+    }
+
+    /** 只统计本轮开局原有连接的发布结果，补边和同路重试不增加分母。 */
+    public record NetworkProgress(int total, int completed, int protectedGaps, int failed, int filtered) {
+        public static NetworkProgress zero() { return new NetworkProgress(0, 0, 0, 0, 0); }
+        public int processed() { return completed + protectedGaps + failed + filtered; }
+        public int pending() { return Math.max(0, total - processed()); }
     }
 
     public record RoutePhaseProgress(int total, int generating, int done, int failed, int retained, int handedOff,
@@ -148,7 +158,8 @@ public record InitialGenerationProgressSnapshot(
                 RoutePhaseProgress.zero(),
                 RoutePhaseProgress.zero(),
                 0,
-                java.util.List.of()
+                java.util.List.of(),
+                NetworkProgress.zero()
         );
     }
 }

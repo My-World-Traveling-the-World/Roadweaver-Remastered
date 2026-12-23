@@ -22,6 +22,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class JunctionOrchestrationTest {
     @Test
+    void serverThreadPumpsWorldReadsWhileWaitingForJunctionRefinement() {
+        var primary = line(0, 1, 2);
+        var secondary = line(8, 3, 4);
+        var site = new Site(List.of(primary), true);
+        var needsWorldRead = new CompletableFuture<ExistingRoadJunctionService.MergeResult>() {
+            @Override public ExistingRoadJunctionService.MergeResult get(long timeout, java.util.concurrent.TimeUnit unit)
+                    throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
+                assertTrue(isDone(), "阻塞等待之前必须处理后台精修回投的服务端快照");
+                return super.get(timeout, unit);
+            }
+        };
+        site.refinementResults.add(needsWorldRead);
+        var pumped = new AtomicInteger();
+        site.serverPump = ready -> {
+            assertFalse(ready.getAsBoolean());
+            var item = site.submitted.getFirst();
+            pumped.incrementAndGet();
+            needsWorldRead.complete(new ExistingRoadJunctionService.MergeResult(
+                    item.index(), item.secondary(), item.selection().road(), item.selection().donor()));
+            assertTrue(ready.getAsBoolean());
+        };
+
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
+
+        assertEquals(1, pumped.get());
+        assertReused(secondary, result.roads().getFirst());
+        assertEquals(1, site.validated.size());
+        assertTrue(site.closed);
+    }
+
+    @Test
     void failedRuntimeRefinementKeepsTheIndependentRoadAndNeverWritesTheDonor() {
         var primary = line(0, 1, 2);
         var secondary = line(8, 3, 4);
@@ -206,6 +237,8 @@ class JunctionOrchestrationTest {
         private final List<RoadData> donors = new ArrayList<>();
         private final List<RoadData> validated = new ArrayList<>();
         private final List<CompletableFuture<ExistingRoadJunctionService.MergeResult>> refinementResults = new ArrayList<>();
+        private final List<ExistingRoadJunctionService.MergeWork> submitted = new ArrayList<>();
+        private java.util.function.Consumer<java.util.function.BooleanSupplier> serverPump;
         private final AtomicInteger runtimeRefines = new AtomicInteger();
         private List<Integer> queryBounds;
         private boolean closed;
@@ -226,6 +259,9 @@ class JunctionOrchestrationTest {
         }
 
         public ExistingRoadJunctionService.BatchRefinement openRefinement() { return this; }
+        public void runServerTasksUntil(java.util.function.BooleanSupplier ready) {
+            if (serverPump != null) serverPump.accept(ready);
+        }
         public ExistingRoadJunctionService.BraidPrecheck resolveOverlaps(
                 List<RoadData> current, List<RoadData> persisted, boolean[] skip) {
             overlapInputs = List.copyOf(current);
@@ -240,6 +276,7 @@ class JunctionOrchestrationTest {
                 ExistingRoadJunctionService.MergeWork item) {
             // 模拟地下采样不改变本例的平地候选；不模拟选主和提交。
             donors.add(item.selection().donor());
+            submitted.add(item);
             if (!refinementResults.isEmpty()) return refinementResults.removeFirst();
             return CompletableFuture.completedFuture(new ExistingRoadJunctionService.MergeResult(
                     item.index(), item.secondary(), item.selection().road(), item.selection().donor()));

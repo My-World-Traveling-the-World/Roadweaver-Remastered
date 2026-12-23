@@ -107,9 +107,11 @@ public final class LoadingOverlayText {
     public static String statusLabel(String operation) {
         if (operation == null || operation.isBlank() || "idle".equals(operation)) return "-";
         String value = operation.toLowerCase(Locale.ROOT);
+        if (value.contains("preparing")) return "准备中";
         if (value.contains("sampling") && value.contains("planning")) return "采样/规划中";
         if (value.contains("sampling") || value.contains("sample")) return "采样中";
         if (value.contains("planning") || value.contains("plan")) return "规划中";
+        if (value.contains("computing") || value.contains("pathing")) return "规划中";
         if (value.contains("structure") || value.contains("corridor") || value.contains("obstacle")
                 || value.contains("discovering")) return "规划中";
         if (value.contains("generating") || value.contains("generation") || value.contains("generate")) {
@@ -130,16 +132,29 @@ public final class LoadingOverlayText {
         return operation;
     }
 
-    /**
-     * 操作名的人类可读标签。
-     *
-     * <p>大多数操作标识原样显示即可，只有玩家真会停留的那几个需要翻译。</p>
-     */
+    /** 将启动期间持续展示的操作标识翻译为具体步骤，未登记的操作仍保留原标识供诊断。 */
     public static String operationLabel(String operation) {
         String value = printable(operation);
         return switch (value) {
             case "waiting_for_wall_prewarm" -> "等待长城完成";
             case "planning_coarse_topology" -> "根据粗地形选择连线";
+            case "preparing_routes", "waiting_for_initial_routes" -> "准备本批路线";
+            case "computing_coarse_paths" -> "计算本批粗路径与入口候选";
+            case "sampling_coarse_tiles" -> "读取本批地形瓦片";
+            case "generating", "generating_roads", "generating_original_routes" -> "精细生成本批道路";
+            case "sampling" -> "采样本批地形";
+            case "planning" -> "规划本批路线";
+            case "road_exact_height" -> "采样道路精确高度";
+            case "road_grade_repair" -> "求解道路纵坡";
+            case "road_structure_snapshot_ready" -> "准备建筑保护与绕行";
+            case "road_segment_build" -> "生成道路横断面";
+            case "road_construction_height" -> "核对整幅道路挖填高度";
+            case "road_construction_repair" -> "修复道路施工断面";
+            case "road_water_validation" -> "核对道路水体与流体净空";
+            case "road_structure_validation" -> "核对整幅建筑保护";
+            case "road_finalizing" -> "定稿本批道路";
+            case "merging_final_network" -> "合并路口并复核桥隧";
+            case "finalizing_network", "flushing_road_data" -> "保存道路网络";
             default -> value;
         };
     }
@@ -172,16 +187,24 @@ public final class LoadingOverlayText {
     public static Component routePhaseLine(String key, RoutePhaseProgress progress) {
         RoutePhaseProgress safe = progress == null ? RoutePhaseProgress.zero() : progress;
         String step = safe.samplingStep() > 0 ? Integer.toString(safe.samplingStep()) : "-";
-        String status = statusLabel(safe.status());
-        if (safe.generating() > 0) {
-            status = "生成中";
-        } else if (safe.pending() > 0 && !"生成中".equals(status)) {
-            status = "待处理";
-        } else if (safe.failed() > 0 && "已完成".equals(status)) {
-            status = "已结束（含失败）";
-        }
+        String status = routePhaseStatus(safe);
         return Component.translatable(key, safe.total(), safe.generating(), safe.done(), safe.failed(),
                 safe.retained(), safe.handedOff(), safe.pending(), status, step);
+    }
+
+    /** 阶段操作与计数共同决定状态，空阶段和已结算阶段不继承上一次的采样提示。 */
+    public static String routePhaseStatus(RoutePhaseProgress safe) {
+        String status = statusLabel(safe.status());
+        if (safe.total() == 0) return "-".equals(status) ? "未开始" : status;
+        if (safe.generating() > 0) {
+            status = "生成中";
+        } else if (safe.pending() == 0) {
+            status = safe.failed() > 0 ? "已结束（含失败）"
+                    : safe.handedOff() > 0 ? "已转交后续处理" : "已完成";
+        } else if ("-".equals(status) || "已完成".equals(status)) {
+            status = "待处理";
+        }
+        return status;
     }
 
     /** 只把真实经过的分支列入步进器，未来公共阶段保留空心节点。 */

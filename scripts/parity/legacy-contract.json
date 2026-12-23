@@ -1765,8 +1765,16 @@
   },
   "approvedApiChanges": {
     "api/src/main/java/net/shiroha233/roadweaver/api/outgoing/RoadLoadSnapshot.java": {
-      "sha256": "069d08950919bd832c64982561356e6d8d1e635e0c68af8a7af742aee4a974a6",
-      "reason": "API-REG-01 在公开构造入口复制来源列表，修复调用方修改原列表会改变已发布快照的问题；公开签名保留，WorldgenPreviewContractTest 覆盖原列表修改与返回列表不可变。"
+      "sha256": "9802abf19ef4675aac4baf776d67493770f9d4ab384b9958ed7af279cd8fae54",
+      "reason": "API-REG-01 在公开构造入口复制来源列表；独立 API 1e680aa 对 busy 查询逐提供方隔离 RuntimeException 与 LinkageError，坏源之后继续查询有效来源。公开签名保留，WorldgenPreviewContractTest 覆盖来源列表固定和坏源隔离，2026-12-23 复核既有提交后同步摘要。"
+    },
+    "api/src/main/java/net/shiroha233/roadweaver/api/incoming/ChunkyRuntimeApi.java": {
+      "sha256": "abc8ce319773c5f4891720b10c8009909f332bce74fd4a43fd9d6858d5e50cc4",
+      "reason": "独立 API 1e680aa 仅为 describe 的 ownerId 调用隔离 RuntimeException 与 LinkageError，返回可识别的诊断失败文本，公开签名与实际任务查询保持原契约。WorldgenPreviewContractTest 的坏提供方用例覆盖，2026-12-23 复核既有提交后登记。"
+    },
+    "api/src/main/java/net/shiroha233/roadweaver/api/incoming/CruiseSignalsApi.java": {
+      "sha256": "291f15f7240175a861c151effda47b14fcd09dc68976b15fc02ce690180b6c38",
+      "reason": "独立 API 1e680aa 仅为 describe 的 ownerId 调用隔离 RuntimeException 与 LinkageError，保留其它巡航诊断查询。公开签名保留，WorldgenPreviewContractTest 的坏提供方用例覆盖，2026-12-23 复核既有提交后登记。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/outgoing/RoadLoadSignalsRegistry.java": {
       "sha256": "b11a785d28cf05e65bf2534e1edeab0866eb4ed78eb21462dcb91d8d51be44ae",
@@ -1785,8 +1793,8 @@
       "reason": "API-RACE-02 发布与重置按代际核对，旧快照不能通知尚未认领的订阅；晚订阅补发、重复发布和跨世界订阅保留，9 项确定性并发回归通过。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/GreatWallReadinessApi.java": {
-      "sha256": "67a13b687ed4c3ad93ee81b42e04a9e7b2b69bd730b07432ebe28200d485aa8b",
-      "reason": "新增 isTerminalFailure 查询及默认方法，原公开方法保留；错误或缺失探针仍不放行。GreatWallReadinessApiTest 与 PrewarmGateWorkTest 验收。"
+      "sha256": "b0c1bd8323d7c4ecf1f78369c47d546176b09ba57827fd7d3a7ba56d1afed804",
+      "reason": "新增 isTerminalFailure 查询及默认方法；独立 API 1e680aa 为 describe 的 ownerId 调用隔离 RuntimeException 与 LinkageError。原公开签名和就绪判定保留，错误或缺失探针仍不放行。GreatWallReadinessApiTest、PrewarmGateWorkTest 及 WorldgenPreviewContractTest 验收，2026-12-23 复核既有提交后同步摘要。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/outgoing/GreatWallReadiness.java": {
       "sha256": "a60bf5716ee35dab449c0ea328a33e6458a678907b8737bfebdadc52160f3722",

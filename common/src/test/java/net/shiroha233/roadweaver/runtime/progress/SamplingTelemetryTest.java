@@ -1,11 +1,93 @@
 package net.shiroha233.roadweaver.runtime.progress;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class SamplingTelemetryTest {
+    @AfterEach void clearProgress() { SamplingTelemetry.reset(); }
+
+    @Test
+    void spawnFirstBatchesKeepNetworkTotalsAndClearPreviousBatchResults() {
+        SamplingTelemetry.reset();
+        var routes = java.util.stream.IntStream.range(1, 21).mapToObj(index ->
+                new StructureConnection(BlockPos.ZERO, new BlockPos(index * 32, 0, 0), ConnectionStatus.PLANNED)).toList();
+        SamplingTelemetry.beginNetworkPlan(routes);
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
+        SamplingTelemetry.beginRouteBatch();
+        SamplingTelemetry.updateConnections(1, 0, 0, 0);
+        SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.ORIGINAL, 1, "sampling");
+        SamplingTelemetry.settleRoutePhase(SamplingTelemetry.RoutePhase.ORIGINAL, 1, 0, 0, 0, "finished");
+        SamplingTelemetry.updateConnections(1, 0, 1, 0);
+        assertEquals(0, SamplingTelemetry.snapshot(true).networkRoutes().processed(), "未发布的计算结果不能算整网完成");
+        SamplingTelemetry.recordNetworkResult(routes.getFirst(), ConnectionStatus.COMPLETED);
+        SamplingTelemetry.recordNetworkResult(routes.getFirst(), ConnectionStatus.COMPLETED);
+
+        SamplingTelemetry.beginRouteBatch();
+        SamplingTelemetry.updateConnections(1, 0, 0, 0);
+        SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.ORIGINAL, 1, "sampling");
+        var next = SamplingTelemetry.snapshot(true);
+        assertEquals(20, next.networkRoutes().total());
+        assertEquals(1, next.networkRoutes().processed(), "重复发布不能累计为两条路");
+        assertEquals(19, next.networkRoutes().pending());
+        assertEquals("路网已处理 1/20  本批 0/1", next.subProgressLabel());
+        assertEquals(0, next.originalRoutes().done(), "新批次不能继承上一批的已完成一条");
+        assertEquals(1, next.originalRoutes().pending());
+        assertEquals(0, next.localRepairRoutes().total());
+        assertEquals(5, next.stagePercent(), "整网分母为二十，不能因一条小批次结束而报满");
+        assertTrue(next.overallPercent() >= 60 && next.overallPercent() < 90);
+        SamplingTelemetry.reset();
+        assertEquals(0, SamplingTelemetry.snapshot(true).networkRoutes().total());
+    }
+
+    @Test
+    void coarseWorkersAndKnownPrecisionRemainVisibleDuringRouteRefinement() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
+        SamplingTelemetry.beginRouteBatch();
+        SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.ORIGINAL, 1, "sampling");
+        long first = SamplingTelemetry.setCoarsePathPlan(1, "computing_coarse_paths");
+        SamplingTelemetry.setCurrentSamplingStep(4);
+        SamplingTelemetry.coarsePathWorkerStarted(first);
+        var active = SamplingTelemetry.snapshot(true);
+        assertEquals(1, active.activeWorkers());
+        assertEquals("computing_coarse_paths", active.originalRoutes().status());
+        assertEquals(4, active.originalRoutes().samplingStep());
+
+        long next = SamplingTelemetry.setCoarsePathPlan(1, "computing_coarse_paths");
+        SamplingTelemetry.coarsePathWorkerStarted(next);
+        SamplingTelemetry.coarsePathWorkerFinished(first);
+        SamplingTelemetry.coarsePathWorkerStarted(first);
+        assertEquals(1, SamplingTelemetry.snapshot(true).activeWorkers(), "迟到旧任务不能污染新批次线程数");
+        SamplingTelemetry.coarsePathWorkerFinished(next);
+        SamplingTelemetry.beginRoadTask("road", null, 4);
+        SamplingTelemetry.setCurrentSamplingStep(4);
+        SamplingTelemetry.finishRoadTask();
+        assertEquals(4, SamplingTelemetry.snapshot(true).currentSamplingStep(), "收集和发布阶段仍保留本批已知精度");
+    }
+
+    @Test
+    void cacheOnlySamplingDoesNotDisplayThePreviousBatchSampleCount() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.recordSampleBatch("CPU", 18769, 500, "CPU", "");
+        SamplingTelemetry.setTilePlan(2, 100, "sampling_coarse_tiles");
+        SamplingTelemetry.recordTileMemoryHit();
+        SamplingTelemetry.recordTileLoaded();
+        SamplingTelemetry.recordTileMemoryHit();
+        SamplingTelemetry.recordTileLoaded();
+        var cached = SamplingTelemetry.snapshot(true);
+        assertEquals(2, cached.tilesLoaded());
+        assertEquals(2, cached.tilesFromMemory());
+        assertEquals(0, cached.lastBatchSamples());
+        assertEquals(0, cached.lastBatchMillis());
+        assertEquals(0, cached.samplesPerSecond());
+    }
+
     /**
      * 0.8.355：此用例原先叫 {@code overallProgressDoesNotKeepAStalePreviousStageMaximum}，
      * 断言「从 POST_PROCESSING 切到 COARSE_SAMPLING 后总进度从 99 掉回 17」——

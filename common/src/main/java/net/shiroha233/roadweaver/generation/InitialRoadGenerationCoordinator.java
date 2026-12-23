@@ -59,6 +59,7 @@ final class InitialRoadGenerationCoordinator {
         var junctions = new ArrayList<StructureConnection>();
         boolean prioritize = ConfigService.routeSettings().performance().spawnFirst();
         int total = pending.size();
+        SamplingTelemetry.beginNetworkPlan(pending);
         if (RoadFlowDiagnostics.enabled()) {
             RoadFlowDiagnostics.log("initial.routes_loaded", level.dimension().location().toString(),
                     "seed=" + level.getSeed() + " total_connections=" + connections.size()
@@ -140,6 +141,14 @@ final class InitialRoadGenerationCoordinator {
     private PublishedBatch generateBatch(
             List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
         ThreadPoolManager.requireCurrentEpoch(epoch);
+        if (InitialGenManager.active) {
+            InitialGenManager.total.set(tasks.size());
+            InitialGenManager.done.set(0);
+            InitialGenManager.failed.set(0);
+            SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "preparing_routes");
+            SamplingTelemetry.updateConnections(tasks.size(), 0, 0, 0);
+            SamplingTelemetry.beginRouteBatch();
+        }
         long batchStart = System.nanoTime();
         if (RoadFlowDiagnostics.enabled()) {
             RoadFlowDiagnostics.log("route_batch.begin", level.dimension().location().toString(),
