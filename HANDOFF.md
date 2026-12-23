@@ -1,15 +1,17 @@
 # RoadWeaver 当前交接
 
-## 2026-12-23 R7/R10 实机复测已整理并准备启动
+## 2026-12-23 R7/R10 复测基线与长城 W33 客户端修复
 
 R7/R10 的运行清单和判定口径已冻结，详见道路仓 `TASKS.md` 页首。本次复测严格执行“河流完成 → 长城保护发布 → 道路放行”，不启动门洞协商，不在长城建筑底部或长城群系保护范围内铺设道路。道路只在主世界生成，允许绕行，内部局部无解保留带原因的 `PROTECTED_GAP`，端点危险流体、端点锚点冲突、取消、致命异常和非法几何仍单独记录为硬拒。
+
+客户端长城于 `15:19:13` 已失败，其后仍等待成功编译，故该轮尚未到达道路规划。W33 修复跨段宽湖实际末点偏离共享边界、同分岸线取样提前结案及失败后空等。长城 `1323/1323` 严格离线回归、`6/6` 启动检查、`18/18` 组湖泊探针通过，`16:15` 已按授权部署，来源为 `plaincraft-great-wall@53203b45`。新建世界规划版本为 `10`，旧测试存档保留，整轮启动、河湖填基和道路放行仍待新建世界实测。隔离服保持暂停。
 
 本次冻结构件如下。
 
 | 模组 | 构件 | 来源 | 大小 | SHA-256 |
 | --- | --- | --- | ---: | --- |
 | 道路 | `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` | `roadweaver-next@c9327822` | 8,517,757 | `56FE081F556C6469845B2A7742FDAFBBB0557CE0919E0CA8D16F31B9FA2D4989` |
-| 长城 | `plaincraft-great-wall/build/libs/plaincraft-great-wall-0.7.156-api-standardization.jar` | `plaincraft-great-wall@b6413405` | 3,901,068 | `A709214583C51AA70D6C0F8852798CCD857C34D0FB11FB330D53D0B5A679A624` |
+| 长城 | `plaincraft-great-wall/build/libs/plaincraft-great-wall-0.7.156-api-standardization.jar` | `plaincraft-great-wall@53203b45` | 3,901,039 | `EDFD6FE9F1203D879E357653F3A80FA6A1B7774BFC2A3CC03B868AB5368563BE` |
 
 证据根目录为 `_audit/roadweaver-r7-r10-20261223/`，每次运行使用独立子目录，禁止复用旧 NBT、旧日志和旧摘要。服务端启用 `-Droadweaver.roadFlowDiagnostics=on`，必要时使用 `-Droadweaver.recordTerrain=832,304`。只替换当前启用的道路包，河流、长城、Diorama、其它客户端模组、禁用模组和配置保持原样。
 

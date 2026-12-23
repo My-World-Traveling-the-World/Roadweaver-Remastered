@@ -4,10 +4,12 @@
 
 本节是本次实机复测的唯一运行入口。R7 负责长城真实世界与河流→长城→道路串行放行后的联合边界，R10 负责道路 A104、预热、施工和 Diorama。两者使用同一份运行记录，但严格按“河流完成 → 长城保护发布 → 道路放行”的顺序执行。道路只在主世界生成，门洞协商不做，道路到达长城建筑底部或长城群系保护边界后停止铺设。隔离服启动后只替换当前启用的道路包，禁用模组、河流、长城、Diorama、其它客户端配置和玩家存档不擅自改动。
 
+`12 月 23 日 16:15` 按用户授权部署长城 W33 修复包。客户端曾在长城水文阶段失败后空等，尚未到达本轮道路规划。宽湖实际段尾与共享接缝、岸线同分比较和批次失败结案已修复，长城严格全量 `1323/1323` 通过。详情见[长城当前任务](../plaincraft-great-wall/TASKS.md)。新建世界规划版本为 `10`，R7/R10 后续使用新建世界和下列更新后的长城摘要，隔离服保持暂停。
+
 ### 启动前冻结
 
 - [x] 道路候选包已冻结：`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，`8,517,757` 字节，SHA-256 `56FE081F556C6469845B2A7742FDAFBBB0557CE0919E0CA8D16F31B9FA2D4989`，来源提交 `c9327822`。
-- [x] 长城候选包已冻结：`plaincraft-great-wall/build/libs/plaincraft-great-wall-0.7.156-api-standardization.jar`，`3,901,068` 字节，SHA-256 `A709214583C51AA70D6C0F8852798CCD857C34D0FB11FB330D53D0B5A679A624`，来源提交 `b6413405`。
+- [x] 长城候选包已更新为 W33：`plaincraft-great-wall/build/libs/plaincraft-great-wall-0.7.156-api-standardization.jar`，`3,901,039` 字节，SHA-256 `EDFD6FE9F1203D879E357653F3A80FA6A1B7774BFC2A3CC03B868AB5368563BE`，来源提交 `plaincraft-great-wall@53203b45`，已部署当前客户端启用包。
 - [ ] 启动前记录当前启用模组清单、两个候选包摘要、配置摘要、世界种子、Java 参数、CPU、内存、磁盘和缓存状态。旧证据目录不得复用。
 - [ ] 证据根目录固定为 `_audit/roadweaver-r7-r10-20261223/`，每次运行使用独立子目录，至少包括 `r7-wall`、`r7-reopen`、`r7-prewarm`、`r10-a104-forward`、`r10-a104-reverse`、`r10-cold-01` 至 `r10-cold-03`、`r10-warm-01` 至 `r10-warm-03`、`r10-construction`、`r10-map` 和 `r10-recovery`。
 - [ ] 服务端启动参数加入 `-Droadweaver.roadFlowDiagnostics=on`。需要地形回放时另加 `-Droadweaver.recordTerrain=832,304`，不把旧录制当作本轮输入。
