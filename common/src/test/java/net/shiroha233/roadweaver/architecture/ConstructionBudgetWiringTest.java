@@ -205,8 +205,9 @@ class ConstructionBudgetWiringTest {
                 && markCurrent.contains(compact("if(!committed) throw new RoadChunkPlan.Deferred();")),
                 "回填遇后台写锁须延后，世界生成保留原同步记账入口");
         var incrementalRepair = compact(live.get("repairRefusalsSlice").getFirst());
-        assertTrue(incrementalRepair.contains("RoadConstructionLedger.beginBackgroundCommit(server)")
-                && incrementalRepair.contains("ThreadPoolManager.TaskRole.POSTPROCESS")
+        assertFalse(incrementalRepair.contains("beginBackgroundCommit"),
+                "缺口写入不得建立会暂停整个主世界的全局租约");
+        assertTrue(incrementalRepair.contains("ThreadPoolManager.TaskRole.POSTPROCESS")
                 && incrementalRepair.contains("ConstructionChunkTransaction.RepairStep.PENDING")
                 && incrementalRepair.contains("RoadWorldgenPlanCache.refreshExisting(server,currentChunk,cfg)"),
                 "正式回填应受管理提交、跨刻等待，并只刷新仍然打开的会话");

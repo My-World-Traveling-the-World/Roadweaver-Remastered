@@ -75,7 +75,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 cancel();
                 return LoadedPlacement.DEFERRED;
             }
-            if (RoadConstructionLedger.backgroundCommitPending(server)) return LoadedPlacement.DEFERRED;
             if (!RoadConstructionLedger.isAvailable(server)) {
                 cancel();
                 return LoadedPlacement.DEFERRED;
@@ -110,7 +109,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
 
     /** 回填先看当前计划再直接消费同一版本，不在两层各查一次 LRU。 */
     public static LoadedPlacement replayLoadedChunk(ServerLevel server, ChunkPos chunk, long randomSeed) {
-        if (RoadConstructionLedger.backgroundCommitPending(server)) return LoadedPlacement.DEFERRED;
         if (!RoadConstructionLedger.isAvailable(server)) return LoadedPlacement.DEFERRED;
         ModConfig cfg = ConfigService.get().snapshot();
         return replayPlan(() -> RoadWorldgenPlanCache.get(server, chunk, cfg),

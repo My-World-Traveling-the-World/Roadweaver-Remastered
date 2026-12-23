@@ -158,7 +158,6 @@ public final class RoadShardStorage {
     }
 
     public static boolean tryCommitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
-        if (RoadConstructionLedger.backgroundCommitPending(level)) return false;
         return RoadFileStorage.tryCommitConstruction(level, fingerprint, version, mark);
     }
 

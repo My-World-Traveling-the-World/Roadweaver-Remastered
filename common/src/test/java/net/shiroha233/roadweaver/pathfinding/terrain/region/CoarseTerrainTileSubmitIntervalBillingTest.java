@@ -25,10 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 粗采样 GPU 提交间隔闸的「按逻辑瓦片计费」回归。
  *
  * <p>背景：{@code CoarseTerrainTileSampler.sampleHeightsBanded} 把一个逻辑瓦片切成
- * {@code coarseHeightBandCount} 条带，每条带都走一次 {@code RuntimeCoarseGpuBudget.acquire}。
- * 若间隔闸仍在 acquire 里刷新 {@code LAST_GPU_SUBMIT}，单瓦片会被放大成 N×interval 的空等
- * （live bands=6 × active 14s ≈ 70s）。修复后间隔闸由
- * {@code RuntimeCoarseGpuBudget.awaitTileSubmitInterval()} 在瓦片层只计费一次。</p>
+ * {@code coarseHeightBandCount} 条带，每条带都需要一次预算额度，但同一逻辑瓦片只在
+ * {@code RuntimeCoarseGpuBudget.awaitTileSubmitInterval()} 处计费一次。若间隔闸仍在
+ * {@code acquire} 里刷新 {@code LAST_GPU_SUBMIT}，单瓦片会被放大成 N×interval 的空等
+ * （live bands=6 × active 14s ≈ 70s）。</p>
  *
  * <p>本测试用反射调用私有 {@code sampleHeightsBanded}（不依赖 Minecraft 世界 / OpenCL），
  * 用「6 带 × 150ms 间隔若逐带计费需约 750ms、逐瓦片计费应 &lt;400ms」这一时间上界

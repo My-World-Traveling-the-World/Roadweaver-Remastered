@@ -457,6 +457,9 @@ public final class AccurateGradeRepairPlanner {
                                                    BlockPos center,
                                                    int radius) {
         if (connection == null || center == null) return;
+        long recoveryNanos = SearchBudgetPolicy.remainingRecoveryNanos();
+        if (recoveryNanos <= 0L) throw new java.util.concurrent.CancellationException(
+                "connection recovery budget exhausted before structure snapshot wait");
         int effectiveRadius = SnapshotOrchestrator.clampCircleProbeRadius(Math.max(1, radius));
         try {
             java.util.concurrent.CompletableFuture<Void> future =
@@ -466,7 +469,9 @@ public final class AccurateGradeRepairPlanner {
                 // 实际快照按已覆盖区块复用，世界清理或快照淘汰后重新准备。
                 // 结构预测使用独立线程池，有界等待避免道路工作永久阻塞。
 
-                future.get(snapshotWaitTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                long waitNanos = Math.min(
+                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()), recoveryNanos);
+                future.get(waitNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
             }
         } catch (java.util.concurrent.TimeoutException timedOut) {
             throw new java.util.concurrent.CancellationException(

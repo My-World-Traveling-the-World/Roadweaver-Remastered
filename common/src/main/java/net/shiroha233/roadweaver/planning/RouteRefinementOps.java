@@ -38,6 +38,16 @@ import net.shiroha233.roadweaver.util.TaskFutures;
 
 /** 精修已规划路线并收集可交付结果，失败范围与取消由入口契约区分。 */
 public final class RouteRefinementOps {
+    /** 读取当前连接恢复预算，供规划子包复用同一截止时间。 */
+    public static long remainingRecoveryNanos() {
+        return ConnectionRecoveryBudget.remainingNanos();
+    }
+
+    /** 判断当前连接恢复预算是否仍可继续执行。 */
+    public static boolean hasRecoveryTime() {
+        return ConnectionRecoveryBudget.hasTime();
+    }
+
     /** 同一批次内，粗档所有切片均无路时保留最后一份有效底稿，供逐格拼接取用。 */
     public static final class UnitRetryDrafts {
         record Draft(List<BlockPos> path, List<LocalSamplingWindow> pending) {}

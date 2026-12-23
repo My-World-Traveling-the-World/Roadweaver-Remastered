@@ -50,11 +50,23 @@ final class LoadedFluidRoadRepairTest {
         assertEquals(road.targetY(), candidate.targetY());
     }
 
-    @Test void excessiveLavaRunStillRejectsWithoutPublishingAPatch() {
+    @Test void longInteriorLavaRunRemainsALocalGapInsteadOfRejectingTheWholeRoute() {
         var road = road();
         var hits = IntStream.rangeClosed(365, 429).mapToObj(station -> hit(station, false)).toList();
+        var candidate = LoadedFluidRoadRepair.retainHazardGaps(road, hits,
+                checked -> FinalRoadWaterValidator.ValidationResult.success());
+        assertNotSame(road, candidate);
+        var gaps = ConstructionSpanMasks.of(candidate, 0);
+        assertEquals(65, gaps.protectedGapCount());
+        assertTrue(gaps.protectedGapAt(365) && gaps.protectedGapAt(429));
+        assertFalse(gaps.protectedGapAt(364) || gaps.protectedGapAt(430));
+    }
+
+    @Test void endpointHazardStillRejectsButDoesNotPublishAnInvalidRoute() {
+        var road = road();
+        var hits = List.of(hit(0, false), hit(365, false));
         assertSame(road, LoadedFluidRoadRepair.retainHazardGaps(road, hits,
-                checked -> fail("超过连续缺口预算时不得进入发布复验")));
+                checked -> fail("端点冲突不能被发布为可连接道路")));
     }
 
     @Test void lowerAcrossTheEntireLavaBeltAndCheckTheNewRoofBeforePublication() {

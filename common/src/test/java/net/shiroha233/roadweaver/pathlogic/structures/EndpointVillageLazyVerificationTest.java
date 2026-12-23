@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -130,5 +131,18 @@ class EndpointVillageLazyVerificationTest {
                         new PieceOccupancy(probe, far, Mirror.NONE, Rotation.NONE, BlockPos.ZERO, true)));
         assertEquals(Set.of(start), PlanningSnapshot.expandEndpointVillageOwners(connection, boxes, Set.of(start)));
         assertEquals(1, decoded.get(), "只允许近处同村庄建筑进入惰性解码");
+    }
+
+    @Test
+    void collisionBoundsKeepFarQueriesEquivalentToShapeScan() {
+        var occupancy = PieceOccupancy.fromBlocks(Map.of(
+                new BlockPos(0, 0, 0), Blocks.STONE.defaultBlockState(),
+                new BlockPos(2, 1, 0), Blocks.OAK_FENCE.defaultBlockState()));
+
+        assertTrue(occupancy.intersects(0, 0, 0, 0, 0));
+        assertTrue(occupancy.intersects(2, 0, 1, 1, 0));
+        assertFalse(occupancy.intersects(100, 100, 0, 4, 2));
+        assertEquals(BoundingBox.fromCorners(new BlockPos(0, 0, 0), new BlockPos(2, 2, 0)),
+                occupancy.collisionBounds());
     }
 }

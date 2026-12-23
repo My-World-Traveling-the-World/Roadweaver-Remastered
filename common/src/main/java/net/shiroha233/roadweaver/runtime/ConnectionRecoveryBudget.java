@@ -82,6 +82,12 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         return scope == null || scope.clock.getAsLong() < deadlineNanos();
     }
 
+    /** 当前连接恢复阶段可用的墙钟时间；未进入连接预算时返回无上限。 */
+    public static long remainingNanos() {
+        var scope = CURRENT.get();
+        return scope == null ? Long.MAX_VALUE : Math.max(0L, deadlineNanos() - scope.clock.getAsLong());
+    }
+
     @Override public void close() {
         if (closed) return;
         closed = true;

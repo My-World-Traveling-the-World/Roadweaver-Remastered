@@ -222,8 +222,6 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             if (refusalWrite == null) {
                 var reports = refusalReports(refusals);
                 if (reports.isEmpty()) return ConstructionChunkTransaction.RepairStep.UNCHANGED;
-                // 存储层自身用发布锁和关闭标志保护迟到任务，后台缺口提交不再额外持有世界级租约。
-                var lease = RoadConstructionLedger.beginBackgroundCommit(server);
                 refusalWrite = new ConstructionGapWrite<>(
                         action -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, action),
                         this::ownerAlive, active -> {
@@ -232,7 +230,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                             RoadChunkPlan refreshed = result == RefusalRepair.APPLIED
                                     ? RoadWorldgenPlanCache.refreshExisting(server, currentChunk, cfg) : null;
                             return new RefusalCommit(result, refreshed);
-                        }, lease::close, server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z);
+                        }, () -> { }, server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z);
             }
             var completed = refusalWrite.poll();
             if (completed == null) return ConstructionChunkTransaction.RepairStep.PENDING;

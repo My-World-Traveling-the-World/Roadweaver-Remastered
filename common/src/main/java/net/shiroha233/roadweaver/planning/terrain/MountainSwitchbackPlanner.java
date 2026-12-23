@@ -43,6 +43,17 @@ final class MountainSwitchbackPlanner {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
     };
+    /** 八方向长度固定，避免盘山展开的每条边重复计算方向范数。 */
+    private static final double[] DIRECTION_LENGTHS = {
+            Math.hypot(DIRECTIONS[0][0], DIRECTIONS[0][1]),
+            Math.hypot(DIRECTIONS[1][0], DIRECTIONS[1][1]),
+            Math.hypot(DIRECTIONS[2][0], DIRECTIONS[2][1]),
+            Math.hypot(DIRECTIONS[3][0], DIRECTIONS[3][1]),
+            Math.hypot(DIRECTIONS[4][0], DIRECTIONS[4][1]),
+            Math.hypot(DIRECTIONS[5][0], DIRECTIONS[5][1]),
+            Math.hypot(DIRECTIONS[6][0], DIRECTIONS[6][1]),
+            Math.hypot(DIRECTIONS[7][0], DIRECTIONS[7][1])
+    };
 
     private MountainSwitchbackPlanner() {}
 
@@ -73,7 +84,8 @@ final class MountainSwitchbackPlanner {
         if (!requiresRetry) return workingPath;
 
         int stateLimit = coarsePlanning ? coarseStateLimit() : MAX_EXPANDED_STATES;
-        long timeLimit = coarsePlanning ? Math.max(1_500_000_000L, stateLimit * 6_000L) : MAX_SEARCH_NANOS;
+        long timeLimit = boundedByConnection(coarsePlanning
+                ? Math.max(1_500_000_000L, stateLimit * 6_000L) : MAX_SEARCH_NANOS);
         SearchResult result = findContourRoute(start, goal, terrain, config, stateLimit, timeLimit);
         if (result.path() == null || result.path().size() < 2) {
             LOGGER.debug("【盘山折返重试未替换主路线】 " + "RoadWeaver switchback retry kept the primary route: {}", result.reason());
@@ -118,7 +130,7 @@ final class MountainSwitchbackPlanner {
             BlockPos localStart = working.get(startIndex);
             BlockPos localEnd = working.get(endIndex);
             SearchResult local = findContourRoute(localStart, localEnd, terrain, config,
-                    LOCAL_MAX_EXPANDED_STATES, LOCAL_MAX_SEARCH_NANOS);
+                    LOCAL_MAX_EXPANDED_STATES, boundedByConnection(LOCAL_MAX_SEARCH_NANOS));
             if (local.path() == null || local.path().size() < 2) break;
             List<BlockPos> originalSlice = new ArrayList<>(working.subList(startIndex, endIndex + 1));
             GradeStats originalGrade = measureGrade(originalSlice, terrain);
@@ -168,6 +180,7 @@ final class MountainSwitchbackPlanner {
                                          PathfindingCostConfig config,
                                          int maxExpandedStates,
                                          long maxSearchNanos) {
+        if (!SearchBudgetPolicy.hasRecoveryTime()) return SearchResult.empty("connection budget exhausted");
         int step = Math.max(1, config.effectivePathGridStep());
         double direct = horizontalDistance(start.getX(), start.getZ(), goal.getX(), goal.getZ());
         double requiredRun = requiredGradeRun(start, goal);
@@ -190,7 +203,7 @@ final class MountainSwitchbackPlanner {
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if ((expanded & 255) == 0) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
-                if (System.nanoTime() - started > maxSearchNanos) {
+                if (!SearchBudgetPolicy.hasRecoveryTime() || System.nanoTime() - started >= maxSearchNanos) {
                     // 机器负载截断的盘山搜索不能作为下一遍确定的比较结果。
                     RawPathSearch.markIncompleteSearch();
                     return SearchResult.empty("time limit");
@@ -204,6 +217,9 @@ final class MountainSwitchbackPlanner {
             }
             expanded++;
             var currentPos = new BlockPos(current.x(), terrain.height(current.x(), current.z()), current.z());
+            double currentStability = PathfindingHelper.calculateTerrainStability(
+                    terrain, currentPos, currentPos.getY(), step) * (double) config.stabilityWeight();
+            double diagonalStepLength = Math.hypot(step, step);
             // 非对齐目标只增加一条末段；正常网格与避障检查原样保留，不在终点附近细化整个搜索网格。
             boolean attachGoal = goalOffGrid
                     && Math.abs(goal.getX() - current.x()) <= step
@@ -221,7 +237,7 @@ final class MountainSwitchbackPlanner {
                         || PathfindingHelper.edgeIntersectsPlanningObstacle(
                         currentPos, nextPos, ObstacleJudge.planningRoadRadius(), step)) continue;
                 double nextCost = current.cost() + movementCost(current, currentPos, nextPos,
-                        direction, corridor, terrain, config, step);
+                        direction, corridor, terrain, config, step, diagonalStepLength, currentStability);
                 StateKey key = new StateKey(nextX, nextZ, direction);
                 Double previous = best.get(key);
                 if (previous != null && previous <= nextCost) continue;
@@ -232,6 +248,10 @@ final class MountainSwitchbackPlanner {
             }
         }
         return SearchResult.empty(expanded >= maxExpandedStates ? "state limit" : "no route");
+    }
+
+    private static long boundedByConnection(long requestedNanos) {
+        return Math.min(requestedNanos, SearchBudgetPolicy.remainingRecoveryNanos());
     }
 
     /** 末段仍沿八邻域的航向计价，具体距离用真实的坐标差。 */
@@ -245,7 +265,8 @@ final class MountainSwitchbackPlanner {
 
     private static double movementCost(Node current, BlockPos from, BlockPos to, int direction,
                                        Corridor corridor, PathTerrainField terrain,
-                                       PathfindingCostConfig config, int step) {
+                                       PathfindingCostConfig config, int step,
+                                       double diagonalStepLength, double stability) {
         int nextX = to.getX(), nextZ = to.getZ();
         int dx = nextX - from.getX(), dz = nextZ - from.getZ();
         double horizontal = Math.max(1.0D, Math.hypot(dx, dz));
@@ -256,10 +277,8 @@ final class MountainSwitchbackPlanner {
         if (Math.max(Math.abs(dx), Math.abs(dz)) != step
                 || (diagonal && Math.min(Math.abs(dx), Math.abs(dz)) != step)) {
             // 不用一个完整网格步的价格惩罚较短的合法进站边。
-            movement *= horizontal / (diagonal ? Math.hypot(step, step) : step);
+            movement *= horizontal / (diagonal ? diagonalStepLength : step);
         }
-        double stability = PathfindingHelper.calculateTerrainStability(terrain, from, from.getY(), step)
-                * (double) config.stabilityWeight();
         double water = terrain.isColumnWater(nextX, nextZ)
                 ? 2_400.0D + terrain.waterDepth(nextX, nextZ) * Math.max(1.0D, config.waterDepthWeight())
                 : (terrain.isNearWater(nextX, nextZ, step) ? 160.0D + config.nearWaterCost() : 0.0D);
@@ -352,8 +371,7 @@ final class MountainSwitchbackPlanner {
     }
 
     private static double turnPenalty(int previous, int next) {
-        double denominator = Math.hypot(DIRECTIONS[previous][0], DIRECTIONS[previous][1])
-                * Math.hypot(DIRECTIONS[next][0], DIRECTIONS[next][1]);
+        double denominator = DIRECTION_LENGTHS[previous] * DIRECTION_LENGTHS[next];
         double cosine = (DIRECTIONS[previous][0] * DIRECTIONS[next][0]
                 + DIRECTIONS[previous][1] * DIRECTIONS[next][1]) / denominator;
         return (1.0D - Math.max(-1.0D, Math.min(1.0D, cosine))) * 3.5D;

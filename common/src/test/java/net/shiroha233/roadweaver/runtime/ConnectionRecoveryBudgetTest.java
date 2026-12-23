@@ -56,6 +56,19 @@ class ConnectionRecoveryBudgetTest {
         }
     }
 
+    @Test void remainingTimeIsSharedByLongSearchAndSnapshotWaits() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        assertEquals(Long.MAX_VALUE, ConnectionRecoveryBudget.remainingNanos());
+        try (var recovery = ledger.open(EDGE)) {
+            assertEquals(100, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(37);
+            assertEquals(63, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(63);
+            assertEquals(0, ConnectionRecoveryBudget.remainingNanos());
+        }
+    }
+
     @Test void aLaterWorkerReceivesTheSameRemainingBalance() throws Exception {
         var now = new AtomicLong(1_000);
         var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);

@@ -77,26 +77,10 @@ class WaterRecoveryFinalizerTest {
                 + " ranges=" + gaps.size() + " loadedChunkQueries=" + observation.queries());
     }
 
-    @Test void backgroundConstructionWriteMakesLedgerCallersYieldUntilAllWritersExit() throws Exception {
+    @Test void backgroundConstructionWriteDoesNotPauseUnrelatedWorldLedgerCallers() throws Exception {
         try (var access = access(Set.of(), 14)) {
-            var first = RoadConstructionLedger.beginBackgroundCommit(access.level);
-            var second = RoadConstructionLedger.beginBackgroundCommit(access.level);
-            try {
-                assertTrue(RoadConstructionLedger.backgroundCommitPending(access.level));
-                assertFalse(RoadConstructionLedger.isAvailable(access.level),
-                        "后台缺口事务进行时不读取或等待施工台账锁");
-                assertFalse(RoadConstructionLedger.flushBackfill(access.level),
-                        "刻末保留增量刷盘待办，由下一刻重试");
-                first.close();
-                first.close();
-                assertTrue(RoadConstructionLedger.backgroundCommitPending(access.level),
-                        "重复关闭首份租约不能释放另一份后台任务");
-            } finally {
-                first.close();
-                second.close();
-            }
-            assertFalse(RoadConstructionLedger.backgroundCommitPending(access.level));
             assertTrue(RoadConstructionLedger.isAvailable(access.level));
+            assertTrue(RoadConstructionLedger.flushBackfill(access.level));
         }
     }
 

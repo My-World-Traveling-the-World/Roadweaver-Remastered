@@ -35,8 +35,6 @@ public final class LoadedFluidRoadRepair {
     private static final int MAX_WINDOW_EXTENSIONS = 3;
     private static final int MAX_DETOUR_WINDOWS = 3;
     private static final int MAX_FLUID_VALIDATIONS = 24;
-    private static final int MAX_FLUID_GAP_STATIONS = 128;
-    private static final int MAX_CONTIGUOUS_FLUID_GAP = 64;
 
     private LoadedFluidRoadRepair() {}
 
@@ -208,20 +206,11 @@ public final class LoadedFluidRoadRepair {
             }
         }
         if (marked.isEmpty()) return road;
-        // 长路上的实测岩浆带允许独立留缺。较短路线沿用原先可接受的缺口额度。
-        int limit = Math.min(MAX_FLUID_GAP_STATIONS, Math.max(24, size / 10));
-        int continuousLimit = Math.min(MAX_CONTIGUOUS_FLUID_GAP, Math.max(32, size / 12));
-        if (marked.cardinality() > limit) {
-            return rejectGap(road, "route_budget", marked.cardinality(), limit);
-        }
         var centers = centers(road);
         var spans = new ArrayList<>(road.spans());
         var ranges = new ArrayList<String>();
         for (int first = marked.nextSetBit(0); first >= 0; ) {
             int end = marked.nextClearBit(first);
-            if (end - first > continuousLimit) {
-                return rejectGap(road, "continuous_gap_budget_" + first + ".." + (end - 1), end - first, continuousLimit);
-            }
             spans.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.PROTECTED_GAP, "fluid"));
             ranges.add(first + ".." + (end - 1));
             first = marked.nextSetBit(end);
@@ -235,7 +224,7 @@ public final class LoadedFluidRoadRepair {
         if (!result.safe() && !pendingWater) return rejectGap(road, result.reason(),
                 result.collision() == null ? -1 : result.collision().segmentIndex());
         Road.LOGGER.info("【有害流体局部缺口已记录】 [ROAD-FLUID-GAP] owners={}->{} stations={} ranges={} collisions={} budget={} elapsedMs={} result={}",
-                road.ownerA2dKey(), road.ownerB2dKey(), marked.cardinality(), ranges, collisions.size(), limit,
+                road.ownerA2dKey(), road.ownerB2dKey(), marked.cardinality(), ranges, collisions.size(), size,
                 (System.nanoTime() - startedAt) / 1_000_000L, pendingWater ? "pending_water_recovery" : "validated");
         return candidate;
     }

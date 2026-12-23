@@ -81,6 +81,7 @@ public final class StructureRepair {
 
         ExactStructureRepairOutcome repair() {
             for (int repaired = 0; repaired < AccurateGradeRepairPlanner.MAX_STRUCTURE_REPAIRS; repaired++) {
+                if (!SearchBudgetPolicy.hasRecoveryTime()) break;
                 Violation conflict = findConflict(false);
                 if (conflict == null) break;
                 BlockPos localCenter = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
@@ -159,12 +160,14 @@ public final class StructureRepair {
 
             AcceptedRepair findCandidate() {
                 for (RepairSlice slice : slices) {
+                    if (!SearchBudgetPolicy.hasRecoveryTime()) return null;
                     var window = new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks),
                             2, box, center);
                     // 只共享这个切片的地形输入，各阶段仍建立自己的搜索预算、约束和接纳结果。
                     var search = new LocalRouteSearch(slice.path(), sampler, config, window);
                     // 地表无解仍须尝试可下穿的隧道与盒外硬绕行。
                     for (CandidateStage stage : CandidateStage.values()) {
+                        if (!SearchBudgetPolicy.hasRecoveryTime()) return null;
                         if (stage == CandidateStage.HARD_DETOUR && box == null) continue;
                         List<BlockPos> candidate = tryCandidate(slice, stage, search);
                         if (candidate != null) return new AcceptedRepair(slice, candidate);

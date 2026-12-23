@@ -88,6 +88,8 @@ final class PieceOccupancy {
     private final boolean terrainProjected;
     private volatile Map<Long, Byte> occupied;
     private volatile List<AABB> collisionBoxes;
+    /** 所有碰撞形状的并集包围盒，用于在逐形状扫描前快速排除远离道路的查询。 */
+    private volatile AABB collisionAabbBounds;
     private volatile boolean resolved;
     private volatile boolean available;
 
@@ -139,6 +141,7 @@ final class PieceOccupancy {
         } else {
             this.collisionBoxes = List.copyOf(suppliedCollisionBoxes);
         }
+        this.collisionAabbBounds = unionBounds(this.collisionBoxes);
         this.resolved = true;
         this.available = true;
     }
@@ -214,6 +217,8 @@ final class PieceOccupancy {
             AABB roadBox = new AABB(
                     x - horizontalRadius, minY, z - horizontalRadius,
                     x + horizontalRadius + 1.0D, maxY + 1.0D, z + horizontalRadius + 1.0D);
+            AABB bounds = collisionAabbBounds;
+            if (bounds != null && !bounds.intersects(roadBox)) return false;
             for (AABB shape : shapes) {
                 if (shape != null && shape.intersects(roadBox)) return true;
             }
@@ -265,27 +270,12 @@ final class PieceOccupancy {
 
     BoundingBox collisionBounds() {
         ensureResolved();
-        List<AABB> shapes = collisionBoxes;
-        if (!available || shapes == null || shapes.isEmpty()) return null;
-        double minX = Double.POSITIVE_INFINITY;
-        double minY = Double.POSITIVE_INFINITY;
-        double minZ = Double.POSITIVE_INFINITY;
-        double maxX = Double.NEGATIVE_INFINITY;
-        double maxY = Double.NEGATIVE_INFINITY;
-        double maxZ = Double.NEGATIVE_INFINITY;
-        for (AABB shape : shapes) {
-            if (shape == null) continue;
-            minX = Math.min(minX, shape.minX);
-            minY = Math.min(minY, shape.minY);
-            minZ = Math.min(minZ, shape.minZ);
-            maxX = Math.max(maxX, shape.maxX);
-            maxY = Math.max(maxY, shape.maxY);
-            maxZ = Math.max(maxZ, shape.maxZ);
-        }
-        if (!Double.isFinite(minX) || !Double.isFinite(maxX)) return null;
+        if (!available) return null;
+        AABB bounds = collisionAabbBounds;
+        if (bounds == null) return null;
         return new BoundingBox(
-                (int) Math.floor(minX), (int) Math.floor(minY), (int) Math.floor(minZ),
-                (int) Math.ceil(maxX) - 1, (int) Math.ceil(maxY) - 1, (int) Math.ceil(maxZ) - 1);
+                (int) Math.floor(bounds.minX), (int) Math.floor(bounds.minY), (int) Math.floor(bounds.minZ),
+                (int) Math.ceil(bounds.maxX) - 1, (int) Math.ceil(bounds.maxY) - 1, (int) Math.ceil(bounds.maxZ) - 1);
     }
 
     private void ensureResolved() {
@@ -349,6 +339,7 @@ final class PieceOccupancy {
                 }
                 occupied = Map.copyOf(blocks);
                 collisionBoxes = List.copyOf(shapes);
+                collisionAabbBounds = unionBounds(collisionBoxes);
                 available = true;
             } catch (RuntimeException ignored) {
                 failed = true;
@@ -417,5 +408,30 @@ final class PieceOccupancy {
         if (AboveColumnClearer.isFallingBlock(state)) return FALLING;
         if (AboveColumnClearer.isCapClutter(state)) return CLUTTER;
         return SOLID;
+    }
+
+    /** 计算碰撞形状的整体包围盒。空形状返回 null，保留原有空模板语义。 */
+    private static AABB unionBounds(List<AABB> shapes) {
+        if (shapes == null || shapes.isEmpty()) return null;
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
+        for (AABB shape : shapes) {
+            if (shape == null) continue;
+            minX = Math.min(minX, shape.minX);
+            minY = Math.min(minY, shape.minY);
+            minZ = Math.min(minZ, shape.minZ);
+            maxX = Math.max(maxX, shape.maxX);
+            maxY = Math.max(maxY, shape.maxY);
+            maxZ = Math.max(maxZ, shape.maxZ);
+        }
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return null;
+        }
+        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 }

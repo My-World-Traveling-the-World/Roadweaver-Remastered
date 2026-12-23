@@ -67,7 +67,6 @@ public final class DeferredInitialRoadConstructionService {
     /** 内存队列不会写入存档，重开时由已存道路和施工台账补回未完工键。 */
     public static void recover(ServerLevel level) {
         if (!isOverworld(level)) return;
-        if (RoadConstructionLedger.backgroundCommitPending(level)) return;
         State state = STATES.computeIfAbsent(level, State::new);
         RoadWorldgenPlanCache.prewarmClasses(level);
         // 启动时文件占用不能被解释成所有道路未施工；tick 会在完整重读后补做恢复。
@@ -143,7 +142,6 @@ public final class DeferredInitialRoadConstructionService {
         if (!isOverworld(level) || !level.getServer().isSameThread()) return 0;
         State state = STATES.get(level);
         if (state == null) return 0;
-        if (RoadConstructionLedger.backgroundCommitPending(level)) return 0;
         if (!RoadConstructionLedger.isAvailable(level)) {
             state.budget.cancel();
             return 0;

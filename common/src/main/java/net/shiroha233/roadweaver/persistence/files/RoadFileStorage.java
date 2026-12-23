@@ -75,7 +75,6 @@ public final class RoadFileStorage {
     }
 
     public static boolean tryCommitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
-        if (RoadConstructionLedger.backgroundCommitPending(level)) return false;
         var existing = STORES.get(level);
         return existing != null && existing.tryCommitConstruction(fingerprint, version, mark);
     }

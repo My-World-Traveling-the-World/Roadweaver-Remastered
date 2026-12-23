@@ -5,12 +5,22 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.planning.RouteRefinementOps;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import java.util.List;
 
 
 /** 按展开数、时间与路径长度限制局部搜索。搜索长度上限覆盖现有接纳层允许的绕行范围。 */
 final class SearchBudgetPolicy {
+    /** 局修搜索及其结构等待共用同一连接恢复截止时间。 */
+    static long remainingRecoveryNanos() {
+        return RouteRefinementOps.remainingRecoveryNanos();
+    }
+
+    static boolean hasRecoveryTime() {
+        return RouteRefinementOps.hasRecoveryTime();
+    }
+
     static void recordLengthCapDiag(double cap,
                                             double chord, double originalLength,
                                             double pathLength, int prunedNodes, int expanded,
