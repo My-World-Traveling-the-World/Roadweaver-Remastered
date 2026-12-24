@@ -35,6 +35,10 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 
 /** 落盘前检查最终带跨度的三维施工体积，不能只检查原始路线。 */
 public final class FinalRoadStructureValidator {
@@ -61,9 +65,7 @@ public final class FinalRoadStructureValidator {
             return ValidationResult.failure("missing-final-validation-input", null);
         }
         SamplingTelemetry.reportRoadTaskOperation("road_structure_snapshot");
-        PlanningSnapshot snapshot = connection == null
-                ? StructureAvoidanceService.requirePlanningSnapshot(level, road)
-                : StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = snapshotForRoad(level, connection, road);
         SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         AccurateHeightSampler sampler = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler, cache, level);
@@ -89,17 +91,33 @@ public final class FinalRoadStructureValidator {
     /** 使用同一最终体积和确有碰撞的保护盒；不要求建筑恰好来自单一的模板导入器。 */
     public static RoadData retainLocalizedSurfaceGaps(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
-        var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        var snapshot = snapshotForRoad(level, connection, road);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
                 prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
         return retainLocalizedSurfaceGaps(snapshot, road, context);
     }
 
+    /** 合路、村口接驳和局修均可能移动最终足迹，终验统一先补齐实际路径的保护证据。 */
+    private static PlanningSnapshot snapshotForRoad(ServerLevel level, StructureConnection connection, RoadData road) {
+        StructureConnection owner = connection;
+        if (owner == null) {
+            if (!road.hasOwnerPair()) return StructureAvoidanceService.requirePlanningSnapshot(level, road);
+            owner = new StructureConnection(PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
+                    PlanningUtils.posFrom2dKey(road.ownerB2dKey()));
+        }
+        var path = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos)
+                .filter(java.util.Objects::nonNull).toList();
+        var cached = StructureAvoidanceService.findCoveredPlanningSnapshot(level, owner, path);
+        if (cached != null) return cached;
+        var prepared = SnapshotOrchestrator.preparePlanningSnapshotForPathAsync(level, owner, path);
+        return PathMetricsOps.awaitPlanningSnapshot(prepared, level.getServer());
+    }
+
     static RoadData retainLocalizedSurfaceGaps(PlanningSnapshot snapshot, RoadData road,
             RoadConstructionVolumePlanner.Context context) {
         var gaps = new LocalizedSurfaceGaps(road);
-        var checks = new VolumeRechecks(snapshot);
+        var checks = new VolumeRechecks(snapshot, context);
         boolean allLocal = RoadConstructionVolumePlanner.visitForStructures(road, context, snapshot, volume -> {
             if (!isRoadBodyVolume(volume.kind())) return true;
             Collision hit = checks.find(volume);
@@ -194,7 +212,7 @@ public final class FinalRoadStructureValidator {
                 audit.visitTemplatePier(snapshot, volume);
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
-            Collision hit = checks == null ? findCollision(snapshot, volume) : checks.find(volume);
+            Collision hit = checks == null ? findCollision(snapshot, volume, context) : checks.find(volume);
             if (hit == null) return true;
             collision.set(hit);
             return false;
@@ -208,16 +226,47 @@ public final class FinalRoadStructureValidator {
     }
 
     /** 端点归属允许普通路与既有村道平接。重建路幅后仍要复核路面上方的真实建筑。 */
-    private static Collision findCollision(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.ColumnVolume volume) {
+    private static Collision findCollision(PlanningSnapshot snapshot,
+            RoadConstructionVolumePlanner.ColumnVolume volume, RoadConstructionVolumePlanner.Context context) {
         OwnedStructureBox owned = switch (volume.kind()) {
-            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP -> snapshot.findFallingCapCollision(
-                    volume.x(), volume.z(), volume.minY(), volume.maxY());
+            case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP ->
+                    findFallingCollision(snapshot, volume, context);
             default -> snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(),
                     volume.maxY(), volume.villageMinY());
         };
         if (owned == null) return null;
         return new Collision(volume.segmentIndex(), volume.kind(), volume.representativePos(),
                 volume.minY(), volume.maxY(), owned.owner(), owned.box());
+    }
+
+    /** 模板先定位潜在碰撞，再按施工相同的实际列扫描，天然岩盖会阻止上方落块被移除。 */
+    private static OwnedStructureBox findFallingCollision(PlanningSnapshot snapshot,
+            RoadConstructionVolumePlanner.ColumnVolume volume, RoadConstructionVolumePlanner.Context context) {
+        var potential = snapshot.findFallingCapCollision(volume.x(), volume.z(), volume.minY(), volume.maxY());
+        if (potential == null || context == null || !context.hasBlockEvidence()) return potential;
+        int firstProtectedY = volume.minY();
+        while (firstProtectedY < volume.maxY() && snapshot.findFallingCapCollision(
+                volume.x(), volume.z(), firstProtectedY, firstProtectedY) == null) firstProtectedY++;
+        final int protectedY = firstProtectedY;
+        // 未落地模板仍会覆盖天然方块。只用所有结构盒之外的天然岩盖作停止证据，
+        // 到达已确认结构落块的一层时继续保留保护，不能因原始噪声列为空而放行。
+        boolean[] fallingChain = {false};
+        var scan = AboveColumnClearer.inspectFallingCap(
+                new BlockPos(volume.x(), volume.minY() - 1, volume.z()), 1, protectedY + 1, protectedY + 1,
+                y -> {
+                    if (y == protectedY) return net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState();
+                    // 已进入落块链时，尚未落地的模板内部不能充当确定的空气断点。
+                    if (snapshot.insideAnyStructureBox(volume.x(), volume.z(), y, y))
+                        return fallingChain[0] ? net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState()
+                                : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+                    var state = context.blockAt().get(new BlockPos(volume.x(), y, volume.z()));
+                    if (AboveColumnClearer.isFallingBlock(state)) fallingChain[0] = true;
+                    return state;
+                });
+        for (var removal : scan.removals()) {
+            if (removal.getY() == protectedY) return potential;
+        }
+        return null;
     }
 
     /**
@@ -227,15 +276,21 @@ public final class FinalRoadStructureValidator {
     static final class VolumeRechecks {
         private static final int CAPACITY = 65_536;
         private final PlanningSnapshot snapshot;
+        private final RoadConstructionVolumePlanner.Context context;
         private final java.util.Set<RoadConstructionVolumePlanner.ColumnVolume> safe = new java.util.HashSet<>();
         private int checks;
 
-        VolumeRechecks(PlanningSnapshot snapshot) { this.snapshot = snapshot; }
+        VolumeRechecks(PlanningSnapshot snapshot) { this(snapshot, null); }
+
+        VolumeRechecks(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.Context context) {
+            this.snapshot = snapshot;
+            this.context = context;
+        }
 
         Collision find(RoadConstructionVolumePlanner.ColumnVolume volume) {
             if (safe.contains(volume)) return null;
             checks++;
-            Collision hit = findCollision(snapshot, volume);
+            Collision hit = findCollision(snapshot, volume, context);
             if (hit == null && safe.size() < CAPACITY) safe.add(volume);
             return hit;
         }
@@ -273,7 +328,7 @@ public final class FinalRoadStructureValidator {
 
         void visitTemplatePier(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.ColumnVolume volume) {
             // 独立墩会在保护前截停，这里只留下结构占地证据，决策仍由桥面实体和净空决定。
-            if (firstProtectedTemplatePier == null) firstProtectedTemplatePier = findCollision(snapshot, volume);
+            if (firstProtectedTemplatePier == null) firstProtectedTemplatePier = findCollision(snapshot, volume, null);
         }
 
         Collision firstProtectedTemplatePier() {
@@ -303,7 +358,7 @@ public final class FinalRoadStructureValidator {
                                                       StreamsReflowingCompat.SamplingSession streams) {
         if (level == null || road == null || road.roadSegmentList().size() < 3) return null;
         if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return road;
-        var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        var snapshot = snapshotForRoad(level, connection, road);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
                 prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
@@ -317,7 +372,7 @@ public final class FinalRoadStructureValidator {
         RoadData current = road;
         int count = road.roadSegmentList().size();
         var marked = new java.util.BitSet(count);
-        var checks = new VolumeRechecks(snapshot);
+        var checks = new VolumeRechecks(snapshot, context);
         while (true) {
             // 施工体积先全扫一次，坡道真的改变并产生新碰撞时才需要新一轮。
             var additions = new java.util.BitSet(count);
@@ -510,7 +565,9 @@ public final class FinalRoadStructureValidator {
         boolean record(FinalRoadStructureValidator.Collision collision) {
             int i = collision.segmentIndex();
             // 连桥模板、隧道断面和端口有站外体素，不能靠掩掉中间一站保证不重叠。
-            if (collision.kind() != RoadConstructionVolumePlanner.Kind.ROAD || i < 2 || i >= spans.size() - 2
+            boolean ordinary = collision.kind() == RoadConstructionVolumePlanner.Kind.ROAD
+                    || collision.kind() == RoadConstructionVolumePlanner.Kind.ROAD_FALLING_CAP;
+            if (!ordinary || i <= 0 || i >= spans.size() - 1
                     || spans.preserveGradeAt(i) || spans.directCrossingAt(i) || spans.tunnelAt(i)
                     || spans.networkReuseAt(i)) return false;
             hit.set(i);

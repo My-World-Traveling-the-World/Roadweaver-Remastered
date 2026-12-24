@@ -40,7 +40,16 @@ final class LoadedWaystoneObstacles {
 
     /** 服务端线程先固定实时状态。空集合表示已确认无传送石，只有未加载的区块记为 null。 */
     void capture(StructureConnection connection, LongFunction<Set<OwnedStructureBox>> readLive) {
-        for (long key : corridors.computeIfAbsent(connection, LoadedWaystoneObstacles::corridor)) {
+        capture(connection, corridor(connection), readLive);
+    }
+
+    /** 改线按真实新增走廊补查，不能继续把两端弦线当成绕行段的传送石证据。 */
+    void capture(StructureConnection connection, Collection<Long> chunks,
+            LongFunction<Set<OwnedStructureBox>> readLive) {
+        var covered = corridors.computeIfAbsent(connection,
+                ignored -> new it.unimi.dsi.fastutil.longs.LongOpenHashSet());
+        covered.addAll(chunks);
+        for (long key : chunks) {
             if (!byChunk.containsKey(key)) byChunk.put(key, readLive.apply(key));
         }
     }

@@ -4,6 +4,8 @@ package net.shiroha233.roadweaver.pathfinding.terrain.region;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileFileStorage;
 import org.slf4j.Logger;
@@ -30,9 +32,11 @@ public final class CoarseTerrainTileCache {
     private static final int MEMORY_CAPACITY = RoadConstants.COARSE_TERRAIN_TILE_CACHE_MAX_ENTRIES;
     private static final int MEMORY_SHARD_COUNT = 16;
     private static final int DEFAULT_IN_FLIGHT_TIMEOUT_MS = 3_000;
+    private record PendingLoad(Thread owner, CompletableFuture<CoarseTerrainTile> result) {}
+
     /** 在途表与内存瓦片一起换代，请求从入口到发布始终持有同一世界会话。 */
     private static final class CacheState {
-        final ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> inFlight =
+        final ConcurrentHashMap<CoarseTerrainTileKey, PendingLoad> inFlight =
                 new ConcurrentHashMap<>();
         final ConcurrentHashMap<CoarseTerrainTileKey, Integer> activeLoaders = new ConcurrentHashMap<>();
         final LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = createMemoryShards();
@@ -119,7 +123,7 @@ public final class CoarseTerrainTileCache {
         return state == request;
     }
 
-    /** 同键请求复用在途瓦片加载，加载停滞时按有界等待契约接管。 */
+    /** 同键请求共享结果，轮询检查取消和世界换代，只有失去执行线程的认领才允许接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
         return coordinateInFlight(state, key, loader);
@@ -129,11 +133,16 @@ public final class CoarseTerrainTileCache {
                                                        Supplier<CoarseTerrainTile> loader) {
         ensureCurrentGeneration(request);
         CompletableFuture<CoarseTerrainTile> future = new CompletableFuture<>();
-        CompletableFuture<CoarseTerrainTile> existing = request.inFlight.putIfAbsent(key, future);
-        if (existing != null) {
+        PendingLoad pending = new PendingLoad(Thread.currentThread(), future);
+        boolean takeover = false;
+        while (true) {
+            PendingLoad existing = request.inFlight.putIfAbsent(key, pending);
+            if (existing == null) {
+                if (takeover) TIMING_IN_FLIGHT_TAKEOVERS.incrementAndGet();
+                break;
+            }
             if (OWNED_KEYS.get().contains(key)) {
                 // 同线程递归会等待自己的future，应立即失败。
-
                 throw new IllegalStateException("recursive coarse tile request on the same thread: " + key);
             }
             AwaitResult awaited = awaitExisting(request, key, existing);
@@ -143,15 +152,7 @@ public final class CoarseTerrainTileCache {
                 case FAILED:
                     return null;
                 case TAKE_OVER:
-                    // 成功移除停滞项后由当前线程接管加载；另一线程先接管时对其结果再做一次有界等待。
-                    CompletableFuture<CoarseTerrainTile> raced = request.inFlight.putIfAbsent(key, future);
-                    if (raced != null) {
-                        AwaitResult second = awaitExisting(request, key, raced);
-                        if (second.outcome() == AwaitOutcome.COMPLETED) return second.tile();
-                        return null;
-                    }
-                    TIMING_IN_FLIGHT_TAKEOVERS.incrementAndGet();
-                    break;
+                    takeover = true;
             }
         }
 
@@ -178,40 +179,42 @@ public final class CoarseTerrainTileCache {
         } finally {
             if (loaderStarted) finishLoader(request, key);
             OWNED_KEYS.get().remove(key);
-            request.inFlight.remove(key, future);
+            request.inFlight.remove(key, pending);
         }
     }
 
     private static AwaitResult awaitExisting(CacheState request, CoarseTerrainTileKey key,
-                                             CompletableFuture<CoarseTerrainTile> existing) {
+                                             PendingLoad existing) {
         TIMING_IN_FLIGHT_WAITS.incrementAndGet();
         long timeoutMs = inFlightTimeoutMs();
-        try {
-            CoarseTerrainTile tile = existing.get(timeoutMs, TimeUnit.MILLISECONDS);
+        while (true) {
             ensureCurrentGeneration(request);
-            return new AwaitResult(AwaitOutcome.COMPLETED, tile);
-        } catch (TimeoutException timedOut) {
-            TIMING_IN_FLIGHT_TIMEOUTS.incrementAndGet();
-            // 加载者长期停滞时尝试移除并接管；原加载者已完成导致移除失败时返回缓存未命中。
-
-            if (request.inFlight.remove(key, existing)) {
-                return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
+            long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(timeoutMs),
+                    ConnectionRecoveryBudget.remainingNanos());
+            try {
+                CoarseTerrainTile tile = existing.result().get(waitNanos, TimeUnit.NANOSECONDS);
+                ensureCurrentGeneration(request);
+                return new AwaitResult(AwaitOutcome.COMPLETED, tile);
+            } catch (TimeoutException timedOut) {
+                TIMING_IN_FLIGHT_TIMEOUTS.incrementAndGet();
+                // 只结束当前连接的等待，其他连接仍共享原加载者及其结果。
+                if (ConnectionRecoveryBudget.remainingNanos() <= 0L) {
+                    RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+                    return new AwaitResult(AwaitOutcome.FAILED, null);
+                }
+                // 精采本身可耗时数十秒。等待间隔只用于检查状态，不能据此判定仍存活的加载者失活。
+                if (!existing.owner().isAlive() && request.inFlight.remove(key, existing)) {
+                    existing.result().completeExceptionally(new CancellationException("粗瓦片加载线程已退出"));
+                    return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException("等待粗采样瓦片时被中断");
+            } catch (Throwable failed) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failed);
+                // 加载异常沿用未命中契约，原加载者退出后允许下一次请求重新认领。
+                return new AwaitResult(AwaitOutcome.FAILED, null);
             }
-            // 生产线程可能恰在超时边界完成并已从 inFlight 移除；先回读内存或 future，不能静默返回空洞。
-            CoarseTerrainTile finished = getMemory(request, key);
-            if (finished == null) {
-                try { finished = existing.getNow(null); } catch (RuntimeException ignored) { finished = null; }
-            }
-            if (finished != null) return new AwaitResult(AwaitOutcome.COMPLETED, finished);
-            return new AwaitResult(AwaitOutcome.FAILED, null);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("等待粗采样瓦片时被中断");
-        } catch (Throwable failed) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failed);
-            // 加载异常沿用未命中契约，允许调用方后续重试。
-
-            return new AwaitResult(AwaitOutcome.FAILED, null);
         }
     }
 
@@ -231,7 +234,7 @@ public final class CoarseTerrainTileCache {
     public static void clearAll() {
         CacheState previous = state;
         state = new CacheState();
-        previous.inFlight.values().forEach(future -> future.cancel(false));
+        previous.inFlight.values().forEach(pending -> pending.result().cancel(false));
     }
 
     @SuppressWarnings("unchecked")

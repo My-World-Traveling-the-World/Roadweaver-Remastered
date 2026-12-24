@@ -26,6 +26,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureOwnerKey;
+import net.shiroha233.roadweaver.pathlogic.tunnel.HalfOpenTunnelRecovery;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -90,6 +91,8 @@ final class RoadStructureFinalizer {
         }
 
         private RoadData run() {
+            // 防进水断面恢复独立于建筑避让开关，先用完整施工候选再进入结构重试。
+            recoverWetHalfOpen();
             for (int attempt = 0; attempt <= 3; attempt++) {
                 structureValidation = FinalRoadStructureValidator.validate(level, connection, rd, cache, streams);
                 SamplingTelemetry.advanceCurrentRoadTask(940, "road_structure_validation");
@@ -117,6 +120,15 @@ final class RoadStructureFinalizer {
             refreshPlanningSnapshotIfNeeded();
             recordValidation();
             return structureValidation.safe() ? rd : rejectRoad();
+        }
+
+        /** 侧壁隐水可能未出现在表面水验中。先比较闭洞，整路复验失败仍保留原稿。 */
+        private void recoverWetHalfOpen() {
+            rd = HalfOpenTunnelRecovery.recover(level, rd, cache, streams, closed ->
+                    !ConnectionDeletionService.shouldAbort(level, connection)
+                            && RoadPathCalculator.hasBuildableConstructionHeight(closed, level, cache)
+                            && FinalRoadWaterValidator.validate(level, closed, cache, streams).safe()
+                            && FinalRoadStructureValidator.validate(level, connection, closed, cache, streams).safe());
         }
 
         private void logCollision(int attempt, FinalRoadStructureValidator.Collision collision) {

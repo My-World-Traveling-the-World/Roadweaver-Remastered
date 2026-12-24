@@ -61,12 +61,12 @@ public final class PathMetricsOps {
         return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
     }
 
-    public static void awaitPlanningSnapshot(CompletableFuture<Void> future) {
-        awaitPlanningSnapshot(future, null);
+    public static <T> T awaitPlanningSnapshot(CompletableFuture<T> future) {
+        return awaitPlanningSnapshot(future, null);
     }
 
     /** 服务端线程等待时仍要处理后台回投的快照任务，直接 get 会阻塞它自己的完成条件。 */
-    public static void awaitPlanningSnapshot(CompletableFuture<Void> future, MinecraftServer server) {
+    public static <T> T awaitPlanningSnapshot(CompletableFuture<T> future, MinecraftServer server) {
         long startedAt = System.nanoTime();
         long budgetMs = snapshotWaitTimeoutMs();
         boolean serverThread = server != null && server.isSameThread();
@@ -79,7 +79,7 @@ public final class PathMetricsOps {
                 server.managedBlock(() -> future.isDone() || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
             }
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
-            future.get(Math.max(0L, budgetMs - elapsedMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+            return future.get(Math.max(0L, budgetMs - elapsedMs), java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException timedOut) {
             result = "timeout";
             future.cancel(true);

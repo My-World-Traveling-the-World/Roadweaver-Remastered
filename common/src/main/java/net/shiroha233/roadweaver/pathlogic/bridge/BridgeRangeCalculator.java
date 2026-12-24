@@ -93,19 +93,32 @@ public final class BridgeRangeCalculator {
             }
         }
 
+        // 保护站先切断真实桥跨，后续可选合并和限长均以实际会施工的区间为准。
+        bridgeRanges = splitAtProtectedGaps(bridgeRanges, protectedGaps);
         if (!bridgeRanges.isEmpty()) {
             bridgeRanges.sort(Comparator.comparingInt(o -> o[0]));
+            // 先确定不可拆的连续实跨，再考虑短滩合并，避免后来重叠的跨度把已合桥扩成超长。
+            List<int[]> continuousRanges = new ArrayList<>();
+            for (int[] range : bridgeRanges) {
+                if (continuousRanges.isEmpty()
+                        || range[0] > continuousRanges.getLast()[1] + 1) continuousRanges.add(range);
+                else continuousRanges.getLast()[1] = Math.max(continuousRanges.getLast()[1], range[1]);
+            }
+            bridgeRanges = continuousRanges;
 
             List<int[]> merged = new ArrayList<>();
             int[] cur = bridgeRanges.get(0);
             int mergeGap = settings.mergeGap();
             for (int idx = 1; idx < bridgeRanges.size(); idx++) {
                 int[] nxt = bridgeRanges.get(idx);
-                // 正间隔由陆地接坡负责，仅合并配置允许的短滩间隔，防止邻桥出现断开的桥面。
-
-                if (nxt[0] <= cur[1] + 1
-                        || (nxt[0] - cur[1] - 1 <= mergeGap
-                        && endpointDistance(middlePositions, cur[1], nxt[0]) <= mergeGap)) {
+                // 跨短滩的合并属于可选几何，不能使两座合规桥变成超长拒建。
+                int gapStation = protectedGaps.nextSetBit(cur[1] + 1);
+                boolean protectedBetween = gapStation >= 0 && gapStation < nxt[0];
+                boolean withinLimit = maxLenBlocks <= 0 || estimateRangeLengthBlocks(
+                        middlePositions, cur[0], Math.max(cur[1], nxt[1])) <= maxLenBlocks;
+                if (!protectedBetween && withinLimit
+                        && nxt[0] - cur[1] - 1 <= mergeGap
+                        && endpointDistance(middlePositions, cur[1], nxt[0]) <= mergeGap) {
                     cur[1] = Math.max(cur[1], nxt[1]);
                 } else {
                     merged.add(cur);
@@ -113,9 +126,6 @@ public final class BridgeRangeCalculator {
                 }
             }
             merged.add(cur);
-            // 保护缺口本身不施工。合并后再切开，防止短间隔规则重连缺口，并按两侧实际桥跨分别限长。
-            merged = splitAtProtectedGaps(merged, protectedGaps);
-
             List<int[]> filteredByMaxLen = new ArrayList<>();
             for (int[] r : merged) {
                 if (maxLenBlocks <= 0) {

@@ -1,4 +1,6 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-24：瓦片等待与并行修坡共用连接预算，瓦片截止沿用失败分类；新增三处既有方向导入。
+# 2026-12-24：闭洞恢复复用河流水体、道路跨度、列缓存和取消工具，终验共用落块清障与快照等待；新增七处既有方向导入。
 # 2026-12-24：水域与建筑终验直接上报既有运行期进度，pathlogic -> runtime 增加两处导入，依赖方向保持原有关系。
 # 2026-12-21：全链路诊断终态字段由 pathlogic.core.RoadCandidateFinish 输出，复用既有 util 依赖边。
 # 2026-12-21：地形录制复用指纹与粗稿类型；局修共享预算与三处短坡额度；施工预热及耗时接入既有边。
@@ -100,21 +102,21 @@ pathfinding -> core 41
 pathfinding -> generation 6
 pathfinding -> pathlogic 14
 pathfinding -> persistence 3
-pathfinding -> runtime 14
-pathfinding -> util 4
-pathlogic -> compat 25
+pathfinding -> runtime 15
+pathfinding -> util 5
+pathlogic -> compat 26
 pathlogic -> config 92
-pathlogic -> core 374
-pathlogic -> decoration 30
+pathlogic -> core 376
+pathlogic -> decoration 31
 pathlogic -> generation 19
-pathlogic -> pathfinding 92
+pathlogic -> pathfinding 93
 pathlogic -> persistence 22
-pathlogic -> planning 30
+pathlogic -> planning 31
 pathlogic -> runtime 27
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 47
+pathlogic -> util 48
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 38
@@ -141,7 +143,7 @@ planning -> pathlogic 63
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
-planning -> runtime 27
+planning -> runtime 28
 planning -> search 1
 planning -> solverbridge 10
 planning -> topology 2

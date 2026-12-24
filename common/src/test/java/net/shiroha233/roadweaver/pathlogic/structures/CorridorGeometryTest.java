@@ -27,6 +27,116 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CorridorGeometryTest {
 
     @Test
+    void detourWaystonesUseTheActualNewChunksAndKeepLiveEmptyEvidence() {
+        var road = new StructureConnection(BlockPos.ZERO, new BlockPos(48, 64, 0));
+        long liveKey = ChunkPos.asLong(-30, -25);
+        long savedKey = ChunkPos.asLong(-29, -25);
+        long emptyKey = ChunkPos.asLong(-28, -25);
+        var liveStone = new OwnedStructureBox(new StructureOwnerKey(liveKey, "waystones:waystone"),
+                new BoundingBox(-480, 64, -400, -480, 65, -400));
+        var savedStone = new OwnedStructureBox(new StructureOwnerKey(savedKey, "waystones:waystone"),
+                new BoundingBox(-464, 64, -400, -464, 65, -400));
+        var batch = new LoadedWaystoneObstacles();
+        var captured = new LongOpenHashSet();
+        batch.capture(road, Set.of(liveKey, savedKey, emptyKey), key -> {
+            assertTrue(captured.add(key));
+            if (key == liveKey) return Set.of(liveStone);
+            if (key == emptyKey) return Set.of();
+            return null;
+        });
+        assertEquals(Set.of(liveKey, savedKey, emptyKey), captured);
+        var boxes = batch.resolve(road, missing -> {
+            assertEquals(Set.of(savedKey), Set.copyOf(missing), "只补读未加载区块，实时空结果不可被旧存档覆盖");
+            return Map.of(savedKey, Set.of(savedStone));
+        });
+        assertEquals(Set.of(liveStone, savedStone), boxes);
+        assertEquals(captured, batch.coveredChunks(road));
+        assertFalse(batch.coveredChunks(road).contains(0L), "绕行增量不会凭空证明尚未扫描的原弦线");
+    }
+
+    @Test
+    void evictedBaselineStillCarriesItsBoxesAndCoverageIntoPublication() {
+        var road = new StructureConnection(BlockPos.ZERO, new BlockPos(640, 64, 0));
+        var original = waystone(10);
+        var baseline = PlanningSnapshot.forRoute(road, Set.of(original), Set.of(), Set.of(1L))
+                .forceVerticalOwner(original.owner());
+        var plan = new RouteStartPlan(road, Set.of(), Set.of(2L), baseline);
+        var retained = plan.retainPreviousSnapshot(null);
+        var added = waystone(20);
+        var published = PlanningSnapshot.merge(
+                road, retained, Set.of(added), plan.starts(), plan.coveredCandidateChunks());
+        assertEquals(Set.of(original, added), published.boxes());
+        assertEquals(LongSet.of(1L, 2L), published.coveredCandidateChunks());
+        assertEquals(Set.of(original.owner()), published.forcedVerticalOwners());
+    }
+
+    @Test
+    void replacingTheCacheDuringResolutionRetainsBothIndependentUpdates() {
+        var road = new StructureConnection(BlockPos.ZERO, new BlockPos(640, 64, 0));
+        var original = waystone(10);
+        var concurrent = waystone(20);
+        var baseline = PlanningSnapshot.forRoute(road, Set.of(original), Set.of(), Set.of(1L))
+                .forceVerticalOwner(original.owner());
+        var current = PlanningSnapshot.forRoute(road, Set.of(concurrent), Set.of(), Set.of(2L))
+                .forceVerticalOwner(concurrent.owner());
+        var plan = new RouteStartPlan(road, Set.of(), Set.of(3L), baseline);
+        var combined = plan.retainPreviousSnapshot(current);
+        assertEquals(Set.of(original, concurrent), combined.boxes());
+        assertEquals(LongSet.of(1L, 2L), combined.coveredCandidateChunks());
+        assertEquals(Set.of(original.owner(), concurrent.owner()), combined.forcedVerticalOwners());
+        assertEquals(Set.of(original), baseline.boxes(), "批次基准快照始终不可变");
+        assertEquals(Set.of(concurrent), current.boxes());
+    }
+
+    @Test
+    void atomicPublicationRestoresEvictedEvidenceAlongsideNewWaystones() {
+        var road = new StructureConnection(new BlockPos(160_000, 64, 0), new BlockPos(160_640, 64, 0));
+        var key = new RouteKey("roadweaver:publication_regression", 987_654_321L, 1L, 2L);
+        var original = waystone(10_010);
+        var added = waystone(10_020);
+        var baseline = PlanningSnapshot.forRoute(road, Set.of(original), Set.of(), Set.of(1L));
+        var plan = new RouteStartPlan(road, Set.of(), Set.of(2L), baseline);
+        long chunk = added.owner().startChunkKey();
+        var previousChunk = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(chunk);
+        try {
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(key, baseline);
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(key);
+            var prepared = SnapshotOrchestrator.mergeRoute(null, key, plan, Set.of(added));
+            var published = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(key);
+            assertEquals(Set.of(original, added), published.boxes());
+            assertEquals(LongSet.of(1L, 2L), published.coveredCandidateChunks());
+            assertTrue(StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(chunk).boxes.contains(added));
+            var result = java.util.concurrent.CompletableFuture.completedFuture(prepared);
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(key);
+            org.junit.jupiter.api.Assertions.assertSame(prepared,
+                    net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.awaitPlanningSnapshot(result),
+                    "已发布结果直接交给终验，不再依赖可淘汰缓存");
+        } finally {
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(key);
+            StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.remove(key);
+            StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.remove(key);
+            if (previousChunk == null) StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(chunk);
+            else StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(chunk, previousChunk);
+        }
+    }
+
+    @Test
+    void coverageIncludesEveryChunkBetweenSparsePathPointsAndAnyDetour() {
+        var road = new StructureConnection(new BlockPos(-480, 64, -400), new BlockPos(160, 64, -400));
+        var line = new LinkedHashSet<Long>();
+        PathCorridorBuilder.addChunkLine(line, -30, -25, 10, -25);
+        var covered = fullDisks(line, LongSet.of());
+        var snapshot = PlanningSnapshot.forRoute(road, Set.of(), Set.of(), covered);
+        assertTrue(PathCorridorBuilder.coversPath(snapshot, List.of(road.from(), road.to())));
+        assertFalse(PathCorridorBuilder.coversPath(snapshot,
+                List.of(road.from(), new BlockPos(0, 64, 400), road.to())));
+        covered.remove(ChunkPos.asLong(-10, -25));
+        var missing = PlanningSnapshot.forRoute(road, Set.of(), Set.of(), covered);
+        assertFalse(PathCorridorBuilder.coversPath(missing, List.of(road.from(), road.to())),
+                "端点均覆盖也不能漏掉中间跨过的区块");
+    }
+
+    @Test
     void overlappingCorridorsReadEachChunkOnceAndKeepOnlyTheirOwnWaystones() {
         var west = new StructureConnection(new BlockPos(-640, 64, 0), BlockPos.ZERO);
         var east = new StructureConnection(BlockPos.ZERO, new BlockPos(640, 64, 0));

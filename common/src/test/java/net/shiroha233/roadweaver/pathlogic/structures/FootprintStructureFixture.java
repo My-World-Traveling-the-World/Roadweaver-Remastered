@@ -44,6 +44,21 @@ public final class FootprintStructureFixture {
         return buildings(List.of(buildingBlock), state);
     }
 
+    /** 端点模板会把原始空气填成落块链，上方另一座建筑仍需保护。 */
+    public static PlanningSnapshot unplacedEndpointFallingChain() {
+        var endpoint = new StructureOwnerKey(0L, "minecraft:village_plains");
+        var other = new StructureOwnerKey(1L, "test:roof");
+        var blocks = new HashMap<BlockPos, BlockState>();
+        for (int y = 69; y <= 72; y++) blocks.put(new BlockPos(10, y, 0), Blocks.GRAVEL.defaultBlockState());
+        var above = new BlockPos(10, 73, 0);
+        var connection = new StructureConnection(new BlockPos(-50, 64, 20), new BlockPos(50, 64, 20));
+        return PlanningSnapshot.forRoute(connection, List.of(
+                new OwnedStructureBox(endpoint, new BoundingBox(10, 69, 0, 10, 72, 0), blocks),
+                new OwnedStructureBox(other, BoundingBox.fromCorners(above, above),
+                        Map.of(above, Blocks.GRAVEL.defaultBlockState()))),
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(endpoint));
+    }
+
     /** 城堡村北缘取自09278存档，只留墙脚一格，防止上层墙掩盖净空起算高度错误。 */
     public static PlanningSnapshot fortEntrance() {
         var owner = new StructureOwnerKey(ChunkPos.asLong(115, 29),

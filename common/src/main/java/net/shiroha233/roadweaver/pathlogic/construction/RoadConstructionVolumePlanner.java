@@ -134,6 +134,9 @@ public final class RoadConstructionVolumePlanner {
                           ServerLevel level,
                           TunnelStationRoles.Ground originalTunnelGround,
                           TunnelConstructionVolumes.BlockLookup blockAt) {
+        private static final TunnelConstructionVolumes.BlockLookup HEIGHT_ONLY_BLOCKS =
+                position -> Blocks.STONE.defaultBlockState();
+
         public Context(ModConfig config,
                        TerrainHeight terrain,
                        WatercourseLookup watercourse,
@@ -166,7 +169,12 @@ public final class RoadConstructionVolumePlanner {
             templateBridgeProvider = templateBridgeProvider == null
                     ? station -> TemplateBridgePlan.none() : templateBridgeProvider;
             // 旧的纯高度夹具保持干燥几何语义，真实世界入口始终提供受候选精采范围约束的方块读取。
-            blockAt = blockAt == null ? position -> Blocks.STONE.defaultBlockState() : blockAt;
+            blockAt = blockAt == null ? HEIGHT_ONLY_BLOCKS : blockAt;
+        }
+
+        /** 纯高度输入的默认岩石只用于几何推导，不能据此证明某层天然岩盖实际存在。 */
+        public boolean hasBlockEvidence() {
+            return blockAt != HEIGHT_ONLY_BLOCKS;
         }
 
         public static Context forWorld(ServerLevel level,
@@ -179,6 +187,7 @@ public final class RoadConstructionVolumePlanner {
         public static Context forWorld(ServerLevel level, AccurateHeightSampler sampler,
                                        StreamsReflowingCompat.SamplingSession streams,
                                        Map<Long, AccurateHeightSample> prefetched, PlanningSnapshot snapshot) {
+            var config = ConfigService.captureRouteSettings();
             var samples = new ExactColumnReads(prefetched, sampler::cachedSample);
             var saved = SavedRoadChunks.readMissingColumns(level, prefetched.keySet());
             TerrainHeight actualGround = (x, z) -> {
@@ -202,7 +211,7 @@ public final class RoadConstructionVolumePlanner {
             };
             // 世界入口冻结本轮配置，后续枚举持续读取同一份快照。
             return new Context(
-                    ConfigService.captureRouteSettings(),
+                    config,
                     (x, z) -> Math.max(cachedSurfaceHeight(level, sampler, samples, x, z), actualGround.sample(x, z)),
                     (x, z) -> cachedOceanFloor(level, samples, x, z),
                     (x, z) -> {
@@ -236,7 +245,8 @@ public final class RoadConstructionVolumePlanner {
                                  : Math.max(sample.worldSurfaceWg(), actual);
                      }, (x, z, roofY) -> {
                          throw new PlanningSnapshotUnavailableException("最终洞口角色缺少候选精采列 x=" + x + " z=" + z);
-                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot, saved));
+                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot, saved,
+                             config.structureAvoidanceEnabled()));
         }
 
         private static int cachedSurfaceHeight(ServerLevel level, AccurateHeightSampler sampler,

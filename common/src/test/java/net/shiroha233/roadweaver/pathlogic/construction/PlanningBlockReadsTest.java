@@ -22,12 +22,24 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
+import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
+import net.shiroha233.roadweaver.pathlogic.tunnel.HalfOpenTunnelRecovery;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 真实forWorld接线与局部原始列缓存共同受测，任何隐式申请区块都会立即失败。 */
@@ -101,6 +113,144 @@ final class PlanningBlockReadsTest {
                 StreamsReflowingCompat.openSession(null), Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
         assertThrows(PlanningSnapshotUnavailableException.class, () -> legacy.blockAt().optionalBlocked(road, POSITION),
                 "缺保护快照不能以默认无保护继续铺玻璃");
+    }
+
+    @Test
+    void disablingBuildingAvoidanceNeedsNoSnapshotAndKeepsTheCapturedSetting() throws Exception {
+        var level = level();
+        level.chunks.chunk.blocks = position -> Blocks.STONE.defaultBlockState();
+        var config = new ModConfig();
+        config.structurePrediction().setStructureAvoidanceEnabled(false);
+        RoadConstructionVolumePlanner.Context context;
+        try (var ignored = ConfigService.useRouteSettings(config)) {
+            context = RoadConstructionVolumePlanner.Context.forWorld(level, allocate(AccurateHeightSampler.class),
+                    StreamsReflowingCompat.openSession(null), Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
+        }
+        config.structurePrediction().setStructureAvoidanceEnabled(true);
+        var road = new RoadData(1, 0, List.of(), List.of(), List.of(), List.of(), List.of(),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        assertFalse(context.blockAt().optionalBlocked(road, POSITION),
+                "关闭普通建筑避让的候选不应请求本来就未创建的建筑快照");
+        assertThrows(PlanningSnapshotUnavailableException.class,
+                () -> context.blockAt().optionalBlocked(road, POSITION.east()),
+                "关闭建筑避让仍要求当前列具有真实采样授权");
+        level.chunks.chunk.blocks = position -> Blocks.CHEST.defaultBlockState();
+        assertTrue(context.blockAt().optionalBlocked(road, POSITION), "方块实体仍独立保护");
+        level.chunks.chunk.blocks = position -> Blocks.BEDROCK.defaultBlockState();
+        assertTrue(context.blockAt().optionalBlocked(road, POSITION), "基岩仍独立保护");
+        var upper = new BlockState(Blocks.STONE, new it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap<>(),
+                com.mojang.serialization.MapCodec.unit(Blocks.STONE::defaultBlockState)) {
+            @Override public net.minecraft.core.Holder<Block> getBlockHolder() {
+                return net.minecraft.core.Holder.Reference.createStandAlone(
+                        net.minecraft.core.registries.BuiltInRegistries.BLOCK.holderOwner(),
+                        net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK,
+                                net.minecraft.resources.ResourceLocation.parse("waystones:waystone")));
+            }
+        };
+        assertFalse(upper.hasBlockEntity(), "夹具明确模拟无方块实体的上半部");
+        level.chunks.chunk.blocks = position -> upper;
+        assertTrue(context.blockAt().optionalBlocked(road, POSITION), "传送石上半部按方块归属独立保护");
+        level.chunks.chunk.blocks = position -> Blocks.STONE.defaultBlockState();
+        var shape = tannyjung.tanshugetrees_handcode.systems.Caches.TreeShape.data;
+        try {
+            tannyjung.tanshugetrees_handcode.systems.Caches.TreeShape.data = new short[]{1143, 0, 0, 0};
+            assertTrue(HugeTreeReservation.reserveResult(level, "trees/guard", POSITION, null, -1).reserved());
+            assertTrue(context.blockAt().optionalBlocked(road, POSITION), "巨树预留仍独立保护");
+        } finally {
+            tannyjung.tanshugetrees_handcode.systems.Caches.TreeShape.data = shape;
+            HugeTreeReservation.clearForLevel(level);
+        }
+        assertFalse(context.blockAt().optionalBlocked(road, POSITION), "释放树预留后普通石列继续可用");
+    }
+
+    @Test
+    void disabledBuildingsStillCheckTheRealWallPort(@TempDir java.nio.file.Path folder) throws Exception {
+        var source = folder.resolve("WallRoadApi.java");
+        java.nio.file.Files.writeString(source, """
+                package local.plaincraft.greatwall.api;
+                public final class WallRoadApi {
+                    public static boolean blocks(int x, int y, int z) { return x == -1 && z == 16 && y == 65; }
+                    public static boolean biomeExcludesRoad(int x, int z) { return false; }
+                }
+                """);
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-encoding", "UTF-8", "-proc:none", "-d", folder.toString(), source.toString()));
+        var classes = RoadConstructionVolumePlanner.class.getProtectionDomain().getCodeSource().getLocation();
+        var guardClasses = net.shiroha233.roadweaver.compat.GreatWallRoadGuard.class
+                .getProtectionDomain().getCodeSource().getLocation();
+        try (var loader = new java.net.URLClassLoader(new java.net.URL[]{folder.toUri().toURL(), classes, guardClasses},
+                getClass().getClassLoader()) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith(RoadConstructionVolumePlanner.class.getName())
+                        || name.startsWith(PlanningBlockReads.class.getName())
+                        || name.startsWith("net.shiroha233.roadweaver.compat.GreatWallRoadGuard")
+                        || name.startsWith("net.shiroha233.roadweaver.compat.WallRoadAdapter")
+                        || name.equals("local.plaincraft.greatwall.api.WallRoadApi")) {
+                    synchronized (getClassLoadingLock(name)) {
+                        var loaded = findLoadedClass(name);
+                        if (loaded == null) loaded = findClass(name);
+                        if (resolve) resolveClass(loaded);
+                        return loaded;
+                    }
+                }
+                return super.loadClass(name, resolve);
+            }
+        }) {
+            var level = level();
+            level.chunks.chunk.blocks = position -> Blocks.STONE.defaultBlockState();
+            var config = new ModConfig();
+            config.structurePrediction().setStructureAvoidanceEnabled(false);
+            var contextClass = loader.loadClass(RoadConstructionVolumePlanner.Context.class.getName());
+            var factory = contextClass.getMethod("forWorld", ServerLevel.class, AccurateHeightSampler.class,
+                    StreamsReflowingCompat.SamplingSession.class, Map.class);
+            Object context;
+            try (var ignored = ConfigService.useRouteSettings(config)) {
+                context = factory.invoke(null, level, allocate(AccurateHeightSampler.class),
+                        StreamsReflowingCompat.openSession(null), Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
+            }
+            var blocks = (net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionVolumes.BlockLookup)
+                    contextClass.getMethod("blockAt").invoke(context);
+            assertTrue(blocks.optionalBlocked(null, POSITION), "关闭建筑开关仍须查询实际长城接口");
+            assertFalse(blocks.optionalBlocked(null, POSITION.above()), "三维长城保护不能错误扩成整列");
+        }
+    }
+
+    @Test
+    void actualWorldHalfOpenRecoveryWorksWithoutBuildingSnapshots() throws Exception {
+        var level = level();
+        var sampler = cliffSampler();
+        var cache = new TerrainSamplingCache();
+        var samplerField = TerrainSamplingCache.class.getDeclaredField("accurateSampler");
+        samplerField.setAccessible(true);
+        samplerField.set(cache, sampler);
+        var config = new ModConfig();
+        config.structurePrediction().setStructureAvoidanceEnabled(false);
+        try (var ignored = ConfigService.useRouteSettings(config)) {
+            var centers = java.util.stream.IntStream.range(0, 60)
+                    .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+            var original = new RoadData(5, 0, List.of(), List.of(),
+                    PathPostProcessor.rasterizeStations(centers, 5), List.of(),
+                    java.util.Collections.nCopies(60, 64), 121L, 122L);
+            var shelf = DryRoadCutFinalizer.repairSideFill(level, original, cache, 20, 40, 30, 4,
+                    candidate -> RoadDataValidator.validateFinalRoad(candidate).valid());
+            assertNotSame(original, shelf);
+            assertEquals(1, shelf.roadSegmentList().get(30).openTunnelSide());
+            var section = PlannedSectionBuilder.plannedSection(shelf.roadSegmentList().get(30), 30,
+                    shelf.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList(),
+                    shelf.targetY().stream().mapToInt(Integer::intValue).toArray(), 16);
+            var wet = section.walls().stream().filter(column -> cliffGround(column) >= 66)
+                    .findFirst().orElseThrow().above();
+            level.chunks.chunk.blocks = position -> position.equals(wet)
+                    ? Blocks.WATER.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            var checks = new AtomicInteger();
+            var recovered = HalfOpenTunnelRecovery.recover(level, shelf, cache,
+                    StreamsReflowingCompat.openSession(null), candidate -> { checks.incrementAndGet(); return true; });
+            assertNotSame(shelf, recovered, "正式世界入口应完成闭洞及新外扩列枚举");
+            assertEquals(1, checks.get(), "完整施工枚举成功后才交给后续验收");
+            assertEquals(0, recovered.roadSegmentList().get(30).openTunnelSide());
+            assertEquals(shelf.targetY(), recovered.targetY());
+            assertEquals(shelf.spans(), recovered.spans());
+        }
     }
 
     @Test
@@ -238,6 +388,32 @@ final class PlanningBlockReadsTest {
         return level;
     }
 
+    private static int cliffGround(BlockPos column) {
+        if (column.getX() < 20 || column.getX() > 40) return 64;
+        return column.getZ() <= -3 ? 66 : column.getZ() < 0 ? 64 : 55;
+    }
+
+    private static AccurateHeightSampler cliffSampler() throws Exception {
+        var backend = new AccurateHeightBackend() {
+            @Override public Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> chunks) {
+                throw new AssertionError("挂壁恢复只能按所需列采样");
+            }
+            @Override public Map<Long, AccurateHeightSample> samplePositions(java.util.Collection<BlockPos> columns) {
+                var result = new java.util.HashMap<Long, AccurateHeightSample>();
+                for (var column : columns) {
+                    int y = cliffGround(column);
+                    result.put(AccurateHeightSample.key(column.getX(), column.getZ()),
+                            new AccurateHeightSample(y, y, y));
+                }
+                return result;
+            }
+            @Override public String backendName() { return "wet-shelf-columns"; }
+        };
+        var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(null, backend);
+    }
+
     private static <T> T allocate(Class<T> type) throws Exception {
         var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
@@ -254,6 +430,10 @@ final class PlanningBlockReadsTest {
     private static final class FakeLevel extends ServerLevel {
         FakeServer server;
         int height;
+        @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
+            return net.minecraft.world.level.Level.OVERWORLD;
+        }
+        @Override public long getSeed() { return 0L; }
         @Override public FakeServer getServer() { return server; }
         @Override public int getMinBuildHeight() { return -64; }
         @Override public int getHeight() { return height; }
@@ -280,6 +460,7 @@ final class PlanningBlockReadsTest {
     }
 
     private static final class FakeChunk extends LevelChunk {
+        java.util.function.Function<BlockPos, BlockState> blocks;
         LevelChunkSection[] sections;
         int firstSectionY;
         int sectionYReads;
@@ -289,6 +470,8 @@ final class PlanningBlockReadsTest {
         @Override public int getHeight(Heightmap.Types type, int x, int z) { return 80; }
         @Override public int getMinBuildHeight() { return -64; }
         private FakeChunk() { super(null, new ChunkPos(-1, 1)); }
-        @Override public BlockState getBlockState(BlockPos position) { return Blocks.WATER.defaultBlockState(); }
+        @Override public BlockState getBlockState(BlockPos position) {
+            return blocks == null ? Blocks.WATER.defaultBlockState() : blocks.apply(position);
+        }
     }
 }

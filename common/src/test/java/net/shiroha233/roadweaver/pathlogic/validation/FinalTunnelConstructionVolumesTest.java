@@ -33,12 +33,16 @@ final class FinalTunnelConstructionVolumesTest {
             assertTrue(FinalRoadStructureValidator.validate(
                     FootprintStructureFixture.snapshot(new BlockPos(13, y, 4)), road, noRead).safe());
         }
-        // 洞口上方的落块属于实际保护范围，不能只以洞内净空排除。
+        // 天然岩盖会中止落块清理。只有清顶能实际到达的结构沙砾才进入保护范围。
         var gravel = new BlockPos(9, 85, 4);
-        var blocks = context(Map.of(gravel, Blocks.GRAVEL.defaultBlockState()), false);
+        var snapshot = FootprintStructureFixture.snapshot(gravel, Blocks.GRAVEL.defaultBlockState());
+        var stopped = context(Map.of(gravel, Blocks.GRAVEL.defaultBlockState()), false);
+        assertTrue(FinalRoadStructureValidator.validate(snapshot,
+                road(SpanType.TUNNEL_JUNCTION, 0, null), stopped).safe());
+        var blocks = context(position -> position.equals(gravel) ? Blocks.GRAVEL.defaultBlockState()
+                : Blocks.AIR.defaultBlockState(), false);
         assertFalse(FinalRoadStructureValidator.validate(
-                FootprintStructureFixture.snapshot(gravel, Blocks.GRAVEL.defaultBlockState()),
-                road(SpanType.TUNNEL_JUNCTION, 0, null), blocks).safe());
+                snapshot, road(SpanType.TUNNEL_JUNCTION, 0, null), blocks).safe());
     }
 
     @Test

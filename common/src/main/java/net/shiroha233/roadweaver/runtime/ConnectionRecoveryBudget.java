@@ -2,8 +2,10 @@
 package net.shiroha233.roadweaver.runtime;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -47,7 +49,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     private final String connection;
     private long started;
     private long deadline = Long.MAX_VALUE;
-    private boolean closed;
+    private volatile boolean closed;
 
     private ConnectionRecoveryBudget(Account account, LongSupplier clock, String connection) {
         this.account = account;
@@ -70,25 +72,48 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     public static long deadlineNanos() {
         var scope = CURRENT.get();
         if (scope == null) return Long.MAX_VALUE;
-        if (scope.deadline == Long.MAX_VALUE) {
-            scope.started = scope.clock.getAsLong();
-            scope.deadline = scope.started + scope.account.remaining.get();
+        return scope.deadline();
+    }
+
+    private synchronized long deadline() {
+        if (closed) return clock.getAsLong();
+        if (deadline == Long.MAX_VALUE) {
+            started = clock.getAsLong();
+            deadline = started + account.remaining.get();
         }
-        return scope.deadline;
+        return deadline;
     }
 
     public static boolean hasTime() {
-        var scope = CURRENT.get();
-        return scope == null || scope.clock.getAsLong() < deadlineNanos();
+        return remainingNanos() > 0L;
     }
 
     /** 当前连接恢复阶段可用的墙钟时间；未进入连接预算时返回无上限。 */
     public static long remainingNanos() {
         var scope = CURRENT.get();
-        return scope == null ? Long.MAX_VALUE : Math.max(0L, deadlineNanos() - scope.clock.getAsLong());
+        if (scope == null) return Long.MAX_VALUE;
+        if (scope.closed) return 0L;
+        return Math.max(0L, scope.deadline() - scope.clock.getAsLong());
     }
 
-    @Override public void close() {
+    /** 子任务共享父任务的截止时间，只有父作用域结算一次实际墙钟，退出时还原工作线程原上下文。 */
+    public static <T> Supplier<T> propagate(Supplier<T> work) {
+        var captured = CURRENT.get();
+        if (captured == null) return work;
+        return () -> {
+            var previous = CURRENT.get();
+            CURRENT.set(captured);
+            try {
+                if (captured.closed) throw new CancellationException("所属连接恢复任务已结束");
+                return work.get();
+            } finally {
+                if (previous == null) CURRENT.remove();
+                else CURRENT.set(previous);
+            }
+        };
+    }
+
+    @Override public synchronized void close() {
         if (closed) return;
         closed = true;
         CURRENT.remove();

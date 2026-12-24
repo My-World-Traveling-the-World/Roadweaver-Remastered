@@ -276,8 +276,8 @@ class SavedRouteProfileReplayTest {
             var tasks = List.copyOf(paths.keySet());
             try {
                 PlannedPathCache.register(level, mode, cost, paths);
-                RouteRefinementOps.refineInitialRoutesAsync(level, tasks, 2, 2, conflicts)
-                        .get(30, java.util.concurrent.TimeUnit.SECONDS);
+                access.await(RouteRefinementOps.refineInitialRoutesAsync(level, tasks, 2, 2, conflicts),
+                        30, java.util.concurrent.TimeUnit.SECONDS);
                 var healthy = PlannedPathCache.find(level, tasks.getFirst(), mode, cost).orElseThrow();
                 assertNotEquals(paths.get(tasks.getFirst()), healthy);
                 assertEquals(tasks.getFirst().from(), healthy.getFirst());

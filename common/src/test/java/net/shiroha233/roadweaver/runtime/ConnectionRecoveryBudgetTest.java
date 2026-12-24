@@ -1,16 +1,57 @@
 /* 文件职责：核对连接恢复余额跨粗稿、精度、异常和工作线程的交接。 */
 package net.shiroha233.roadweaver.runtime;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConnectionRecoveryBudgetTest {
     private static final StructureConnection EDGE = new StructureConnection(BlockPos.ZERO, new BlockPos(80, 10, 0));
+
+    @Test void exhaustedGradeRepairDoesNotSubmitMoreWindows() throws Exception {
+        var repair = AccurateGradeRepairPlanner.class.getDeclaredMethod("repairWindows",
+                List.class, AccurateHeightSampler.class, int.class, Function.class);
+        repair.setAccessible(true);
+        var path = new ArrayList<BlockPos>();
+        for (int x = 0; x <= 120; x++) path.add(new BlockPos(x, x == 20 || x == 90 ? 80 : 64, 0));
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        var submitted = new AtomicInteger();
+        Function<Object, Future<List<BlockPos>>> submit = window -> {
+            submitted.incrementAndGet();
+            now.addAndGet(100);
+            return CompletableFuture.completedFuture(null);
+        };
+        try (var scope = ledger.open(EDGE)) {
+            assertEquals(path, repair.invoke(null, path, null, 16, submit));
+            assertEquals(1, submitted.get(), "首窗耗尽余额后，其余窗口保留原路且不再提交");
+        }
+        try (var exhausted = ledger.open(EDGE)) {
+            assertEquals(path, repair.invoke(null, path, null, 16, submit));
+            assertEquals(1, submitted.get(), "下轮没有余额时不重新启动修坡");
+        }
+    }
 
     @Test void retryUsesTheBalanceAndQueueWaitDoesNotConsumeIt() {
         var now = new AtomicLong(1_000);
@@ -69,6 +110,84 @@ class ConnectionRecoveryBudgetTest {
         }
     }
 
+    @Test void anEmptyAccountCannotPassItsFirstTimeCheckWithAnAdvancingClock() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(0, now::getAndIncrement);
+        try (var recovery = ledger.open(EDGE)) {
+            assertFalse(ConnectionRecoveryBudget.hasTime(), "先固定截止时间，再读取当前时刻，空余额不能多启动一个候选");
+            assertEquals(0, ConnectionRecoveryBudget.remainingNanos());
+        }
+    }
+
+    @Test void expiredTileWaiterLeavesTheSharedLoaderForOtherConnections() throws Exception {
+        var now = new AtomicLong(1_000);
+        long allowance = TimeUnit.MILLISECONDS.toNanos(500);
+        var ledger = new ConnectionRecoveryBudget.Ledger(allowance, now::get);
+        var shared = new CoarseTerrainTileKey(
+                ResourceLocation.fromNamespaceAndPath("roadweaver", "budget_wait"), 950, 900, 8, 4, 1);
+        var expected = new CoarseTerrainTile(shared, 63, 1, 1,
+                new short[]{74}, new short[]{70}, new byte[]{0});
+        var coordinate = CoarseTerrainTileCache.class.getDeclaredMethod(
+                "coordinateInFlight", CoarseTerrainTileKey.class, Supplier.class);
+        coordinate.setAccessible(true);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var planning = ConfigService.get().planning();
+        int previousTimeout = planning.samplingInFlightTimeoutMs();
+        planning.setSamplingInFlightTimeoutMs(100);
+        CoarseTerrainTileCache.clearAll();
+        try (var workers = Executors.newFixedThreadPool(3)) {
+            try {
+                Supplier<CoarseTerrainTile> load = () -> {
+                    loads.incrementAndGet();
+                    started.countDown();
+                    try {
+                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                        throw new CancellationException();
+                    }
+                    return expected;
+                };
+                var owner = workers.submit(() -> (CoarseTerrainTile) coordinate.invoke(null, shared, load));
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                long waitsBefore = CoarseTerrainTileCache.timingSnapshot().inFlightWaits();
+                var limited = workers.submit(() -> {
+                    try (var reason = RouteFailureScope.open(); var budget = ledger.open(EDGE)) {
+                        assertEquals(allowance, ConnectionRecoveryBudget.remainingNanos());
+                        var result = (CoarseTerrainTile) coordinate.invoke(null, shared, load);
+                        assertEquals(RouteFailureScope.Reason.DEADLINE, RouteFailureScope.reason(null));
+                        return result;
+                    }
+                });
+                long awaitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (CoarseTerrainTileCache.timingSnapshot().inFlightWaits() == waitsBefore
+                        && System.nanoTime() < awaitDeadline) Thread.sleep(1);
+                assertTrue(CoarseTerrainTileCache.timingSnapshot().inFlightWaits() > waitsBefore);
+                now.addAndGet(allowance);
+                assertNull(limited.get(2, TimeUnit.SECONDS), "只让余额耗尽的等待者退出，不能升级成整路取消");
+                assertFalse(owner.isDone(), "退出等待不能结束其他连接正在使用的加载者");
+
+                waitsBefore = CoarseTerrainTileCache.timingSnapshot().inFlightWaits();
+                var peer = workers.submit(() -> (CoarseTerrainTile) coordinate.invoke(null, shared, load));
+                awaitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (CoarseTerrainTileCache.timingSnapshot().inFlightWaits() == waitsBefore
+                        && System.nanoTime() < awaitDeadline) Thread.sleep(1);
+                assertTrue(CoarseTerrainTileCache.timingSnapshot().inFlightWaits() > waitsBefore);
+                release.countDown();
+                assertSame(expected, owner.get(5, TimeUnit.SECONDS));
+                assertSame(expected, peer.get(5, TimeUnit.SECONDS));
+                assertEquals(1, loads.get(), "预算退出不能移除共享认领或引发重复采样");
+            } finally {
+                release.countDown();
+            }
+        } finally {
+            planning.setSamplingInFlightTimeoutMs(previousTimeout);
+            CoarseTerrainTileCache.clearAll();
+        }
+    }
+
     @Test void aLaterWorkerReceivesTheSameRemainingBalance() throws Exception {
         var now = new AtomicLong(1_000);
         var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
@@ -83,6 +202,88 @@ class ConnectionRecoveryBudgetTest {
         worker.join();
         assertEquals(now.get() + 75, deadline.get());
         assertEquals(Long.MAX_VALUE, ConnectionRecoveryBudget.deadlineNanos());
+    }
+
+    @Test void parallelWindowsShareOneDeadlineAndSettleWallTimeOnlyOnce() throws Exception {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        var ready = new CountDownLatch(4);
+        var release = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(4)) {
+            try (var parent = ledger.open(EDGE)) {
+                var results = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+                for (int i = 0; i < 4; i++) {
+                    results.add(workers.submit(ConnectionRecoveryBudget.propagate(() -> {
+                        assertEquals(1_100, ConnectionRecoveryBudget.deadlineNanos());
+                        assertNull(ConnectionRecoveryBudget.begin(), "子窗口沿用当前连接账户");
+                        ready.countDown();
+                        try {
+                            assertTrue(release.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new CancellationException();
+                        }
+                        return ConnectionRecoveryBudget.remainingNanos();
+                    })::get));
+                }
+                try {
+                    assertTrue(ready.await(5, TimeUnit.SECONDS));
+                    now.addAndGet(37);
+                } finally {
+                    release.countDown();
+                }
+                for (var result : results) assertEquals(63, result.get(5, TimeUnit.SECONDS));
+                assertEquals(63, ConnectionRecoveryBudget.remainingNanos());
+            }
+            try (var retry = ledger.open(EDGE)) {
+                assertEquals(63, ConnectionRecoveryBudget.remainingNanos(), "四个子窗口的重叠耗时只结算一次");
+            }
+            assertEquals(Long.MAX_VALUE, workers.submit(ConnectionRecoveryBudget::remainingNanos).get());
+        }
+    }
+
+    @Test void propagatedFailureRestoresTheWorkersExistingAccount() throws Exception {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        try (var workers = Executors.newSingleThreadExecutor(); var parent = ledger.open(EDGE)) {
+            ConnectionRecoveryBudget.deadlineNanos();
+            var task = ConnectionRecoveryBudget.<Long>propagate(() -> {
+                assertEquals(100, ConnectionRecoveryBudget.remainingNanos());
+                now.addAndGet(20);
+                throw new IllegalStateException("模拟窗口异常");
+            });
+            workers.submit(() -> {
+                var ownLedger = new ConnectionRecoveryBudget.Ledger(500, now::get);
+                try (var own = ownLedger.open(EDGE)) {
+                    assertEquals(500, ConnectionRecoveryBudget.remainingNanos());
+                    assertThrows(IllegalStateException.class, task::get);
+                    assertEquals(480, ConnectionRecoveryBudget.remainingNanos(), "异常退出还原工作线程原账户");
+                }
+            }).get(5, TimeUnit.SECONDS);
+            assertEquals(80, ConnectionRecoveryBudget.remainingNanos());
+        }
+    }
+
+    @Test void queuedWindowCannotResumeAnAlreadyClosedConnection() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        Supplier<Long> queued;
+        try (var parent = ledger.open(EDGE)) {
+            queued = ConnectionRecoveryBudget.propagate(ConnectionRecoveryBudget::remainingNanos);
+        }
+        assertThrows(CancellationException.class, queued::get);
+        assertEquals(Long.MAX_VALUE, ConnectionRecoveryBudget.remainingNanos());
+    }
+
+    @Test void queueDelayBeforeTheFirstWindowDoesNotSpendRecoveryTime() throws Exception {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        try (var parent = ledger.open(EDGE); var workers = Executors.newSingleThreadExecutor()) {
+            var task = ConnectionRecoveryBudget.propagate(ConnectionRecoveryBudget::remainingNanos);
+            now.addAndGet(5_000);
+            assertEquals(100, workers.submit(task::get).get(5, TimeUnit.SECONDS));
+            assertEquals(6_100, ConnectionRecoveryBudget.deadlineNanos());
+        }
     }
 
     @Test void incompleteSearchKeepsItsReasonAndCannotLeakIntoTheNextAttempt() {

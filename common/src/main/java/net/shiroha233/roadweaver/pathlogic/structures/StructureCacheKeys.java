@@ -48,15 +48,35 @@ record RoutePredictionBounds(StructureConnection connection,
 
 record RouteStartPlan(StructureConnection connection,
                               Set<PreparedStartKey> starts,
-                              Set<Long> coveredCandidateChunks) {
+                              Set<Long> coveredCandidateChunks,
+                              PlanningSnapshot previousSnapshot) {
+    RouteStartPlan(StructureConnection connection, Set<PreparedStartKey> starts, Set<Long> coveredCandidateChunks) {
+        this(connection, starts, coveredCandidateChunks, null);
+    }
+
+    /** 本轮扣除过的旧证据必须随任务保留，异步解析期间缓存淘汰不能让保护盒消失。 */
+    PlanningSnapshot retainPreviousSnapshot(PlanningSnapshot current) {
+        if (previousSnapshot == null || current == previousSnapshot) return current;
+        if (current == null) return previousSnapshot;
+        PlanningSnapshot combined = PlanningSnapshot.merge(connection, current, previousSnapshot.boxes(),
+                previousSnapshot.resolvedStarts(), previousSnapshot.coveredCandidateChunks());
+        var forcedOwners = new java.util.HashSet<>(combined.forcedVerticalOwners());
+        forcedOwners.addAll(previousSnapshot.forcedVerticalOwners());
+        return combined.withForcedVerticalOwners(forcedOwners);
+    }
 }
 
 record PathCorridorPlan(StructureConnection connection,
                                 List<BlockPos> path,
                                 Set<Long> pathChunks,
-                                LongSet candidateChunks) {
+                                LongSet candidateChunks,
+                                PlanningSnapshot previousSnapshot) {
 }
 
 record SnapshotPreparation(Map<RouteKey, RouteStartPlan> routePlans,
-                                   List<PreparedStartKey> uniqueStarts) {
+                                   List<PreparedStartKey> uniqueStarts,
+                                   Map<StructureConnection, Set<OwnedStructureBox>> waystones) {
+    SnapshotPreparation(Map<RouteKey, RouteStartPlan> routePlans, List<PreparedStartKey> uniqueStarts) {
+        this(routePlans, uniqueStarts, Map.of());
+    }
 }

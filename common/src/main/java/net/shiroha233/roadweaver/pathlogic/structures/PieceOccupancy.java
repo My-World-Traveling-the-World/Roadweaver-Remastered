@@ -163,7 +163,7 @@ final class PieceOccupancy {
                         (left, right) -> (byte) (left | right));
                 var collision = state.getCollisionShape(
                         EmptyBlockGetter.INSTANCE, position, CollisionContext.empty());
-                if (!collision.isEmpty()) {
+                if (!AboveColumnClearer.isCapClutter(state) && !collision.isEmpty()) {
                     for (AABB local : collision.toAabbs()) shapes.add(local.move(position));
                 }
             }
@@ -259,8 +259,9 @@ final class PieceOccupancy {
         if (!available || blocks == null) return FallingCapOccupancy.UNKNOWN;
         Byte kind = blocks.get(BlockPos.asLong(x, y, z));
         if (kind == null) return FallingCapOccupancy.AIR;
-        return (kind & (CLUTTER | FALLING)) != 0
-                ? FallingCapOccupancy.REMOVABLE : FallingCapOccupancy.SOLID;
+        if ((kind & FALLING) != 0) return FallingCapOccupancy.REMOVABLE;
+        // 植物和薄雪由清障移除，不能单独把道路标成建筑保护缺口。
+        return (kind & SOLID) != 0 ? FallingCapOccupancy.SOLID : FallingCapOccupancy.AIR;
     }
 
     String kind() {
@@ -310,7 +311,7 @@ final class PieceOccupancy {
                         BlockState transformedState = state.mirror(mirror).rotate(rotation);
                         var collision = transformedState.getCollisionShape(
                                 EmptyBlockGetter.INSTANCE, transformed, CollisionContext.empty());
-                        if (!collision.isEmpty()) {
+                        if (!AboveColumnClearer.isCapClutter(state) && !collision.isEmpty()) {
                             for (AABB local : collision.toAabbs()) {
                                 shapes.add(local.move(transformed));
                             }

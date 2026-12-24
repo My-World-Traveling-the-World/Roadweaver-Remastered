@@ -6,6 +6,13 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.LockSupport;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerChunkCache;
@@ -46,6 +53,7 @@ final class SavedTerrainAccess implements AutoCloseable {
     final TerrainSamplingCache cache = new TerrainSamplingCache();
     final AccurateHeightSampler sampler;
     private final boolean dimensionCache;
+    private final Queue<Runnable> pendingServerTasks = new ConcurrentLinkedQueue<>();
 
     SavedTerrainAccess(RealTerrain terrain) throws ReflectiveOperationException {
         this(terrain, SavedTerrainExport.BuildRange.DEFAULT);
@@ -83,6 +91,10 @@ final class SavedTerrainAccess implements AutoCloseable {
                 .getOrThrow(Biomes.PLAINS)));
         var server = allocate(ReplayServer.class);
         server.output = output;
+        // 跳过构造器仍须恢复原版回投队列，后台读取实时区块必须回到所属线程执行。
+        var pending = net.minecraft.util.thread.BlockableEventLoop.class.getDeclaredField("pendingRunnables");
+        pending.setAccessible(true);
+        pending.set(server, pendingServerTasks);
         var thread = MinecraftServer.class.getDeclaredField("serverThread");
         thread.setAccessible(true);
         thread.set(server, Thread.currentThread());
@@ -155,6 +167,22 @@ final class SavedTerrainAccess implements AutoCloseable {
                 }
             }
         }
+    }
+
+    /** 等待后台回投时，仅在离线服务端所属线程泵送原版任务队列。 */
+    <T> T await(CompletableFuture<T> future, long timeout, TimeUnit unit)
+            throws ExecutionException, InterruptedException, TimeoutException {
+        if (!level.getServer().isSameThread()) throw new IllegalStateException("离线服务端任务只能在所属线程执行");
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        while (!future.isDone()) {
+            if (Thread.interrupted()) throw new InterruptedException("离线服务端等待被中断");
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new TimeoutException("离线服务端任务等待超时");
+            var task = pendingServerTasks.poll();
+            if (task != null) task.run();
+            else LockSupport.parkNanos(Math.min(remaining, 1_000_000L));
+        }
+        return future.get();
     }
 
     int surface(int x, int z) {

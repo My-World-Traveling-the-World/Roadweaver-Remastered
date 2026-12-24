@@ -155,6 +155,14 @@ public final class StructureAvoidanceService {
         return snapshot;
     }
 
+    /** 持有覆盖完整实际走廊的快照，缓存随后淘汰也不影响本次只读复验。 */
+    public static PlanningSnapshot findCoveredPlanningSnapshot(
+            ServerLevel level, StructureConnection connection, List<BlockPos> path) {
+        if (level == null || connection == null || path == null || path.isEmpty()) return null;
+        var snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection));
+        return PathCorridorBuilder.coversPath(snapshot, path) ? snapshot : null;
+    }
+
     public static PlanningSnapshot requirePlanningSnapshot(ServerLevel level, RoadData road) {
         if (level == null || road == null || !road.hasOwnerPair()) {
             throw new PlanningSnapshotUnavailableException("Road has no persistent endpoint owners");
@@ -211,6 +219,7 @@ public final class StructureAvoidanceService {
         }
         long epoch = ThreadPoolManager.currentEpoch();
         Runnable task = () -> {
+            if (result.isDone()) return;
             try {
                 if (!ThreadPoolManager.isEpoch(epoch)) {
                     result.completeExceptionally(new CancellationException(

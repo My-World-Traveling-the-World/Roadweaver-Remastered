@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 通过可控加载器验证粗地形瓦片的在途协调，同键只加载一次，停滞任务可被接管，代次清理后旧结果不再发布。 */
+/** 验证慢瓦片共享结果、等待取消和世界换代，正常工作的加载者不会被轮询超时抢占。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
     @Test
     void replayRequiresEveryTileFromTheCurrentGeneration() throws Exception {
@@ -152,7 +152,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
     }
 
     @Test
-    void timeoutTakesOverStalledOwner() throws Exception {
+    void timeoutKeepsWaitingForTheLiveOwner() throws Exception {
         ConfigService.get().planning().setSamplingInFlightTimeoutMs(TEST_TIMEOUT_MS);
         CoarseTerrainTileKey shared = key(2);
         var timingBefore = CoarseTerrainTileCache.timingSnapshot();
@@ -173,24 +173,27 @@ final class CoarseTerrainTileCacheConcurrencyTest {
             assertTrue(ownerStarted.await(5, TimeUnit.SECONDS),
                     "owner must be inside its loader before the waiter starts");
 
+            var duplicateLoads = new AtomicInteger();
             Future<CoarseTerrainTile> waiter = pool.submit(() ->
-                    CoarseTerrainTileCache.coordinateInFlight(shared, () -> tile(shared, (short) 80)));
-            // 等待者达到200毫秒上限后撤下停滞条目，以自己的加载器接管。
-
-            CoarseTerrainTile takenOver = waiter.get(5, TimeUnit.SECONDS);
-            assertNotNull(takenOver);
-            assertEquals((short) 80, takenOver.heights()[0]);
+                    CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                        duplicateLoads.incrementAndGet();
+                        return tile(shared, (short) 80);
+                    }));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (CoarseTerrainTileCache.timingSnapshot().inFlightTimeouts()
+                    == timingBefore.inFlightTimeouts() && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertTrue(CoarseTerrainTileCache.timingSnapshot().inFlightTimeouts()
+                    > timingBefore.inFlightTimeouts(), "等待者必须实际经历一次轮询超时");
+            releaseOwner.countDown();
+            var original = owner.get(5, TimeUnit.SECONDS);
+            assertSame(original, waiter.get(5, TimeUnit.SECONDS));
+            assertEquals(0, duplicateLoads.get(), "仍在运行的原加载者是唯一结果来源");
             var timing = CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
             assertEquals(1, timing.inFlightWaits());
-            assertEquals(1, timing.inFlightTimeouts());
-            assertEquals(1, timing.inFlightTakeovers());
-            assertEquals(1, timing.duplicateLoads(),
-                    "接管时原加载器仍处于运行状态，应记录一次并行重复加载");
-
-            // 释放原任务后，它仍可完成自己的瓦片计算。
-            releaseOwner.countDown();
-            CoarseTerrainTile original = owner.get(5, TimeUnit.SECONDS);
-            assertNotNull(original);
+            assertEquals(0, timing.inFlightTakeovers());
+            assertEquals(0, timing.duplicateLoads());
             assertEquals((short) 64, original.heights()[0]);
         } finally {
             releaseOwner.countDown();
@@ -244,5 +247,62 @@ final class CoarseTerrainTileCacheConcurrencyTest {
         assertNotNull(result);
         assertTrue(observed.get() instanceof IllegalStateException,
                 "recursive same-thread request must fail fast, got " + observed.get());
+    }
+
+    @Test
+    void cancellingOneWaiterKeepsTheSharedOwnerAvailable() throws Exception {
+        ConfigService.get().planning().setSamplingInFlightTimeoutMs(TEST_TIMEOUT_MS);
+        var shared = key(5);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var before = CoarseTerrainTileCache.timingSnapshot();
+        try (var workers = Executors.newFixedThreadPool(3)) {
+            try {
+                var owner = workers.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                    loads.incrementAndGet();
+                    started.countDown();
+                    try {
+                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                        throw new java.util.concurrent.CancellationException();
+                    }
+                    return tile(shared, (short) 74);
+                }));
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                var cancelled = workers.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                    loads.incrementAndGet();
+                    return tile(shared, (short) 80);
+                }));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (CoarseTerrainTileCache.timingSnapshot().inFlightWaits() == before.inFlightWaits()
+                        && System.nanoTime() < deadline) Thread.sleep(1);
+                assertTrue(cancelled.cancel(true));
+                var remaining = workers.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                    loads.incrementAndGet();
+                    return tile(shared, (short) 90);
+                }));
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (CoarseTerrainTileCache.timingSnapshot().inFlightWaits() < before.inFlightWaits() + 2
+                        && System.nanoTime() < deadline) Thread.sleep(1);
+                assertEquals(before.inFlightWaits() + 2, CoarseTerrainTileCache.timingSnapshot().inFlightWaits());
+                release.countDown();
+                assertSame(owner.get(5, TimeUnit.SECONDS), remaining.get(5, TimeUnit.SECONDS));
+                assertEquals(1, loads.get());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void failedLoaderReleasesItsClaimForTheNextRequest() {
+        var shared = key(6);
+        assertEquals(null, CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+            throw new IllegalStateException("模拟采样后端异常");
+        }));
+        var expected = tile(shared, (short) 88);
+        assertSame(expected, CoarseTerrainTileCache.coordinateInFlight(shared, () -> expected));
     }
 }

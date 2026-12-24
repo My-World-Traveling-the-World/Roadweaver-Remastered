@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.RoadTerrainCapture;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,11 +103,11 @@ public final class AccurateGradeRepairPlanner {
             PathfindingCostConfig fine = config.withPathGridStep(2);
             return repairWindows(accuratePath, sampler, settings.planning().heightRepairContextBlocks(),
                     window -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GRADE_REPAIR,
-                            RoadTerrainCapture.propagate(() -> {
+                            RoadTerrainCapture.propagate(ConnectionRecoveryBudget.propagate(() -> {
                                 try (var worker = ConfigService.useRouteSettings(settings)) {
                                     return computeGradePlan(level, sampler, fine, connection, window);
                                 }
-                            })));
+                            }))));
         }
     }
 
@@ -115,7 +116,7 @@ public final class AccurateGradeRepairPlanner {
                                         int context, Function<GradeWindow, Future<List<BlockPos>>> submit) {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
-        while (repaired < MAX_LOCAL_REPAIRS) {
+        while (repaired < MAX_LOCAL_REPAIRS && SearchBudgetPolicy.hasRecoveryTime()) {
             List<GradeWindow> batch = new ArrayList<>();
             int cursor = 1;
             Violation unrepaired = null;
@@ -177,8 +178,11 @@ public final class AccurateGradeRepairPlanner {
         int applied = 0;
         int offset = 0;
         try {
-            for (GradeWindow window : batch) futures.add(submit.apply(window));
-            for (int i = 0; i < batch.size(); i++) {
+            for (GradeWindow window : batch) {
+                if (!SearchBudgetPolicy.hasRecoveryTime()) break;
+                futures.add(submit.apply(window));
+            }
+            for (int i = 0; i < futures.size(); i++) {
                 List<BlockPos> candidate;
                 try {
                     candidate = futures.get(i).get();
@@ -240,6 +244,7 @@ public final class AccurateGradeRepairPlanner {
         Violation violation = window.violation();
         int roadWidth = ConfigService.routeSettings().roadAppearance().roadWidth();
         try {
+            if (!SearchBudgetPolicy.hasRecoveryTime()) return null;
             // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
             // 原线接不回两端时，继续尝试能补足坡长的绕行。
             List<BlockPos> candidate = joinWindow(original, solveGradeProfileWindow(original, sampler));
@@ -295,9 +300,11 @@ public final class AccurateGradeRepairPlanner {
         }
         int[] terrain = new int[original.size()];
         for (int i = 0; i < terrain.length; i++) {
+            if (!SearchBudgetPolicy.hasRecoveryTime()) return null;
             BlockPos position = original.get(i);
             terrain[i] = sampler.surfaceHeight(position.getX(), position.getZ());
         }
+        if (!SearchBudgetPolicy.hasRecoveryTime()) return null;
         int[] profile = RoadGradePlanner.planConfiguredGradeProfile(terrain, null);
         List<BlockPos> result = new ArrayList<>(original.size());
         for (int i = 0; i < original.size(); i++) {

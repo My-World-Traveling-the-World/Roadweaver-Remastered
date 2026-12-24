@@ -34,27 +34,15 @@ public final class PathCorridorBuilder {
     static Map<RouteKey, PathCorridorPlan> buildPathCorridors(
             ServerLevel level,
             Map<StructureConnection, List<BlockPos>> paths,
-            boolean onlyUncoveredChunks) {
+            boolean onlyUncoveredChunks,
+            java.util.function.Consumer<PlanningSnapshot> retainSnapshot) {
         Map<RouteKey, PathCorridorPlan> result = new LinkedHashMap<>();
         for (Map.Entry<StructureConnection, List<BlockPos>> entry : paths.entrySet()) {
             StructureConnection connection = entry.getKey();
             List<BlockPos> path = entry.getValue();
             if (connection == null || path == null || path.isEmpty()) continue;
 
-            Set<Long> pathChunks = new LinkedHashSet<>();
-            BlockPos previous = null;
-            for (BlockPos point : path) {
-                if (point == null) continue;
-                int chunkX = point.getX() >> 4;
-                int chunkZ = point.getZ() >> 4;
-                if (previous == null) {
-                    pathChunks.add(ChunkPos.asLong(chunkX, chunkZ));
-                } else {
-                    addChunkLine(pathChunks,
-                            previous.getX() >> 4, previous.getZ() >> 4, chunkX, chunkZ);
-                }
-                previous = point;
-            }
+            Set<Long> pathChunks = pathChunks(path);
             if (pathChunks.isEmpty()) continue;
 
             RouteKey routeKey = StructureAvoidanceService.routeKey(level, connection);
@@ -67,13 +55,35 @@ public final class PathCorridorBuilder {
             LongSet candidateChunks = expandPathChunks(pathChunks, coveredChunks);
             boolean skipped = candidateChunks.isEmpty();
             DetailedRoadGenerationStats.recordCorridorRefresh(candidateChunks.size(), 0, skipped);
+            if (skipped && retainSnapshot != null) retainSnapshot.accept(previousSnapshot);
             if (!skipped) {
                 result.put(routeKey, new PathCorridorPlan(
                         connection, List.copyOf(path), Set.copyOf(pathChunks),
-                        LongSets.unmodifiable(candidateChunks)));
+                        LongSets.unmodifiable(candidateChunks), previousSnapshot));
             }
         }
         return result;
+    }
+
+    /** 复验命中已覆盖走廊时直接使用持有的不可变快照，避免反复排队和切换线程。 */
+    static boolean coversPath(PlanningSnapshot snapshot, List<BlockPos> path) {
+        return snapshot != null && snapshot != PlanningSnapshot.EMPTY
+                && !snapshot.coveredCandidateChunks().isEmpty()
+                && expandPathChunks(pathChunks(path), snapshot.coveredCandidateChunks()).isEmpty();
+    }
+
+    private static Set<Long> pathChunks(List<BlockPos> path) {
+        Set<Long> chunks = new LinkedHashSet<>();
+        BlockPos previous = null;
+        for (BlockPos point : path) {
+            if (point == null) continue;
+            int chunkX = point.getX() >> 4;
+            int chunkZ = point.getZ() >> 4;
+            if (previous == null) chunks.add(ChunkPos.asLong(chunkX, chunkZ));
+            else addChunkLine(chunks, previous.getX() >> 4, previous.getZ() >> 4, chunkX, chunkZ);
+            previous = point;
+        }
+        return chunks;
     }
 
     /** 中间一项是完整圆盘，周围八项是从相邻区块走来时超出上一个圆盘的部分。 */
@@ -331,7 +341,6 @@ public final class PathCorridorBuilder {
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
             RouteKey routeKey = StructureAvoidanceService.routeKey(level, connection);
-            if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(routeKey)) continue;
             int minChunkX = Math.floorDiv(Math.min(connection.from().getX(), connection.to().getX()) - reachBlocks, 16);
             int maxChunkX = Math.floorDiv(Math.max(connection.from().getX(), connection.to().getX()) + reachBlocks, 16);
             int minChunkZ = Math.floorDiv(Math.min(connection.from().getZ(), connection.to().getZ()) - reachBlocks, 16);

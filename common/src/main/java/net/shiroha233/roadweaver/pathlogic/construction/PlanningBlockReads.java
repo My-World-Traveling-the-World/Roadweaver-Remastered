@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
@@ -53,7 +54,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
 
     static PlanningBlockReads forWorld(ServerLevel level, Set<Long> authorized,
             StreamsReflowingCompat.SamplingSession streams, PlanningSnapshot prepared,
-            Map<Long, SavedRoadChunks.Snapshot> saved) {
+            Map<Long, SavedRoadChunks.Snapshot> saved, boolean avoidBuildings) {
         var snapshots = new IdentityHashMap<RoadData, PlanningSnapshot>();
         return new PlanningBlockReads(authorized, position -> {
             var chunk = level.getChunkSource().getChunkNow(position.getX() >> 4, position.getZ() >> 4);
@@ -61,14 +62,16 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
             var stored = saved.get(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
             return stored == null ? null : stored.state(position.getX(), position.getY(), position.getZ());
         }, BridgeConstructionWater.originalColumns(level), (x, z) -> confirmedWater(streams, x, z), (road, position) -> {
+            // 普通建筑避让可配置，独立硬保护始终查询；关闭后也不申请本来就未准备的建筑快照。
+            if (HugeTreeReservation.isReserved(level, position)
+                    || GreatWallRoadGuard.blocks(position.getX(), position.getY(), position.getZ())) return true;
+            if (!avoidBuildings) return false;
             var snapshot = prepared != null && prepared != PlanningSnapshot.EMPTY ? prepared
                     : snapshots.computeIfAbsent(road, key -> StructureAvoidanceService.requirePlanningSnapshot(level, key));
             if (!snapshot.coveredCandidateChunks().isEmpty() && !snapshot.coveredCandidateChunks().contains(
                     ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4)))
                 throw unavailable("观景外扩列缺少完整保护快照", position.getX(), position.getZ());
-            return snapshot.findCollision(position.getX(), position.getZ(), position.getY(), position.getY()) != null
-                    || HugeTreeReservation.isReserved(level, position)
-                    || GreatWallRoadGuard.blocks(position.getX(), position.getY(), position.getZ());
+            return snapshot.findCollision(position.getX(), position.getZ(), position.getY(), position.getY()) != null;
         });
     }
 
@@ -99,7 +102,10 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
     }
 
     @Override public boolean optionalBlocked(RoadData road, BlockPos position) {
-        return TunnelConstructionVolumes.BlockLookup.super.optionalBlocked(road, position)
+        var state = get(position);
+        // 两格传送石的上半部未必带方块实体，仍按实际方块所属模组保护，不扩大到整列。
+        return state.hasBlockEntity() || state.is(Blocks.BEDROCK) || state.is(BlockTags.FEATURES_CANNOT_REPLACE)
+                || state.getBlockHolder().is(key -> "waystones".equals(key.location().getNamespace()))
                 || optionalProtection.test(road, position);
     }
 

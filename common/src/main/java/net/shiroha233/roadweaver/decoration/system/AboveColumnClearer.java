@@ -449,7 +449,7 @@ public final class AboveColumnClearer {
         return FallingCapPlan.safe(geometry.removals());
     }
 
-    static FallingCapGeometry inspectFallingCap(BlockPos surfacePos,
+    public static FallingCapGeometry inspectFallingCap(BlockPos surfacePos,
                                                 int clearedHeight,
                                                 int maxBuildHeight,
                                                 int columnTop,

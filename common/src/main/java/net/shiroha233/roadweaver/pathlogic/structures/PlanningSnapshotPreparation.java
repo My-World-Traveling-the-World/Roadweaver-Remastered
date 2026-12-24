@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.TaskFutures;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -30,8 +31,6 @@ final class PlanningSnapshotPreparation {
     private final StructureFileStorage.StructureSnapshot storageSnapshot;
     private final long epoch;
     private final ThreadPoolManager.TaskRole predictionRole;
-    private final Map<StructureConnection, Set<OwnedStructureBox>> loadedWaystones = new LinkedHashMap<>();
-
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
             ServerLevel level, Collection<StructureConnection> connections,
             PrepareTiming timing, boolean reportPlanningProgress) {
@@ -43,14 +42,18 @@ final class PlanningSnapshotPreparation {
         if (timing != null) timing.markRan();
         var batch = new PlanningSnapshotPreparation(level, timing, reportPlanningProgress);
         var waystones = new LoadedWaystoneObstacles();
+        var pending = new ArrayList<StructureConnection>();
         for (var connection : connections) {
             if (connection != null && !StructureAvoidanceCache.PLANNING_SNAPSHOTS
                     .containsKey(StructureAvoidanceService.routeKey(level, connection))) {
                 waystones.capture(connection, key -> LoadedWaystoneObstacles.fromLoadedChunk(level, key));
+                pending.add(connection);
             }
         }
         if (timing != null) timing.addServerInit(System.nanoTime() - batch.snapshotStartedAt);
-        var prediction = ThreadPoolManager.supplyAsync(batch.predictionRole, () -> batch.predict(connections, waystones));
+        // 待建路线与实时传送石视图在同一线程固定，后台不能因缓存淘汰临时增加未采集的路线。
+        var captured = List.copyOf(pending);
+        var prediction = ThreadPoolManager.supplyAsync(batch.predictionRole, () -> batch.predict(captured, waystones));
         return TaskFutures.compose(prediction, batch::resolve);
     }
 
@@ -68,7 +71,7 @@ final class PlanningSnapshotPreparation {
         predictionRole = startup ? ThreadPoolManager.TaskRole.INITIAL : ThreadPoolManager.TaskRole.STRUCTURE;
     }
 
-    /** 跳过已有快照的路线，按连接顺序汇总首次出现的起点，供后续统一解析。 */
+    /** 只处理服务端线程已固定实时视图的路线，按连接顺序汇总本批起点。 */
     private SnapshotPreparation predict(Collection<StructureConnection> connections, LoadedWaystoneObstacles waystones) {
         long predictionStartedAt = System.nanoTime();
         if (!ThreadPoolManager.isEpoch(epoch)) {
@@ -80,11 +83,11 @@ final class PlanningSnapshotPreparation {
 
         long startKeyStartedAt = System.nanoTime();
         Map<RouteKey, RouteStartPlan> routePlans = new LinkedHashMap<>();
+        Map<StructureConnection, Set<OwnedStructureBox>> loadedWaystones = new LinkedHashMap<>();
         Set<PreparedStartKey> uniqueStarts = new LinkedHashSet<>();
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
             RouteKey key = StructureAvoidanceService.routeKey(level, connection);
-            if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(key)) continue;
             loadedWaystones.put(connection, waystones.resolve(connection, keys -> LoadedWaystoneObstacles.fromStorage(level, keys)));
             Set<PreparedStartKey> starts = PathCorridorBuilder.collectPlanningStartKeys(
                     level, connection, storageSnapshot, obstacleCandidates.getOrDefault(key, List.of()));
@@ -97,7 +100,8 @@ final class PlanningSnapshotPreparation {
             timing.setRoutes(routePlans.size());
             timing.setStarts(uniqueStarts.size());
         }
-        SnapshotPreparation preparation = new SnapshotPreparation(routePlans, List.copyOf(uniqueStarts));
+        SnapshotPreparation preparation = new SnapshotPreparation(
+                routePlans, List.copyOf(uniqueStarts), Map.copyOf(loadedWaystones));
         StructureAvoidanceService.LOGGER.debug("【结构预测阶段耗时】 RoadWeaver structure prediction timing: "
                         + "dimension={} routes={} uniqueStarts={} elapsedMs={}",
                 level.dimension().location(), routePlans.size(), uniqueStarts.size(),
@@ -131,20 +135,12 @@ final class PlanningSnapshotPreparation {
         for (var entry : preparation.routePlans().entrySet()) {
             RouteStartPlan plan = entry.getValue();
             Set<OwnedStructureBox> boxes = new HashSet<>();
-            boxes.addAll(loadedWaystones.getOrDefault(plan.connection(), Set.of()));
+            boxes.addAll(preparation.waystones().getOrDefault(plan.connection(), Set.of()));
             for (PreparedStartKey start : plan.starts()) {
                 List<OwnedStructureBox> prepared = resolvedStarts.get(start);
                 if (prepared != null) boxes.addAll(prepared);
             }
-            StructureAvoidanceService.indexConstructionBoxes(boxes);
-            Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.resolveEndpointOwners(
-                    plan.connection(), storageSnapshot, boxes);
-            PlanningSnapshot snapshot = PlanningSnapshot.forRoute(
-                    plan.connection(), boxes, plan.starts(), plan.coveredCandidateChunks(), endpointOwners);
-            StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(entry.getKey(), snapshot.endpointOwners());
-            StructureAvoidanceService.putBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS,
-                    StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER, entry.getKey(), snapshot,
-                    StructureAvoidanceService.PLANNING_SNAPSHOT_CACHE_CAPACITY);
+            SnapshotOrchestrator.mergeRoute(storageSnapshot, entry.getKey(), plan, boxes);
         }
         if (trackInitialProgress) {
             SamplingTelemetry.completePlanningSnapshots("structure_snapshots_ready");
