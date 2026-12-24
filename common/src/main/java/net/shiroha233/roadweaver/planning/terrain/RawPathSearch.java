@@ -150,10 +150,11 @@ final class RawPathSearch {
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), ObstacleJudge.activeRoutingSnapshot(), trees,
                     () -> landings.find(start, end, checkpoint, false),
                     () -> captureDraftProfile(connection),
-                    new InitialBandSolveReuse.DraftWater<>(rivers::planningEvidence,
-                            StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
-                            evidence -> evidence.matches(rivers)),
-                    () -> HugeTreeReservation.routingRevision() == trees && !rivers.isFailed());
+                    new InitialBandSolveReuse.DraftChecks(
+                            new InitialBandSolveReuse.DraftWater<>(rivers::planningEvidence,
+                                    StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
+                                    evidence -> evidence.matches(rivers)), landings.boundaryInputs(),
+                            () -> HugeTreeReservation.routingRevision() == trees && !rivers.isFailed()));
         }
     }
 

@@ -37,6 +37,7 @@ final class VillageLandingSearch {
     private final int step;
     private final Pathfinder pathfinder;
     private final StreamsReflowingCompat.SamplingSession rivers;
+    private final VillageLandingInputs boundaryInputs;
 
     VillageLandingSearch(ServerLevel level, StructureConnection connection, PathfindingCostConfig config,
             TerrainSamplingCache cache, PathTerrainField terrain, int step, Pathfinder pathfinder,
@@ -49,7 +50,11 @@ final class VillageLandingSearch {
         this.step = step;
         this.pathfinder = pathfinder;
         this.rivers = rivers;
+        this.boundaryInputs = new VillageLandingInputs(point ->
+                CoarseVillageLanding.sampleBoundary(point, cache.getAccurateSampler(level), rivers));
     }
+
+    VillageLandingInputs boundaryInputs() { return boundaryInputs; }
 
     List<BlockPos> find(BlockPos start, BlockPos end,
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
@@ -58,9 +63,7 @@ final class VillageLandingSearch {
         if (first == null && last == null) {
             return RawPathSearch.solve(new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
         }
-        var accurate = cache.getAccurateSampler(level);
-        return find(start, end, first, last,
-                point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers), checkpoint, fixedEnd);
+        return find(start, end, first, last, boundaryInputs::sample, checkpoint, fixedEnd);
     }
 
     /** 注入村界采样时仍走正式入口的换口、禁入、候选比较与草稿交接。 */

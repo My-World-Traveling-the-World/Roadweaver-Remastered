@@ -1,20 +1,14 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import dev.streamsreflowing.api.RiverPlanApi;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.function.IntBinaryOperator;
-import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -24,10 +18,7 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
-import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import org.junit.jupiter.api.Test;
 
@@ -624,7 +615,12 @@ final class CoarseSurfacePreferenceTest {
             // 隔离草图评分，反向从村口出发。四个 4 格步长只容许升降 8 格。
             planning.setCoarseHeightAwareEnabled(false);
             var streams = StreamsReflowingCompat.openSession(null);
-            Supplier<List<BlockPos>> search = () -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+            java.util.function.Function<BlockPos, CoarseVillageLanding.Column> sample = point ->
+                    point.equals(gate.atY(0)) ? dry(76)
+                            : alternateIsBuildable && point.equals(alternate.atY(0)) ? dry(64)
+                                    : new CoarseVillageLanding.Column(64, false);
+            java.util.function.Function<VillageLandingInputs, List<BlockPos>> search = inputs ->
+                    new VillageLandingSearch(null, connection, grid, null, terrain, 4,
                     (a, b, width, level, cache, field, cfg) -> {
                         // 另一面旱口能接通时选它，粗稿复核不得把已解决的坡面改回高口。
                         if (timedOut && a.equals(gate)) RawPathSearch.markIncompleteSearch();
@@ -634,10 +630,10 @@ final class CoarseSurfacePreferenceTest {
                         return PathResult.raw(IntStream.rangeClosed(0, a.getX() / 4).map(i -> a.getX() - 4 * i)
                                 .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList());
                     }, streams)
-                    .find(village, outside, box, null, point -> point.equals(gate.atY(0)) ? dry(76)
-                            : alternateIsBuildable && point.equals(alternate.atY(0)) ? dry(64) : null, null, false);
-            var draft = replay ? assertClimbDeficitReplay(connection, search, !timedOut || alternateIsBuildable)
-                    : RawPathSearch.measure(search);
+                    .find(village, outside, box, null, inputs::sample, null, false);
+            var draft = replay ? VillageLandingReuseTest.assertClimbDeficitReplay(connection, search, sample,
+                    !timedOut || alternateIsBuildable)
+                    : RawPathSearch.measure(() -> search.apply(new VillageLandingInputs(sample)));
             assertNotNull(draft.path());
             assertEquals(outside, draft.path().getLast());
             if (alternateIsBuildable) {
@@ -651,31 +647,6 @@ final class CoarseSurfacePreferenceTest {
             planning.setCoarseHeightAwareEnabled(saved);
             RouteProfileTendency.clear(connection);
         }
-    }
-
-    private static RawPathSearch.Draft assertClimbDeficitReplay(StructureConnection connection,
-            Supplier<List<BlockPos>> search, boolean expectReplay) {
-        var bounds = CoarseRegionBounds.aligned(ResourceLocation.withDefaultNamespace("overworld"), 0, -4, 32, 4, 4);
-        var terrain = new CoarseTerrainRegion.SolveTerrain(bounds, 63, Map.of());
-        var protection = new PlanningSnapshot(Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
-        var memo = new InitialBandSolveReuse();
-        java.util.function.Function<Supplier<List<BlockPos>>, List<BlockPos>> reuse = solve ->
-                InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), protection, 9, solve,
-                        () -> RawPathSearch.captureDraftProfile(connection),
-                        new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1),
-                        () -> true);
-        // 复核从新的候选上下文开始。第一次的度量与桥隧倾向必须一起交接。
-        var first = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BALANCED,
-                () -> RawPathSearch.measure(() -> memo.inPass(false, null, terrain, "step4",
-                        () -> reuse.apply(search))));
-        var second = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST,
-                () -> RawPathSearch.measure(() -> memo.inPass(true, null, terrain, "step4",
-                        () -> reuse.apply(expectReplay
-                                ? () -> fail("已完成粗稿在输入一致时应复用") : search))));
-        assertEquals(first.result(), second.result());
-        assertEquals(first.tendency(), second.tendency());
-        assertEquals(expectReplay ? 1 : 0, memo.draftHits());
-        return second.result();
     }
 
     @Test void steepApproachCanTakeTheLongerPassWhenAHeightDeficitJustifiesIt() {

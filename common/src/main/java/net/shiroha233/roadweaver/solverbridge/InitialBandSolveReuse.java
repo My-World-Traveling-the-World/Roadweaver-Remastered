@@ -84,6 +84,8 @@ public final class InitialBandSolveReuse {
         if (draft == null) return requiredTerrain == null;
         return (requiredTerrain == null || draft.terrain() == requiredTerrain) && snapshot != PlanningSnapshot.EMPTY
                 && draft.complete() != null && draft.trees() == trees
+                // 整批筛选没有精采入口，村口证据仍须交给本轮路线入口逐列核对。
+                && (draft.villages() == null || draft.villages().isEmpty())
                 && draft.structures().sameRoutingObstacles(snapshot) && waterMatches.test(draft.water());
     }
 
@@ -92,7 +94,7 @@ public final class InitialBandSolveReuse {
         NO_SESSION, NO_ENDPOINT, LOCAL_SPLICE, CORRIDOR_BAN, PINNED_END, SHARED_CROSSING,
         NO_CONFIG, NO_TERRAIN, NO_PROTECTION, NO_ROUTE, INCOMPLETE, NO_FRONTIER, WATER_UNKNOWN, CAPACITY,
         SAVED, SAVED_LANDINGS, SAVED_PLANAR, NO_DRAFT, CONFIG_CHANGED, TREES_CHANGED, TERRAIN_CHANGED,
-        PROTECTION_CHANGED, WATER_CHANGED, INPUT_CHANGED_DURING_SEARCH, RECHECK_LANDINGS, REUSED
+        PROTECTION_CHANGED, WATER_CHANGED, LANDING_CHANGED, INPUT_CHANGED_DURING_SEARCH, RECHECK_LANDINGS, REUSED
     }
 
     /** 只属于当前工作线程。协调线程在对应任务完成后读取，超时任务由批次另计。 */
@@ -150,6 +152,7 @@ public final class InitialBandSolveReuse {
     private record SavedPlanar(PathResult result, Runnable restoreFrontier) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
                          PlanningSnapshot structures, long trees, Object water,
+                         Map<BlockPos, VillageColumn> villages,
                          SavedPath complete, Map<Landing, SavedPath> landings, Map<Landing, SavedPlanar> planar) {}
 
     /** 采集和核验绑定同一水文会话，首轮求解成功后才采集，复核时才查询已访问过的列。 */
@@ -159,11 +162,30 @@ public final class InitialBandSolveReuse {
         }
     }
 
+    /** 村界只消费实际地表高程与干湿；证据按水平列冻结，不持有旧世界或采样器。 */
+    public record VillageColumn(int height, boolean dry) {}
+
+    public interface VillageInputs {
+        /** 出现未知列时返回空引用，已完成的其他候选仍可单独交接。 */
+        Map<BlockPos, VillageColumn> capture();
+        boolean unchanged(Map<BlockPos, VillageColumn> saved);
+    }
+
+    public record DraftChecks(DraftWater<?> water, VillageInputs villages, BooleanSupplier stable) {}
+
     /** 补查得到相同保护占地时才可跳过完整求解。水文比较延后到其余字段都一致之后。 */
     public static List<BlockPos> wholeDraft(
             BlockPos from, BlockPos to, PlanningSnapshot structures, long trees,
             Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile,
             DraftWater<?> water, BooleanSupplier stableInputs) {
+        return wholeDraft(from, to, structures, trees, search, captureProfile,
+                new DraftChecks(water, null, stableInputs));
+    }
+
+    /** 入口列与已有地形、水文、配置和保护共同决定村口整稿能否跨批复用。 */
+    public static List<BlockPos> wholeDraft(
+            BlockPos from, BlockPos to, PlanningSnapshot structures, long trees,
+            Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile, DraftChecks checks) {
         Pass pass = current();
         if (pass == null) return search.get();
         InitialBandSolveReuse owner = pass.owner();
@@ -177,7 +199,7 @@ public final class InitialBandSolveReuse {
         else if (structures == null || structures == PlanningSnapshot.EMPTY) trace.decision = Decision.NO_PROTECTION;
         else if (pass.replay()) {
             Draft draft = owner.drafts.get(endpoints);
-            trace.decision = pass.compare(draft, structures, trees, water, stableInputs);
+            trace.decision = pass.compare(draft, structures, trees, checks);
             TaskFailures.throwIfInterrupted();
             if (trace.decision == Decision.REUSED) {
                 owner.draftHits.increment();
@@ -192,7 +214,7 @@ public final class InitialBandSolveReuse {
                 trace.landings = new HashMap<>();
                 trace.planar = new HashMap<>();
             }
-            trace.stableInputs = stableInputs;
+            trace.stableInputs = checks.stable();
         } else {
             trace.landings = new HashMap<>();
             trace.planar = new HashMap<>();
@@ -201,7 +223,7 @@ public final class InitialBandSolveReuse {
         try {
             List<BlockPos> path = search.get();
             if (trace.landings != null) {
-                var saved = pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
+                var saved = pass.save(endpoints, structures, trees, path, captureProfile, checks);
                 if (!pass.replay() || saved == Decision.SAVED) trace.decision = saved;
             }
             return path;
@@ -304,7 +326,7 @@ public final class InitialBandSolveReuse {
     record Pass(InitialBandSolveReuse owner, boolean replay, CoarseTerrainRegion activeTerrain,
                 CoarseTerrainRegion.SolveTerrain terrain, String config, Trace trace) {
         Decision save(Endpoints endpoints, PlanningSnapshot structures, long trees, List<BlockPos> path,
-                      Supplier<Runnable> captureProfile, DraftWater<?> water, BooleanSupplier stableInputs) {
+                      Supplier<Runnable> captureProfile, DraftChecks checks) {
             TaskFailures.throwIfInterrupted();
             if (path == null || path.size() < 2) return Decision.NO_ROUTE;
             if (trace.incomplete && trace.landings.isEmpty() && trace.planar.isEmpty()) return Decision.INCOMPLETE;
@@ -312,27 +334,31 @@ public final class InitialBandSolveReuse {
             if (!owner.hasDraftCapacity(endpoints)) return Decision.CAPACITY;
             Runnable profile = captureProfile.get();
             if (profile == null) return Decision.NO_FRONTIER;
-            Object evidence = water.capture().get();
+            Object evidence = checks.water().capture().get();
             if (evidence == null) return Decision.WATER_UNKNOWN;
-            if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
+            Map<BlockPos, VillageColumn> villages = checks.villages() == null ? null : checks.villages().capture();
+            if (!checks.stable().getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
             // 只保留一种结果。整稿可复用时，未入选的村口无需再占用内存。
-            // 村界精采高程尚未进入整稿身份，重放仍按本轮入口标高和干湿复核各个村口。
-            boolean partial = trace.incomplete || replay && trace.landingsUsed;
+            // 未记录精采身份的村口，包括首次成稿，都必须在下一批重新确认。
+            boolean partial = trace.incomplete || trace.landingsUsed && villages == null;
             var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
-            return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence,
+            return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence, villages,
                     complete, partial ? Map.copyOf(trace.landings) : Map.of(),
                     partial ? Map.copyOf(trace.planar) : Map.of()));
         }
 
         Decision compare(Draft draft, PlanningSnapshot structures, long trees,
-                         DraftWater<?> water, BooleanSupplier stableInputs) {
+                         DraftChecks checks) {
             if (draft == null) return Decision.NO_DRAFT;
             if (!draft.config().equals(config)) return Decision.CONFIG_CHANGED;
             if (draft.trees() != trees) return Decision.TREES_CHANGED;
             if (!owner.sameTerrain(draft.terrain(), terrain)) return Decision.TERRAIN_CHANGED;
             if (!structures.sameRoutingObstacles(draft.structures())) return Decision.PROTECTION_CHANGED;
-            if (!water.unchanged(draft.water())) return Decision.WATER_CHANGED;
-            if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
+            if (!checks.water().unchanged(draft.water())) return Decision.WATER_CHANGED;
+            if (draft.villages() != null && !draft.villages().isEmpty()
+                    && (checks.villages() == null || !checks.villages().unchanged(draft.villages())))
+                return Decision.LANDING_CHANGED;
+            if (!checks.stable().getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
             return draft.complete() == null ? Decision.RECHECK_LANDINGS : Decision.REUSED;
         }
 

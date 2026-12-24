@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-25：村口复核接入求解交接层的 VillageInputs、VillageColumn 两处导入及取消工具一处导入，均为已有依赖方向。
 # 2026-12-24：瓦片等待与并行修坡共用连接预算，瓦片截止沿用失败分类；新增三处既有方向导入。
 # 2026-12-24：闭洞恢复复用河流水体、道路跨度、列缓存和取消工具，终验共用落块清障与快照等待；新增七处既有方向导入。
 # 2026-12-24：水域与建筑终验直接上报既有运行期进度，pathlogic -> runtime 增加两处导入，依赖方向保持原有关系。
@@ -145,9 +146,9 @@ planning -> pipeline 2
 planning -> route 2
 planning -> runtime 28
 planning -> search 1
-planning -> solverbridge 10
+planning -> solverbridge 12
 planning -> topology 2
-planning -> util 25
+planning -> util 26
 route -> core 16
 route -> generation 1
 route -> pathfinding 2

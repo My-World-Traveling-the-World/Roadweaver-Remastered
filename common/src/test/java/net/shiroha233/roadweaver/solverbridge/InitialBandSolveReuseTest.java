@@ -96,6 +96,31 @@ final class InitialBandSolveReuseTest {
     }
 
     @Test
+    void aCompletedVillageCandidateStillChecksItsAccurateHeightInTheNextBatch() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var height = new java.util.concurrent.atomic.AtomicInteger(64);
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Function<Boolean, List<BlockPos>> find = replay -> memo.inPass(
+                replay, terrain, terrain.solveTerrain(), "step8", () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, protection, 1, () -> {
+                            var entry = START.atY(height.get());
+                            return InitialBandSolveReuse.landing(
+                                    new InitialBandSolveReuse.Landing(entry, END, false, false), () -> {
+                                        searches.incrementAndGet();
+                                        return List.of(entry, END);
+                                    }, () -> () -> {});
+                        }, () -> () -> {}, new InitialBandSolveReuse.DraftWater<>(
+                                () -> 1, Integer.class, saved -> saved == 1), () -> true));
+        assertEquals(START, find.apply(false).getFirst());
+        height.set(68);
+        assertEquals(START.atY(68), find.apply(true).getFirst(),
+                "未记录村口精采身份的整稿必须先重新确认入口");
+        assertEquals(2, searches.get());
+    }
+
+    @Test
     void completedPlanarSolveSurvivesAHeightSearchTimeoutAcrossSeveralWaves() {
         var terrain = region(tile(), 64);
         var memo = new InitialBandSolveReuse();
