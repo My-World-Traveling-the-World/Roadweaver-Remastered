@@ -4,7 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.Bootstrap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
@@ -16,11 +18,18 @@ import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class JunctionOrchestrationTest {
+    @BeforeAll
+    static void prepareRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @Test
     void serverThreadPumpsWorldReadsWhileWaitingForJunctionRefinement() {
         var primary = line(0, 1, 2);
@@ -105,6 +114,25 @@ class JunctionOrchestrationTest {
         assertReused(secondBranch, retained);
         assertEquals(java.util.Set.of(RoadShardStorage.computeFingerprint(retained)),
                 result.refinedRoadFingerprints(), "只撤销实际恢复道路的精修凭据");
+    }
+
+    @Test
+    void laterBranchCannotKeepBorrowedPavementAfterTheSharedRootMoves() {
+        var primary = line(0, 1, 2);
+        var middle = line(8, 3, 4);
+        var last = line(16, 4, 5);
+        var site = new Site(List.of(), true);
+        site.overlapEdit = roads -> roads.set(0, line(200, 1, 2));
+
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site,
+                List.of(primary, middle, last));
+
+        assertEquals(2, site.submitted.size(), "两条支路必须真实进入选主和精修");
+        assertTrue(site.donors.get(1).hasSameOwnerPair(middle), "后路确实借用已经改写的中间路");
+        assertSame(middle, result.roads().get(1), "共同主路移走后须恢复中间独立原稿");
+        assertSame(last, result.roads().get(2), "中间路恢复后仍要复查后路的实际支撑");
+        assertTrue(result.refinedRoadFingerprints().isEmpty(), "已恢复原稿不能残留改写稿凭据");
+        assertTrue(result.roads().stream().allMatch(RoadDataValidator::isValidFinalRoad));
     }
 
     @Test
