@@ -395,7 +395,7 @@
   "gui.roadweaver.initgen.stage.planning": "扫描结构并准备连线",
   "gui.roadweaver.initgen.stage.coarse_topology": "根据粗地形选择连线",
   "gui.roadweaver.initgen.stage.post_processing": "后处理与落盘",
-  "gui.roadweaver.initgen.stage.road_generation": "精细生成道路",
+  "gui.roadweaver.initgen.stage.road_generation": "生成道路网络",
   "gui.roadweaver.initgen.stage_progress": "阶段进度: %s%%",
   "gui.roadweaver.initgen.summary": "总数: %s  生成中: %s  已完成: %s  失败: %s",
   "gui.roadweaver.initgen.throughput": "最近批次: %s | 吞吐: %s 样本/秒 | 初始线程: %s | 活跃线程: %s",

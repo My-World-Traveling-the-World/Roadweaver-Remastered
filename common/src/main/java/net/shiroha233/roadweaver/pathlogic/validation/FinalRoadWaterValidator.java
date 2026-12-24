@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.validation;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -55,6 +56,7 @@ public final class FinalRoadWaterValidator {
 
     private static ValidationResult validate(ServerLevel level, RoadData road, TerrainSamplingCache cache,
             StreamsReflowingCompat.SamplingSession streams, RecoveryScan recovery) {
+        SamplingTelemetry.reportRoadTaskOperation("road_water_fluid_scan");
         long startedAt = System.nanoTime();
         try {
             return validateImpl(level, road, cache, streams, recovery);
@@ -94,16 +96,29 @@ public final class FinalRoadWaterValidator {
         }
 
         // 批采按平面列复用缓存并补缺，直接持有结果，避免邻路淘汰共享缓存后丢失已采高度。
-        var samples = accurate.samplePositions(positions.values());
+        SamplingTelemetry.reportRoadTaskOperation("road_water_terrain");
+        SamplingTelemetry.reportRoadTaskWaiting("final_water_terrain_columns");
+        Map<Long, AccurateHeightSample> samples;
+        try {
+            samples = accurate.samplePositions(positions.values());
+        } catch (RuntimeException | Error failure) {
+            SamplingTelemetry.reportRoadTaskOperation("road_water_terrain_failed");
+            throw failure;
+        }
+        SamplingTelemetry.reportRoadTaskOperation("road_water_scan");
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
         int seaLevel = level.getSeaLevel();
         var columns = new ColumnSource() {
+            private int scanned;
             @Override public WaterColumn sample(int x, int z) {
                 return sample(x, Integer.MIN_VALUE, z);
             }
 
             @Override public WaterColumn sample(int x, int roadY, int z) {
+                if ((++scanned & 255) == 0) {
+                    SamplingTelemetry.reportRoadTaskOperation("road_water_scan");
+                }
                 // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
                 var water = riverSession.confirmedSurfaceWater(x, z);
                 var loaded = fluids.surfaceWater(x, roadY, z);

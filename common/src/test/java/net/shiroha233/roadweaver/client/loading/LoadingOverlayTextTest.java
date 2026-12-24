@@ -122,12 +122,8 @@ class LoadingOverlayTextTest {
         assertEquals("最终道路处理中", LoadingOverlayText.statusLabel("processing_final_roads"), "case=processing_final_roads");
         assertEquals("最终网络收尾中", LoadingOverlayText.statusLabel("merging_final_network"), "case=merging_final_network");
         assertEquals("无可用候补", LoadingOverlayText.statusLabel("no_candidate"), "case=no_candidate");
-        // ★ 既存缺陷（本次纯重构保持原样，未改行为）：
-        //   "awaiting_candidate" 里含子串 "waiting"，会先命中上面那条 waiting 分支，
-        //   所以它永远显示「等待中」，后面那条 awaiting_candidate 分支实际不可达。
-        //   纯显示问题、不影响生成；留在这里是为了将来要修时有据可依。
-        assertEquals("等待中", LoadingOverlayText.statusLabel("awaiting_candidate"),
-                "case=awaiting_shadowed_by_waiting");
+        assertEquals("待候补", LoadingOverlayText.statusLabel("awaiting_candidate"),
+                "case=awaiting_candidate");
         assertEquals("待候补", LoadingOverlayText.statusLabel("pending_candidate"),
                 "case=pending_candidate");
         assertEquals("候补已耗尽", LoadingOverlayText.statusLabel("exhausted"), "case=exhausted");
@@ -148,6 +144,9 @@ class LoadingOverlayTextTest {
         assertEquals("精细生成本批道路", LoadingOverlayText.operationLabel("generating"));
         assertEquals("计算本批粗路径与入口候选", LoadingOverlayText.operationLabel("computing_coarse_paths"));
         assertEquals("核对道路水体与流体净空", LoadingOverlayText.operationLabel("road_water_validation"));
+        assertEquals("补齐水体终验地形列", LoadingOverlayText.operationLabel("road_water_terrain"));
+        assertEquals("扫描整幅道路与建筑保护", LoadingOverlayText.operationLabel("road_structure_scan"));
+        assertEquals("核对借道接坡与交会", LoadingOverlayText.operationLabel("checking_attachment_approaches"));
         assertEquals("-", LoadingOverlayText.operationLabel(null));
     }
 
@@ -164,6 +163,12 @@ class LoadingOverlayTextTest {
         var handed = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
                 1, 0, 0, 0, 0, 1, "handed_to_local", 4);
         assertEquals("已转交后续处理", LoadingOverlayText.routePhaseStatus(handed));
+        var validating = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
+                2, 1, 0, 0, 0, 0, "road_water_scan", 4);
+        assertEquals("终验中", LoadingOverlayText.routePhaseStatus(validating));
+        var generating = new net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress(
+                2, 1, 0, 0, 0, 0, "road_step_4", 4);
+        assertEquals("生成中", LoadingOverlayText.routePhaseStatus(generating));
     }
 
     // ── 布局行数 ─────────────────────────────────────────────

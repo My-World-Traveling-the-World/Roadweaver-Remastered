@@ -32,6 +32,8 @@ public record InitialGenerationProgressSnapshot(
         long samplesDone,
         int exactPathsTotal,
         int exactPathsDone,
+        int coarsePathsTotal,
+        int coarsePathsDone,
         int constructionChunksTotal,
         int constructionChunksDone,
         double samplesPerSecond,
@@ -75,17 +77,24 @@ public record InitialGenerationProgressSnapshot(
             case EXACT_SAMPLING -> samplesTotal > 0 ? "采样 " + samplesDone + "/" + samplesTotal : "";
             case EXACT_PATHING -> exactPathsTotal > 0 ? "路径 " + exactPathsDone + "/" + exactPathsTotal : "";
             case COARSE_SAMPLING -> tilesTotal > 0 ? "瓦片 " + tilesLoaded + "/" + tilesTotal : "";
-            case COARSE_PATHING -> exactPathsTotal > 0 ? "路径 " + exactPathsDone + "/" + exactPathsTotal : "";
-            case ROAD_GENERATION -> connectionsTotal > 0
-                    ? (networkRoutes.total() > 0
+            case COARSE_PATHING -> coarsePathLabel();
+            case ROAD_GENERATION -> {
+                String routes = connectionsTotal > 0 ? (networkRoutes.total() > 0
                             ? "路网已处理 " + networkRoutes.processed() + "/" + networkRoutes.total() + "  本批 "
                             : "本批路线 ") + connectionsDone + "/" + connectionsTotal
                     : "";
+                yield "computing_coarse_paths".equals(currentOperation) && coarsePathsTotal > 0
+                        ? routes + (routes.isEmpty() ? "" : "  ") + coarsePathLabel() : routes;
+            }
             case POST_PROCESSING -> constructionChunksTotal > 0
                     ? "最终道路 " + constructionChunksDone + "/" + constructionChunksTotal
                     : "";
             case FINISHED -> "";
         };
+    }
+
+    private String coarsePathLabel() {
+        return coarsePathsTotal > 0 ? "粗路径 " + coarsePathsDone + "/" + coarsePathsTotal : "";
     }
 
     /** 只统计本轮开局原有连接的发布结果，补边和同路重试不增加分母。 */
@@ -133,6 +142,8 @@ public record InitialGenerationProgressSnapshot(
                 0,
                 0L,
                 0L,
+                0,
+                0,
                 0,
                 0,
                 0,

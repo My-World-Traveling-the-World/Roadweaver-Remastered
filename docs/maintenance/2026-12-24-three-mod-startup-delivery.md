@@ -72,7 +72,7 @@ GameTest 的本次交付范围为源码编译，运行与真实世界复测按 R
 | 长城接口 | `build/interop/plaincraft-great-wall-interop.jar` | 2613 | `B432AFDBA6B0E2DA8BEA204E2B9C42A2FDD92C1027B8B9887543312CB874EFB1` |
 | 河流接口 | `build/contract/streams-plan-api.jar` | 11953 | `6FC37F13C316EF105912BDD597445C99853B97DAF659462EC5E18DE7C1429FBD` |
 
-本批部署状态为本地构建完成、客户端替换待执行。后续部署按当前启用模组清单替换对应包。
+本批三个正式包已于北京时间 2026 年 12 月 24 日 08:51 部署到客户端当前启用位置。`mods` 共 524 份文件，其余 521 份名称、大小和 SHA-256 核对一致。旧三包保存在一份压缩包，清单与摘要位于 `../../../_audit/client-three-mod-deploy-20261224-085127/`。本批后续优化及最新包状态见[第二批交付记录](2026-12-24-r26-r27-prewarm-performance-delivery.md)。
 
 ## 剩余实施
 

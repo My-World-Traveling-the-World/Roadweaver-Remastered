@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-24：水域与建筑终验直接上报既有运行期进度，pathlogic -> runtime 增加两处导入，依赖方向保持原有关系。
 # 2026-12-21：全链路诊断终态字段由 pathlogic.core.RoadCandidateFinish 输出，复用既有 util 依赖边。
 # 2026-12-21：地形录制复用指纹与粗稿类型；局修共享预算与三处短坡额度；施工预热及耗时接入既有边。
 # 2026-12-21：生成与精修向运行期台账交接连接预算；断面缺口恢复读取核心跨度、硬界并保留取消语义。
@@ -109,7 +110,7 @@ pathlogic -> generation 19
 pathlogic -> pathfinding 92
 pathlogic -> persistence 22
 pathlogic -> planning 30
-pathlogic -> runtime 25
+pathlogic -> runtime 27
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4

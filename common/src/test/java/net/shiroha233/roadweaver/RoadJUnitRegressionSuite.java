@@ -391,6 +391,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.SpawnFirstRoutesTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.runtime.progress.SamplingTelemetryTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.runtime.progress.SamplingProgressClockTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.TerrainProfileModeGradeLimitsTest"),
                         DiscoverySelectors.selectClass(

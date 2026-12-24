@@ -332,9 +332,10 @@ public final class LoadingGenerationOverlayRenderer {
             case EXACT_PATHING -> Component.translatable(
                     "gui.roadweaver.initgen.exact_paths",
                     snapshot.exactPathsDone(), snapshot.exactPathsTotal());
-            case COARSE_SAMPLING, COARSE_PATHING -> Component.translatable(
+            case COARSE_SAMPLING -> Component.translatable(
                     "gui.roadweaver.initgen.coarse_sampling_summary",
                     snapshot.tilesLoaded(), snapshot.tilesTotal());
+            case COARSE_PATHING -> Component.literal(snapshot.subProgressLabel());
             case POST_PROCESSING -> Component.translatable(
                     "gui.roadweaver.initgen.construction_chunks",
                     snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
@@ -368,7 +369,7 @@ public final class LoadingGenerationOverlayRenderer {
     private static Component stageThroughput(InitialGenerationProgressSnapshot snapshot) {
         return switch (snapshot.stage()) {
             case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_operation", printable(snapshot.currentOperation()));
+                    "gui.roadweaver.initgen.planning_operation", operationLabel(snapshot.currentOperation()));
             case EXACT_SAMPLING -> Component.translatable(
                     "gui.roadweaver.initgen.exact_throughput",
                     snapshot.samplesDone(), snapshot.samplesTotal(),

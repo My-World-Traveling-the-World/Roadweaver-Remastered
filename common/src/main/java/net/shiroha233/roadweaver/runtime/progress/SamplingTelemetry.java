@@ -29,7 +29,7 @@ public final class SamplingTelemetry {
     private static final AtomicReference<InitialGenerationStage> STAGE = new AtomicReference<>(InitialGenerationStage.FINISHED);
     /** 道路生成开始后不允许后台结构刷新倒退启动阶段显示。 */
     private static final AtomicBoolean ROUTE_GENERATION_LOCKED = new AtomicBoolean();
-    private static final AtomicLong STARTED_AT = new AtomicLong(0L);
+    private static final SamplingProgressClock CLOCK = new SamplingProgressClock(System::currentTimeMillis);
 
     private static final AtomicInteger CONNECTIONS_TOTAL = new AtomicInteger();
     private static final AtomicInteger CONNECTIONS_GENERATING = new AtomicInteger();
@@ -70,6 +70,7 @@ public final class SamplingTelemetry {
     private static final AtomicInteger COARSE_PATHS_TOTAL = new AtomicInteger();
     private static final AtomicInteger COARSE_PATHS_DONE = new AtomicInteger();
     private static final AtomicInteger COARSE_PATHS_ACTIVE = new AtomicInteger();
+    private static final AtomicReference<RoutePhase> COARSE_PATH_PHASE = new AtomicReference<>(RoutePhase.ORIGINAL);
     private static final AtomicLong COARSE_PATH_PLAN = new AtomicLong();
     private static final AtomicLong EXACT_SAMPLES_TOTAL = new AtomicLong();
     private static final AtomicLong EXACT_SAMPLES_DONE = new AtomicLong();
@@ -80,9 +81,6 @@ public final class SamplingTelemetry {
 
     private static final AtomicLong SAMPLES_TOTAL = new AtomicLong();
     private static final AtomicLong SAMPLES_DONE = new AtomicLong();
-    private static final AtomicLong LAST_SAMPLE_SNAPSHOT_AT = new AtomicLong();
-    private static final AtomicLong LAST_SAMPLE_SNAPSHOT_COUNT = new AtomicLong();
-    private static final AtomicReference<Double> SAMPLES_PER_SECOND = new AtomicReference<>(0.0);
     private static final AtomicInteger LAST_BATCH_SAMPLES = new AtomicInteger();
     private static final AtomicLong LAST_BATCH_MILLIS = new AtomicLong();
 
@@ -171,7 +169,7 @@ public final class SamplingTelemetry {
         VISITED_STAGES.add(InitialGenerationStage.PLANNING);
         PLANNING_ROUND.set(0);
         CORRIDOR_CHECK.set(false);
-        STARTED_AT.set(System.currentTimeMillis());
+        CLOCK.reset();
         STAGE.set(InitialGenerationStage.PLANNING);
         PEAK_OVERALL_PERCENT.set(0);
         for (AtomicBoolean planned : STAGE_PLANNED) planned.set(false);
@@ -201,6 +199,7 @@ public final class SamplingTelemetry {
         COARSE_PATHS_DONE.set(0);
         COARSE_PATH_PLAN.incrementAndGet();
         COARSE_PATHS_ACTIVE.set(0);
+        COARSE_PATH_PHASE.set(RoutePhase.ORIGINAL);
         EXACT_SAMPLES_TOTAL.set(0L);
         EXACT_SAMPLES_DONE.set(0L);
         EXACT_PATHS_TOTAL.set(0);
@@ -209,9 +208,7 @@ public final class SamplingTelemetry {
         CONSTRUCTION_CHUNKS_DONE.set(0);
         SAMPLES_TOTAL.set(0L);
         SAMPLES_DONE.set(0L);
-        LAST_SAMPLE_SNAPSHOT_AT.set(0L);
-        LAST_SAMPLE_SNAPSHOT_COUNT.set(0L);
-        SAMPLES_PER_SECOND.set(0.0);
+        CLOCK.resetRate(0L);
         LAST_BATCH_SAMPLES.set(0);
         LAST_BATCH_MILLIS.set(0L);
         BACKEND.set("-");
@@ -235,10 +232,13 @@ public final class SamplingTelemetry {
     }
 
     public static void finish() {
+        CLOCK.finish();
         CORRIDOR_CHECK.set(false);
         STAGE.set(InitialGenerationStage.FINISHED);
         CURRENT_OPERATION.set("finished");
         ACTIVE_WORKERS.set(0);
+        COARSE_PATHS_ACTIVE.set(0);
+        for (var generating : PHASE_GENERATING) generating.set(0);
         CURRENT_SAMPLING_STEP.set(-1);
     }
 
@@ -248,6 +248,11 @@ public final class SamplingTelemetry {
                 && stage != InitialGenerationStage.ROAD_GENERATION
                 && stage != InitialGenerationStage.POST_PROCESSING
                 && stage != InitialGenerationStage.FINISHED) {
+            return;
+        }
+        if (stage == InitialGenerationStage.FINISHED) {
+            finish();
+            VISITED_STAGES.addIfAbsent(stage);
             return;
         }
         if (stage == InitialGenerationStage.ROAD_GENERATION) {
@@ -368,6 +373,7 @@ public final class SamplingTelemetry {
         PHASE_RETAINED[index].set(Math.max(0, retained));
         PHASE_HANDED_OFF[index].set(Math.max(0, handedOff));
         PHASE_OPERATION[index].set(operation == null || operation.isBlank() ? "idle" : operation);
+        if (safe == ROUTE_PHASE.get() && !isFinished()) CURRENT_OPERATION.set(PHASE_OPERATION[index].get());
     }
 
     public static boolean isFinished() {
@@ -402,6 +408,14 @@ public final class SamplingTelemetry {
         if (operation != null && !operation.isBlank()) CURRENT_OPERATION.set(operation);
     }
 
+    /** 更新真实操作和心跳，不虚增路线进度；终验与发布阶段即使没有逐路任务也能展示步骤。 */
+    public static void reportRoadTaskOperation(String operation) {
+        if (isFinished() || operation == null || operation.isBlank()) return;
+        setRoutePhaseOperation(ROUTE_PHASE.get(), operation);
+        Long taskId = CURRENT_ROAD_TASK.get();
+        if (taskId != null) InitialRouteTaskDiagnostics.heartbeat(
+                taskId, operation, "none", ROAD_TASK_PROGRESS.getOrDefault(taskId, 0));
+    }
     public static void reportRoadTaskWaiting(String waitingOn) {
         Long taskId = CURRENT_ROAD_TASK.get();
         if (taskId != null) InitialRouteTaskDiagnostics.waiting(taskId, waitingOn);
@@ -502,9 +516,7 @@ public final class SamplingTelemetry {
         TILES_FROM_DISK.set(0);
         SAMPLES_TOTAL.set(Math.max(0L, totalSamples));
         SAMPLES_DONE.set(0L);
-        LAST_SAMPLE_SNAPSHOT_AT.set(0L);
-        LAST_SAMPLE_SNAPSHOT_COUNT.set(0L);
-        SAMPLES_PER_SECOND.set(0.0);
+        CLOCK.resetRate(SAMPLES_DONE.get());
         LAST_BATCH_SAMPLES.set(0);
         LAST_BATCH_MILLIS.set(0L);
         if (ROUTE_GENERATION_LOCKED.get()) setRoutePhaseOperation(ROUTE_PHASE.get(), operation);
@@ -540,9 +552,7 @@ public final class SamplingTelemetry {
         EXACT_SAMPLES_DONE.set(0L);
         SAMPLES_TOTAL.set(Math.max(0L, totalSamples));
         SAMPLES_DONE.set(0L);
-        LAST_SAMPLE_SNAPSHOT_AT.set(0L);
-        LAST_SAMPLE_SNAPSHOT_COUNT.set(0L);
-        SAMPLES_PER_SECOND.set(0.0);
+        CLOCK.resetRate(SAMPLES_DONE.get());
         LAST_BATCH_SAMPLES.set(0);
         LAST_BATCH_MILLIS.set(0L);
         if (operation != null && !operation.isBlank()) {
@@ -614,6 +624,7 @@ public final class SamplingTelemetry {
         if (isFinished()) return -1L;
         long plan = COARSE_PATH_PLAN.incrementAndGet();
         COARSE_PATHS_ACTIVE.set(0);
+        COARSE_PATH_PHASE.set(ROUTE_PHASE.get());
         COARSE_PATHS_TOTAL.set(Math.max(0, totalPaths));
         markPlanned(InitialGenerationStage.COARSE_PATHING);
         COARSE_PATHS_DONE.set(0);
@@ -654,7 +665,7 @@ public final class SamplingTelemetry {
         if (fallbackReason != null && !fallbackReason.isBlank()) {
             FALLBACK_REASON.set(fallbackReason);
         }
-        updateSampleRate();
+        CLOCK.sampled(SAMPLES_DONE.get());
     }
 
     public static void setBackend(String backend, String deviceName, String fallbackReason) {
@@ -675,8 +686,8 @@ public final class SamplingTelemetry {
         int stagePercent = computeStagePercent(stage);
         // 改用单调版本，修「进度条回退」（阶段权重表 base 非单调 + total 未就绪返回 100）。
         int overallPercent = monotonicOverallPercent(stage, stagePercent, active);
-        long startedAt = STARTED_AT.get();
-        long elapsed = startedAt == 0L ? 0L : Math.max(0L, System.currentTimeMillis() - startedAt);
+        var clock = CLOCK.read(SAMPLES_DONE.get());
+        boolean working = active && stage != InitialGenerationStage.FINISHED;
         return new InitialGenerationProgressSnapshot(
                 active,
                 stage,
@@ -684,8 +695,8 @@ public final class SamplingTelemetry {
                         : stage == InitialGenerationStage.PLANNING
                         && "planning_coarse_topology".equals(CURRENT_OPERATION.get())
                         ? "gui.roadweaver.initgen.stage.coarse_topology" : stage.labelKey(),
-                startedAt,
-                elapsed,
+                clock.startedAt(),
+                clock.elapsedMillis(),
                 overallPercent,
                 stagePercent,
                 CONNECTIONS_TOTAL.get(),
@@ -708,9 +719,11 @@ public final class SamplingTelemetry {
                 SAMPLES_DONE.get(),
                 EXACT_PATHS_TOTAL.get(),
                 EXACT_PATHS_DONE.get(),
+                COARSE_PATHS_TOTAL.get(),
+                COARSE_PATHS_DONE.get(),
                 CONSTRUCTION_CHUNKS_TOTAL.get(),
                 CONSTRUCTION_CHUNKS_DONE.get(),
-                SAMPLES_PER_SECOND.get(),
+                working ? clock.samplesPerSecond() : 0.0,
                 LAST_BATCH_SAMPLES.get(),
                 LAST_BATCH_MILLIS.get(),
                 safe(BACKEND.get()),
@@ -718,15 +731,15 @@ public final class SamplingTelemetry {
                 safe(DEVICE_PREFERENCE.get()),
                 safe(FALLBACK_REASON.get()),
                 INITIAL_THREADS.get(),
-                ACTIVE_WORKERS.get() + COARSE_PATHS_ACTIVE.get(),
+                working ? ACTIVE_WORKERS.get() + COARSE_PATHS_ACTIVE.get() : 0,
                 CURRENT_SAMPLING_STEP.get(),
                 safe(CURRENT_OPERATION.get()),
                 TerrainSamplingStats.getCacheHitRatePercent(),
                 TerrainSamplingStats.getTotalNoiseSamples(),
-                TerrainSamplingStats.updateAndGetSamplesPerSecond(),
+                working ? TerrainSamplingStats.updateAndGetSamplesPerSecond() : 0.0,
                 AccurateSamplingStats.getCacheHitRatePercent(),
                 AccurateSamplingStats.getTotalBaseHeightSamples(),
-                AccurateSamplingStats.updateAndGetSamplesPerSecond(),
+                working ? AccurateSamplingStats.updateAndGetSamplesPerSecond() : 0.0,
                 phaseProgress(RoutePhase.ORIGINAL),
                 phaseProgress(RoutePhase.LOCAL_REPAIR),
                 phaseProgress(RoutePhase.CANDIDATE),
@@ -755,7 +768,8 @@ public final class SamplingTelemetry {
         int index = phase.ordinal();
         return new RoutePhaseProgress(
                 PHASE_TOTAL[index].get(),
-                PHASE_GENERATING[index].get(),
+                PHASE_GENERATING[index].get() + (PHASE_STARTED[index].get() && COARSE_PATH_PHASE.get() == phase
+                        ? COARSE_PATHS_ACTIVE.get() : 0),
                 PHASE_DONE[index].get(),
                 PHASE_FAILED[index].get(),
                 PHASE_RETAINED[index].get(),
@@ -811,6 +825,14 @@ public final class SamplingTelemetry {
 
     private static int computeOverallPercent(InitialGenerationStage stage, int stagePercent, boolean active) {
         if (!active || stage == InitialGenerationStage.FINISHED) return 100;
+        var network = NETWORK_PROGRESS.get();
+        if (network.total() > 0) {
+            // 单路批次会多次经过采样、寻路和收尾，整轮比例以已发布路网为分母。
+            if (stage == InitialGenerationStage.POST_PROCESSING && network.pending() == 0) {
+                return Math.min(99, 90 + Math.round(stagePercent * 0.1f));
+            }
+            return Math.min(90, 60 + Math.round(roadGenerationPercent() * 0.3f));
+        }
         int raw = stage.basePercent() + Math.round(stage.weightPercent() * (stagePercent / 100.0f));
         return Math.max(0, Math.min(99, raw));
     }
@@ -906,23 +928,6 @@ public final class SamplingTelemetry {
             return stage != null && STAGE_PLANNED[stage.ordinal()].get() ? 100 : 0;
         }
         return (int) Math.max(0, Math.min(100, Math.round(value * 100.0 / total)));
-    }
-
-    private static synchronized void updateSampleRate() {
-        long now = System.currentTimeMillis();
-        long done = SAMPLES_DONE.get();
-        long previousAt = LAST_SAMPLE_SNAPSHOT_AT.get();
-        if (previousAt == 0L) {
-            LAST_SAMPLE_SNAPSHOT_AT.set(now);
-            LAST_SAMPLE_SNAPSHOT_COUNT.set(done);
-            return;
-        }
-        long elapsed = now - previousAt;
-        if (elapsed < 500L) return;
-        long previousDone = LAST_SAMPLE_SNAPSHOT_COUNT.get();
-        SAMPLES_PER_SECOND.set(Math.max(0L, done - previousDone) * 1000.0 / Math.max(1L, elapsed));
-        LAST_SAMPLE_SNAPSHOT_AT.set(now);
-        LAST_SAMPLE_SNAPSHOT_COUNT.set(done);
     }
 
     private static int resolveInitialThreads() {

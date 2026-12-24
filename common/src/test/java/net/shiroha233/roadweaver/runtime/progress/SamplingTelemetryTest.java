@@ -12,6 +12,65 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class SamplingTelemetryTest {
     @AfterEach void clearProgress() { SamplingTelemetry.reset(); }
 
+    @Test void intermediateWavePostProcessingCannotClaimTheWholeNetworkIsAlmostDone() {
+        SamplingTelemetry.reset();
+        var first = new StructureConnection(BlockPos.ZERO, new BlockPos(32, 0, 0), ConnectionStatus.PLANNED);
+        var second = new StructureConnection(BlockPos.ZERO, new BlockPos(64, 0, 0), ConnectionStatus.PLANNED);
+        SamplingTelemetry.beginNetworkPlan(java.util.List.of(first, second));
+        SamplingTelemetry.recordNetworkResult(first, ConnectionStatus.COMPLETED);
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "processing_final_roads");
+        SamplingTelemetry.setConstructionChunkPlan(1, "processing_final_roads");
+        SamplingTelemetry.recordConstructionChunksDone(1);
+        assertEquals(75, SamplingTelemetry.snapshot(true).overallPercent());
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_SAMPLING, "sampling_coarse_tiles");
+        assertEquals(75, SamplingTelemetry.snapshot(true).overallPercent());
+        SamplingTelemetry.recordNetworkResult(second, ConnectionStatus.COMPLETED);
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "processing_final_roads");
+        assertEquals(99, SamplingTelemetry.snapshot(true).overallPercent());
+    }
+
+    @Test void coarsePathDisplayUsesItsOwnPlanInsteadOfTheExactPathCounter() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.setExactPathPlan(99, "exact");
+        SamplingTelemetry.recordExactPathDone();
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
+        SamplingTelemetry.setCoarsePathPlan(2, "computing_coarse_paths");
+        SamplingTelemetry.recordCoarsePathDone();
+        var snapshot = SamplingTelemetry.snapshot(true);
+        assertEquals(99, snapshot.exactPathsTotal());
+        assertEquals(2, snapshot.coarsePathsTotal());
+        assertEquals(1, snapshot.coarsePathsDone());
+        assertEquals("粗路径 1/2", snapshot.subProgressLabel());
+    }
+
+    @Test void validationOperationsUpdateHeartbeatWithoutInventingProgress() {
+        SamplingTelemetry.reset();
+        var route = new StructureConnection(BlockPos.ZERO, new BlockPos(32, 0, 0), ConnectionStatus.PLANNED);
+        SamplingTelemetry.beginRoadTask("road", route, 4);
+        try {
+            SamplingTelemetry.advanceCurrentRoadTask(400, "road");
+            SamplingTelemetry.reportRoadTaskWaiting("final_water_terrain_columns");
+            SamplingTelemetry.reportRoadTaskOperation("road_water_scan");
+            var task = InitialRouteTaskDiagnostics.findFor(route, 4);
+            assertEquals(400, task.progressPermille());
+            assertEquals("none", task.waitingOn());
+            assertEquals("road_water_scan", task.state());
+            assertEquals("road_water_scan", SamplingTelemetry.snapshot(true).currentOperation());
+        } finally {
+            SamplingTelemetry.finishRoadTask();
+        }
+    }
+
+    @Test void settlingTheCurrentPhaseAlsoUpdatesItsVisibleOperation() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.CANDIDATE, 8, "planning");
+        SamplingTelemetry.settleRoutePhase(SamplingTelemetry.RoutePhase.CANDIDATE, 1, 1, 0, 0,
+                "checking_attachment_approaches");
+        var snapshot = SamplingTelemetry.snapshot(true);
+        assertEquals(6, snapshot.candidateRoutes().pending());
+        assertEquals("checking_attachment_approaches", snapshot.currentOperation());
+    }
+
     @Test
     void spawnFirstBatchesKeepNetworkTotalsAndClearPreviousBatchResults() {
         SamplingTelemetry.reset();
@@ -50,12 +109,15 @@ final class SamplingTelemetryTest {
         SamplingTelemetry.reset();
         SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
         SamplingTelemetry.beginRouteBatch();
+        SamplingTelemetry.updateConnections(1, 0, 0, 0);
         SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.ORIGINAL, 1, "sampling");
         long first = SamplingTelemetry.setCoarsePathPlan(1, "computing_coarse_paths");
         SamplingTelemetry.setCurrentSamplingStep(4);
         SamplingTelemetry.coarsePathWorkerStarted(first);
         var active = SamplingTelemetry.snapshot(true);
         assertEquals(1, active.activeWorkers());
+        assertEquals(1, active.originalRoutes().generating(), "粗寻路属于当前路线的实际工作");
+        assertEquals("本批路线 0/1  粗路径 0/1", active.subProgressLabel());
         assertEquals("computing_coarse_paths", active.originalRoutes().status());
         assertEquals(4, active.originalRoutes().samplingStep());
 

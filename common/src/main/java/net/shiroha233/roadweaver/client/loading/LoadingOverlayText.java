@@ -9,31 +9,7 @@ import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 
-/**
- * 加载覆盖层的展示逻辑。
- *
- * <h2>为什么要把这些从渲染器里拆出来</h2>
- * <p>原来的 {@code LoadingGenerationOverlayRenderer} 有 585 行、28 个方法，
- * 里面混着两类完全不同的东西：</p>
- * <ul>
- *   <li><b>画</b> —— 画路肩、画树、画手推车、画勾选、画脉冲环</li>
- *   <li><b>算</b> —— 剩余时间怎么换算、时长怎么格式化、操作名怎么翻成人话、
- *       状态优先级怎么判、设备名回退到后端名</li>
- * </ul>
- *
- * <p>混在一起的代价是第二类<b>完全无法测试</b>：要测「进度 30% 时 ETA 显示对不对」，
- * 得先造一个 Minecraft 客户端。而这一类恰恰是最容易算错的部分
- * （浮点速率、向上取整、分钟进位、状态字符串的优先级）。</p>
- *
- * <h2>拆分口径</h2>
- * <p>本类的所有方法都只收<b>普通数据</b>（long / double / String / 小记录），
- * 既不收 {@code InitialGenerationProgressSnapshot}（45 个字段，造一个很费劲），
- * 也不收 {@code GuiGraphics}。调用方明确写出「显示依赖哪几个字段」。</p>
- *
- * <p>形如颜色、坐标、字体这类只属于绘制的东西一律留在渲染器里。</p>
- *
- * @see LoadingGenerationOverlayRenderer
- */
+/** 将道路预热计数、内部操作和时长转换成可独立验证的界面文字，绘制入口按实际面板宽度排版。 */
 public final class LoadingOverlayText {
 
     private LoadingOverlayText() {}
@@ -107,6 +83,13 @@ public final class LoadingOverlayText {
     public static String statusLabel(String operation) {
         if (operation == null || operation.isBlank() || "idle".equals(operation)) return "-";
         String value = operation.toLowerCase(Locale.ROOT);
+        if (value.contains("awaiting_candidate") || value.contains("pending_candidate")) return "待候补";
+        if (value.equals("road_water_terrain_failed") || value.equals("road_structure_terrain_failed")) return "终验补采未完成";
+        if (value.equals("road_water_terrain") || value.equals("road_structure_terrain")) return "补齐终验地形";
+        if (value.equals("road_water_scan") || value.equals("road_water_fluid_scan")
+                || value.equals("road_structure_scan") || value.endsWith("_validation")) return "终验中";
+        if (value.equals("checking_attachment_approaches")) return "核对借道接坡";
+        if (value.equals("selecting_attachments")) return "比较借道方案";
         if (value.contains("preparing")) return "准备中";
         if (value.contains("sampling") && value.contains("planning")) return "采样/规划中";
         if (value.contains("sampling") || value.contains("sample")) return "采样中";
@@ -124,9 +107,6 @@ public final class LoadingOverlayText {
         if (value.contains("merging_final_network") || value.contains("finalizing_network")
                 || value.contains("flushing_road_data")) return "最终网络收尾中";
         if (value.contains("no_candidate") || value.contains("candidate_unavailable")) return "无可用候补";
-        // ★ 注意：awaiting_candidate 含子串 "waiting"，会被上面那条 waiting 分支
-        //   先吃掉，所以这一支对它实际不可达（本次重构保持原行为，未修）。
-        if (value.contains("awaiting_candidate") || value.contains("pending_candidate")) return "待候补";
         if (value.contains("exhausted")) return "候补已耗尽";
         if (value.contains("finished") || value.contains("complete")) return "已完成";
         return operation;
@@ -152,6 +132,20 @@ public final class LoadingOverlayText {
             case "road_construction_repair" -> "修复道路施工断面";
             case "road_water_validation" -> "核对道路水体与流体净空";
             case "road_structure_validation" -> "核对整幅建筑保护";
+            case "road_structure_snapshot" -> "读取冻结建筑保护快照";
+            case "road_structure_terrain" -> "补齐建筑终验地形列";
+            case "road_structure_terrain_failed" -> "建筑终验地形补采未完成";
+            case "road_structure_scan" -> "扫描整幅道路与建筑保护";
+            case "road_water_fluid_scan" -> "读取已生成地形中的流体";
+            case "road_water_terrain" -> "补齐水体终验地形列";
+            case "road_water_terrain_failed" -> "水体终验地形补采未完成";
+            case "road_water_scan" -> "扫描道路、桥面与隧道流体净空";
+            case "road_span_extraction" -> "划分道路桥隧跨度";
+            case "road_target_height_ready" -> "核对道路目标高程";
+            case "discovering_structures" -> "扫描规划范围内的建筑";
+            case "predicting_road_corridor_structures" -> "复查路线走廊建筑";
+            case "checking_attachment_approaches" -> "核对借道接坡与交会";
+            case "selecting_attachments" -> "比较借道方案并选择接入";
             case "road_finalizing" -> "定稿本批道路";
             case "merging_final_network" -> "合并路口并复核桥隧";
             case "finalizing_network", "flushing_road_data" -> "保存道路网络";
@@ -197,7 +191,7 @@ public final class LoadingOverlayText {
         String status = statusLabel(safe.status());
         if (safe.total() == 0) return "-".equals(status) ? "未开始" : status;
         if (safe.generating() > 0) {
-            status = "生成中";
+            if ("-".equals(status) || "已完成".equals(status) || status.equals(safe.status())) status = "生成中";
         } else if (safe.pending() == 0) {
             status = safe.failed() > 0 ? "已结束（含失败）"
                     : safe.handedOff() > 0 ? "已转交后续处理" : "已完成";

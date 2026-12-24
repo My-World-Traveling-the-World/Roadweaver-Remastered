@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 
 /** 落盘前检查最终带跨度的三维施工体积，不能只检查原始路线。 */
 public final class FinalRoadStructureValidator {
@@ -59,9 +60,11 @@ public final class FinalRoadStructureValidator {
         if (level == null || road == null || cache == null) {
             return ValidationResult.failure("missing-final-validation-input", null);
         }
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_snapshot");
         PlanningSnapshot snapshot = connection == null
                 ? StructureAvoidanceService.requirePlanningSnapshot(level, road)
                 : StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         AccurateHeightSampler sampler = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler);
         RoadConstructionVolumePlanner.Context context =
@@ -111,19 +114,28 @@ public final class FinalRoadStructureValidator {
     /** 从共享地形缓存补齐最终体积校验所缺的列。 */
     static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
             RoadData road, AccurateHeightSampler sampler) {
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         if (road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return Map.of();
         List<BlockPos> positions = validationColumns(
                 RoadConstructionVolumePlanner.terrainSamplePositions(road), road.roadSegmentList());
         if (positions.isEmpty()) return Map.of();
         // 从首轮查盘结果直接补缺列，补采失败时仍记录缺口量，成功后才结算来源。
         var timing = DetailedRoadGenerationStats.routeTiming();
-        var batch = sampler.sampleValidationColumns(positions, missing -> {
-            if (missing > 0) {
-                LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
-                        roadId(road), positions.size(), missing, sampler.backendName(), sampler.deviceName());
-            }
-            if (timing != null) timing.addMissingColumns(positions.size(), missing);
-        });
+        SamplingTelemetry.reportRoadTaskWaiting("final_structure_terrain_columns");
+        AccurateHeightSampler.ValidationColumns batch;
+        try {
+            batch = sampler.sampleValidationColumns(positions, missing -> {
+                if (missing > 0) {
+                    LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
+                            roadId(road), positions.size(), missing, sampler.backendName(), sampler.deviceName());
+                }
+                if (timing != null) timing.addMissingColumns(positions.size(), missing);
+            });
+        } catch (RuntimeException | Error failure) {
+            SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain_failed");
+            throw failure;
+        }
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_scan");
         if (timing != null) timing.addColumnSource(positions.size() - batch.missing(), 0, batch.missing());
         return batch.samples();
     }
@@ -159,8 +171,11 @@ public final class FinalRoadStructureValidator {
                     "Final road validation requires a complete structure snapshot");
         }
         AtomicReference<Collision> collision = new AtomicReference<>();
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_scan");
+        int[] scanned = {0};
         boolean completed = RoadConstructionVolumePlanner.visitForStructures(road, context,
                 audit == null ? snapshot : null, volume -> {
+            if ((++scanned[0] & 255) == 0) SamplingTelemetry.reportRoadTaskOperation("road_structure_scan");
             // 净空与实体共同决定道路能否施工。落块另按能否被清除的规则判定，保留挡得住下落的实心块。
             if (volume.kind() == RoadConstructionVolumePlanner.Kind.BRIDGE_PIER && audit != null)
                 audit.visitTemplatePier(snapshot, volume);

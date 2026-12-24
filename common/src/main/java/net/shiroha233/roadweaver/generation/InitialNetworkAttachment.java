@@ -121,6 +121,7 @@ final class InitialNetworkAttachment {
         long started = System.nanoTime();
         var phase = SamplingTelemetry.RoutePhase.CANDIDATE;
         SamplingTelemetry.beginRoutePhase(phase, proposed.size(), "planning");
+        int[] draftCounts = {0, 0};
         var drafts = planIndependently(proposed, batch -> {
             var candidate = batch.getFirst();
             var branches = batch.stream().map(Candidate::branch).toList();
@@ -131,10 +132,18 @@ final class InitialNetworkAttachment {
                 var bounds = branchBounds(branches);
                 InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
                 SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
-                return InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step).results();
+                var results = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step).results();
+                var result = results.get(PlannedPathKey.of(candidate.branch()));
+                if (result != null && result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
+                        && result.road() != null) draftCounts[0]++;
+                else draftCounts[1]++;
+                SamplingTelemetry.settleRoutePhase(phase, draftCounts[0], draftCounts[1], 0, 0, "planning");
+                return results;
             }
         });
+        SamplingTelemetry.setRoutePhaseOperation(phase, "checking_attachment_approaches");
         var checked = InitialGenManager.awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts));
+        SamplingTelemetry.setRoutePhaseOperation(phase, "selecting_attachments");
         var accepted = selectCandidates(proposed, checked, resolved);
         for (var entry : accepted.entrySet()) {
             var originalKey = entry.getKey();
