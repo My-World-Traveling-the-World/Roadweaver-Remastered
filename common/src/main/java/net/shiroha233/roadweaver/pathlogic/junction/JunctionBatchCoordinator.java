@@ -218,7 +218,13 @@ final class JunctionBatchCoordinator {
             BraidPrecheck braid = access == null ? BraidPrecheck.none()
                     : access.resolveOverlaps(current, persisted, mergedIndices);
             NetworkJunctionDependencies.restoreIndependentRoads(current, dependencies, original -> {
-                refinedRoadFingerprints.clear();
+                // 撤回一条借道路时，只移除它当前改写稿的凭据，其它精修结果仍然有效。
+                for (RoadData road : current) {
+                    if (NetworkJunctionDependencies.sameRoad(road, original)) {
+                        refinedRoadFingerprints.remove(RoadShardStorage.computeFingerprint(road));
+                        break;
+                    }
+                }
                 return original;
             }, donor -> persisted.stream().filter(saved -> saved.equals(donor)).findFirst().orElse(null));
             return braid;

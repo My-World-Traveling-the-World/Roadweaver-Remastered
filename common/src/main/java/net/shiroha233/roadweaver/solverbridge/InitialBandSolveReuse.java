@@ -92,6 +92,7 @@ public final class InitialBandSolveReuse {
         private int searches;
         private int reusedLandings;
         private boolean incomplete;
+        private boolean landingsUsed;
         private Map<Landing, SavedPath> landings;
         private Map<Landing, SavedPlanar> planar;
         private BooleanSupplier stableInputs;
@@ -176,19 +177,23 @@ public final class InitialBandSolveReuse {
             if (trace.decision == Decision.RECHECK_LANDINGS) {
                 trace.landings = new HashMap<>(draft.landings());
                 trace.planar = new HashMap<>(draft.planar());
-                trace.stableInputs = stableInputs;
+            } else {
+                // 输入变化后先撤回旧稿，失败重搜也不能让下一波恢复已经过期的结果。
+                if (draft != null) owner.drafts.remove(endpoints, draft);
+                trace.landings = new HashMap<>();
+                trace.planar = new HashMap<>();
             }
+            trace.stableInputs = stableInputs;
         } else {
             trace.landings = new HashMap<>();
             trace.planar = new HashMap<>();
         }
+        trace.landingsUsed = false;
         try {
             List<BlockPos> path = search.get();
-            if (!pass.replay() && trace.landings != null) {
-                trace.decision = pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
-            } else if (pass.replay() && trace.landings != null) {
-                // 保留本轮新完成的入口，下一波仍按实际村界高程重新选口，不能直接复用整稿。
-                pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
+            if (trace.landings != null) {
+                var saved = pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
+                if (!pass.replay() || saved == Decision.SAVED) trace.decision = saved;
             }
             return path;
         } finally {
@@ -243,6 +248,7 @@ public final class InitialBandSolveReuse {
         if (pass == null || pass.trace().landings == null) return search.get();
         TaskFailures.throwIfInterrupted();
         Trace trace = pass.trace();
+        trace.landingsUsed = true;
         if (pass.replay()) {
             SavedPath saved = trace.landings.get(key);
             // 另一入口重算可能耗时数秒，再次核对巨树预留和本轮水文会话。
@@ -293,7 +299,8 @@ public final class InitialBandSolveReuse {
             if (evidence == null) return Decision.WATER_UNKNOWN;
             if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
             // 只保留一种结果。整稿可复用时，未入选的村口无需再占用内存。
-            boolean partial = trace.incomplete || replay;
+            // 村界精采高程尚未进入整稿身份，重放仍按本轮入口标高和干湿复核各个村口。
+            boolean partial = trace.incomplete || replay && trace.landingsUsed;
             var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
             return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence,
                     complete, partial ? Map.copyOf(trace.landings) : Map.of(),

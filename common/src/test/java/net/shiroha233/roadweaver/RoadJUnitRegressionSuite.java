@@ -703,6 +703,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.config.StructureSelectionExportTest"),
                 // 真正重放开局 BAND，防止阈值或避让变化后误用旧解。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuseTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.solverbridge.InitialDraftPromotionTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.InitialBandHandoffTest"),
                 // 停服终态必须随全量执行，避免只在定向任务中通过。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.runtime.TaskLifecycleTest"),

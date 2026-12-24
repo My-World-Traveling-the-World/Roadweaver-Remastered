@@ -195,7 +195,7 @@ final class InitialBandSolveReuseTest {
         run.find(true, plan, 4, 9, "step4");
         assertEquals(5, searches.get());
         assertEquals(1, memo.draftHits());
-        assertEquals(1, captures.get(), "只采集首轮成功草稿的水文证据");
+        assertEquals(5, captures.get(), "每轮变化输入重算成功后采集对应的新水文证据");
         assertEquals(2, checks.get(), "只有首轮输入相符和单独改变水文的复核需要查询水文");
     }
 

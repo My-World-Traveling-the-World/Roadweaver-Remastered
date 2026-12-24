@@ -86,6 +86,27 @@ class JunctionOrchestrationTest {
         assertSame(secondary, result.roads().getFirst());
         assertTrue(result.refinedRoadFingerprints().isEmpty());
     }
+
+    @Test
+    void restoringOneDependencyPreservesTheUnchangedRefinementFingerprint() {
+        var firstPrimary = line(0, 1, 2);
+        var firstBranch = line(8, 3, 4);
+        var secondPrimary = line(1000, 5, 6);
+        var secondBranch = line(1008, 7, 8);
+        var site = new Site(List.of(), true);
+        site.overlapEdit = roads -> roads.set(0, line(200, 1, 2));
+
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site,
+                List.of(firstPrimary, firstBranch, secondPrimary, secondBranch));
+
+        assertEquals(2, site.submitted.size(), "两组相互独立的路口都必须真实完成精修");
+        assertSame(firstBranch, result.roads().get(1), "第一组主路移走后恢复独立原路");
+        var retained = result.roads().get(3);
+        assertReused(secondBranch, retained);
+        assertEquals(java.util.Set.of(RoadShardStorage.computeFingerprint(retained)),
+                result.refinedRoadFingerprints(), "只撤销实际恢复道路的精修凭据");
+    }
+
     @Test
     void 批量后路选中前路并提交精修产物() {
         RoadData primary = line(0, 1, 2);
@@ -243,6 +264,7 @@ class JunctionOrchestrationTest {
         private List<Integer> queryBounds;
         private boolean closed;
         private RoadData overlapReplacement;
+        private java.util.function.Consumer<List<RoadData>> overlapEdit;
         private List<RoadData> overlapInputs;
         private boolean[] overlapSkip;
         private RuntimeException runtimeFailure;
@@ -269,6 +291,7 @@ class JunctionOrchestrationTest {
             if (overlapReplacement != null && !skip[current.size() - 1]) {
                 current.set(current.size() - 1, overlapReplacement);
             }
+            if (overlapEdit != null) overlapEdit.accept(current);
             return ExistingRoadJunctionService.BraidPrecheck.none();
         }
 
