@@ -12,6 +12,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 
 import java.util.ArrayList;
@@ -57,18 +58,23 @@ public final class StructureRoadOffsetService {
         if (segments == null || segments.size() < 3) return segments;
         if (!Level.OVERWORLD.equals(level.dimension())) return segments;
         // 结构预热已解析冷区块的村庄盒，裁线必须复用它，避免再退回固定退距。
-        BoundingBox startVillageBox = snapshot == null ? null : snapshot.villageBoundaryAt(rawStart);
+        var connection = new StructureConnection(rawStart, rawEnd);
+        boolean knownStartVillage = snapshot != null && snapshot.villageBoundaryAt(rawStart) != null;
+        boolean knownEndVillage = snapshot != null && snapshot.villageBoundaryAt(rawEnd) != null;
+        BoundingBox startVillageBox = snapshot == null ? null : snapshot.villageApproachBox(
+                connection, segments.getFirst().middlePos(), true);
         BoundingBox endVillageBox = fixedEnd || snapshot == null ? null
-                : snapshot.villageBoundaryAt(rawEnd);
-        if (startVillageBox == null && detectCategory(level, rawStart) == StructureCategory.VILLAGE) {
+                : snapshot.villageApproachBox(connection, segments.getLast().middlePos(), false);
+        if (!knownStartVillage && startVillageBox == null && detectCategory(level, rawStart) == StructureCategory.VILLAGE) {
             startVillageBox = villageBounds(level, rawStart);
         }
-        if (!fixedEnd && endVillageBox == null && detectCategory(level, rawEnd) == StructureCategory.VILLAGE) {
+        if (!fixedEnd && !knownEndVillage && endVillageBox == null
+                && detectCategory(level, rawEnd) == StructureCategory.VILLAGE) {
             endVillageBox = villageBounds(level, rawEnd);
         }
-        int startOffset = startVillageBox == null ? getOffsetBlocksForEndpoint(level, rawStart) : 0;
+        int startOffset = !knownStartVillage && startVillageBox == null ? getOffsetBlocksForEndpoint(level, rawStart) : 0;
         // 接点已经按主路的施工站定稿，通用的结构退距会把支路与主路剪断。
-        int endOffset = !fixedEnd && endVillageBox == null ? getOffsetBlocksForEndpoint(level, rawEnd) : 0;
+        int endOffset = !fixedEnd && !knownEndVillage && endVillageBox == null ? getOffsetBlocksForEndpoint(level, rawEnd) : 0;
 
         var trimmed = trimToBoundaries(segments, rawStart, rawEnd, startVillageBox, endVillageBox,
                 startOffset, endOffset);

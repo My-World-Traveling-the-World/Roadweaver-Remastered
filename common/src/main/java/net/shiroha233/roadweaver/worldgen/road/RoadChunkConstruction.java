@@ -458,7 +458,8 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             if (trace) {
                 int offset = activeSlice.state().cursor().nextOffset() - 1;
                 RoadFlowDiagnostics.log("construction.slice", scope,
-                        "result=yielded step=station_writes station=" + slice.segmentIndexAt(offset)
+                        "result=yielded step=" + (offset < 0 ? "clearance" : "station_writes")
+                                + " station=" + (offset < 0 ? -1 : slice.segmentIndexAt(offset))
                                 + " tick=" + server.getServer().getTickCount() + " duration_us="
                                 + (System.nanoTime() - startedAt) / 1_000L);
             }

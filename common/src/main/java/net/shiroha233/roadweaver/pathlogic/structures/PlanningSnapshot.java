@@ -318,8 +318,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         boolean overlaps = false;
         for (OwnedStructureBox owned : candidates) {
             BoundingBox box = owned == null ? null : owned.box();
-            if (box == null || x < box.minX() || x > box.maxX()
-                    || z < box.minZ() || z > box.maxZ() || minY > box.maxY() || maxY < box.minY()) continue;
+            if (!insideXZ(box, x, z)) continue;
+            if (owned.occupancy() != null && owned.occupancy().hasTerrainProjection())
+                box = owned.occupancy().collisionBounds();
+            if (box == null || minY > box.maxY() || maxY < box.minY()) continue;
             int from = Math.max(minY, box.minY()), to = Math.min(maxY, box.maxY());
             first = overlaps ? Math.min(first, from) : from;
             last = overlaps ? Math.max(last, to) : to;
@@ -369,7 +371,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             }
             // 竖向投影只供重搜避让。施工已给出实际写入高度，投影不能把楼上其他层算作碰撞。
             if (!construction && forcedVerticalOwners.contains(owned.owner())) {
-                BoundingBox box = owned.box();
+                BoundingBox box = owned.occupancy() != null && owned.occupancy().hasTerrainProjection()
+                        ? owned.collisionBox() : owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)) {
                     return owned;
@@ -391,7 +394,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             if (forcedVerticalOwners.contains(owned.owner())) {
                 // 与碰撞查询一致，建筑下方的隧道按高度带重叠判定。
 
-                BoundingBox box = owned.box();
+                BoundingBox box = owned.occupancy() != null && owned.occupancy().hasTerrainProjection()
+                        ? owned.collisionBox() : owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)
                         && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
@@ -438,8 +442,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         if (candidates == null || candidates.isEmpty()) return false;
         for (OwnedStructureBox owned : candidates) {
             if (owned == null || owned.box() == null) continue;
-            if (owned.box().maxY() >= minY && owned.box().minY() <= maxY
-                    && insideXZ(owned.box(), x, z)) return true;
+            if (!insideXZ(owned.box(), x, z)) continue;
+            var box = owned.occupancy() != null && owned.occupancy().hasTerrainProjection()
+                    ? owned.occupancy().collisionBounds() : owned.box();
+            if (box != null && box.maxY() >= minY && box.minY() <= maxY) return true;
         }
         return false;
     }
@@ -506,8 +512,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         List<OwnedStructureBox> firstVillage = approachVillage(connection, firstCenter, true);
         List<OwnedStructureBox> lastVillage = approachVillage(connection, lastCenter, false);
 
-        // 两端落在离开结构整体包围盒的首站，避免道路深入村庄中心形成穿山洞或大面积整地。
-
+        // 离开端点附近的实际村庄片区即停裁，凹角空地不属于整村外接盒里的实体建筑。
         int first = firstOutsideVillageBox(segments, firstVillage, true);
         int last = firstOutsideVillageBox(segments, lastVillage, false);
         VillageBuildingCollision firstCollision = null;
@@ -564,7 +569,28 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     BoundingBox villageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
-        return aggregateStructureBox(approachVillage(connection, position, fromStart));
+        var village = approachVillage(connection, position, fromStart);
+        var aggregate = aggregateStructureBox(village);
+        // 村界外仍沿整体边界法线接入，避免旁侧一间屋檐改变原有村道方向。
+        if (position == null || !insideXZ(aggregate, position.getX(), position.getZ())) return aggregate;
+        BoundingBox nearest = null;
+        long distance = Long.MAX_VALUE;
+        boolean precise = false;
+        for (var piece : village) {
+            if (piece.occupancy() == null) continue;
+            precise = true;
+            if (StructureAvoidanceService.horizontalDistanceSquared(piece.box(), position) > distance) continue;
+            var bounds = piece.occupancy().collisionBounds();
+            if (bounds == null || (position.getY() != 0
+                    && (bounds.maxY() < position.getY() - CONSTRUCTION_BELOW
+                    || bounds.minY() > position.getY() + CONSTRUCTION_ABOVE))) continue;
+            long candidate = StructureAvoidanceService.horizontalDistanceSquared(bounds, position);
+            if (candidate < distance) {
+                nearest = bounds;
+                distance = candidate;
+            }
+        }
+        return precise ? nearest : aggregate;
     }
 
     /** 短连接的村口可能更靠近对端。优先匹配紧邻的村界，重叠或离界时沿用原锚点距离。 */
@@ -591,20 +617,37 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                                        List<OwnedStructureBox> village,
                                        boolean fromStart) {
         if (segments == null || village == null || village.isEmpty()) return -1;
-        BoundingBox box = aggregateStructureBox(village);
-        if (box == null) return -1;
         if (fromStart) {
             for (int i = 0; i < segments.size(); i++) {
                 BlockPos pos = segments.get(i).middlePos();
-                if (pos != null && !insideXZ(box, pos.getX(), pos.getZ())) return i;
+                if (pos != null && !insideVillagePieces(village, pos)) return i;
             }
         } else {
             for (int i = segments.size() - 1; i >= 0; i--) {
                 BlockPos pos = segments.get(i).middlePos();
-                if (pos != null && !insideXZ(box, pos.getX(), pos.getZ())) return i;
+                if (pos != null && !insideVillagePieces(village, pos)) return i;
             }
         }
         return -1;
+    }
+
+    /** 只有元数据时沿用已知村界，已有实物片时使用局部三维包络，归属聚合范围保持独立。 */
+    private static boolean insideVillagePieces(List<OwnedStructureBox> village, BlockPos point) {
+        boolean precise = false;
+        for (var piece : village) {
+            if (piece.occupancy() == null) continue;
+            precise = true;
+            if (insideVillagePiece(piece, point)) return true;
+        }
+        return !precise && insideXZ(aggregateStructureBox(village), point.getX(), point.getZ());
+    }
+
+    private static boolean insideVillagePiece(OwnedStructureBox piece, BlockPos point) {
+        if (piece.occupancy() == null || !insideXZ(piece.box(), point.getX(), point.getZ())) return false;
+        var bounds = piece.occupancy().collisionBounds();
+        return insideXZ(bounds, point.getX(), point.getZ())
+                && bounds.maxY() >= point.getY() - CONSTRUCTION_BELOW
+                && bounds.minY() <= point.getY() + CONSTRUCTION_ABOVE;
     }
 
     static boolean insideXZ(BoundingBox box, int x, int z) {
@@ -612,7 +655,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 && z >= box.minZ() && z <= box.maxZ();
     }
 
-    /** 途经村庄按中心线的水平位置裁切，端点村庄由村界接入处理。 */
+    /** 途经村庄按附近实际构件的三维片区停铺，空白凹角与上下错层继续保留道路。 */
     boolean[] passThroughVillageGapMask(List<BlockPos> points) {
         boolean[] mask = new boolean[points == null ? 0 : points.size()];
         try {
@@ -620,15 +663,13 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         } catch (Throwable ignored) {
             return mask;
         }
-        Map<StructureOwnerKey, BoundingBox> passThrough = passThroughVillageBoxes();
-        if (passThrough.isEmpty()) return mask;
-        // 求坡和洞口调整仍会改变高度，此处只使用稳定的水平坐标。
         int clipped = 0;
         for (int i = 0; i < mask.length; i++) {
             BlockPos point = points.get(i);
             if (point == null) continue;
-            for (BoundingBox box : passThrough.values()) {
-                if (insideXZ(box, point.getX(), point.getZ())) {
+            for (var piece : boxesByChunk.getOrDefault(ChunkPos.asLong(point), List.of())) {
+                if (!ownsEndpoint(piece.owner()) && isVillageStructure(piece.owner().structureId())
+                        && insideVillagePiece(piece, point)) {
                     mask[i] = true;
                     clipped++;
                     break;
@@ -636,8 +677,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             }
         }
         if (clipped > 0) {
-            LOGGER.info("【途经村庄按包围盒裁切的站点数】 " + "RoadWeaver pass-through village clip: stations={}/{} villageBoxes={}",
-                    clipped, mask.length, passThrough.size());
+            LOGGER.info("【途经村庄按实际构件裁切的站点数】 " + "RoadWeaver pass-through village clip: stations={}/{}",
+                    clipped, mask.length);
         }
         return mask;
     }

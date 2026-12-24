@@ -34,11 +34,15 @@ public final class VillagePathConnector {
             int index = start ? 0 : road.roadSegmentList().size() - 1;
             var entry = road.roadSegmentList().get(index).middlePos().atY(road.targetY().get(index));
             var village = snapshot.approachVillage(connection, entry, start);
-            var bounds = PlanningSnapshot.aggregateStructureBox(village);
+            var bounds = snapshot.villageApproachBox(connection, entry, start);
             if (bounds == null) return road;
             int dx = Math.clamp(entry.getX(), bounds.minX(), bounds.maxX()) - entry.getX();
             int dz = Math.clamp(entry.getZ(), bounds.minZ(), bounds.maxZ()) - entry.getZ();
-            if (Math.abs(dx) + Math.abs(dz) != 1 || ConstructionSpanMasks.of(road, 0).fixedGradeAt(index)) return road;
+            int distance = Math.abs(dx) + Math.abs(dz);
+            if (distance < 1 || distance > SEARCH_DISTANCE || (dx != 0 && dz != 0)
+                    || ConstructionSpanMasks.of(road, 0).fixedGradeAt(index)) return road;
+            dx = Integer.signum(dx);
+            dz = Integer.signum(dz);
 
             int radius = road.width() / 2;
             VillagePath path = villagePath(village, entry, dx, dz, radius);
@@ -143,7 +147,7 @@ public final class VillagePathConnector {
 
     private static boolean isPath(List<OwnedStructureBox> village, BlockPos floor) {
         for (var piece : village) {
-            if (piece.box().isInside(floor) && piece.occupancy() != null
+            if (PlanningSnapshot.insideXZ(piece.box(), floor.getX(), floor.getZ()) && piece.occupancy() != null
                     && piece.occupancy().isVillagePath(floor.getX(), floor.getY(), floor.getZ())) return true;
         }
         return false;

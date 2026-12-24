@@ -19,7 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.core.model.RoadData;
 
 import java.util.ArrayList;
-import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 
 public final class RoadsideClearance {
@@ -33,28 +33,99 @@ public final class RoadsideClearance {
         return !parts.isEmpty() && parts.stream().noneMatch(part -> protectedPart(world, road, part));
     }
 
-    /** 补建遍历现有实体，生成区只扫描本次路幅，均在路基取高和铺路预检前清退整件装饰。 */
+    /** 同步生成完整清退，补建入口使用同一游标分列让出。 */
     public static void clear(WorldGenLevel world, ConstructionStationWork.Inputs inputs, int[] profile) {
-        Collection<BlockPos> positions;
-        try {
-            positions = candidates(world, inputs, profile);
-        } catch (RuntimeException failure) {
-            ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰扫描", failure);
-            return;
+        var cursor = prepare(world, inputs, profile);
+        while (!cursor.advance()) {
+            // 清退全部完成后才进入路基预检，保留旧灯整件让路的顺序。
         }
-        for (BlockPos pos : positions) {
-            List<BlockPos> parts;
+    }
+
+    /** 仅创建状态，不在切片准备阶段扫描整条路幅。 */
+    public static Cursor prepare(WorldGenLevel world, ConstructionStationWork.Inputs inputs, int[] profile) {
+        return new Cursor(world, inputs, profile);
+    }
+
+    /** 每次处理一列或一件装饰，世界生成区也能在扫描空路幅时让出施工预算。 */
+    public static final class Cursor {
+        private final WorldGenLevel world;
+        private final ConstructionStationWork.Inputs inputs;
+        private final int[] profile;
+        private final java.util.Set<BlockPos> visited = new java.util.HashSet<>();
+        private Iterator<BlockPos> entities;
+        private int stationOffset;
+        private int columnOffset;
+        private boolean complete;
+
+        private Cursor(WorldGenLevel world, ConstructionStationWork.Inputs inputs, int[] profile) {
+            this.world = world;
+            this.inputs = inputs;
+            this.profile = profile;
+        }
+
+        public boolean advance() {
+            if (complete) return true;
             try {
-                parts = decorationParts(world, inputs.currentChunk(), pos);
-                if (parts.isEmpty() || !intersects(inputs, profile, parts)) continue;
-                if (parts.stream().anyMatch(part -> protectedPart(world, inputs.data(), part))) continue;
-                for (BlockPos part : parts) {
-                    world.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+                if (world instanceof ServerLevel level) {
+                    if (entities == null) {
+                        var bounds = inputs.currentChunk();
+                        var chunk = level.getChunkSource().getChunkNow(bounds.x, bounds.z);
+                        entities = chunk == null ? List.<BlockPos>of().iterator()
+                                : List.copyOf(chunk.getBlockEntitiesPos()).iterator();
+                    }
+                    if (entities.hasNext()) clearDecoration(world, inputs, profile, entities.next());
+                    else complete = true;
+                } else {
+                    scanColumn();
                 }
             } catch (RuntimeException failure) {
-                // 单件识别或清退失败时继续处理其它装饰，铺路仍走正常的逐列预检。
-                ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰清退 pos=" + pos, failure);
+                ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰扫描", failure);
+                complete = true;
             }
+            return complete;
+        }
+
+        private void scanColumn() {
+            var slice = inputs.slice();
+            while (stationOffset < slice.segmentCount()) {
+                int i = slice.segmentIndexAt(stationOffset);
+                var columns = inputs.segments().get(i).positions();
+                if (inputs.spanMasks().networkReuseAt(i) || inputs.spanMasks().protectedGapAt(i)
+                        || inputs.skipSegments() != null && inputs.skipSegments()[i] || columnOffset >= columns.size()) {
+                    stationOffset++;
+                    columnOffset = 0;
+                    continue;
+                }
+                var column = columns.get(columnOffset++);
+                if (!ConstructionChunkBounds.contains(inputs.currentChunk(), column)) continue;
+                for (int y = Math.max(world.getMinBuildHeight(), profile[i] - 1);
+                     y < Math.min(world.getMaxBuildHeight(), profile[i]
+                             + RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH); y++) {
+                    var pos = column.atY(y);
+                    if (!visited.add(pos)) continue;
+                    var state = world.getBlockState(pos);
+                    if (state.is(Blocks.DAYLIGHT_DETECTOR) || state.is(BlockTags.ALL_HANGING_SIGNS)) {
+                        clearDecoration(world, inputs, profile, pos);
+                    }
+                }
+                return;
+            }
+            complete = true;
+        }
+    }
+
+    private static void clearDecoration(WorldGenLevel world, ConstructionStationWork.Inputs inputs,
+                                        int[] profile, BlockPos pos) {
+        try {
+            var parts = decorationParts(world, inputs.currentChunk(), pos);
+            if (parts.isEmpty() || !intersects(inputs, profile, parts)) return;
+            if (parts.stream().anyMatch(part -> protectedPart(world, inputs.data(), part))) return;
+            for (BlockPos part : parts) {
+                world.setBlock(part, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+            }
+        } catch (RuntimeException failure) {
+            // 单件识别或清退失败继续处理其余装饰，取消与延期仍由统一异常边界传播。
+            ConstructionStationWork.handleDecorationFailure(inputs, "旧装饰清退 pos=" + pos, failure);
         }
     }
 
@@ -69,35 +140,6 @@ public final class RoadsideClearance {
             return signPost(world, bounds, pos);
         }
         return List.of();
-    }
-
-    /** 世界生成区域的读写已经由施工切片约束，不通过ServerChunkCache申请区块。 */
-    private static Collection<BlockPos> candidates(WorldGenLevel world,
-            ConstructionStationWork.Inputs inputs, int[] profile) {
-        var bounds = inputs.currentChunk();
-        if (world instanceof ServerLevel level) {
-            var chunk = level.getChunkSource().getChunkNow(bounds.x, bounds.z);
-            return chunk == null ? List.of() : List.copyOf(chunk.getBlockEntitiesPos());
-        }
-        var found = new java.util.LinkedHashSet<BlockPos>();
-        var visited = new java.util.HashSet<BlockPos>();
-        for (int n = 0; n < inputs.slice().segmentCount(); n++) {
-            int i = inputs.slice().segmentIndexAt(n);
-            if (inputs.spanMasks().networkReuseAt(i) || inputs.spanMasks().protectedGapAt(i)
-                    || inputs.skipSegments() != null && inputs.skipSegments()[i]) continue;
-            for (var column : inputs.segments().get(i).positions()) {
-                if (!ConstructionChunkBounds.contains(bounds, column)) continue;
-                for (int y = Math.max(world.getMinBuildHeight(), profile[i] - 1);
-                        y < Math.min(world.getMaxBuildHeight(), profile[i]
-                                + RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH); y++) {
-                    var pos = column.atY(y);
-                    if (!visited.add(pos)) continue;
-                    var state = world.getBlockState(pos);
-                    if (state.is(Blocks.DAYLIGHT_DETECTOR) || state.is(BlockTags.ALL_HANGING_SIGNS)) found.add(pos);
-                }
-            }
-        }
-        return found;
     }
 
     private static List<BlockPos> lamp(WorldGenLevel world, ChunkPos chunk, BlockPos detector) {

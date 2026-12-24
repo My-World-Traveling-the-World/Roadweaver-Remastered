@@ -107,22 +107,34 @@ final class RoadSliceConstruction {
     Map<Long, RefusalAccumulator> refusals() { return refusals; }
 
     /** 站序、随机源和共桥证据随片段保留，桥头收尾只在最后一站返回后执行一次。 */
-    record SliceWork(Status status, ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
+    record SliceWork(Status status, ConstructionSliceState state, IntConsumer station,
+                     BooleanSupplier finish, BooleanSupplier clearance) {
         enum Status { READY, DISABLED, MALFORMED }
 
         SliceWork(ConstructionSliceState state, IntConsumer station, BooleanSupplier finish) {
-            this(Status.READY, state, station, finish);
+            this(Status.READY, state, station, finish, () -> true);
+        }
+
+        SliceWork(ConstructionSliceState state, IntConsumer station, BooleanSupplier finish, BooleanSupplier clearance) {
+            this(Status.READY, state, station, finish, clearance);
         }
 
         static SliceWork disabled() {
-            return new SliceWork(Status.DISABLED, null, null, null);
+            return new SliceWork(Status.DISABLED, null, null, null, null);
         }
 
         static SliceWork malformed() {
-            return new SliceWork(Status.MALFORMED, null, null, null);
+            return new SliceWork(Status.MALFORMED, null, null, null, null);
         }
 
         boolean advance(boolean incremental) {
+            if (incremental) {
+                if (!clearance.getAsBoolean()) return false;
+            } else {
+                while (!clearance.getAsBoolean()) {
+                    // 同步区块生成也完整清退后才铺路，增量回填则每列归还预算。
+                }
+            }
             if (incremental) {
                 if (state.cursor().advance(1, () -> true, station) > 0) return false;
             } else {
@@ -162,7 +174,7 @@ final class RoadSliceConstruction {
                 ignored -> new RefusalAccumulator(slice.source().road(), roadFingerprint));
         var prepared = prepare(data, slice);
         var inputs = prepared.inputs();
-        RoadsideClearance.clear(world, inputs, prepared.profile());
+        var clearance = RoadsideClearance.prepare(world, inputs, prepared.profile());
         var state = new ConstructionSliceState(segments.size(), slice.segmentCount(), slice::segmentIndexAt);
         state.profile(prepared.profile());
         var work = new ConstructionStationWork(inputs, state,
@@ -189,7 +201,7 @@ final class RoadSliceConstruction {
             };
         }
         return new SliceWork(state, station, () -> finishRoadSlice(inputs, state, refusalSink, built,
-                finishLanding, stableBridge ? sharedBridges : null));
+                finishLanding, stableBridge ? sharedBridges : null), clearance::advance);
     }
 
     private boolean finishRoadSlice(ConstructionStationWork.Inputs inputs, ConstructionSliceState state,

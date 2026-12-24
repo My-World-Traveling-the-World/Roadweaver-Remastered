@@ -14,10 +14,78 @@ import net.shiroha233.roadweaver.pathlogic.bridge.*;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ConstructionStationWorkTest {
+    @Test void clearanceYieldsBetweenColumnsBeforeAnyStationPaving() {
+        var fixture = new Fixture(0);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var world = (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 320;
+                    case "getBlockState" -> {
+                        reads.incrementAndGet();
+                        yield net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+                    }
+                    default -> throw new AssertionError("空路幅扫描不能触发世界写入：" + method.getName());
+                });
+        var clearance = RoadsideClearance.prepare(world, fixture.inputs, fixture.state.profile());
+        assertEquals(0, reads.get(), "准备阶段只创建游标，扫描应计入后续增量推进");
+        fixture.allowSuccess = true;
+        var slice = new RoadSliceConstruction.SliceWork(fixture.state, fixture.work(), () -> true,
+                clearance::advance);
+        int yields = 0;
+        while (fixture.state.cursor().nextOffset() == 0) {
+            int before = reads.get();
+            assertFalse(slice.advance(true));
+            int scanned = reads.get() - before;
+            assertTrue(scanned <= RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH + 1,
+                    "一次增量只扫描一列，实读=" + scanned);
+            if (fixture.state.cursor().nextOffset() == 0) {
+                assertTrue(fixture.events.isEmpty(), "清障未结束前不能提前取高或铺路");
+            }
+            assertTrue(++yields < 100, "扫描应持续推进，不能在同一列重复等待");
+        }
+        assertTrue(yields > 20, "真实多列路幅应有多个可让出点");
+        while (!slice.advance(true)) {
+            assertTrue(++yields < 150);
+        }
+        assertTrue(fixture.state.completed());
+        assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("pave:15:")));
+        int finishedReads = reads.get();
+        assertTrue(clearance.advance());
+        assertEquals(finishedReads, reads.get(), "已完成清障不得重扫");
+    }
+
+    @Test void synchronousAndIncrementalClearanceScanTheSameColumnsOnce() {
+        var fixture = new Fixture(0);
+        var synchronous = new java.util.LinkedHashSet<BlockPos>();
+        var incremental = new java.util.LinkedHashSet<BlockPos>();
+        RoadsideClearance.clear(emptyClearanceWorld(synchronous), fixture.inputs, fixture.state.profile());
+        var cursor = RoadsideClearance.prepare(emptyClearanceWorld(incremental), fixture.inputs, fixture.state.profile());
+        int steps = 0;
+        while (!cursor.advance()) assertTrue(++steps < 100);
+        assertEquals(synchronous, incremental);
+        assertFalse(incremental.isEmpty());
+        assertTrue(incremental.stream().allMatch(position -> position.getX() >= 0 && position.getX() < 16));
+    }
+
+    private WorldGenLevel emptyClearanceWorld(Set<BlockPos> visited) {
+        return (WorldGenLevel) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 320;
+                    case "getBlockState" -> {
+                        assertTrue(visited.add(((BlockPos) args[0]).immutable()), "同列同高度不能重复读取");
+                        yield net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+                    }
+                    default -> throw new AssertionError("清障不应申请区块或写入：" + method.getName());
+                });
+    }
+
     @Test void failedOldDecorationScanStillAllowsTheWholePavingPass() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;

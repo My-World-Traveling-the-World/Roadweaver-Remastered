@@ -26,11 +26,15 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.shiroha233.roadweaver.compat.SinglePoolElementTemplateAccess;
 import net.shiroha233.roadweaver.compat.StructureTemplatePaletteAccess;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 上方潜在掉落方块的占地判定，未知状态由调用方处理。 */
@@ -85,7 +89,7 @@ final class PieceOccupancy {
     private final BlockPos rotationPivot;
     private final boolean replaceJigsaws;
     private final List<StructureProcessor> processors;
-    private final boolean terrainProjected;
+    private final Function<List<BlockPos>, Map<Long, AccurateHeightSample>> terrainProjection;
     private volatile Map<Long, Byte> occupied;
     private volatile List<AABB> collisionBoxes;
     /** 所有碰撞形状的并集包围盒，用于在逐形状扫描前快速排除远离道路的查询。 */
@@ -95,18 +99,19 @@ final class PieceOccupancy {
 
     PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
                    Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws) {
-        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, List.of(), false);
+        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, List.of(), null);
     }
 
     PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
                    Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws,
                    List<StructureProcessor> processors) {
-        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, processors, false);
+        this(templateResolver, origin, mirror, rotation, rotationPivot, replaceJigsaws, processors, null);
     }
 
     PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
                    Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws,
-                   List<StructureProcessor> processors, boolean terrainProjected) {
+                   List<StructureProcessor> processors,
+                   Function<List<BlockPos>, Map<Long, AccurateHeightSample>> terrainProjection) {
         this.templateResolver = templateResolver;
         this.origin = origin;
         this.mirror = mirror;
@@ -114,7 +119,7 @@ final class PieceOccupancy {
         this.rotationPivot = rotationPivot;
         this.replaceJigsaws = replaceJigsaws;
         this.processors = processors == null ? List.of() : List.copyOf(processors);
-        this.terrainProjected = terrainProjected;
+        this.terrainProjection = terrainProjection;
     }
 
     private PieceOccupancy(Map<Long, Byte> occupied) {
@@ -129,7 +134,7 @@ final class PieceOccupancy {
         this.rotationPivot = BlockPos.ZERO;
         this.replaceJigsaws = false;
         this.processors = List.of();
-        this.terrainProjected = false;
+        this.terrainProjection = null;
         this.occupied = Map.copyOf(occupied);
         if (suppliedCollisionBoxes == null) {
             List<AABB> boxes = new ArrayList<>(occupied.size());
@@ -181,7 +186,10 @@ final class PieceOccupancy {
                             ? templateAccess.roadweaver$getTemplate(level.getStructureManager())
                             : null,
                     pool.getPosition(), Mirror.NONE, pool.getRotation(), BlockPos.ZERO, true,
-                    List.of(), single.getProjection() == net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool.Projection.TERRAIN_MATCHING);
+                    List.of(), single.getProjection() == net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool.Projection.TERRAIN_MATCHING
+                            ? positions -> AccurateHeightSampler.create(level)
+                                    .sampleValidationColumns(positions, ignored -> {}).samples()
+                            : null);
         }
         if (piece instanceof TemplateStructurePiece templatePiece) {
             StructurePlaceSettings settings = templatePiece.placeSettings();
@@ -279,6 +287,11 @@ final class PieceOccupancy {
                 (int) Math.ceil(bounds.maxX) - 1, (int) Math.ceil(bounds.maxY) - 1, (int) Math.ceil(bounds.maxZ) - 1);
     }
 
+    /** 随坡落位只改变高度，原始片盒仍可用于水平快筛与村庄归属。 */
+    boolean hasTerrainProjection() {
+        return terrainProjection != null;
+    }
+
     private void ensureResolved() {
         if (resolved) return;
         synchronized (this) {
@@ -289,6 +302,7 @@ final class PieceOccupancy {
             boolean notPalette = false;
             boolean overflow = false;
             boolean failed = false;
+            boolean incomplete = false;
             int blocksRead = 0;
             try {
                 StructureTemplate template = templateResolver.get();
@@ -296,6 +310,7 @@ final class PieceOccupancy {
                 source = template;
                 if (!(template instanceof StructureTemplatePaletteAccess paletteAccess)) { notPalette = true; return; }
                 List<StructureTemplate.Palette> palettes = paletteAccess.roadweaver$getPalettes();
+                var projected = projectedHeights(palettes);
                 Map<Long, Byte> blocks = new HashMap<>();
                 List<AABB> shapes = new ArrayList<>();
                 for (StructureTemplate.Palette palette : palettes) {
@@ -306,6 +321,13 @@ final class PieceOccupancy {
                         if (ignoredState(state) || !placed.add(info.pos().asLong())) continue;
                         BlockPos transformed = StructureTemplate.transform(
                                 info.pos(), mirror, rotation, rotationPivot).offset(origin);
+                        if (terrainProjection != null) {
+                            var height = projected.get(AccurateHeightSample.key(transformed.getX(), transformed.getZ()));
+                            if (height == null) throw new PlanningSnapshotUnavailableException(
+                                    "地形匹配结构缺少天然投影列 position=" + transformed);
+                            // 与原版 TERRAIN_MATCHING 的 WORLD_SURFACE_WG、offset=-1 一致，保留模板局部高差。
+                            transformed = transformed.atY(height.worldSurfaceWg() - 1 + info.pos().getY());
+                        }
                         blocks.merge(transformed.asLong(), classify(state),
                                 (left, right) -> (byte) (left | right));
                         BlockState transformedState = state.mirror(mirror).rotate(rotation);
@@ -320,36 +342,44 @@ final class PieceOccupancy {
                         if (blocks.size() > MAX_CACHED_BLOCKS) { overflow = true; return; }
                     }
                 }
-                // TERRAIN_MATCHING/GravityProcessor 会把结构件随坡面下移；缺少真实世界列时，
-                // 对整片范围做保守保护，避免只按模板固定 Y 判断而漏掉斜坡村屋与村道。
-                if (terrainProjected && !shapes.isEmpty()) {
-                    double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY;
-                    double minZ = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
-                    double maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-                    for (AABB shape : shapes) {
-                        if (shape == null) continue;
-                        minX = Math.min(minX, shape.minX - 4); minY = Math.min(minY, shape.minY - 8);
-                        minZ = Math.min(minZ, shape.minZ - 4); maxX = Math.max(maxX, shape.maxX + 4);
-                        maxY = Math.max(maxY, shape.maxY); maxZ = Math.max(maxZ, shape.maxZ + 4);
-                    }
-                    if (Double.isFinite(minX) && Double.isFinite(maxX)) {
-                        var conservative = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
-                        shapes = new ArrayList<>(shapes);
-                        shapes.add(conservative);
-                    }
-                }
                 occupied = Map.copyOf(blocks);
                 collisionBoxes = List.copyOf(shapes);
                 collisionAabbBounds = unionBounds(collisionBoxes);
                 available = true;
-            } catch (RuntimeException ignored) {
+            } catch (PlanningSnapshotUnavailableException unavailable) {
+                incomplete = true;
+                throw unavailable;
+            } catch (RuntimeException failure) {
+                incomplete = true;
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                incomplete = false;
                 failed = true;
                 available = false;
             } finally {
-                resolved = true;
+                resolved = !incomplete;
                 recordResolution(startedNanos, blocksRead, source,
                         nullTemplate, notPalette, overflow, failed);
             }
+        }
+    }
+
+    /** 模板首次解码时批量补齐实际落块列，后续碰撞和村道查询共用同一份冻结投影。 */
+    private Map<Long, AccurateHeightSample> projectedHeights(List<StructureTemplate.Palette> palettes) {
+        if (terrainProjection == null) return Map.of();
+        var columns = new java.util.LinkedHashMap<Long, BlockPos>();
+        for (var palette : palettes) {
+            for (var info : palette.blocks()) {
+                if (ignoredState(placementState(info))) continue;
+                var transformed = StructureTemplate.transform(info.pos(), mirror, rotation, rotationPivot).offset(origin);
+                columns.putIfAbsent(AccurateHeightSample.key(transformed.getX(), transformed.getZ()), transformed);
+            }
+        }
+        if (columns.isEmpty()) return Map.of();
+        try {
+            return terrainProjection.apply(List.copyOf(columns.values()));
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            throw new PlanningSnapshotUnavailableException("地形匹配结构投影未完成 reason=" + failure);
         }
     }
 

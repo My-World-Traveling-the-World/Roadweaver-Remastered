@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.util.FileStorageIO;
 import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -94,11 +97,11 @@ public final class RoadConstructionLedger {
         if (state != null) state.flush();
     }
 
-    /** 刻末只追加本轮施工结果，任一台账仍脏就保留重试请求。 */
+    /** 刻末合并后台追加请求，任一台账仍脏就保留重试请求。 */
     public static boolean flushBackfill(ServerLevel level) {
         if (!isOverworld(level)) return true;
         WorldState state = STATES.get(level);
-        return state == null || state.flushBackfill();
+        return state == null || state.requestBackfill(ThreadPoolManager.roleExecutor(ThreadPoolManager.TaskRole.IDLE));
     }
 
     // 保持路径按需解析：干净台账直接返回，写盘失败仍保留待写标记。
@@ -112,20 +115,31 @@ public final class RoadConstructionLedger {
     }
 
     private static void flush(State state, Supplier<Path> path, Consumer<FlushTiming> timing, boolean backfill) {
-        synchronized (state) {
-            // 停服与显式保存把增量还原成有序快照，旧版和离线工具可以直接读取。
-            if (state.readFailure || (!state.dirty.get() && (backfill || !state.hasBatches))) return;
-            flushLocked(state, path, timing, backfill && state.appendOffset >= 0);
+        // 只序列化同一文件的写入。查询与记账不取得此锁，也不等待磁盘。
+        synchronized (state.writing) {
+            WriteBatch batch;
+            long started = timing == null ? 0L : System.nanoTime();
+            synchronized (state) {
+                if (state.readFailure || (!state.dirty.get() && (backfill || !state.hasBatches))) return;
+                batch = snapshot(state, backfill);
+            }
+            writeBatch(state, path, timing, batch, started);
         }
     }
 
-    private static void flushLocked(State state, Supplier<Path> path, Consumer<FlushTiming> timing, boolean append) {
-        long started = timing == null ? 0L : System.nanoTime();
+    private static WriteBatch snapshot(State state, boolean backfill) {
+        boolean append = backfill && state.appendOffset >= 0;
+        return new WriteBatch(append ? new ArrayList<>(state.pending) : gatherAdditions(state),
+                state.ordered, state.pending.size(), append ? state.appendOffset : -1);
+    }
 
-        List<Entry> additions = append ? state.pending : gatherAdditions(state);
+    private static void writeBatch(State state, Supplier<Path> path, Consumer<FlushTiming> timing,
+                                   WriteBatch batch, long started) {
         long gathered = timing == null ? 0L : System.nanoTime();
+        List<Entry> additions = batch.additions();
         additions.sort(ENTRY_ORDER);
-        List<Entry> entries = append ? additions : merge(state.ordered, additions);
+        boolean append = batch.appendOffset() >= 0;
+        List<Entry> entries = append ? additions : merge(batch.previous(), additions);
         long sorted = timing == null ? 0L : System.nanoTime();
 
         String contents = encode(entries, append);
@@ -135,19 +149,22 @@ public final class RoadConstructionLedger {
         IOException writeFailure = null;
         try {
             if (append) {
-                RoadConstructionLedgerBatches.append(target, state.appendOffset, contents);
-                state.appendOffset += contents.length();
-                state.hasBatches = true;
-                state.ordered = null;
+                RoadConstructionLedgerBatches.append(target, batch.appendOffset(), contents);
             } else {
-                state.writeSnapshot(target, entries, contents);
+                FileStorageIO.writeStringAtomic(target, contents);
             }
-            state.pending.clear();
-            state.dirty.set(false);
+            synchronized (state) {
+                state.ordered = append ? null : entries;
+                state.appendOffset = (append ? batch.appendOffset() : 0) + contents.length();
+                state.hasBatches = append;
+                state.acceptPending(batch.pendingCount());
+            }
         } catch (IOException failure) {
             // 追加可能仅写出半批。下次按内存全集原子替换，避免在残尾后继续追加。
-            state.appendOffset = -1;
-            state.dirty.set(true);
+            synchronized (state) {
+                state.appendOffset = -1;
+                state.dirty.set(true);
+            }
             writeFailure = failure;
         }
         long finished = timing == null ? 0L : System.nanoTime();
@@ -184,42 +201,51 @@ public final class RoadConstructionLedger {
         return append ? RoadConstructionLedgerBatches.frame(output.toString()) : output.toString();
     }
 
-    private static boolean revoke(State state, Path path, Map<Long, Set<Long>> roadIdsByChunk,
-                                  Set<Long> reopenedChunks) {
-        synchronized (state) {
-            if (state.readFailure) return false;
+    static boolean revoke(State state, Supplier<Path> path, Map<Long, Set<Long>> roadIdsByChunk,
+                          Set<Long> reopenedChunks) {
+        synchronized (state.writing) {
             List<Entry> removed = new ArrayList<>();
-            roadIdsByChunk.forEach((chunk, requested) -> {
-                Set<Long> existing = state.completed.get(chunk);
-                if (existing != null) {
-                    for (long fingerprint : requested) {
-                        if (existing.contains(fingerprint)) removed.add(new Entry(chunk, fingerprint));
+            WriteBatch batch;
+            synchronized (state) {
+                if (state.readFailure) return false;
+                roadIdsByChunk.forEach((chunk, requested) -> {
+                    Set<Long> existing = state.completed.get(chunk);
+                    if (existing != null) {
+                        for (long fingerprint : requested) {
+                            if (existing.contains(fingerprint)) removed.add(new Entry(chunk, fingerprint));
+                        }
                     }
-                }
-            });
-            // 先查受影响的区块，没命中时不用遍历和写入整份台账。
-            if (removed.isEmpty()) return true;
-            List<Entry> additions = gatherAdditions(state);
-            additions.sort(ENTRY_ORDER);
-            List<Entry> retained = new ArrayList<>(merge(state.ordered, additions));
+                });
+                // 先查受影响的区块，没命中时不用遍历和写入整份台账。
+                if (removed.isEmpty()) return true;
+                batch = snapshot(state, false);
+            }
+            batch.additions().sort(ENTRY_ORDER);
+            List<Entry> retained = new ArrayList<>(merge(batch.previous(), batch.additions()));
             retained.removeIf(entry -> {
                 Set<Long> requested = roadIdsByChunk.get(entry.chunkKey());
                 return requested != null && requested.contains(entry.roadFingerprint());
             });
+            Path target = path.get();
+            String contents = encode(retained, false);
             try {
-                state.writeSnapshot(path, retained, encode(retained, false));
+                FileStorageIO.writeStringAtomic(target, contents);
             } catch (IOException | SecurityException failure) {
-                LOGGER.warn("【撤销施工台账失败，拒绝替换道路版本】 {}", path, failure);
+                LOGGER.warn("【撤销施工台账失败，拒绝替换道路版本】 {}", target, failure);
                 return false;
             }
-            // 持久化成功才更新内存，失败重试仍能找到旧施工项。
-            state.pending.clear();
-            state.dirty.set(false);
-            for (Entry entry : removed) {
-                Set<Long> existing = state.completed.get(entry.chunkKey());
-                existing.remove(entry.roadFingerprint());
-                if (existing.isEmpty()) state.completed.remove(entry.chunkKey());
-                reopenedChunks.add(entry.chunkKey());
+            synchronized (state) {
+                // 持久化成功才撤销旧结论，并保留写盘期间追加的其他完工项。
+                state.ordered = retained;
+                state.appendOffset = contents.length();
+                state.hasBatches = false;
+                state.acceptPending(batch.pendingCount());
+                for (Entry entry : removed) {
+                    Set<Long> existing = state.completed.get(entry.chunkKey());
+                    existing.remove(entry.roadFingerprint());
+                    if (existing.isEmpty()) state.completed.remove(entry.chunkKey());
+                    reopenedChunks.add(entry.chunkKey());
+                }
             }
             return true;
         }
@@ -248,11 +274,12 @@ public final class RoadConstructionLedger {
 
     public static void close(ServerLevel level) {
         if (level == null) return;
-        flush(level);
-        STATES.remove(level);
+        WorldState state = STATES.remove(level);
+        if (state != null) state.close();
     }
 
     public static void clearAll() {
+        STATES.values().forEach(WorldState::close);
         STATES.clear();
     }
 
@@ -266,7 +293,22 @@ public final class RoadConstructionLedger {
     }
 
     /** 两份记录沿用同一 schema，现有完工文件的路径和条目语义不变。 */
-    record WorldState(Path directory, State completed, State abandoned) {
+    static final class WorldState {
+        private final Path directory;
+        private final State completed;
+        private final State abandoned;
+        private final AtomicBoolean backfillScheduled = new AtomicBoolean();
+        private volatile boolean closed;
+
+        WorldState(Path directory, State completed, State abandoned) {
+            this.directory = directory;
+            this.completed = completed;
+            this.abandoned = abandoned;
+        }
+
+        State completed() { return completed; }
+        State abandoned() { return abandoned; }
+
         boolean isAvailable(long now) {
             return ensureAvailable(completed, () -> directory.resolve(FILE_NAME), now)
                     && ensureAvailable(abandoned, () -> directory.resolve(GAPS_FILE_NAME), now);
@@ -279,8 +321,29 @@ public final class RoadConstructionLedger {
         boolean revokeForReplacement(Map<Long, Set<Long>> roadIdsByChunk, Set<Long> reopenedChunks) {
             // 先确认两份台账都能读，避免已知故障时改写另一份。部分写成功后只会让旧路补建。
             return isAvailable(System.nanoTime())
-                    && revoke(completed, directory.resolve(FILE_NAME), roadIdsByChunk, reopenedChunks)
-                    && revoke(abandoned, directory.resolve(GAPS_FILE_NAME), roadIdsByChunk, reopenedChunks);
+                    && revoke(completed, () -> directory.resolve(FILE_NAME), roadIdsByChunk, reopenedChunks)
+                    && revoke(abandoned, () -> directory.resolve(GAPS_FILE_NAME), roadIdsByChunk, reopenedChunks);
+        }
+
+        boolean requestBackfill(Executor executor) {
+            if (closed || clean()) return true;
+            if (backfillScheduled.compareAndSet(false, true)) {
+                try {
+                    executor.execute(new FutureTask<Void>(() -> {
+                        if (!closed) flushBackfill();
+                        return null;
+                    }) {
+                        @Override protected void done() {
+                            backfillScheduled.set(false);
+                        }
+                    });
+                } catch (RuntimeException failure) {
+                    backfillScheduled.set(false);
+                    net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    LOGGER.warn("【施工台账后台提交未接收，保留刻末重试】", failure);
+                }
+            }
+            return clean();
         }
 
         boolean flushBackfill() {
@@ -294,7 +357,17 @@ public final class RoadConstructionLedger {
         private boolean flush(boolean backfill) {
             RoadConstructionLedger.flush(completed, () -> directory.resolve(FILE_NAME), FLUSH_TIMING, backfill);
             RoadConstructionLedger.flush(abandoned, () -> directory.resolve(GAPS_FILE_NAME), FLUSH_TIMING, backfill);
+            return clean();
+        }
+
+        private boolean clean() {
             return !completed.dirty.get() && !abandoned.dirty.get();
+        }
+
+        void close() {
+            // 队列中的旧请求随后只会退出，正在写入的请求由文件写锁排空后保存为完整快照。
+            closed = true;
+            flush();
         }
     }
 
@@ -364,7 +437,8 @@ public final class RoadConstructionLedger {
     }
 
     static boolean ensureAvailable(State state, Supplier<Path> path, long now) {
-        synchronized (state) {
+        if (!state.readFailure) return true;
+        synchronized (state.writing) {
             if (!state.readFailure) return true;
             if (now - state.lastRetryAtNanos < READ_RETRY_NANOS) return false;
             state.lastRetryAtNanos = now;
@@ -390,7 +464,11 @@ public final class RoadConstructionLedger {
     private record Entry(long chunkKey, long roadFingerprint) {
     }
 
+    /** 捕获后只由写线程排序；pendingCount只确认本次已写前缀，后续记账继续留待提交。 */
+    private record WriteBatch(List<Entry> additions, List<Entry> previous, int pendingCount, long appendOffset) {}
+
     static final class State {
+        private final Object writing = new Object();
         private final ConcurrentHashMap<Long, Set<Long>> completed = new ConcurrentHashMap<>();
         private final AtomicBoolean dirty = new AtomicBoolean();
         private volatile boolean readFailure;
@@ -402,14 +480,12 @@ public final class RoadConstructionLedger {
         private long appendOffset = -1;
         private boolean hasBatches;
 
-        private void writeSnapshot(Path path, List<Entry> entries, String contents) throws IOException {
-            FileStorageIO.writeStringAtomic(path, contents);
-            ordered = entries;
-            appendOffset = contents.length();
-            hasBatches = false;
+        private void acceptPending(int count) {
+            pending.subList(0, count).clear();
+            dirty.set(!pending.isEmpty());
         }
 
-        synchronized boolean isComplete(ChunkPos chunkPos, long roadFingerprint) {
+        boolean isComplete(ChunkPos chunkPos, long roadFingerprint) {
             // 禁止把未知悄悄降成 false，遗漏入口守卫时也应有明确失败而非错误重铺。
             if (readFailure) throw new IllegalStateException("施工完工台账未完整读取");
             Set<Long> roads = completed.get(chunkPos.toLong());
@@ -422,7 +498,7 @@ public final class RoadConstructionLedger {
                     chunkPos.toLong(), ignored -> ConcurrentHashMap.newKeySet());
             // 重复完成不能触发重复写盘；只有新增条目才改变磁盘快照。
             if (roads.add(roadFingerprint)) {
-                if (ordered != null || appendOffset >= 0) pending.add(new Entry(chunkPos.toLong(), roadFingerprint));
+                pending.add(new Entry(chunkPos.toLong(), roadFingerprint));
                 dirty.set(true);
             }
         }
