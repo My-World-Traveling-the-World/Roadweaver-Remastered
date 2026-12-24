@@ -494,6 +494,68 @@ final class AccurateHeightSamplerCacheTest {
     }
 
     @Test
+    void routeValidationRetainsNaturalColumnsAcrossSharedEvictionAndRecordsTheirReuse(@TempDir Path folder)
+            throws Exception {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var cache = routeCache(sampler);
+        var first = new BlockPos(-15, 100, -2);
+        var second = first.east();
+        try {
+            var initial = cache.sampleValidationColumns(null, List.of(first), n -> assertEquals(1, n));
+            sampler.columnShards.forEach(AccurateHeightSampler.Shard::clear);
+            var route = new PlannedRoute(List.of(first, second),
+                    List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.ROAD));
+            try (var capture = AccurateSamplerFixture.capture(folder, route, 3)) {
+                var mixed = cache.sampleValidationColumns(null, List.of(first.above(), second),
+                        n -> assertEquals(1, n));
+                assertEquals(initial.samples().get(AccurateHeightSample.key(-15, -2)),
+                        mixed.samples().get(AccurateHeightSample.key(-15, -2)));
+                assertEquals(2, backend.columnsRequested.get(), "复验只补变化窗口新增的一列");
+            }
+            var recorded = RecordedRoadTerrain.read(onlyCapture(folder));
+            assertEquals(2, recorded.samplePositions(List.of(first, second)).size(),
+                    "逐路命中的自然列也必须写入回放证据");
+            cache.clear();
+            var replacement = sampler(new CountingBackend());
+            setAccurate(cache, replacement);
+            try {
+                cache.sampleValidationColumns(null, List.of(first), n -> assertEquals(1, n));
+            } finally { replacement.clear(); }
+        } finally { sampler.clear(); }
+    }
+
+    @Test
+    void routeValidationHasOneBoundedCapacityForAllValidationCallers() throws Exception {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var cache = routeCache(sampler);
+        try {
+            var positions = new ArrayList<BlockPos>();
+            for (int i = 0; i < (1 << 16); i++) positions.add(new BlockPos(i, 0, -31));
+            cache.sampleValidationColumns(null, positions, n -> assertEquals(1 << 16, n));
+            cache.sampleValidationColumns(null, List.of(new BlockPos(1 << 16, 0, -31)),
+                    n -> assertEquals(1, n));
+            sampler.columnShards.forEach(AccurateHeightSampler.Shard::clear);
+            cache.sampleValidationColumns(null, List.of(positions.getLast()), n -> assertEquals(0, n));
+            cache.sampleValidationColumns(null, List.of(positions.getFirst()), n -> assertEquals(1, n));
+            assertEquals((1 << 16) + 2, backend.columnsRequested.get());
+        } finally { sampler.clear(); }
+    }
+
+    private static TerrainSamplingCache routeCache(AccurateHeightSampler sampler) throws Exception {
+        var cache = new TerrainSamplingCache();
+        setAccurate(cache, sampler);
+        return cache;
+    }
+
+    private static void setAccurate(TerrainSamplingCache cache, AccurateHeightSampler sampler) throws Exception {
+        var field = TerrainSamplingCache.class.getDeclaredField("accurateSampler");
+        field.setAccessible(true);
+        field.set(cache, sampler);
+    }
+
+    @Test
     void sampleByChunkKeepsSparseDenseAndNegativeCoordinateResultsEquivalent() {
         for (int count : new int[]{2, 127, 128, 255, 256}) {
             var backend = new CountingBackend();

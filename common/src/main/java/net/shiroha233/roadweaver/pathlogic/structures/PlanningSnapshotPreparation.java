@@ -170,6 +170,7 @@ final class PlanningSnapshotPreparation {
         private final long corridorCandidatesBefore = StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.get();
         private final long directStartsBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.get();
         private final long directFallbacksBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_FALLBACKS.get();
+        private final long impossibleBiomesBefore = StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.get();
 
         private void report(ServerLevel level, SnapshotPreparation preparation, PrepareTiming timing,
                             long resolutionStartedAt, long snapshotStartedAt) {
@@ -185,6 +186,7 @@ final class PlanningSnapshotPreparation {
             long corridorCandidates = StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.get() - corridorCandidatesBefore;
             long directStarts = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.get() - directStartsBefore;
             long directFallbacks = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_FALLBACKS.get() - directFallbacksBefore;
+            long impossibleBiomes = StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.get() - impossibleBiomesBefore;
             if (timing != null) {
                 timing.setObstacleTiles((int) Math.min(Integer.MAX_VALUE, tiles));
                 timing.setResolvedBoxes((int) Math.min(Integer.MAX_VALUE, boxes));
@@ -193,9 +195,9 @@ final class PlanningSnapshotPreparation {
                 StructureAvoidanceService.LOGGER.info("【结构快照来源、缓存与精确包围盒统计】 RoadWeaver structure snapshots: "
                                 + "obstacleTiles={} predictionChunks={} obstacleTileCacheHits={} obstacleCandidates={} "
                                 + "corridorCandidates={} predictedDirect={} nativeDirectStarts={} realChunkFallbacks={} "
-                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={}",
+                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} impossibleBiomeStarts={}",
                         tiles, predictionChunks, tileCacheHits, candidates, corridorCandidates,
-                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes);
+                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes, impossibleBiomes);
             }
             StructureAvoidanceService.LOGGER.info("【结构快照解析及总耗时】 RoadWeaver structure snapshot timing: "
                             + "dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",

@@ -32,6 +32,12 @@ public final class PrepareTiming {
     private volatile int resolvedBoxes;
     private volatile int columns;
     private volatile int obstacleTiles;
+    private final java.util.concurrent.atomic.LongAdder generationNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder occupancyNanos = new java.util.concurrent.atomic.LongAdder();
+
+    /** 原生生成和实物占地提取属于解析窗口内部，并行累计耗时另列，不能再加进串行总和。 */
+    void recordGeneration(long nanos) { generationNanos.add(Math.max(0L, nanos)); }
+    void recordOccupancy(long nanos) { occupancyNanos.add(Math.max(0L, nanos)); }
 
     public boolean ran() {
         return ran;
@@ -197,6 +203,8 @@ public final class PrepareTiming {
                 + " starts=" + starts
                 + " resolvedBoxes=" + resolvedBoxes
                 + " obstacleTiles=" + obstacleTiles
+                + " nativeGenerationWorkMs=" + generationNanos.sum() / 1_000_000L
+                + " occupancyExtractionWorkMs=" + occupancyNanos.sum() / 1_000_000L
                 + " corridorNote=corridor-snapshot-not-on-this-path";
     }
 }

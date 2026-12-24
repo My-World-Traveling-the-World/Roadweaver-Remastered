@@ -311,7 +311,7 @@ public final class PreparedStartResolver {
                 List<OwnedStructureBox> boxes = null;
                 try {
                     ThreadPoolManager.requireCurrentEpoch(epoch);
-                    boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet());
+                    boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet(), timing);
                     return boxes;
                 } finally {
                     if (!startupServerThreadBlocked) releaseNativeDirectLane();
@@ -349,6 +349,11 @@ public final class PreparedStartResolver {
     /** 用原生Structure.generate解析精确起点，不创建/调度实际区块，保留模组结构实现。 */
     public static List<OwnedStructureBox> resolvePredictedStructureSetBoxes(
             ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder) {
+        return resolvePredictedStructureSetBoxes(level, pos, structureSetHolder, null);
+    }
+
+    private static List<OwnedStructureBox> resolvePredictedStructureSetBoxes(
+            ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder, PrepareTiming timing) {
         StructureSet structureSet = structureSetHolder.value();
         var generatorState = level.getChunkSource().getGeneratorState();
         if (!structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
@@ -366,6 +371,7 @@ public final class PreparedStartResolver {
             for (var entry : entries) totalWeight += entry.weight();
         }
         var generator = level.getChunkSource().getGenerator();
+        var possibleBiomes = generator.getBiomeSource().possibleBiomes();
         while (true) {
             int selectedIndex = 0;
             if (candidates.size() > 1) {
@@ -376,13 +382,30 @@ public final class PreparedStartResolver {
                 }
             }
             Structure structure = candidates.get(selectedIndex).structure().value();
-            StructureStart start = structure.generate(
-                    level.registryAccess(), generator, generator.getBiomeSource(), generatorState.randomState(),
-                    level.getStructureManager(), seed, pos, 0, level, structure.biomes()::contains);
+            StructureStart start = null;
+            if (hasAnyPossibleBiome(possibleBiomes, structure.biomes())) {
+                long started = timing == null ? 0 : System.nanoTime();
+                try {
+                    start = structure.generate(level.registryAccess(), generator, generator.getBiomeSource(),
+                            generatorState.randomState(), level.getStructureManager(), seed, pos, 0, level,
+                            structure.biomes()::contains);
+                } finally {
+                    if (timing != null) timing.recordGeneration(System.nanoTime() - started);
+                }
+            } else {
+                // 完整可能群系集合确无交集才排除。不得用有限高度探针替代此判据。
+                StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.incrementAndGet();
+            }
             if (start != null && start.isValid()) {
                 traceOverlap(level, structureSetHolder, pos, scanStarted, "present");
                 Set<OwnedStructureBox> collected = new HashSet<>();
-                WorldgenAvoidance.collectPieces(level, EndpointOwnerResolver.levelOwner(level, structure, pos.toLong()), start, collected);
+                long started = timing == null ? 0 : System.nanoTime();
+                try {
+                    WorldgenAvoidance.collectPieces(level,
+                            EndpointOwnerResolver.levelOwner(level, structure, pos.toLong()), start, collected);
+                } finally {
+                    if (timing != null) timing.recordOccupancy(System.nanoTime() - started);
+                }
                 return List.copyOf(collected);
             }
             if (candidates.size() == 1) break;
@@ -390,6 +413,12 @@ public final class PreparedStartResolver {
         }
         traceOverlap(level, structureSetHolder, pos, scanStarted, "empty");
         return List.of();
+    }
+
+    /** 只使用生成器声明的完整集合，地下或高空群系只要可能出现就必须保留候选。 */
+    static <T> boolean hasAnyPossibleBiome(Set<T> possible, Iterable<T> allowed) {
+        for (T biome : allowed) if (possible.contains(biome)) return true;
+        return false;
     }
 
     /** 只比对本次完成的原生候选，不将放置规则拒绝或异常回退计作空结构。 */

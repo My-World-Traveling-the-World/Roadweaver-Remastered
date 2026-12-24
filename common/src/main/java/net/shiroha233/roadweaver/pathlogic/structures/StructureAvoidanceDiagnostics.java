@@ -37,6 +37,7 @@ public final class StructureAvoidanceDiagnostics {
     static final AtomicLong OBSTACLE_CORRIDOR_CANDIDATES = new AtomicLong(0);
     static final AtomicLong DIRECT_STRUCTURE_STARTS = new AtomicLong(0);
     static final AtomicLong DIRECT_STRUCTURE_FALLBACKS = new AtomicLong(0);
+    static final AtomicLong IMPOSSIBLE_BIOME_STARTS = new AtomicLong(0);
 
     /**
      * occupancy 缺失（只剩 fallback 盒）时被问到「撞不撞」的次数。

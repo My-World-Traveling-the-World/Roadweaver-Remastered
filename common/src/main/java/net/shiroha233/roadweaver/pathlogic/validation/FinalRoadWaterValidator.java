@@ -100,7 +100,7 @@ public final class FinalRoadWaterValidator {
         SamplingTelemetry.reportRoadTaskWaiting("final_water_terrain_columns");
         Map<Long, AccurateHeightSample> samples;
         try {
-            samples = accurate.samplePositions(positions.values());
+            samples = cache.sampleValidationColumns(level, positions.values(), missing -> {}).samples();
         } catch (RuntimeException | Error failure) {
             SamplingTelemetry.reportRoadTaskOperation("road_water_terrain_failed");
             throw failure;

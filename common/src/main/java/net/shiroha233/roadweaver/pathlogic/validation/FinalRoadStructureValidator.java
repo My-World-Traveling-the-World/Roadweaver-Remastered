@@ -66,7 +66,7 @@ public final class FinalRoadStructureValidator {
                 : StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         AccurateHeightSampler sampler = cache.getAccurateSampler(level);
-        Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler);
+        Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler, cache, level);
         RoadConstructionVolumePlanner.Context context =
                 RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams, prefetched, snapshot);
         if (!AUDIT_FINAL_FOOTPRINT) return validate(snapshot, road, context);
@@ -92,7 +92,7 @@ public final class FinalRoadStructureValidator {
         var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
-                prefetchMissingValidationColumns(road, sampler), snapshot);
+                prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
         return retainLocalizedSurfaceGaps(snapshot, road, context);
     }
 
@@ -114,6 +114,11 @@ public final class FinalRoadStructureValidator {
     /** 从共享地形缓存补齐最终体积校验所缺的列。 */
     static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
             RoadData road, AccurateHeightSampler sampler) {
+        return prefetchMissingValidationColumns(road, sampler, null, null);
+    }
+
+    private static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
+            RoadData road, AccurateHeightSampler sampler, TerrainSamplingCache cache, ServerLevel level) {
         SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         if (road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return Map.of();
         List<BlockPos> positions = validationColumns(
@@ -124,13 +129,15 @@ public final class FinalRoadStructureValidator {
         SamplingTelemetry.reportRoadTaskWaiting("final_structure_terrain_columns");
         AccurateHeightSampler.ValidationColumns batch;
         try {
-            batch = sampler.sampleValidationColumns(positions, missing -> {
+            java.util.function.IntConsumer reportLookup = missing -> {
                 if (missing > 0) {
                     LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
                             roadId(road), positions.size(), missing, sampler.backendName(), sampler.deviceName());
                 }
                 if (timing != null) timing.addMissingColumns(positions.size(), missing);
-            });
+            };
+            batch = cache == null ? sampler.sampleValidationColumns(positions, reportLookup)
+                    : cache.sampleValidationColumns(level, positions, reportLookup);
         } catch (RuntimeException | Error failure) {
             SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain_failed");
             throw failure;
@@ -270,7 +277,7 @@ public final class FinalRoadStructureValidator {
         var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
-                prefetchMissingValidationColumns(road, sampler), snapshot);
+                prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
         return retainVerifiedBuildingGaps(snapshot, road, context,
                 collision -> StructureAvoidanceService.isVerifiedBuildingCollision(
                         level, connection, collision.owner(), collision.position(), collision.minY(), collision.maxY()));

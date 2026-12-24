@@ -230,14 +230,31 @@ public final class AccurateHeightSampler {
     public record ValidationColumns(Map<Long, AccurateHeightSample> samples, int missing) {}
 
     public ValidationColumns sampleValidationColumns(Collection<BlockPos> positions, IntConsumer onLookup) {
+        return sampleValidationColumns(positions, Map.of(), onLookup);
+    }
+
+    /** 逐路保留的自然列优先复用，缺列仍走当前采样器及其完整录制入口。 */
+    ValidationColumns sampleValidationColumns(Collection<BlockPos> positions,
+            Map<Long, AccurateHeightSample> retained, IntConsumer onLookup) {
+        ensureOpen();
         var capture = RoadTerrainCapture.current(level);
         if (capture != null) capture.request(positions);
-        var batch = columnBatch.lookup(positions, false);
+        var samples = new Long2ObjectLinkedOpenHashMap<AccurateHeightSample>();
+        var pending = new ArrayList<BlockPos>();
+        for (var position : positions == null ? List.<BlockPos>of() : positions) {
+            if (position == null) continue;
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            var cached = retained.get(key);
+            samples.put(key, cached);
+            if (cached == null) pending.add(position);
+        }
+        var batch = columnBatch.lookup(pending, false);
         int missing = batch.missing().size();
         onLookup.accept(missing);
         columnBatch.completeSparse(batch);
-        if (capture != null) capture.received(batch.samples());
-        return new ValidationColumns(Collections.unmodifiableMap(batch.samples()), missing);
+        samples.putAll(batch.samples());
+        if (capture != null) capture.received(samples);
+        return new ValidationColumns(Collections.unmodifiableMap(samples), missing);
     }
 
     /** 先复用已有样本，只补请求缺列；整块全部缺失时才走整块批量入口。 */

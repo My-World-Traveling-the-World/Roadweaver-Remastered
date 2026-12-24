@@ -418,6 +418,8 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileSubmitIntervalBillingTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCacheTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.StructureBiomeEligibilityTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.loading.LoadingRoadsideTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSamplerCacheTest"),
                         // 真实认领、取消和关闭必须能区分成功与丢失结果，不能只守缓存容量。

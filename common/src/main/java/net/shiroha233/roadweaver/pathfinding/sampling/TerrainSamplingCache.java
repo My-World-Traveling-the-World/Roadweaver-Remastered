@@ -7,6 +7,10 @@ import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
+import net.minecraft.core.BlockPos;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import java.util.Collection;
+import java.util.function.IntConsumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -26,6 +30,7 @@ public final class TerrainSamplingCache {
 
     private volatile FastHeightSampler fastSampler;
     private volatile AccurateHeightSampler accurateSampler;
+    private volatile ValidationColumns validationColumns = new ValidationColumns();
     private final AtomicLong generation = new AtomicLong();
 
     /** 缓存代际随 clear 增长，供依赖缓存内容的局部结果失效。 */
@@ -155,6 +160,32 @@ public final class TerrainSamplingCache {
         return accurateSampler;
     }
 
+    /** 结构和水域终验共用逐路自然地形；实时流体、建筑快照和施工判定仍逐次读取。 */
+    public AccurateHeightSampler.ValidationColumns sampleValidationColumns(ServerLevel level,
+            Collection<BlockPos> positions, IntConsumer onLookup) {
+        return validationColumns.sample(getAccurateSampler(level), positions, onLookup);
+    }
+
+    /** 限制逐路保留列数，避免邻路淘汰共享精采缓存后反复查盘和烘焙相同列。 */
+    private static final class ValidationColumns {
+        private static final int CAPACITY = 1 << 16;
+        private final Long2ObjectLinkedOpenHashMap<AccurateHeightSample> retained =
+                new Long2ObjectLinkedOpenHashMap<>(256);
+        private AccurateHeightSampler owner;
+
+        synchronized AccurateHeightSampler.ValidationColumns sample(AccurateHeightSampler sampler,
+                Collection<BlockPos> positions, IntConsumer onLookup) {
+            if (owner != sampler) {
+                retained.clear();
+                owner = sampler;
+            }
+            var batch = sampler.sampleValidationColumns(positions, retained, onLookup);
+            retained.putAll(batch.samples());
+            while (retained.size() > CAPACITY) retained.removeFirst();
+            return batch;
+        }
+    }
+
     /**
      * 释放所有缓存。用新实例替换而非 clear()，确保内部 table 数组被 GC 回收。
      */
@@ -166,6 +197,7 @@ public final class TerrainSamplingCache {
         heightCache = new ConcurrentHashMap<>();
         oceanFloorCache = new ConcurrentHashMap<>();
         biomeCache = new ConcurrentHashMap<>();
+        validationColumns = new ValidationColumns();
         if (fastSampler != null) fastSampler.clearCache();
         // 精采 sampler 由维度生命周期持有，单条道路结束不能关闭共享 GPU 后端。
         accurateSampler = null;

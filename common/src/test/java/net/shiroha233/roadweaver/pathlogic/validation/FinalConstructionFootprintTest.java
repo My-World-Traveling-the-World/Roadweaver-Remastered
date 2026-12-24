@@ -45,6 +45,25 @@ final class FinalConstructionFootprintTest {
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
 
     @Test
+    void distantOrdinaryRoadSkipsTerrainButAnOuterColumnStillProtectsItsActualHeight() {
+        var centers = java.util.stream.IntStream.range(0, 5)
+                .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var road = new RoadData(5, 1, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 5),
+                List.of(), Collections.nCopies(5, 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var noRead = new RoadConstructionVolumePlanner.Context(null,
+                (x, z) -> { throw new AssertionError("整幅与建筑不相交时无需读取原始列"); },
+                (x, z) -> false, null);
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(new BlockPos(200, 65, 200)), road, noRead).safe());
+        assertFalse(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(new BlockPos(2, 65, 2)), road, FLAT).safe(),
+                "中心线旁的整幅施工仍须保护");
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(new BlockPos(2, 180, 2)), road, FLAT).safe(),
+                "同列高空建筑不能按全高度挡住地面路");
+    }
+
+    @Test
     void rebuildingAnEndpointShoulderCannotPutTheWallBackIntoTheRoad() {
         var snapshot = FootprintStructureFixture.fortEntrance();
         var entry = new BlockPos(1862, 171, 403);

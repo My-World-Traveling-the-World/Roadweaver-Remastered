@@ -443,6 +443,10 @@ public final class RoadConstructionVolumePlanner {
                 if (!visitTunnel(road, context, visitor, centers, profile, masks, snapshot, index)) return false;
                 continue;
             }
+            // 普通路的挖填和浮沙清理都在铺面列内，整幅所有列均远离建筑才省去定高和体积展开。
+            if (snapshot != null && segment.positions() != null && segment.positions().stream()
+                    .filter(java.util.Objects::nonNull)
+                    .noneMatch(pos -> snapshot.insideAnyStructureBox(pos.getX(), pos.getZ()))) continue;
             if (!visitOrdinaryRoad(context, visitor, centers, profile, pavementMasks, segment, index)) return false;
         }
         return true;
