@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.generation;
 import java.util.function.Consumer;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -14,6 +15,8 @@ import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAttempt;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 只更新表中仍存在的连接，用户已经删除的连接不能被迟到结果重新加入。 */
 final class RuntimeConnectionUpdates {
@@ -59,6 +62,7 @@ final class RuntimeConnectionUpdates {
                     return;
                 }
                 if (!result(level, original, attempt.connection(), attempt.result().finalStatus(),
+                        attempt.outcome().failureReason() == RouteFailureScope.Reason.MISSING_INPUT,
                         ConnectionStatus.GENERATING)) {
                     outcome = "discarded_status_update_rejected";
                     discard(level, attempt);
@@ -119,9 +123,13 @@ final class RuntimeConnectionUpdates {
 
     static boolean result(ServerLevel level, StructureConnection original, StructureConnection effective,
             ConnectionStatus status, ConnectionStatus... allowedFrom) {
-        var provider = WorldDataProvider.getInstance();
+        return result(level, original, effective, status, false, allowedFrom);
+    }
+
+    static boolean result(ServerLevel level, StructureConnection original, StructureConnection effective,
+            ConnectionStatus status, boolean missingInput, ConnectionStatus... allowedFrom) {
         var proposed = new StructureConnection(effective.from(), effective.to(), status);
-        var updated = provider.updateStructureConnection(level, original, proposed, allowedFrom);
+        var updated = StructureFileStorage.updateStructureConnectionResult(level, original, proposed, missingInput, allowedFrom);
         if (updated == null) return false;
         if (PlanningUtils.sameEdge(original, updated)) MapPatchService.publishConnection(level, updated);
         else MapPatchService.publishConnectionReplacement(level, original, updated);
@@ -130,5 +138,13 @@ final class RuntimeConnectionUpdates {
             RouteBuildRegistry.clearCompleted(level, original);
         }
         return true;
+    }
+
+    /** 恢复与普通发布共用服务端线程，先落盘再解除旧队列的去重占位。 */
+    static void reactivateMissingInput(ServerLevel level) {
+        for (var edge : StructureFileStorage.reactivateMissingInputFailures(level, System.currentTimeMillis())) {
+            RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(edge));
+            MapPatchService.publishConnection(level, edge);
+        }
     }
 }

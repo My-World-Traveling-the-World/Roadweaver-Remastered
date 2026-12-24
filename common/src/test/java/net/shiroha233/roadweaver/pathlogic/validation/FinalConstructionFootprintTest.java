@@ -45,7 +45,7 @@ final class FinalConstructionFootprintTest {
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
 
     @Test
-    void gapRechecksReuseOnlyIdenticalSafeVolumesInTheSameSnapshot() {
+    void gapRechecksReuseSafeQueryGeometryAndKeepCollisionAttribution() {
         var snapshot = FootprintStructureFixture.snapshot(new BlockPos(2, 70, 2));
         var checks = new FinalRoadStructureValidator.VolumeRechecks(snapshot);
         var safe = new RoadConstructionVolumePlanner.ColumnVolume(
@@ -53,18 +53,64 @@ final class FinalConstructionFootprintTest {
         assertNull(checks.find(safe));
         assertNull(checks.find(safe));
         assertEquals(1, checks.exactChecks());
+        assertNull(checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
+                2, RoadConstructionVolumePlanner.Kind.TUNNEL, 2, 2, 64, 68, 65)));
+        assertEquals(1, checks.exactChecks(), "换站号和普通实体种类不改变同一三维碰撞查询");
         var raised = new RoadConstructionVolumePlanner.ColumnVolume(
                 1, RoadConstructionVolumePlanner.Kind.ROAD, 2, 2, 64, 70, 65);
         assertNotNull(checks.find(raised), "改高后的体积必须复检");
-        assertNotNull(checks.find(raised), "碰撞结果不能用于跳过后续缺口归因");
+        var collision = checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
+                3, RoadConstructionVolumePlanner.Kind.TUNNEL, 2, 2, 64, 70, 65));
+        assertNotNull(collision, "碰撞结果不能用于跳过后续缺口归因");
+        assertEquals(3, collision.segmentIndex());
+        assertEquals(RoadConstructionVolumePlanner.Kind.TUNNEL, collision.kind());
         assertNull(checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
                 1, RoadConstructionVolumePlanner.Kind.ROAD, 2, 2, 64, 68, 66)));
         assertNull(checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
-                2, RoadConstructionVolumePlanner.Kind.TUNNEL, 2, 2, 64, 68, 65)));
-        assertEquals(5, checks.exactChecks(), "村口净空、工程种类与归属站变化也需要新查询");
+                2, RoadConstructionVolumePlanner.Kind.TUNNEL_FALLING_CAP, 2, 2, 64, 68, 65)));
+        assertEquals(5, checks.exactChecks(), "村口净空和落块扫描语义变化仍需要新查询");
         var later = new FinalRoadStructureValidator.VolumeRechecks(
                 FootprintStructureFixture.snapshot(new BlockPos(2, 67, 2)));
         assertNotNull(later.find(safe), "后一次快照不能复用前一次的安全记录");
+    }
+
+    @Test
+    void localProfileAndShoulderChangesRecheckOnlyNewQueriesAndKeepNewCollisions() {
+        var centers = java.util.stream.IntStream.range(0, 31)
+                .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var original = new RoadData(3, 0, List.of(), List.of(),
+                PathPostProcessor.rasterizeStations(centers, 3), List.of(),
+                centers.stream().map(BlockPos::getY).toList(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var snapshot = FootprintStructureFixture.snapshot(new BlockPos(15, 65, 2));
+        var retained = new FinalRoadStructureValidator.VolumeRechecks(snapshot, FLAT);
+        assertTrue(RoadConstructionVolumePlanner.visit(original, FLAT, volume -> {
+            if (FinalRoadStructureValidator.isRoadBodyVolume(volume.kind())) {
+                assertNull(retained.find(volume));
+            }
+            return true;
+        }));
+        int originalQueries = retained.exactChecks();
+
+        var moved = new ArrayList<>(centers);
+        moved.set(15, new BlockPos(15, 65, 1));
+        var repaired = new RoadData(3, 0, List.of(), List.of(),
+                PathPostProcessor.rasterizeStations(moved, 3), List.of(),
+                moved.stream().map(BlockPos::getY).toList(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var fresh = new FinalRoadStructureValidator.VolumeRechecks(snapshot, FLAT);
+        var collisions = new ArrayList<FinalRoadStructureValidator.Collision>();
+        assertTrue(RoadConstructionVolumePlanner.visit(repaired, FLAT, volume -> {
+            if (!FinalRoadStructureValidator.isRoadBodyVolume(volume.kind())) return true;
+            var expected = fresh.find(volume);
+            var actual = retained.find(volume);
+            assertEquals(expected, actual, "局部改高或移线后逐体积结果须与全新复验一致");
+            if (actual != null) collisions.add(actual);
+            return true;
+        }));
+        int addedQueries = retained.exactChecks() - originalQueries;
+        assertTrue(addedQueries > 0, "改变的高程和新增路肩必须重新查询");
+        assertTrue(addedQueries < fresh.exactChecks(), "未变路段继续复用已有安全证据");
+        assertFalse(collisions.isEmpty(), "新增路肩触及的建筑不能被旧路线的安全结果遮蔽");
+        assertTrue(collisions.stream().anyMatch(hit -> hit.segmentIndex() == 15));
     }
 
     @Test

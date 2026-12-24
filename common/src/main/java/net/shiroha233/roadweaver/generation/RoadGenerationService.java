@@ -131,6 +131,7 @@ public final class RoadGenerationService {
     /** 老存档跳过开局、主世界恢复时，上一轮认领的任务已经失效，待建队列只接收 PLANNED。 */
     public static void recoverInterrupted(ServerLevel level) {
         if (level == null || InitialGenManager.isActive() || RoadLifecycle.isStopping()) return;
+        RuntimeConnectionUpdates.reactivateMissingInput(level);
         var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level);
         if (snapshot.active().stream().anyMatch(edge -> edge.status() == ConnectionStatus.GENERATING))
             InitialGenManager.downgradeStaleGenerating(level, snapshot.all());

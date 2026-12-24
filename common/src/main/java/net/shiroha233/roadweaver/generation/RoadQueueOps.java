@@ -20,6 +20,7 @@ import java.util.concurrent.*;
 /** 按玩家距离和负载选择运行期任务，协调已处理占位及规划就绪范围。 */
 public final class RoadQueueOps {
     public static void refreshQueue(ServerLevel level) {
+        RuntimeConnectionUpdates.reactivateMissingInput(level);
         WorldDataProvider provider = WorldDataProvider.getInstance();
         var snapshot = provider.connectionSnapshot(level);
         var active = snapshot.active();

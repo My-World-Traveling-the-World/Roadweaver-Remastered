@@ -202,6 +202,7 @@ public final class FinalRoadStructureValidator {
                     "Final road validation requires a complete structure snapshot");
         }
         AtomicReference<Collision> collision = new AtomicReference<>();
+        var rechecks = checks == null ? new VolumeRechecks(snapshot, context) : checks;
         SamplingTelemetry.reportRoadTaskOperation("road_structure_scan");
         int[] scanned = {0};
         boolean completed = RoadConstructionVolumePlanner.visitForStructures(road, context,
@@ -212,7 +213,7 @@ public final class FinalRoadStructureValidator {
                 audit.visitTemplatePier(snapshot, volume);
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
-            Collision hit = checks == null ? findCollision(snapshot, volume, context) : checks.find(volume);
+            Collision hit = rechecks.find(volume);
             if (hit == null) return true;
             collision.set(hit);
             return false;
@@ -270,15 +271,27 @@ public final class FinalRoadStructureValidator {
     }
 
     /**
-     * 单次缺口修复内复用已确认无碰撞的完整三维列。每轮仍重新枚举真实施工体积，
-     * 任何高程、村口净空或工程类型改变都会重新核对，桥隧条件体积也不会沿用旧结果。
+     * 同一快照与输入内复用已确认无碰撞的三维查询。每轮仍重新枚举真实施工体积，
+     * 改高、村口净空或落块语义变化会重新核对，碰撞结果保留当前站号和工程种类。
      */
     static final class VolumeRechecks {
         private static final int CAPACITY = 65_536;
         private final PlanningSnapshot snapshot;
         private final RoadConstructionVolumePlanner.Context context;
-        private final java.util.Set<RoadConstructionVolumePlanner.ColumnVolume> safe = new java.util.HashSet<>();
+        private final java.util.Set<Query> safe = new java.util.HashSet<>();
         private int checks;
+
+        private record Query(int x, int z, int minY, int maxY, int villageMinY, boolean fallingCap) {
+            static Query of(RoadConstructionVolumePlanner.ColumnVolume volume) {
+                boolean falling = switch (volume.kind()) {
+                    case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP -> true;
+                    default -> false;
+                };
+                // 普通实体查询只消费村口净空与三维范围，落块查询另有沿列停止规则。
+                return new Query(volume.x(), volume.z(), volume.minY(), volume.maxY(),
+                        falling ? volume.minY() : volume.villageMinY(), falling);
+            }
+        }
 
         VolumeRechecks(PlanningSnapshot snapshot) { this(snapshot, null); }
 
@@ -288,10 +301,11 @@ public final class FinalRoadStructureValidator {
         }
 
         Collision find(RoadConstructionVolumePlanner.ColumnVolume volume) {
-            if (safe.contains(volume)) return null;
+            var query = Query.of(volume);
+            if (safe.contains(query)) return null;
             checks++;
             Collision hit = findCollision(snapshot, volume, context);
-            if (hit == null && safe.size() < CAPACITY) safe.add(volume);
+            if (hit == null && safe.size() < CAPACITY) safe.add(query);
             return hit;
         }
 

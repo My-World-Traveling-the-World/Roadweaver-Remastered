@@ -141,10 +141,15 @@ final class InitialRoadContinuation {
         boolean paused = RuntimeLoadPolicy.pauseScheduling() || !ConfigService.get().roadAppearance().roadsEnabled();
         if (paused && !completed) return;
         StructureFileStorage.requireReadableConnections(level);
+        RuntimeConnectionUpdates.reactivateMissingInput(level);
         var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level);
         pending = snapshot.active().isEmpty() ? List.of()
                 : remaining(owned, snapshot.active(), InitialNetworkAttachment.automaticEdges(level));
         if (pending.isEmpty()) {
+            if (StructureFileStorage.hasPendingInputFailures(level, owned)) {
+                retryTicks = 10;
+                return;
+            }
             InitialPlanLifecycleOps.flushAndFinish(level, junctions);
             current = null;
             return;

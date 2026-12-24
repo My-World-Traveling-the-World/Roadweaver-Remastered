@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +33,23 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialMergedRoadValidationTest {
+    @Test
+    void finalProcessorKeepsTemporaryInputStopWithoutLeakingItToTheNextRoad() {
+        var candidate = road(0);
+        for (boolean missing : List.of(true, false)) {
+            var checks = new InitialRoutePersistOps.FinalChecks(road -> road, road -> road, road -> {
+                if (missing) RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
+                return new FinalRoadWaterValidator.ValidationResult(false, missing ? "sample_unavailable" : "blocked", null);
+            }, road -> FinalRoadStructureValidator.ValidationResult.success(),
+                    RoadDataValidator::validateForPublication, road -> null);
+            var result = InitialRoutePersistOps.processFinalRoad(null, candidate, Map.of(), null, Set.of(),
+                    new TerrainSamplingCache(), checks, true);
+            assertNull(result.road());
+            assertEquals(missing ? RouteFailureScope.Reason.MISSING_INPUT : RouteFailureScope.Reason.SEARCH_EXHAUSTED,
+                    result.failureReason());
+        }
+    }
+
     private String previousProfileMode;
 
     @org.junit.jupiter.api.BeforeEach

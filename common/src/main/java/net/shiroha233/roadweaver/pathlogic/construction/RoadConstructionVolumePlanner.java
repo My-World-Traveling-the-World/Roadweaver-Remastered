@@ -527,14 +527,16 @@ public final class RoadConstructionVolumePlanner {
         int roof = settings.roofOffset();
         // 包络覆盖洞口明挖、洞底封水、玻璃顶冠和最高落块扫描，不能只按洞内净空排除。
         // 挂壁洞仍须读取真实水体以确认断面有效。
+        List<BlockPos> envelopeColumns = !halfOpen && snapshot != null
+                ? TunnelConstructionFootprint.constructionColumns(section) : List.of();
+        int bottom = envelopeColumns.stream().mapToInt(BlockPos::getY).min().orElse(0) - 2;
+        int highestColumn = envelopeColumns.stream().mapToInt(BlockPos::getY).max().orElse(0);
         if (!halfOpen && snapshot != null) {
-            var columns = TunnelConstructionFootprint.constructionColumns(section);
-            int bottom = columns.stream().mapToInt(BlockPos::getY).min().orElse(0) - 2;
-            int top = columns.stream().mapToInt(BlockPos::getY).max().orElse(0)
+            int top = highestColumn
                     + Math.max(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, roof + 2);
             top = AboveColumnClearer.fallingCapEndY(top, 1);
             final int highest = top;
-            if (columns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
+            if (envelopeColumns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
                     pos.getX(), pos.getZ(), bottom, highest))) return true;
         }
         boolean portal = !junction && (context.level() == null
@@ -543,6 +545,12 @@ public final class RoadConstructionVolumePlanner {
                     index == spanStart || index == masks.tunnelEnd[index])
                 : TunnelStationRoles.isPortal(context.level(), road, section, index,
                     spanStart, masks.tunnelEnd[index], context.originalTunnelGround(), roof));
+        if (!halfOpen && !portal && !junction && snapshot != null) {
+            // 密封洞身不作洞口明挖或高空落块扫描，实际最高写入为观景玻璃顶冠。
+            int highest = highestColumn + roof + 2;
+            if (envelopeColumns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
+                    pos.getX(), pos.getZ(), bottom, highest))) return true;
+        }
         boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
         if (halfOpen && scenic) return false;
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;

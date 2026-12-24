@@ -26,6 +26,48 @@ final class FinalTunnelConstructionVolumesTest {
     private static final BlockPos SEAL = new BlockPos(9, 65, 3);
 
     @Test
+    void sealedBodySkipsThePortalFallingRangeBeforeReadingConditionalBlocks() {
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var context = context(position -> {
+            reads.incrementAndGet();
+            return Blocks.STONE.defaultBlockState();
+        }, true);
+        var road = road(SpanType.TUNNEL, 0, null);
+        var highBuilding = FootprintStructureFixture.snapshot(new BlockPos(13, 134, 4));
+        assertTrue(FinalRoadStructureValidator.validate(highBuilding, road, context).safe());
+        assertEquals(0, reads.get(), "密封洞身上方七十格的建筑不应触发洞口落块范围的条件扫描");
+    }
+
+    @Test
+    void prunedEnvelopeAgreesWithFullVolumesAcrossRolesAndWetShells() {
+        for (var type : List.of(SpanType.TUNNEL, SpanType.TUNNEL_JUNCTION)) {
+            var road = road(type, 0, null);
+            for (int terrain : new int[]{74, 128}) {
+                for (boolean wet : new boolean[]{false, true}) {
+                    var config = new ModConfig();
+                    var context = new RoadConstructionVolumePlanner.Context(config,
+                            (x, z) -> terrain, (x, z) -> terrain, (x, z) -> false,
+                            null, null, null, position -> wet && position.equals(WATER)
+                                    ? Blocks.WATER.defaultBlockState() : Blocks.STONE.defaultBlockState());
+                    var complete = collect(road, context);
+                    for (int x : new int[]{6, 9, 13, 16}) {
+                        for (int y : new int[]{62, 64, 65, 69, 70, 72, 73, 80, 134}) {
+                            var block = new BlockPos(x, y, 4);
+                            var snapshot = FootprintStructureFixture.snapshot(block);
+                            var checks = new FinalRoadStructureValidator.VolumeRechecks(snapshot, context);
+                            boolean expected = complete.stream().allMatch(volume -> checks.find(volume) == null);
+                            assertEquals(expected,
+                                    FinalRoadStructureValidator.validate(snapshot, road, context).safe(),
+                                    () -> "完整体积与快剪分歧 " + type + " terrain=" + terrain
+                                            + " wet=" + wet + " block=" + block);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void separatedHeightBandsSkipColumnsButAHighFallingBlockStillProtectsTheTunnel() {
         var noRead = context(position -> { throw new AssertionError("三维包络不相交，无需读取原始列"); }, true);
         var road = road(SpanType.TUNNEL, 0, null);

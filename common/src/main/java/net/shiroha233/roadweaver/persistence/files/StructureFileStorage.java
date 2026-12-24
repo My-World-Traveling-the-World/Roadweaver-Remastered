@@ -59,6 +59,7 @@ public final class StructureFileStorage {
         Map<Long, Long> scanTiles = new HashMap<>();
         Set<String> suppressedConnections = new HashSet<>();
         Set<String> failedFallbackAttempts = new HashSet<>();
+        Map<String, StoredInputRetries.InputRetry> inputRetries = new HashMap<>();
     }
 
     static final class StateData extends StateHeader {
@@ -128,12 +129,19 @@ public final class StructureFileStorage {
     }
 
     public static synchronized void setStructureConnections(ServerLevel level, List<StructureConnection> connections) {
+        setStructureConnectionResults(level, connections, Set.of());
+    }
+
+    /** 暂缺输入的恢复凭据与最终连接状态共同提交，避免中途退出丢失失败原因。 */
+    public static synchronized void setStructureConnectionResults(ServerLevel level,
+            List<StructureConnection> connections, Set<PlannedPathKey> missingInput) {
         if (!RoadLifecycle.allowsWrites()) return;
         StateData state = state(level);
         var previous = state.connections;
         var change = StoredStructureConnections.compare(previous, connections);
         if (change.index() >= 0) {
-            replaceAt(level, state, change.index(), connections.get(change.index()));
+            var next = connections.get(change.index());
+            replaceAt(level, state, change.index(), next, missingInput.contains(PlannedPathKey.of(next)));
             return;
         }
         if (!change.sameEndpoints()) {
@@ -143,6 +151,7 @@ public final class StructureFileStorage {
         } else if (change.index() != ConnectionPage.UNCHANGED) {
             state.connections = new ArrayList<>(connections);
         }
+        StoredInputRetries.update(state, previous, missingInput);
         if (change.index() == ConnectionPage.COMPARE_ALL) state.connectionIndex = null;
         publishConnections(level, state, change.index(), previous.equals(state.connections));
     }
@@ -150,6 +159,12 @@ public final class StructureFileStorage {
     /** 同端点的状态切换只改一个槽位。三维端点索引在首次查找时建立，增删改线后失效。 */
     public static synchronized StructureConnection updateStructureConnection(ServerLevel level, StructureConnection original,
             StructureConnection updated, ConnectionStatus... allowedFrom) {
+        return updateStructureConnectionResult(level, original, updated, false, allowedFrom);
+    }
+
+    /** 普通终验拒绝不建立恢复凭据，只有生成入口确认的缺输入才允许有限次自动恢复。 */
+    public static synchronized StructureConnection updateStructureConnectionResult(ServerLevel level,
+            StructureConnection original, StructureConnection updated, boolean missingInput, ConnectionStatus... allowedFrom) {
         if (!RoadLifecycle.allowsWrites() || !validConnection(original) || !validConnection(updated)) return null;
         var state = state(level);
         if (state.readFailed || isSuppressed(state, updated.from(), updated.to())) return null;
@@ -160,19 +175,21 @@ public final class StructureFileStorage {
         if (allowedFrom.length > 0 && !List.of(allowedFrom).contains(state.connections.get(index).status())) return null;
         var target = PlannedPathKey.of(updated);
         if (key.equals(target)) {
-            replaceAt(level, state, index, StoredStructureConnections.stable(updated));
+            replaceAt(level, state, index, StoredStructureConnections.stable(updated), missingInput);
             return RoadLifecycle.allowsWrites() ? state.connections.get(index) : null;
         }
         // 归并保留同键首次出现的位置，状态和方向取优先级胜出的记录。
         int retained = Math.min(index, state.connectionIndex.positions.getOrDefault(target, index));
         var next = new ArrayList<>(state.connections);
         next.set(index, updated);
-        setStructureConnections(level, next);
+        setStructureConnectionResults(level, next, missingInput ? Set.of(target) : Set.of());
         return RoadLifecycle.allowsWrites() ? state.connections.get(retained) : null;
     }
 
-    private static void replaceAt(ServerLevel level, StateData state, int index, StructureConnection next) {
+    private static void replaceAt(ServerLevel level, StateData state, int index, StructureConnection next,
+            boolean missingInput) {
         var previous = state.connections.set(index, next);
+        StoredInputRetries.update(state, previous, next, missingInput);
         if (state.connectionIndex != null) state.connectionIndex.setStatus(index, next.status());
         publishConnections(level, state, index, previous.equals(next));
     }
@@ -185,6 +202,28 @@ public final class StructureFileStorage {
         state.ownersChecked = true;
         if ("1".equals(migrated) && !ownersChanged && sameContent) return;
         save(level, state, sameContent ? ConnectionPage.UNCHANGED : change, ownersChanged);
+    }
+
+    /** 仅恢复仍存在且未被新请求替代的三维原边。小恢复表为空时不扫描连接。 */
+    public static synchronized List<StructureConnection> reactivateMissingInputFailures(ServerLevel level, long nowMillis) {
+        if (!RoadLifecycle.allowsWrites()) return List.of();
+        var state = state(level);
+        if (state.readFailed || state.inputRetries.isEmpty()) return List.of();
+        if (state.connectionIndex == null) state.connectionIndex = new StoredStructureConnections.Index(state.connections);
+        var reactivated = StoredInputRetries.reactivate(state, state.connectionIndex, nowMillis);
+        if (!reactivated.isEmpty()) {
+            state.connectionSnapshot = null;
+            save(level, state, ConnectionPage.COMPARE_ALL, false);
+        }
+        return List.copyOf(reactivated);
+    }
+
+    /** 续建在退避期间保留拥有权，耗尽额度的失败不会阻止本轮结束。 */
+    public static synchronized boolean hasPendingInputFailures(ServerLevel level, Set<PlannedPathKey> owned) {
+        var state = state(level);
+        if (state.readFailed || state.inputRetries.isEmpty()) return false;
+        if (state.connectionIndex == null) state.connectionIndex = new StoredStructureConnections.Index(state.connections);
+        return StoredInputRetries.hasPending(state, state.connectionIndex, owned);
     }
 
     /** 空表可能来自主动取消；只有首次成功读到旧源时才迁移，并与连接同次落盘。 */
@@ -272,6 +311,7 @@ public final class StructureFileStorage {
         }
         var acceptedEdges = new java.util.LinkedHashSet<String>();
         for (var connection : accepted) acceptedEdges.add(playerEdge(connection));
+        for (var connection : accepted) StoredInputRetries.clear(state, connection);
         // 同一 UUID 可多次提交，每一批只拥有本次实际接纳的边。
         PlayerRouteSubmissions.append(state.meta, route, acceptedEdges, submittedRoute);
         state.connections.addAll(accepted);
@@ -707,6 +747,7 @@ public final class StructureFileStorage {
         if (state.suppressedConnections == null) state.suppressedConnections = new HashSet<>();
         if (state.failedFallbackAttempts == null) state.failedFallbackAttempts = new HashSet<>();
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+        StoredInputRetries.normalize(state);
         // 旧档取消可能只删连接。先按已提交的边裁剪内存归属，避免新自动线接回旧控制点。
         PlayerRouteSubmissions.retainCurrentEdges(state.meta, state.connections);
         state.ownersChecked = true;
@@ -786,6 +827,7 @@ public final class StructureFileStorage {
     }
 
     private static void saveConnections(ServerLevel level, StateData state) {
+        StoredInputRetries.retainCurrentEdges(state);
         state.connectionIndex = null;
         state.connectionSnapshot = null;
         save(level, state, ConnectionPage.COMPARE_ALL, true);

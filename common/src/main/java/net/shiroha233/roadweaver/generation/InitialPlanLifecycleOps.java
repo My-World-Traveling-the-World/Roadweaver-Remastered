@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 收尾开局结果、连接状态与就绪检查点。 */
 public final class InitialPlanLifecycleOps {
@@ -35,7 +36,16 @@ public final class InitialPlanLifecycleOps {
         var updated = new ArrayList<>(snapshot.all());
         var changes = applyBatch(level, updated, batch);
         if (changes.isEmpty()) return;
-        provider.setStructureConnections(level, updated);
+        var missingInput = new HashSet<PlannedPathKey>();
+        for (var entry : batch.results().entrySet()) {
+            var result = entry.getValue();
+            if (result.result() == RoadGenerationService.InitialTaskResult.FAILED
+                    && result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT) missingInput.add(entry.getKey());
+            var effective = result.effectiveConnection();
+            if (effective != null && batch.persisted().missingInputEdges().contains(InitialNetworkAttachment.flatKey(effective)))
+                missingInput.add(entry.getKey());
+        }
+        StructureFileStorage.setStructureConnectionResults(level, updated, missingInput);
         for (var change : changes) {
             SamplingTelemetry.recordNetworkResult(change.original(), change.updated().status());
         }

@@ -478,7 +478,12 @@ public final class InitialGenManager {
 
     /** 取最终准备落盘的跨度，合并前的原路不能决定状态是否有缺口。 */
     record PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys,
-                          List<RoadData> roads) {
+                          List<RoadData> roads, Set<PlannedPathKey> missingInputEdges) {
+        PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys,
+                List<RoadData> roads) {
+            this(edges, protectedEdges, chunkKeys, roads, Set.of());
+        }
+
         PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys) {
             this(edges, protectedEdges, chunkKeys, List.of());
         }
@@ -496,7 +501,11 @@ public final class InitialGenManager {
     }
 
     /** 携带最终待验证道路及原连接键，避免改线后丢失任务归属。 */
-    record FinalRoadWork(PlannedPathKey owner, RoadData road) {}
+    record FinalRoadWork(PlannedPathKey owner, RoadData road, RouteFailureScope.Reason failureReason) {
+        FinalRoadWork(PlannedPathKey owner, RoadData road) {
+            this(owner, road, road == null ? RouteFailureScope.reason(null) : RouteFailureScope.Reason.NONE);
+        }
+    }
 
     record ConnectionChange(StructureConnection original, StructureConnection updated) {
     }

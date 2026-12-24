@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +17,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 覆盖批次提交中断和存储拒绝发生在最终收集之前的出口。 */
 class InitialRoadBatchPublicationTest {
+    @Test
+    void finalCollectionPreservesMissingInputBesidePermanentAndUnknownFailureControls() {
+        var roads = List.of(road(), road(), road());
+        var results = InitialRoadBatchPublisher.collectFinalRoads(roads, List.of(
+                CompletableFuture.failedFuture(new java.io.UncheckedIOException(new java.io.IOException("终验输入暂缺"))),
+                CompletableFuture.failedFuture(new IllegalStateException("终验内部错误")),
+                CompletableFuture.completedFuture(new InitialGenManager.FinalRoadWork(
+                        InitialPlanLifecycleOps.ownerKey(roads.getLast()), null, RouteFailureScope.Reason.NO_FEASIBLE))),
+                new InitialRoadWait(null));
+        assertEquals(List.of(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.Reason.ERROR,
+                RouteFailureScope.Reason.NO_FEASIBLE), results.stream().map(InitialGenManager.FinalRoadWork::failureReason).toList());
+        assertTrue(results.stream().allMatch(result -> result.road() == null));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void failedSubmissionCancelsPreviouslySubmittedRoads(boolean fatal) {
