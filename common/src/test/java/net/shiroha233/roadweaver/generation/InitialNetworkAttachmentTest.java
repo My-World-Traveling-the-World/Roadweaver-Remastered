@@ -26,6 +26,36 @@ class InitialNetworkAttachmentTest {
     private final BlockPos c = new BlockPos(32, 0, 20);
     private final StructureConnection original = new StructureConnection(c, b, ConnectionStatus.PLANNED);
 
+    @Test void mutuallyExclusiveBranchesNeverShareThePlanningBatch() throws Exception {
+        var donor = mainRoad(x -> 75, List.of());
+        var options = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64);
+        assertTrue(options.size() > 1);
+        var visited = new ArrayList<InitialNetworkAttachment.Candidate>();
+        var results = InitialNetworkAttachment.planIndependently(options, batch -> {
+            assertEquals(1, batch.size(), "互斥接点不能一起参与交点和跨度协商");
+            var candidate = batch.getFirst();
+            visited.add(candidate);
+            var key = PlannedPathKey.of(candidate.branch());
+            return Map.of(key, new InitialGenManager.GenResult(key, candidate.branch(),
+                    RoadGenerationService.InitialTaskResult.COMPLETED, completeBranch(candidate)));
+        });
+        assertEquals(options, visited);
+        assertEquals(options.size(), results.size());
+        assertEquals(1, InitialNetworkAttachment.selectCandidates(options, results, Map.of()).size());
+        assertTrue(results.values().stream().allMatch(result -> result.road().spans().isEmpty()));
+    }
+
+    @Test void interruptedAttachmentStopsBeforeStartingAnotherAlternative() {
+        var options = InitialNetworkAttachment.candidates(original, List.of(mainRoad(x -> 75, List.of())), Set.of(), 64);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedException.class, () -> InitialNetworkAttachment.planIndependently(options,
+                    batch -> fail("取消后不能开始下一候选")));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     @Test void aShortBranchBetweenWaterApproachesReachesAnExistingRoad() {
         // 岸上有完整接坡面。两侧短跨各离接点八格，旧逻辑在两侧各额外封锁八站。
         var donor = mainRoad(x -> 75, List.of(

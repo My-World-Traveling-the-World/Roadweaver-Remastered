@@ -215,6 +215,12 @@ final class RawPathSearch {
         }
     }
 
+    private static Runnable capturePlanarFrontier() {
+        if (!(missingTerrainProbe() instanceof Frontier frontier)) return null;
+        var keys = frontier.missing().keys();
+        return () -> restoreMissing(keys);
+    }
+
     /** 每个候选独立保留前六片。另一村口重算后可能少用几片，合并时按实际尝试顺序去重。 */
     static Draft measureLanding(StructureConnection connection, InitialBandSolveReuse.Landing key,
                                 Supplier<List<BlockPos>> search) {
@@ -308,8 +314,12 @@ final class RawPathSearch {
 
         List<BlockPos> searchCandidate() {
             InitialBandSolveReuse.countSearch();
-            PathResult result = searchWithHardBuildingObstacles(
-                    pathfinder, start, end, level, config, cache, terrain);
+            var landing = new InitialBandSolveReuse.Landing(start, end,
+                    terrain.isRoutingWater(start.getX(), start.getZ()),
+                    terrain.isRoutingWater(end.getX(), end.getZ()));
+            PathResult result = InitialBandSolveReuse.planar(landing,
+                    () -> searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain),
+                    RawPathSearch::capturePlanarFrontier);
             TaskFailures.throwIfInterrupted();
             if (result == null || !result.success() || !result.hasRawPath()) return recoverAfterPlanarMiss();
             prepareProfile(result.rawPath());

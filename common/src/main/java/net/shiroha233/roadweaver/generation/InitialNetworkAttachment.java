@@ -22,7 +22,6 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
@@ -119,21 +118,23 @@ final class InitialNetworkAttachment {
                     compareDirect ? "compare_actual_direct" : "connectivity_first");
         }
         if (proposed.isEmpty()) return Map.of();
-        var branches = proposed.stream().map(Candidate::branch).toList();
         long started = System.nanoTime();
         var phase = SamplingTelemetry.RoutePhase.CANDIDATE;
-        SamplingTelemetry.beginRoutePhase(phase, branches.size(), "planning");
-        var pins = new HashMap<PlannedPathKey, BlockPos>();
-        for (var candidate : proposed) pins.put(PlannedPathKey.of(candidate.branch()), candidate.anchor());
-        BatchGenerationResult drafts;
-        try (var ignored = new PlannedJunctionPins(level, pins)) {
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
-            var bounds = branchBounds(branches);
-            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
-            SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
-            drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
-        }
-        var checked = InitialGenManager.awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts.results()));
+        SamplingTelemetry.beginRoutePhase(phase, proposed.size(), "planning");
+        var drafts = planIndependently(proposed, batch -> {
+            var candidate = batch.getFirst();
+            var branches = batch.stream().map(Candidate::branch).toList();
+            var pins = Map.of(PlannedPathKey.of(candidate.branch()), candidate.anchor());
+            SamplingTelemetry.setRoutePhaseOperation(phase, "planning");
+            try (var ignored = new PlannedJunctionPins(level, pins)) {
+                InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
+                var bounds = branchBounds(branches);
+                InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
+                SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
+                return InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step).results();
+            }
+        });
+        var checked = InitialGenManager.awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts));
         var accepted = selectCandidates(proposed, checked, resolved);
         for (var entry : accepted.entrySet()) {
             var originalKey = entry.getKey();
@@ -148,6 +149,22 @@ final class InitialNetworkAttachment {
         SamplingTelemetry.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
                 0, 0, "finished");
         return accepted;
+    }
+
+    @FunctionalInterface
+    interface CandidatePlanner {
+        Map<PlannedPathKey, GenResult> plan(List<Candidate> batch) throws InterruptedException, ExecutionException;
+    }
+
+    /** 备选尚未入选，不能相互裁切、生成交点或成为对方的借道主路。 */
+    static Map<PlannedPathKey, GenResult> planIndependently(List<Candidate> proposed, CandidatePlanner planner)
+            throws InterruptedException, ExecutionException {
+        var results = new HashMap<PlannedPathKey, GenResult>();
+        for (var candidate : proposed) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("开局借道比较已取消");
+            results.putAll(planner.plan(List.of(candidate)));
+        }
+        return results;
     }
 
     static Map<PlannedPathKey, GenResult> repairApproaches(List<Candidate> proposed, Map<PlannedPathKey, GenResult> drafts,

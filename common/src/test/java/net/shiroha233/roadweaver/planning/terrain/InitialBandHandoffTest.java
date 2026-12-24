@@ -51,7 +51,7 @@ final class InitialBandHandoffTest {
     }
 
     @Test
-    void capturesAcrossPlanningRoundsButConsumesOnlyOnceInTheSameLevelSession() {
+    void retainsSolvesAcrossEveryReplayUntilTheLevelStartupEnds() {
         var session = new TerrainSamplingSession(TerrainSamplingMode.COARSE_CORRIDOR);
         assertNull(session.initialBand(REPLAY), "断点续跑、尚未求过解时不能复用");
         var captured = session.initialBand(CAPTURE);
@@ -60,10 +60,11 @@ final class InitialBandHandoffTest {
         assertNull(session.initialBand(NONE), "游玩期不能读开局未交付的解");
         assertNull(new TerrainSamplingSession(TerrainSamplingMode.COARSE_CORRIDOR).initialBand(REPLAY));
         assertSame(captured, session.initialBand(REPLAY));
-        assertNull(session.initialBand(REPLAY), "候选重试不能再次接管首轮求解");
-        assertNotSame(captured, session.initialBand(CAPTURE));
+        assertSame(captured, session.initialBand(REPLAY), "后续波次仍须核对并复用同轮输入");
+        assertSame(captured, session.initialBand(CAPTURE));
         session.clearInitialBand();
         assertNull(session.initialBand(REPLAY), "中止和空任务需要丢弃本轮结果");
+        assertNotSame(captured, session.initialBand(CAPTURE));
     }
 
     @Test
@@ -207,9 +208,13 @@ final class InitialBandHandoffTest {
             assertEquals(InitialBandSolveReuse.Decision.RECHECK_LANDINGS, replay.trace.decision());
             assertEquals(1, replay.trace.reusedLandings());
             assertEquals(List.of(gate), replay.searched);
+            var anotherWave = new Attempt();
+            assertEquals(result, anotherWave.run(true, false, 64));
+            assertTrue(anotherWave.searched.isEmpty(), "复核中已经完成的村口也应交给后续波次");
+            assertEquals(2, anotherWave.trace.reusedLandings());
             var changed = new Attempt();
             changed.run(true, false, 65);
-            assertEquals(List.of(gate, otherGate.atY(65)), changed.searched);
+            assertEquals(List.of(otherGate.atY(65)), changed.searched);
             var wet = new Attempt();
             wet.water = 2;
             wet.run(true, false, 64);

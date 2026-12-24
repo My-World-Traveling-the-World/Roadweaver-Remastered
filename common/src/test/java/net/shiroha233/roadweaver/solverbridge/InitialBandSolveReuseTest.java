@@ -38,6 +38,66 @@ final class InitialBandSolveReuseTest {
     }
 
     @Test
+    void completedPlanarSolveSurvivesAHeightSearchTimeoutAcrossSeveralWaves() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        var restored = new java.util.concurrent.atomic.AtomicInteger();
+        var landing = new InitialBandSolveReuse.Landing(START, END, false, false);
+        var path = List.of(START, END);
+        class Run {
+            void find(boolean replay, int water, int entryHeight) {
+                memo.inPass(replay, terrain, terrain.solveTerrain(), "step8", () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, protection, 1L, () -> {
+                            var key = new InitialBandSolveReuse.Landing(START.atY(entryHeight), END, false, false);
+                            var planar = InitialBandSolveReuse.planar(key, () -> {
+                                searches.incrementAndGet();
+                                return PathResult.raw(path);
+                            }, () -> restored::incrementAndGet);
+                            assertEquals(path, planar.rawPath());
+                            InitialBandSolveReuse.skipDraftCapture();
+                            return path;
+                        }, () -> () -> {}, new InitialBandSolveReuse.DraftWater<>(
+                                () -> water, Integer.class, saved -> saved == water), () -> true));
+            }
+        }
+        var run = new Run();
+        run.find(false, 1, landing.entry().getY());
+        run.find(true, 1, 64);
+        run.find(true, 1, 64);
+        assertEquals(1, searches.get(), "三维求坡未完成时仍可复用已经完成的平面搜索");
+        assertEquals(2, restored.get(), "每一波复用都恢复缺片证据");
+        run.find(true, 2, 64);
+        run.find(true, 1, 65);
+        assertEquals(3, searches.get(), "水文或入口标高变化必须重算");
+    }
+
+    @Test
+    void planarResultsWithoutFrontierEvidenceAreNotReused() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        for (boolean replay : new boolean[] {false, true, true}) {
+            memo.inPass(replay, terrain, terrain.solveTerrain(), "step8", () ->
+                    InitialBandSolveReuse.wholeDraft(START, END, protection, 1L, () -> {
+                        var result = InitialBandSolveReuse.planar(
+                                new InitialBandSolveReuse.Landing(START, END, false, false),
+                                () -> {
+                                    searches.incrementAndGet();
+                                    return PathResult.raw(List.of(START, END));
+                                }, () -> null);
+                        InitialBandSolveReuse.skipDraftCapture();
+                        return result.rawPath();
+                    }, () -> () -> {}, new InitialBandSolveReuse.DraftWater<>(
+                            () -> 1, Integer.class, saved -> saved == 1), () -> true));
+        }
+        assertEquals(3, searches.get());
+        assertEquals(0, memo.hits());
+    }
+
+    @Test
     void actualBandReusesOnlyUnchangedRoutes() {
         var firstTile = tile();
         var first = region(firstTile, 64);

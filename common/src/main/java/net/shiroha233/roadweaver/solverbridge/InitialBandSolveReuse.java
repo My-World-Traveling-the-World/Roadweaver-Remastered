@@ -1,4 +1,4 @@
-/* 文件职责：在开局的两遍粗规划之间复用整路草稿、完成的村口候选和 BAND 解。 */
+/* 文件职责：在开局的多波次粗规划之间复用整路草稿、完成的村口候选和 BAND 解。 */
 package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
@@ -20,7 +20,7 @@ import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
-/** 只跨一次开局交接。没有证明输入相同就执行原求解。 */
+/** 同一轮开局的多次交接共用已完成结果，配置、地形、水文或保护变化时重新求解。 */
 public final class InitialBandSolveReuse {
     private static final int MAX_ENTRIES = 2048;
     private static final ThreadLocal<Pass> ACTIVE = new ThreadLocal<>();
@@ -82,7 +82,7 @@ public final class InitialBandSolveReuse {
     public enum Decision {
         NO_SESSION, NO_ENDPOINT, LOCAL_SPLICE, CORRIDOR_BAN, PINNED_END, SHARED_CROSSING,
         NO_CONFIG, NO_TERRAIN, NO_PROTECTION, NO_ROUTE, INCOMPLETE, NO_FRONTIER, WATER_UNKNOWN, CAPACITY,
-        SAVED, SAVED_LANDINGS, NO_DRAFT, CONFIG_CHANGED, TREES_CHANGED, TERRAIN_CHANGED,
+        SAVED, SAVED_LANDINGS, SAVED_PLANAR, NO_DRAFT, CONFIG_CHANGED, TREES_CHANGED, TERRAIN_CHANGED,
         PROTECTION_CHANGED, WATER_CHANGED, INPUT_CHANGED_DURING_SEARCH, RECHECK_LANDINGS, REUSED
     }
 
@@ -93,6 +93,7 @@ public final class InitialBandSolveReuse {
         private int reusedLandings;
         private boolean incomplete;
         private Map<Landing, SavedPath> landings;
+        private Map<Landing, SavedPlanar> planar;
         private BooleanSupplier stableInputs;
 
         public Decision decision() { return decision; }
@@ -136,9 +137,10 @@ public final class InitialBandSolveReuse {
             return path;
         }
     }
+    private record SavedPlanar(PathResult result, Runnable restoreFrontier) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
                          PlanningSnapshot structures, long trees, Object water,
-                         SavedPath complete, Map<Landing, SavedPath> landings) {}
+                         SavedPath complete, Map<Landing, SavedPath> landings, Map<Landing, SavedPlanar> planar) {}
 
     /** 采集和核验绑定同一水文会话，首轮求解成功后才采集，复核时才查询已访问过的列。 */
     public record DraftWater<W>(Supplier<W> capture, Class<W> type, Predicate<W> matches) {
@@ -172,19 +174,61 @@ public final class InitialBandSolveReuse {
                 return draft.complete().restore();
             }
             if (trace.decision == Decision.RECHECK_LANDINGS) {
-                trace.landings = draft.landings();
+                trace.landings = new HashMap<>(draft.landings());
+                trace.planar = new HashMap<>(draft.planar());
                 trace.stableInputs = stableInputs;
             }
-        } else trace.landings = new HashMap<>();
+        } else {
+            trace.landings = new HashMap<>();
+            trace.planar = new HashMap<>();
+        }
         try {
             List<BlockPos> path = search.get();
             if (!pass.replay() && trace.landings != null) {
                 trace.decision = pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
+            } else if (pass.replay() && trace.landings != null) {
+                // 保留本轮新完成的入口，下一波仍按实际村界高程重新选口，不能直接复用整稿。
+                pass.save(endpoints, structures, trees, path, captureProfile, water, stableInputs);
             }
             return path;
         } finally {
             trace.landings = null;
+            trace.planar = null;
             trace.stableInputs = null;
+        }
+    }
+
+    /**
+     * 纵坡或三维搜索超时不使已经完成的平面求解失效。
+     * 仅在整路输入已核对的作用域复用原始候选，村口标高、干湿和缺片前沿也必须一致。
+     */
+    public static PathResult planar(Landing landing, Supplier<PathResult> search, Supplier<Runnable> captureFrontier) {
+        Pass pass = current();
+        if (pass == null || pass.trace().planar == null) return search.get();
+        TaskFailures.throwIfInterrupted();
+        Trace trace = pass.trace();
+        if (pass.replay()) {
+            var saved = trace.planar.get(landing);
+            if (saved != null && trace.stableInputs.getAsBoolean()) {
+                saved.restoreFrontier().run();
+                pass.owner().hits.increment();
+                return saved.result();
+            }
+            pass.owner().misses.increment();
+        }
+        boolean earlierIncomplete = trace.incomplete;
+        trace.incomplete = false;
+        try {
+            PathResult result = search.get();
+            TaskFailures.throwIfInterrupted();
+            if (!trace.incomplete && result != null && result.success() && result.hasRawPath()) {
+                Runnable restore = captureFrontier.get();
+                if (restore != null) trace.planar.put(landing,
+                        new SavedPlanar(PathResult.raw(PlannedRoute.freeze(result.rawPath())), restore));
+            }
+            return result;
+        } finally {
+            trace.incomplete |= earlierIncomplete;
         }
     }
 
@@ -202,9 +246,10 @@ public final class InitialBandSolveReuse {
         if (pass.replay()) {
             SavedPath saved = trace.landings.get(key);
             // 另一入口重算可能耗时数秒，再次核对巨树预留和本轮水文会话。
-            if (saved == null || !trace.stableInputs.getAsBoolean()) return search.get();
-            trace.reusedLandings++;
-            return saved.restore();
+            if (saved != null && trace.stableInputs.getAsBoolean()) {
+                trace.reusedLandings++;
+                return saved.restore();
+            }
         }
         boolean earlierIncomplete = trace.incomplete;
         trace.incomplete = false;
@@ -224,7 +269,8 @@ public final class InitialBandSolveReuse {
         TaskFailures.throwIfInterrupted();
         if (drafts.size() >= MAX_ENTRIES && !drafts.containsKey(endpoints)) return Decision.CAPACITY;
         drafts.put(endpoints, draft);
-        return draft.complete() == null ? Decision.SAVED_LANDINGS : Decision.SAVED;
+        return draft.complete() != null ? Decision.SAVED
+                : !draft.landings().isEmpty() ? Decision.SAVED_LANDINGS : Decision.SAVED_PLANAR;
     }
 
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
@@ -240,16 +286,18 @@ public final class InitialBandSolveReuse {
                       Supplier<Runnable> captureProfile, DraftWater<?> water, BooleanSupplier stableInputs) {
             TaskFailures.throwIfInterrupted();
             if (path == null || path.size() < 2) return Decision.NO_ROUTE;
-            if (trace.incomplete && trace.landings.isEmpty()) return Decision.INCOMPLETE;
+            if (trace.incomplete && trace.landings.isEmpty() && trace.planar.isEmpty()) return Decision.INCOMPLETE;
             Runnable profile = captureProfile.get();
             if (profile == null) return Decision.NO_FRONTIER;
             Object evidence = water.capture().get();
             if (evidence == null) return Decision.WATER_UNKNOWN;
             if (!stableInputs.getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
             // 只保留一种结果。整稿可复用时，未入选的村口无需再占用内存。
-            var complete = trace.incomplete ? null : new SavedPath(PlannedRoute.freeze(path), profile);
+            boolean partial = trace.incomplete || replay;
+            var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
             return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence,
-                    complete, trace.incomplete ? Map.copyOf(trace.landings) : Map.of()));
+                    complete, partial ? Map.copyOf(trace.landings) : Map.of(),
+                    partial ? Map.copyOf(trace.planar) : Map.of()));
         }
 
         Decision compare(Draft draft, PlanningSnapshot structures, long trees,

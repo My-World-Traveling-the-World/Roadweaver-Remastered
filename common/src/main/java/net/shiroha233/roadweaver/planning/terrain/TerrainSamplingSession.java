@@ -66,7 +66,7 @@ public final class TerrainSamplingSession {
             case NONE, SUPPLEMENT -> null;
             case CAPTURE -> initialBand.updateAndGet(previous ->
                     previous == null ? new InitialBandSolveReuse() : previous);
-            case REPLAY -> initialBand.getAndSet(null);
+            case REPLAY -> initialBand.get();
         };
     }
 
