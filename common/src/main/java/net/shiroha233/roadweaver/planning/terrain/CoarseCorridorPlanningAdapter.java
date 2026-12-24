@@ -220,10 +220,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             }
             LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={} timedOut={} "
                             + "pass={} decisions={} failed={} firstSearches={} reusedLandings={} firstWorkerMs={} "
-                            + "supplementedTiles={} wallMs={}", checkpoints.size(), startup != null,
+                            + "supplementedTiles={} wallMs={} reuseCache={}", checkpoints.size(), startup != null,
                     startup == null ? 0 : startup.draftHits(), startup == null ? 0 : startup.hits(),
                     startup == null ? 0 : startup.misses(), batch.timedOut().size(), pass, reasons, batch.failed().size(),
-                    searches, reusedLandings, workerMillis, supplementedTiles, wallMillis);
+                    searches, reusedLandings, workerMillis, supplementedTiles, wallMillis,
+                    startup == null ? null : startup.cacheStats());
         }
     }
 

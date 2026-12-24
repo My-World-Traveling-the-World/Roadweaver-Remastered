@@ -27,8 +27,10 @@ public final class InitialBandSolveReuse {
     private final ConcurrentHashMap<Key, Entry> entries = new ConcurrentHashMap<>();
     private final LongAdder hits = new LongAdder();
     private final LongAdder misses = new LongAdder();
+    private final LongAdder solveRefusals = new LongAdder();
     private final ConcurrentHashMap<Endpoints, Draft> drafts = new ConcurrentHashMap<>();
     private final LongAdder draftHits = new LongAdder();
+    private final LongAdder draftRefusals = new LongAdder();
     private final IdentityHashMap<CoarseTerrainRegion.SolveTerrain, Boolean> terrainMatches = new IdentityHashMap<>();
     private CoarseTerrainRegion.SolveTerrain replayTerrain;
 
@@ -61,6 +63,13 @@ public final class InitialBandSolveReuse {
     public long hits() { return hits.sum(); }
     public long misses() { return misses.sum(); }
     public long draftHits() { return draftHits.sum(); }
+
+    /** 当前会话累计准入拒绝与保留数量，用于区分容量不足和真实输入变化。 */
+    public record CacheStats(int limit, int drafts, int solves, long draftRefusals, long solveRefusals) {}
+
+    public synchronized CacheStats cacheStats() {
+        return new CacheStats(MAX_ENTRIES, drafts.size(), entries.size(), draftRefusals.sum(), solveRefusals.sum());
+    }
 
     /** 开局已有首稿时，补稿筛选也要核实它曾查过的水文列和建筑占地。 */
     public boolean retainedInputsMatch(BlockPos from, BlockPos to, PlanningSnapshot snapshot, long trees,
@@ -273,10 +282,16 @@ public final class InitialBandSolveReuse {
 
     private synchronized Decision captureDraft(Endpoints endpoints, Draft draft) {
         TaskFailures.throwIfInterrupted();
-        if (drafts.size() >= MAX_ENTRIES && !drafts.containsKey(endpoints)) return Decision.CAPACITY;
+        if (!hasDraftCapacity(endpoints)) return Decision.CAPACITY;
         drafts.put(endpoints, draft);
         return draft.complete() != null ? Decision.SAVED
                 : !draft.landings().isEmpty() ? Decision.SAVED_LANDINGS : Decision.SAVED_PLANAR;
+    }
+
+    private synchronized boolean hasDraftCapacity(Endpoints endpoints) {
+        if (drafts.size() < MAX_ENTRIES || drafts.containsKey(endpoints)) return true;
+        draftRefusals.increment();
+        return false;
     }
 
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
@@ -293,6 +308,8 @@ public final class InitialBandSolveReuse {
             TaskFailures.throwIfInterrupted();
             if (path == null || path.size() < 2) return Decision.NO_ROUTE;
             if (trace.incomplete && trace.landings.isEmpty() && trace.planar.isEmpty()) return Decision.INCOMPLETE;
+            // 限额只影响留稿，不影响交付。先判断，避免复制随后立即丢弃的纵坡和水文证据。
+            if (!owner.hasDraftCapacity(endpoints)) return Decision.CAPACITY;
             Runnable profile = captureProfile.get();
             if (profile == null) return Decision.NO_FRONTIER;
             Object evidence = water.capture().get();
@@ -351,6 +368,7 @@ public final class InitialBandSolveReuse {
 
     private synchronized void capture(Key key, Entry entry) {
         if (entries.size() < MAX_ENTRIES || entries.containsKey(key)) entries.put(key, entry);
+        else solveRefusals.increment();
     }
 
     private synchronized boolean sameTerrain(CoarseTerrainRegion.SolveTerrain captured,

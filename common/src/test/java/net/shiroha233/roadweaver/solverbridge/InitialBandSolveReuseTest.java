@@ -38,6 +38,64 @@ final class InitialBandSolveReuseTest {
     }
 
     @Test
+    void fullDraftCacheStillReturnsTheRouteWithoutCapturingDiscardedEvidence() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var water = new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1);
+        for (int index = 0; index < 2048; index++) {
+            var from = START.offset(0, 0, index);
+            var to = END.offset(0, 0, index);
+            var path = List.of(from, to);
+            memo.inPass(false, terrain, terrain.solveTerrain(), "step8", () ->
+                    InitialBandSolveReuse.wholeDraft(from, to, protection, 1, () -> path,
+                            () -> () -> {}, water, () -> true));
+        }
+        var trace = new InitialBandSolveReuse.Trace();
+        var extraFrom = START.offset(0, 0, 2048);
+        var extraTo = END.offset(0, 0, 2048);
+        var extra = List.of(extraFrom, extraTo);
+        var discardedWater = new InitialBandSolveReuse.DraftWater<Integer>(
+                () -> fail("容量已满时不应复制随即丢弃的水文证据"), Integer.class, saved -> true);
+        assertEquals(extra, memo.inPass(false, terrain, terrain.solveTerrain(), "step8", trace, () ->
+                InitialBandSolveReuse.wholeDraft(extraFrom, extraTo, protection, 1, () -> extra,
+                        () -> fail("容量已满时不应复制随即丢弃的纵坡快照"), discardedWater, () -> true)));
+        assertEquals(InitialBandSolveReuse.Decision.CAPACITY, trace.decision());
+        assertEquals(new InitialBandSolveReuse.CacheStats(2048, 2048, 0, 1, 0), memo.cacheStats());
+        assertEquals(List.of(START, END),
+                memo.inPass(true, terrain, terrain.solveTerrain(), "step8", () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, protection, 1,
+                                () -> fail("满额不应挤掉已经保存的首路"), () -> () -> {}, water, () -> true)));
+    }
+
+    @Test
+    void fullBandCacheCountsRefusalsAndStillReturnsUncachedSolves() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var structures = snapshot(Set.of(), LongSet.of(1));
+        var trees = HugeTreeReservationTest.mask(0, 0, 256, 256, 0);
+        var parameters = new InitialBandSolveReuse.Parameters(5, 5, 8, 64, 64, 1, 1, 1, 1, 1);
+        for (int index = 0; index <= 2048; index++) {
+            var from = START.offset(0, 0, index);
+            var to = END.offset(0, 0, index);
+            var path = List.of(from, to);
+            var key = new InitialBandSolveReuse.Key(from, to,
+                    net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS);
+            var result = memo.inPass(false, terrain, terrain.solveTerrain(), () ->
+                    InitialBandSolveReuse.current().solve(key, parameters, structures, trees,
+                            () -> PathResult.raw(path)));
+            assertEquals(path, result.rawPath(), "缓存拒绝不得改变正常求解的交付");
+        }
+        assertEquals(new InitialBandSolveReuse.CacheStats(2048, 0, 2048, 0, 1), memo.cacheStats());
+        var first = new InitialBandSolveReuse.Key(START, END,
+                net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS);
+        var reused = memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                InitialBandSolveReuse.current().solve(first, parameters, structures, trees,
+                        () -> fail("满额之后仍应命中已有的平面解")));
+        assertEquals(List.of(START, END), reused.rawPath());
+    }
+
+    @Test
     void completedPlanarSolveSurvivesAHeightSearchTimeoutAcrossSeveralWaves() {
         var terrain = region(tile(), 64);
         var memo = new InitialBandSolveReuse();
