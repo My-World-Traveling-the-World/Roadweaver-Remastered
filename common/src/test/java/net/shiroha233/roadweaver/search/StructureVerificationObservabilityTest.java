@@ -9,31 +9,18 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 结构验证「全部放行」的可观测性测试（2026-11-15）。
- *
- * <h2>它守的是什么</h2>
- * <p>{@code StructureVerificationService.verifyPredictedStructures} 有六条
- * 「无法验证 ⇒ 保留原样」的返回路径（拿不到 {@code ServerChunkCache}、
- * {@code chunkScanner()} 抛错、结构 id 解析失败、注册表里没这个结构、
- * 拿不到 holder、没有 placement）。</p>
- *
- * <p>问题在于：<b>「无法验证」与「验证了且全部通过」的返回值完全一样</b>
- * —— 都是原样返回全部预测项。而生产环境里唯一能看出比例的那行日志
- * 卡在 {@code roadweaver.structureCacheDebug} 开关后面（默认关闭），
- * 等于<b>默认情况下没人知道验证到底有没有在工作</b>。</p>
- *
- * <h2>为什么只做计数不做判断</h2>
- * <p>「整批全放行」本身<b>不是错误</b> —— 预测本来就准的时候它就该全放行。
- * 所以这里只累加计数、并在首次给一条提示性 warn，<b>不改任何判定</b>。
- * 把这个数字当判决去拦截，会误伤正常运行的世界。</p>
- */
+/** 核对整批放行的日志与计数约定。文本守卫覆盖源码约定，计数器行为另行执行。 */
 class StructureVerificationObservabilityTest {
 
     private static String source() throws IOException {
-        Path dir = Path.of("").toAbsolutePath();
+        return source(Path.of("").toAbsolutePath());
+    }
+
+    private static String source(Path dir) throws IOException {
+        Path start = dir;
         for (int i = 0; i < 6 && dir != null; i++) {
             Path cand = dir.resolve("common").resolve("src").resolve("main").resolve("java")
                     .resolve("net").resolve("shiroha233").resolve("roadweaver")
@@ -43,15 +30,18 @@ class StructureVerificationObservabilityTest {
             }
             dir = dir.getParent();
         }
-        return null;
+        throw new AssertionError("无法定位结构验证源码，测试未执行实际检查，起点为 " + start);
+    }
+
+    @Test
+    void 缺少源码时必须报告测试失败() {
+        Path isolated = Path.of("unavailable/source/tree/with/more/than/six/parents").toAbsolutePath();
+        assertThrows(AssertionError.class, () -> source(isolated));
     }
 
     @Test
     void 全放行统计必须常驻不受调试开关控制() throws IOException {
         String src = source();
-        if (src == null) {
-            return; // 找不到仓库根则跳过，不误报
-        }
         int inc = src.indexOf("FULL_PASS_BATCHES.incrementAndGet()");
         assertTrue(inc > 0,
                 "「整批全放行」的统计必须存在 —— 否则验证失效在默认配置下完全不可见");
@@ -60,10 +50,7 @@ class StructureVerificationObservabilityTest {
         assertTrue(returnOut > inc,
                 "统计必须在 return out 之前执行，否则永远走不到");
 
-        // 关键判据：必须有一条**独立于调试开关**的提示日志。
-        // 缩进/位置都不可靠（if (CACHE_DEBUG) 块与普通块的缩进相同），
-        // 但「一条专属文案的 warn」能直接证明它不在调试分支里 ——
-        // 因为调试块里那条日志的文案是 "StructureIndexService.predictAndVerifyInRect"。
+        // 此处只核对专属日志文本，实际条件分支是否可达仍需生产入口验证。
         int warnAt = src.indexOf("let every predicted structure through");
         assertTrue(warnAt > 0,
                 "必须有一条不依赖 CACHE_DEBUG 的提醒日志 —— "
@@ -84,9 +71,6 @@ class StructureVerificationObservabilityTest {
     @Test
     void 判定逻辑不得被这个计数器改变() throws IOException {
         String src = source();
-        if (src == null) {
-            return;
-        }
         // 计数器只允许以 incrementAndGet / get / set 的形式出现，
         // 不允许被读进任何条件分支去改变返回结果。
         assertTrue(!src.contains("if (FULL_PASS_BATCHES.get()"),
