@@ -33,6 +33,11 @@ final class LoadedWaystoneObstacles {
         return PathCorridorBuilder.expandPathChunks(line, LongSets.emptySet());
     }
 
+    /** 只有实时与存档占地均已归并的同一走廊，才能成为后续快照的覆盖凭据。 */
+    LongSet coveredChunks(StructureConnection connection) {
+        return LongSets.unmodifiable(corridors.get(connection));
+    }
+
     /** 服务端线程先固定实时状态。空集合表示已确认无传送石，只有未加载的区块记为 null。 */
     void capture(StructureConnection connection, LongFunction<Set<OwnedStructureBox>> readLive) {
         for (long key : corridors.computeIfAbsent(connection, LoadedWaystoneObstacles::corridor)) {

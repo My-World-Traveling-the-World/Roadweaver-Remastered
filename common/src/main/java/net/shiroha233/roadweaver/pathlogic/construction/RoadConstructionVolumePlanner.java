@@ -513,11 +513,20 @@ public final class RoadConstructionVolumePlanner {
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index] || isTunnelJunction(road, index);
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
-        // 即便附近没有建筑，挂壁洞遇水仍会失效。其余断面连封水、玻璃最外圈都碰不到建筑才跳过原始列读取。
-        if (!halfOpen && snapshot != null && TunnelConstructionFootprint.constructionColumns(section)
-                .stream().noneMatch(pos -> snapshot.insideAnyStructureBox(pos.getX(), pos.getZ()))) return true;
         var settings = TunnelBuildSettings.from(context.config());
         int roof = settings.roofOffset();
+        // 包络覆盖洞口明挖、洞底封水、玻璃顶冠和最高落块扫描，不能只按洞内净空排除。
+        // 挂壁洞仍须读取真实水体以确认断面有效。
+        if (!halfOpen && snapshot != null) {
+            var columns = TunnelConstructionFootprint.constructionColumns(section);
+            int bottom = columns.stream().mapToInt(BlockPos::getY).min().orElse(0) - 2;
+            int top = columns.stream().mapToInt(BlockPos::getY).max().orElse(0)
+                    + Math.max(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, roof + 2);
+            top = AboveColumnClearer.fallingCapEndY(top, 1);
+            final int highest = top;
+            if (columns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
+                    pos.getX(), pos.getZ(), bottom, highest))) return true;
+        }
         boolean portal = !junction && (context.level() == null
                 ? !halfOpen && TunnelStationRoles.isPortal(section,
                     (x, z, roofY) -> context.terrain().sample(x, z) <= roofY, roof,

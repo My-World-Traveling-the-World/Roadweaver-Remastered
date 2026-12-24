@@ -26,6 +26,22 @@ final class FinalTunnelConstructionVolumesTest {
     private static final BlockPos SEAL = new BlockPos(9, 65, 3);
 
     @Test
+    void separatedHeightBandsSkipColumnsButAHighFallingBlockStillProtectsTheTunnel() {
+        var noRead = context(position -> { throw new AssertionError("三维包络不相交，无需读取原始列"); }, true);
+        var road = road(SpanType.TUNNEL, 0, null);
+        for (int y : new int[] {20, 250}) {
+            assertTrue(FinalRoadStructureValidator.validate(
+                    FootprintStructureFixture.snapshot(new BlockPos(13, y, 4)), road, noRead).safe());
+        }
+        // 洞口上方的落块属于实际保护范围，不能只以洞内净空排除。
+        var gravel = new BlockPos(9, 85, 4);
+        var blocks = context(Map.of(gravel, Blocks.GRAVEL.defaultBlockState()), false);
+        assertFalse(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(gravel, Blocks.GRAVEL.defaultBlockState()),
+                road(SpanType.TUNNEL_JUNCTION, 0, null), blocks).safe());
+    }
+
+    @Test
     void volumeUsesTheSuppliedClearanceSnapshotForRoofAndGlassCrown() {
         var road = road(SpanType.TUNNEL, 0, null);
         var snapshot = context(Map.of(WATER, Blocks.WATER.defaultBlockState()), true);

@@ -88,7 +88,8 @@ final class PlanningSnapshotPreparation {
             loadedWaystones.put(connection, waystones.resolve(connection, keys -> LoadedWaystoneObstacles.fromStorage(level, keys)));
             Set<PreparedStartKey> starts = PathCorridorBuilder.collectPlanningStartKeys(
                     level, connection, storageSnapshot, obstacleCandidates.getOrDefault(key, List.of()));
-            routePlans.put(key, new RouteStartPlan(connection, starts, Set.of()));
+            routePlans.put(key, new RouteStartPlan(connection, starts,
+                    PathCorridorBuilder.initialCoveredChunks(connection, waystones.coveredChunks(connection))));
             uniqueStarts.addAll(starts);
         }
         if (timing != null) {
@@ -139,7 +140,7 @@ final class PlanningSnapshotPreparation {
             Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.resolveEndpointOwners(
                     plan.connection(), storageSnapshot, boxes);
             PlanningSnapshot snapshot = PlanningSnapshot.forRoute(
-                    plan.connection(), boxes, plan.starts(), Set.of(), endpointOwners);
+                    plan.connection(), boxes, plan.starts(), plan.coveredCandidateChunks(), endpointOwners);
             StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(entry.getKey(), snapshot.endpointOwners());
             StructureAvoidanceService.putBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS,
                     StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER, entry.getKey(), snapshot,

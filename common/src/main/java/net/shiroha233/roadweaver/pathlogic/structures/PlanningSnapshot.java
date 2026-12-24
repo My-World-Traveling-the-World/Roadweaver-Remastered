@@ -428,12 +428,18 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
      * 规划据此过滤端点；结构终验可排除完全不碰建筑的施工列，其余列继续按真实高程核对。
      */
     public boolean insideAnyStructureBox(int x, int z) {
+        return insideAnyStructureBox(x, z, Integer.MIN_VALUE, Integer.MAX_VALUE);
+    }
+
+    /** 仅作包围盒排除，不解析模板，也不把端点豁免误当成没有实物。 */
+    public boolean insideAnyStructureBox(int x, int z, int minY, int maxY) {
         if (boxesByChunk.isEmpty()) return false;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return false;
         for (OwnedStructureBox owned : candidates) {
             if (owned == null || owned.box() == null) continue;
-            if (insideXZ(owned.box(), x, z)) return true;
+            if (owned.box().maxY() >= minY && owned.box().minY() <= maxY
+                    && insideXZ(owned.box(), x, z)) return true;
         }
         return false;
     }

@@ -99,16 +99,17 @@ public final class FinalRoadStructureValidator {
     static RoadData retainLocalizedSurfaceGaps(PlanningSnapshot snapshot, RoadData road,
             RoadConstructionVolumePlanner.Context context) {
         var gaps = new LocalizedSurfaceGaps(road);
+        var checks = new VolumeRechecks(snapshot);
         boolean allLocal = RoadConstructionVolumePlanner.visitForStructures(road, context, snapshot, volume -> {
             if (!isRoadBodyVolume(volume.kind())) return true;
-            Collision hit = findCollision(snapshot, volume);
+            Collision hit = checks.find(volume);
             return hit == null || gaps.record(hit);
         }, null);
         if (!allLocal) return null;
         var candidate = gaps.finish();
         // 扫全量碰撞后再核实施工端确实跳过它们；其他保留站必须仍是合法产物。
         return candidate != null && RoadDataValidator.validateFinalRoad(candidate).valid()
-                && validate(snapshot, candidate, context).safe() ? candidate : null;
+                && validate(snapshot, candidate, context, null, checks).safe() ? candidate : null;
     }
 
     /** 从共享地形缓存补齐最终体积校验所缺的列。 */
@@ -173,6 +174,11 @@ public final class FinalRoadStructureValidator {
 
     static ValidationResult validate(PlanningSnapshot snapshot, RoadData road,
                                      RoadConstructionVolumePlanner.Context context, FootprintAudit audit) {
+        return validate(snapshot, road, context, audit, null);
+    }
+
+    private static ValidationResult validate(PlanningSnapshot snapshot, RoadData road,
+            RoadConstructionVolumePlanner.Context context, FootprintAudit audit, VolumeRechecks checks) {
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) {
             throw new PlanningSnapshotUnavailableException(
                     "Final road validation requires a complete structure snapshot");
@@ -188,7 +194,7 @@ public final class FinalRoadStructureValidator {
                 audit.visitTemplatePier(snapshot, volume);
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
-            Collision hit = findCollision(snapshot, volume);
+            Collision hit = checks == null ? findCollision(snapshot, volume) : checks.find(volume);
             if (hit == null) return true;
             collision.set(hit);
             return false;
@@ -212,6 +218,29 @@ public final class FinalRoadStructureValidator {
         if (owned == null) return null;
         return new Collision(volume.segmentIndex(), volume.kind(), volume.representativePos(),
                 volume.minY(), volume.maxY(), owned.owner(), owned.box());
+    }
+
+    /**
+     * 单次缺口修复内复用已确认无碰撞的完整三维列。每轮仍重新枚举真实施工体积，
+     * 任何高程、村口净空或工程类型改变都会重新核对，桥隧条件体积也不会沿用旧结果。
+     */
+    static final class VolumeRechecks {
+        private static final int CAPACITY = 65_536;
+        private final PlanningSnapshot snapshot;
+        private final java.util.Set<RoadConstructionVolumePlanner.ColumnVolume> safe = new java.util.HashSet<>();
+        private int checks;
+
+        VolumeRechecks(PlanningSnapshot snapshot) { this.snapshot = snapshot; }
+
+        Collision find(RoadConstructionVolumePlanner.ColumnVolume volume) {
+            if (safe.contains(volume)) return null;
+            checks++;
+            Collision hit = findCollision(snapshot, volume);
+            if (hit == null && safe.size() < CAPACITY) safe.add(volume);
+            return hit;
+        }
+
+        int exactChecks() { return checks; }
     }
 
     private static long roadId(RoadData road) {
@@ -288,12 +317,13 @@ public final class FinalRoadStructureValidator {
         RoadData current = road;
         int count = road.roadSegmentList().size();
         var marked = new java.util.BitSet(count);
+        var checks = new VolumeRechecks(snapshot);
         while (true) {
             // 施工体积先全扫一次，坡道真的改变并产生新碰撞时才需要新一轮。
             var additions = new java.util.BitSet(count);
             boolean complete = RoadConstructionVolumePlanner.visitForStructures(current, context, snapshot, volume -> {
                 if (!isRoadBodyVolume(volume.kind())) return true;
-                Collision hit = findCollision(snapshot, volume);
+                Collision hit = checks.find(volume);
                 if (hit == null || additions.get(hit.segmentIndex())) return true;
                 int index = hit.segmentIndex();
                 if (index <= 0 || index >= count - 1 || marked.get(index) || !verified.test(hit)) return false;

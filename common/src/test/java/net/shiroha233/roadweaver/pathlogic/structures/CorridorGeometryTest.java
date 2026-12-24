@@ -93,6 +93,38 @@ class CorridorGeometryTest {
     }
 
     @Test
+    void initialCoverageReusesOnlyWholeChunksPreparedByAllThreeSources() {
+        for (var end : List.of(new BlockPos(640, 0, 0), new BlockPos(-540, 0, 370), BlockPos.ZERO)) {
+            var connection = new StructureConnection(new BlockPos(-15, 0, -17), end);
+            var line = new LinkedHashSet<Long>();
+            PathCorridorBuilder.addChunkLine(line, connection.from().getX() >> 4, connection.from().getZ() >> 4,
+                    end.getX() >> 4, end.getZ() >> 4);
+            var original = fullDisks(line, LongSet.of());
+            var covered = PathCorridorBuilder.initialCoveredChunks(connection, original);
+            assertFalse(covered.isEmpty());
+            assertTrue(covered.size() < original.size(), "圆盘边缘没有完整证明，仍需精确刷新");
+            for (long key : covered) {
+                assertTrue(original.contains(key), "传送石读取范围也必须覆盖");
+                int x = ChunkPos.getX(key) << 4, z = ChunkPos.getZ(key) << 4;
+                for (int dx = 0; dx < 16; dx++) for (int dz = 0; dz < 16; dz++) {
+                    assertTrue(PathCorridorBuilder.withinCorridorPath(new BlockPos(x + dx, 0, z + dz),
+                            List.of(connection.from(), end)), "整块任意已知起点均须已经解析");
+                }
+            }
+            var refresh = PathCorridorBuilder.expandPathChunks(line, covered);
+            var union = new LongOpenHashSet(covered);
+            union.addAll(refresh);
+            assertEquals(original, union, "复用与补查的并集必须等于原始完整范围");
+            assertFalse(refresh.isEmpty(), "边缘已知起点仍进入原始走廊收集");
+            var detour = new LinkedHashSet<Long>(line);
+            PathCorridorBuilder.addChunkLine(detour, end.getX() >> 4, end.getZ() >> 4, 90, -100);
+            var detourUnion = new LongOpenHashSet(covered);
+            detourUnion.addAll(PathCorridorBuilder.expandPathChunks(detour, covered));
+            assertEquals(fullDisks(detour, LongSet.of()), detourUnion, "大幅绕行必须补齐新结构范围");
+        }
+    }
+
+    @Test
     void incrementalCoverageMatchesFullDisksIncludingOrderAndOldChunks() {
         var path = new LinkedHashSet<Long>();
         int[][] turns = {{-40, -50}, {5, -50}, {14, -41}, {14, -20}, {-5, -1}, {-40, -1},

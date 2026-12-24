@@ -120,6 +120,32 @@ public final class PathCorridorBuilder {
         return candidates;
     }
 
+    /**
+     * 初次弦线快照已解析原生候选、已知起点和传送石的交集。
+     * 点到线段距离是凸函数，四角均在已知起点走廊内，才能证明整块都已覆盖。
+     * 边缘和新绕行区域继续走原来的预测与精确占地解析。
+     */
+    static LongSet initialCoveredChunks(StructureConnection connection, LongSet waystoneChunks) {
+        var covered = new LongOpenHashSet();
+        long radiusSquared = (long) StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS
+                * StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        for (long key : waystoneChunks) {
+            int minX = ChunkPos.getX(key) << 4;
+            int minZ = ChunkPos.getZ(key) << 4;
+            if (StructureAvoidanceService.distanceSquaredToSegment(minX, minZ,
+                    connection.from(), connection.to()) <= radiusSquared
+                    && StructureAvoidanceService.distanceSquaredToSegment(minX + 15, minZ,
+                    connection.from(), connection.to()) <= radiusSquared
+                    && StructureAvoidanceService.distanceSquaredToSegment(minX, minZ + 15,
+                    connection.from(), connection.to()) <= radiusSquared
+                    && StructureAvoidanceService.distanceSquaredToSegment(minX + 15, minZ + 15,
+                    connection.from(), connection.to()) <= radiusSquared) {
+                covered.add(key);
+            }
+        }
+        return LongSets.unmodifiable(covered);
+    }
+
     static void addChunkLine(Set<Long> chunks, int x0, int z0, int x1, int z1) {
         int dx = Math.abs(x1 - x0);
         int dz = Math.abs(z1 - z0);

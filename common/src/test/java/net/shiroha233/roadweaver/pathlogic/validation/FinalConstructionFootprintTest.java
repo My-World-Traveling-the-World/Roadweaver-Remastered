@@ -45,6 +45,29 @@ final class FinalConstructionFootprintTest {
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
 
     @Test
+    void gapRechecksReuseOnlyIdenticalSafeVolumesInTheSameSnapshot() {
+        var snapshot = FootprintStructureFixture.snapshot(new BlockPos(2, 70, 2));
+        var checks = new FinalRoadStructureValidator.VolumeRechecks(snapshot);
+        var safe = new RoadConstructionVolumePlanner.ColumnVolume(
+                1, RoadConstructionVolumePlanner.Kind.ROAD, 2, 2, 64, 68, 65);
+        assertNull(checks.find(safe));
+        assertNull(checks.find(safe));
+        assertEquals(1, checks.exactChecks());
+        var raised = new RoadConstructionVolumePlanner.ColumnVolume(
+                1, RoadConstructionVolumePlanner.Kind.ROAD, 2, 2, 64, 70, 65);
+        assertNotNull(checks.find(raised), "改高后的体积必须复检");
+        assertNotNull(checks.find(raised), "碰撞结果不能用于跳过后续缺口归因");
+        assertNull(checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
+                1, RoadConstructionVolumePlanner.Kind.ROAD, 2, 2, 64, 68, 66)));
+        assertNull(checks.find(new RoadConstructionVolumePlanner.ColumnVolume(
+                2, RoadConstructionVolumePlanner.Kind.TUNNEL, 2, 2, 64, 68, 65)));
+        assertEquals(5, checks.exactChecks(), "村口净空、工程种类与归属站变化也需要新查询");
+        var later = new FinalRoadStructureValidator.VolumeRechecks(
+                FootprintStructureFixture.snapshot(new BlockPos(2, 67, 2)));
+        assertNotNull(later.find(safe), "后一次快照不能复用前一次的安全记录");
+    }
+
+    @Test
     void distantOrdinaryRoadSkipsTerrainButAnOuterColumnStillProtectsItsActualHeight() {
         var centers = java.util.stream.IntStream.range(0, 5)
                 .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
