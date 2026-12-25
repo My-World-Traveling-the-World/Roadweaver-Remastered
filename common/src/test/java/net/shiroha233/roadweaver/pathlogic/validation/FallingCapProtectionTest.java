@@ -102,12 +102,63 @@ final class FallingCapProtectionTest {
     }
 
     @Test
-    void actualEndpointAndExcessiveCollisionRangesRemainRejected() {
+    void endpointAndLongBuildingGapsKeepTheUnblockedPavement() {
         var endpoint = FootprintStructureFixture.snapshot(ROAD.roadSegmentList().getFirst().middlePos());
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(endpoint, ROAD, context(Map.of())));
+        var endpointGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(endpoint, ROAD, context(Map.of()));
+        assertNotNull(endpointGap, "普通路入口停铺不能升级为整路拒收");
+        assertTrue(FinalRoadStructureValidator.validate(endpoint, endpointGap, context(Map.of())).safe());
         var many = FootprintStructureFixture.buildings(
                 ROAD.roadSegmentList().subList(2, 10).stream().map(RoadSegmentPlacement::middlePos).toList());
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(many, ROAD, context(Map.of())));
+        var longerGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(many, ROAD, context(Map.of()));
+        assertNotNull(longerGap, "碰撞超过四分之一路长时，仍须保留剩下可施工的部分");
+        assertTrue(FinalRoadStructureValidator.validate(many, longerGap, context(Map.of())).safe());
+    }
+
+    @Test
+    void endpointVillageBuildingsCanLeaveAGapAtEitherEnd() {
+        var snapshot = FootprintStructureFixture.fortEntrance();
+        var terrain = new RoadConstructionVolumePlanner.Context(null, (x, z) -> 170, (x, z) -> false, null);
+        var centers = IntStream.rangeClosed(405, 425).mapToObj(z -> new BlockPos(1862, 170, z)).toList();
+        for (boolean reverse : List.of(false, true)) {
+            var ordered = reverse ? centers.reversed() : centers;
+            var road = new RoadData(1, 0, List.of(), List.of(),
+                    ordered.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList(),
+                    List.of(), ordered.stream().map(BlockPos::getY).toList(), 1L, 2L);
+            var conflict = FinalRoadStructureValidator.validate(snapshot, road, terrain);
+            assertFalse(conflict.safe(), "终验须先确认村庄墙脚的真实碰撞");
+            assertEquals(reverse ? centers.size() - 1 : 0, conflict.collision().segmentIndex());
+            var candidate = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, terrain);
+            assertNotNull(candidate, "端点所属村庄的墙脚不能让整条普通路消失");
+            assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, terrain).safe());
+            var written = new java.util.HashSet<Integer>();
+            assertTrue(RoadConstructionVolumePlanner.visit(candidate, terrain, volume -> {
+                if (volume.kind() == RoadConstructionVolumePlanner.Kind.ROAD) written.add(volume.segmentIndex());
+                return true;
+            }));
+            assertEquals(centers.size() - 1, written.size());
+            assertFalse(written.contains(reverse ? centers.size() - 1 : 0), "碰撞站实际停铺");
+        }
+    }
+
+    @Test
+    void moreThanTwentyFourBlockedStationsStillKeepBothUnblockedEnds() {
+        var centers = IntStream.rangeClosed(0, 100).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(),
+                centers.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList(),
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1L, 2L);
+        var snapshot = FootprintStructureFixture.buildings(centers.subList(20, 61));
+        var candidate = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, context(Map.of()));
+        assertNotNull(candidate, "停铺按真实碰撞决定，24站数量门槛不能丢掉其余60站");
+        assertEquals(centers.get(20), candidate.spans().getFirst().start());
+        assertEquals(centers.get(60), candidate.spans().getFirst().end());
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, context(Map.of())).safe());
+    }
+
+    @Test
+    void aFullyBlockedRouteHasNoPavementToRetain() {
+        var centers = ROAD.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var snapshot = FootprintStructureFixture.buildings(centers);
+        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, ROAD, context(Map.of())));
     }
 
     @Test

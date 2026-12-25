@@ -319,8 +319,11 @@ final class FinalConstructionFootprintTest {
         assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(FootprintStructureFixture.snapshot(null), road, FLAT));
         var end = road.roadSegmentList().getFirst().middlePos();
         assertFalse(FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(end), road, FLAT).safe());
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(FootprintStructureFixture.snapshot(end), road, FLAT),
-                "靠入口的冲突不能冒充路中间缺口");
+        var endpointGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
+                FootprintStructureFixture.snapshot(end), road, FLAT);
+        assertNotNull(endpointGap, "入口碰撞可以停铺该站，其余合法路面仍应保留");
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(end), endpointGap, FLAT).safe());
     }
 
     @Test

@@ -206,12 +206,16 @@ final class InitialFinalRoadProcessor {
             structureValidation = FinalRoadStructureValidator.ValidationResult.success();
         }
         if (!structureValidation.safe()) {
-            RoadData gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                    level, new StructureConnection(
-                            PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
-                            PlanningUtils.posFrom2dKey(road.ownerB2dKey()),
-                            ConnectionStatus.GENERATING),
-                    road, roadsideCache, streams);
+            var connection = new StructureConnection(
+                    PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
+                    PlanningUtils.posFrom2dKey(road.ownerB2dKey()), ConnectionStatus.GENERATING);
+            // 合路后也按实际碰撞停铺普通站，不能重新套用仅限内部非端点建筑的旧兜底。
+            RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
+                    level, connection, road, roadsideCache, streams);
+            if (gapped == null) {
+                gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
+                        level, connection, road, roadsideCache, streams);
+            }
             if (gapped != null) {
                 FinalRoadStructureValidator.ValidationResult gapValidation = checks.structure().apply(gapped);
                 // 留缺口会降低接坡；结构安全不能代替水域安全。

@@ -261,7 +261,9 @@ final class RoadStructureFinalizer {
             if (recovered == null) return;
             rd = recovered;
             structureValidation = FinalRoadStructureValidator.ValidationResult.success();
-            LOGGER.warn("【结构绕行未通过，按实际碰撞保留缺口较少的路线】 connection={}->{}", rawStart, rawEnd);
+            var gaps = ProtectedGapEvaluator.repairableGapMetrics(rd);
+            LOGGER.warn("【结构绕行未通过，保留合法路段并记录实际碰撞缺口】 connection={}->{} gapRanges={} gapBlocks={}",
+                    rawStart, rawEnd, gaps.ranges().size(), gaps.totalBlocks());
         }
 
         private RoadData recoverGaps(RoadData candidate) {

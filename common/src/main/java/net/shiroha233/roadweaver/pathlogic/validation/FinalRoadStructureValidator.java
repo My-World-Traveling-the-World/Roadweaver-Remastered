@@ -91,6 +91,7 @@ public final class FinalRoadStructureValidator {
     /** 使用同一最终体积和确有碰撞的保护盒；不要求建筑恰好来自单一的模板导入器。 */
     public static RoadData retainLocalizedSurfaceGaps(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        if (level == null || road == null || cache == null) return null;
         var snapshot = snapshotForRoad(level, connection, road);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
@@ -564,9 +565,8 @@ public final class FinalRoadStructureValidator {
         }
     }
 
-    /** 只收集可以独立跳过的普通施工站；候选最终仍要过同一套体素验证。 */
+    /** 普通路的碰撞站按实际范围停铺，首尾和连续长度不影响其余路段的保留。 */
     private static final class LocalizedSurfaceGaps {
-        private static final int MAX_SKIPPED_STATIONS = 24;
         private final BitSet hit = new BitSet();
         private final ConstructionSpanMasks.Masks spans;
         private final RoadData road;
@@ -578,19 +578,26 @@ public final class FinalRoadStructureValidator {
 
         boolean record(FinalRoadStructureValidator.Collision collision) {
             int i = collision.segmentIndex();
-            // 连桥模板、隧道断面和端口有站外体素，不能靠掩掉中间一站保证不重叠。
+            // 桥隧有站外体素，交给完整建筑缺口恢复；普通路端点与内部站使用同一停铺语义。
             boolean ordinary = collision.kind() == RoadConstructionVolumePlanner.Kind.ROAD
                     || collision.kind() == RoadConstructionVolumePlanner.Kind.ROAD_FALLING_CAP;
-            if (!ordinary || i <= 0 || i >= spans.size() - 1
-                    || spans.preserveGradeAt(i) || spans.directCrossingAt(i) || spans.tunnelAt(i)
+            if (!ordinary || spans.preserveGradeAt(i) || spans.directCrossingAt(i) || spans.tunnelAt(i)
                     || spans.networkReuseAt(i)) return false;
             hit.set(i);
-            // 同一个站有很多碰撞列，限额按站计；不给大范围冲突伪造一条看似完工的连接。
-            return hit.cardinality() <= Math.min(MAX_SKIPPED_STATIONS, spans.size() / 4);
+            return true;
         }
 
         RoadData finish() {
             if (hit.isEmpty()) return null;
+            boolean hasRemainingConstruction = false;
+            for (int i = 0; i < spans.size(); i++) {
+                if (!hit.get(i) && !spans.protectedGapAt(i) && !spans.networkReuseAt(i)) {
+                    hasRemainingConstruction = true;
+                    break;
+                }
+            }
+            // 整路都没有可施工站时交回失败；只要还有合法部分，就保存它与真实缺口。
+            if (!hasRemainingConstruction) return null;
             var modified = new ArrayList<>(road.spans());
             for (int from = hit.nextSetBit(0); from >= 0; ) {
                 int to = hit.nextClearBit(from);
