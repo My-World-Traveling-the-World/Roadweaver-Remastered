@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -206,18 +207,33 @@ public final class WorldgenAvoidance {
             ChunkAccess chunk = level.getChunkSource().getChunkNow(cx, cz);
             if (chunk == null) return null;
             Set<OwnedStructureBox> boxes = new HashSet<>();
+            Set<ManualStartReference> collectedStarts = new HashSet<>();
+            Map<Long, ChunkAccess> startChunks = new HashMap<>();
+            long currentChunk = chunk.getPos().toLong();
+            startChunks.put(currentChunk, chunk);
             for (Map.Entry<Structure, StructureStart> start : chunk.getAllStarts().entrySet()) {
-                collectPieces(world.getLevel(), EndpointOwnerResolver.levelOwner(world.getLevel(), start.getKey(), chunk.getPos().toLong()),
+                collectedStarts.add(new ManualStartReference(start.getKey(), currentChunk));
+                collectPieces(level, EndpointOwnerResolver.levelOwner(level, start.getKey(), currentChunk),
                         start.getValue(), boxes);
+                StructureAvoidanceDiagnostics.WORLDGEN_START_COLLECTIONS.incrementAndGet();
             }
             for (Map.Entry<Structure, LongSet> reference : chunk.getAllReferences().entrySet()) {
                 for (long startChunkLong : reference.getValue()) {
-                    ChunkPos startPos = new ChunkPos(startChunkLong);
-                    ChunkAccess startChunk = level.getChunkSource().getChunkNow(
-                            startPos.x, startPos.z);
-                    if (startChunk == null) return null;
-                    collectPieces(world.getLevel(), EndpointOwnerResolver.levelOwner(world.getLevel(), reference.getKey(), startChunkLong),
+                    // 原版引用表也包含本块起点；模板占地按实例比较，不能依赖结果 HashSet 去重。
+                    if (!collectedStarts.add(new ManualStartReference(reference.getKey(), startChunkLong))) {
+                        StructureAvoidanceDiagnostics.WORLDGEN_DUPLICATE_START_REFERENCES.incrementAndGet();
+                        continue;
+                    }
+                    ChunkAccess startChunk = startChunks.get(startChunkLong);
+                    if (startChunk == null) {
+                        ChunkPos startPos = new ChunkPos(startChunkLong);
+                        startChunk = level.getChunkSource().getChunkNow(startPos.x, startPos.z);
+                        if (startChunk == null) return null;
+                        startChunks.put(startChunkLong, startChunk);
+                    }
+                    collectPieces(level, EndpointOwnerResolver.levelOwner(level, reference.getKey(), startChunkLong),
                             startChunk.getStartForStructure(reference.getKey()), boxes);
+                    StructureAvoidanceDiagnostics.WORLDGEN_START_COLLECTIONS.incrementAndGet();
                 }
             }
             return new ChunkEntry(Set.copyOf(boxes), true);

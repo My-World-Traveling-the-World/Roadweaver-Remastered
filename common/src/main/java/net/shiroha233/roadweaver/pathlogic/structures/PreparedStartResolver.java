@@ -573,6 +573,10 @@ public final class PreparedStartResolver {
         StructureAvoidanceService.LOGGER.info(
                 "【结构完整群系交集复用】 STRUCTURE_BIOME_INTERSECTION retained={} hits={} scans={} visited={}",
                 biomes.retained(), biomes.hits(), biomes.scans(), biomes.visited());
+        StructureAvoidanceService.LOGGER.info(
+                "【生成区块结构收集去重】 STRUCTURE_WORLDGEN_COLLECTION collections={} duplicateReferences={}",
+                StructureAvoidanceDiagnostics.WORLDGEN_START_COLLECTIONS.get(),
+                StructureAvoidanceDiagnostics.WORLDGEN_DUPLICATE_START_REFERENCES.get());
     }
 
     /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。 */
