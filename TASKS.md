@@ -1,5 +1,9 @@
 # 道路模组整体任务清单
 
+## 2026-12-25 第十八批结构快照及缓存优化
+
+OF18-R01 已减少结构形状提取的临时列表与局部 AABB，相关 63/63、全量 3934/3934 通过。480 模板及实际方块三个入口的分配量约减少 19.69%～33.53%，完整保护查询输出一致。长城同步完成大型缓存压力核对及小文件读取优化，两个有变化的启用包已替换。三项完成状态见[执行清单](docs/maintenance/2026-12-25-offline-optimization-checklist.md)，原生生成、真实采样等量测边界见[第十八批交付](docs/maintenance/2026-12-25-independent-audits-eighteenth-fixes.md)。隔离服保持暂停，三阶段严格串行。
+
 ## 2026-12-25 第十七批五项离线优化
 
 OF17-W01、OF17-R01–R03 已实现并通过全量，OF17-R04 经生产入口对照确认已有复用有效后结案。道路 3932/3932、Fabric 7/7、Python 33/33，通过重新打包及启用包替换。新增占用表测试漏登记已补齐后重跑全量。逐项状态见[执行清单](docs/maintenance/2026-12-25-offline-optimization-checklist.md)，方法、收益及代价见[第十七批交付](docs/maintenance/2026-12-25-independent-audits-seventeenth-fixes.md)。河流、长城、道路严格串行，隔离服保持暂停。

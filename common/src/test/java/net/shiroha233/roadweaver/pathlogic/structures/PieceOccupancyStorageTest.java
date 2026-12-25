@@ -1,4 +1,4 @@
-/* 文件职责：复核原始类型占地表的零坐标、分类合并与发布后的输入隔离。 */
+/* 文件职责：复核占地表发布隔离及世界坐标碰撞形状的等价提取。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.ArrayList;
@@ -6,12 +6,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.shiroha233.roadweaver.compat.StructureTemplatePaletteAccess;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,6 +70,89 @@ class PieceOccupancyStorageTest {
         palettes.palettes.clear();
         assertTrue(occupancy.isVillagePath(0, 0, 0), "解析发布后不再依赖可变调色板");
         assertTrue(occupancy.intersects(0, 0, 1, 1, 0));
+    }
+
+    @Test
+    void directShapeExtractionKeepsActualBlockShapeOrderAndClutterSemantics() throws Exception {
+        var blocks = shapeBlocks();
+        var expected = new ArrayList<AABB>();
+        for (var entry : blocks.entrySet()) {
+            appendLegacyShapes(expected, entry.getKey(), entry.getValue());
+        }
+        var occupancy = PieceOccupancy.fromBlocks(blocks);
+
+        assertEquals(expected, collisionShapes(occupancy));
+        assertFalse(occupancy.intersects(20, 0, 0, 0, 0), "薄雪保持可清杂物语义");
+        assertEquals(FallingCapOccupancy.AIR, occupancy.fallingCapOccupancyAt(20, 0, 0));
+        assertTrue(occupancy.intersectsSolid(15, 0, 0, 0), "无碰撞的火把分类保持原样");
+        assertFalse(occupancy.intersects(15, 0, 0, 0, 0), "空形状不产生建筑碰撞");
+    }
+
+    @Test
+    void directShapeExtractionMatchesLegacyForEveryMirrorRotationAndTerrainProjection() throws Exception {
+        var blocks = shapeBlocks();
+        var infos = blocks.entrySet().stream().map(entry ->
+                new StructureTemplate.StructureBlockInfo(entry.getKey(), entry.getValue(), null)).toList();
+        var template = new PaletteTemplate(infos);
+        var origin = new BlockPos(-100, 64, 200);
+        var pivot = new BlockPos(1, 0, 1);
+        for (var mirror : Mirror.values()) {
+            for (var rotation : Rotation.values()) {
+                for (boolean projected : List.of(false, true)) {
+                    var expected = new ArrayList<AABB>();
+                    for (var info : infos.reversed()) {
+                        var position = StructureTemplate.transform(info.pos(), mirror, rotation, pivot).offset(origin);
+                        if (projected) position = position.atY(projectedY(position) - 1 + info.pos().getY());
+                        if (!AboveColumnClearer.isCapClutter(info.state())) {
+                            appendLegacyShapes(expected, position, info.state().mirror(mirror).rotate(rotation));
+                        }
+                    }
+                    var occupancy = new PieceOccupancy(() -> template, origin, mirror, rotation, pivot,
+                            false, List.of(), projected ? positions -> {
+                                var samples = new LinkedHashMap<Long, AccurateHeightSample>();
+                                for (var position : positions) {
+                                    int y = projectedY(position);
+                                    samples.put(AccurateHeightSample.key(position.getX(), position.getZ()),
+                                            new AccurateHeightSample(y, y, y));
+                                }
+                                return samples;
+                            } : null);
+
+                    occupancy.collisionBounds();
+                    assertEquals(expected, collisionShapes(occupancy),
+                            "mirror=" + mirror + " rotation=" + rotation + " projected=" + projected);
+                }
+            }
+        }
+    }
+
+    private static Map<BlockPos, BlockState> shapeBlocks() {
+        var blocks = new LinkedHashMap<BlockPos, BlockState>();
+        blocks.put(BlockPos.ZERO, Blocks.STONE_BRICKS.defaultBlockState());
+        blocks.put(new BlockPos(5, 0, 0), Blocks.OAK_STAIRS.defaultBlockState());
+        blocks.put(new BlockPos(10, 0, 0), Blocks.OAK_FENCE.defaultBlockState());
+        blocks.put(new BlockPos(15, 0, 0), Blocks.TORCH.defaultBlockState());
+        blocks.put(new BlockPos(20, 0, 0), Blocks.SNOW.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, 8));
+        return blocks;
+    }
+
+    private static int projectedY(BlockPos position) {
+        return 70 + Math.floorMod(position.getX() + position.getZ(), 3);
+    }
+
+    /** 保留原来的列表提取作为独立对照，检查部分方块形状和枚举顺序。 */
+    private static void appendLegacyShapes(List<AABB> shapes, BlockPos position, BlockState state) {
+        if (AboveColumnClearer.isCapClutter(state)) return;
+        var collision = state.getCollisionShape(EmptyBlockGetter.INSTANCE, position, CollisionContext.empty());
+        for (var local : collision.toAabbs()) shapes.add(local.move(position));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<AABB> collisionShapes(PieceOccupancy occupancy) throws Exception {
+        var field = PieceOccupancy.class.getDeclaredField("collisionBoxes");
+        field.setAccessible(true);
+        return (List<AABB>) field.get(occupancy);
     }
 
     private static StructureTemplate.StructureBlockInfo block(net.minecraft.world.level.block.Block block) {

@@ -172,10 +172,13 @@ final class PieceOccupancy {
                 if (position == null || ignoredState(state)) continue;
                 classified.mergeByte(position.asLong(), classify(state),
                         (byte left, byte right) -> (byte) (left | right));
-                var collision = state.getCollisionShape(
-                        EmptyBlockGetter.INSTANCE, position, CollisionContext.empty());
-                if (!AboveColumnClearer.isCapClutter(state) && !collision.isEmpty()) {
-                    for (AABB local : collision.toAabbs()) shapes.add(local.move(position));
+                if (!AboveColumnClearer.isCapClutter(state)) {
+                    var collision = state.getCollisionShape(
+                            EmptyBlockGetter.INSTANCE, position, CollisionContext.empty());
+                    // 直接收集世界坐标形状，省去每个方块的临时列表和局部包围盒。
+                    collision.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) -> shapes.add(new AABB(
+                            minX + position.getX(), minY + position.getY(), minZ + position.getZ(),
+                            maxX + position.getX(), maxY + position.getY(), maxZ + position.getZ())));
                 }
             }
         }
@@ -337,13 +340,15 @@ final class PieceOccupancy {
                         }
                         blocks.mergeByte(transformed.asLong(), classify(state),
                                 (byte left, byte right) -> (byte) (left | right));
-                        BlockState transformedState = state.mirror(mirror).rotate(rotation);
-                        var collision = transformedState.getCollisionShape(
-                                EmptyBlockGetter.INSTANCE, transformed, CollisionContext.empty());
-                        if (!AboveColumnClearer.isCapClutter(state) && !collision.isEmpty()) {
-                            for (AABB local : collision.toAabbs()) {
-                                shapes.add(local.move(transformed));
-                            }
+                        if (!AboveColumnClearer.isCapClutter(state)) {
+                            BlockState transformedState = state.mirror(mirror).rotate(rotation);
+                            var collision = transformedState.getCollisionShape(
+                                    EmptyBlockGetter.INSTANCE, transformed, CollisionContext.empty());
+                            // 投影后的位置在本次同步遍历中固定，沿用原形状枚举顺序。
+                            BlockPos placedPosition = transformed;
+                            collision.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) -> shapes.add(new AABB(
+                                    minX + placedPosition.getX(), minY + placedPosition.getY(), minZ + placedPosition.getZ(),
+                                    maxX + placedPosition.getX(), maxY + placedPosition.getY(), maxZ + placedPosition.getZ())));
                         }
                         blocksRead++;
                         if (blocks.size() > MAX_CACHED_BLOCKS) { overflow = true; return; }
