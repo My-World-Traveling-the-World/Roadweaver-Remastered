@@ -176,6 +176,83 @@ class ConstructionSpanMasksTest {
         } finally {pool.shutdownNow();assertTrue(pool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));}
     }
 
+    @Test void activeConstructionMasksSurviveColdRoadsBeyondCapacity() {
+        ConstructionSpanMasks.clear();
+        var c = centers(1024);
+        var road = road(c, List.of(new RoadSpan(c.get(20), c.get(80), SpanType.TUNNEL),
+                new RoadSpan(c.get(100), c.get(180), SpanType.PROTECTED_GAP)));
+        var current = ConstructionSpanMasks.of(road, 2);
+        var expected = FrozenConstructionSpanMasks.build(c, road, 2);
+        var held = new ArrayList<RoadData>();
+        int rebuilt = 0;
+        for (int i = 0; i < 300; i++) {
+            var cold = road(c, road.spans());
+            held.add(cold);
+            ConstructionSpanMasks.of(cold, 2);
+            var next = ConstructionSpanMasks.of(road, 2);
+            if (next != current) {
+                rebuilt++;
+            }
+            current = next;
+        }
+        System.out.printf("CACHE_HOT_STREAM cache=ConstructionSpanMasks cold=300 stations=1024 hotRebuilds=%d size=%d%n",
+                rebuilt, ConstructionSpanMasks.size());
+        same(expected, current);
+        assertEquals(0, rebuilt);
+        assertEquals(128, ConstructionSpanMasks.size());
+        assertEquals(300, held.size());
+    }
+
+    @Test void sameRoadColdCallsWaitTogetherWhileOtherRoadsKeepProgressing() throws Exception {
+        ConstructionSpanMasks.clear();
+        var c = centers(1024);
+        var road = road(c, List.of(new RoadSpan(c.get(20), c.get(200), SpanType.TUNNEL),
+                new RoadSpan(c.get(300), c.get(500), SpanType.PROTECTED_GAP)));
+        var other = road(c, List.of(new RoadSpan(c.get(100), c.get(150), SpanType.NETWORK_REUSE)));
+        var threads = new java.util.concurrent.atomic.AtomicReferenceArray<Thread>(8);
+        var entered = new java.util.concurrent.CountDownLatch(8);
+        var results = new ArrayList<java.util.concurrent.Future<ConstructionSpanMasks.Masks>>();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(8);
+             var independent = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            synchronized (road) {
+                for (int i = 0; i < threads.length(); i++) {
+                    int index = i;
+                    results.add(workers.submit(() -> {
+                        threads.set(index, Thread.currentThread());
+                        entered.countDown();
+                        return ConstructionSpanMasks.of(road, 2);
+                    }));
+                }
+                assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                boolean blocked = false;
+                while (System.nanoTime() < deadline) {
+                    blocked = true;
+                    for (int i = 0; i < threads.length(); i++) {
+                        blocked &= threads.get(i).getState() == Thread.State.BLOCKED;
+                    }
+                    if (blocked || results.stream().allMatch(java.util.concurrent.Future::isDone)) {
+                        break;
+                    }
+                    java.util.concurrent.locks.LockSupport.parkNanos(100_000);
+                }
+                assertTrue(blocked, "同路冷调用必须在共享道路监视器处复查，不能重复整路掩码计算");
+                var ready = independent.submit(() -> ConstructionSpanMasks.of(other, 2))
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                same(FrozenConstructionSpanMasks.build(c, other, 2), ready);
+            }
+            var first = results.getFirst().get(5, java.util.concurrent.TimeUnit.SECONDS);
+            for (var result : results) {
+                assertSame(first, result.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            same(FrozenConstructionSpanMasks.build(c, road, 2), first);
+            synchronized (road) {
+                assertSame(first, independent.submit(() -> ConstructionSpanMasks.of(road, 2))
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS), "热命中无须再取得道路监视器");
+            }
+        }
+    }
+
     @Test void unmatchedSpansRemainStableAcrossCacheHits() {
         ConstructionSpanMasks.clear();
         var c = centers(16);

@@ -1,5 +1,9 @@
 # 道路模组整体任务清单
 
+## 2026-12-25 第十七批五项离线优化
+
+OF17-W01、OF17-R01–R03 已实现并通过全量，OF17-R04 经生产入口对照确认已有复用有效后结案。道路 3932/3932、Fabric 7/7、Python 33/33，通过重新打包及启用包替换。新增占用表测试漏登记已补齐后重跑全量。逐项状态见[执行清单](docs/maintenance/2026-12-25-offline-optimization-checklist.md)，方法、收益及代价见[第十七批交付](docs/maintenance/2026-12-25-independent-audits-seventeenth-fixes.md)。河流、长城、道路严格串行，隔离服保持暂停。
+
 ## 2026-12-25 第十六批具体离线任务
 
 本轮逐项状态见[离线优化执行清单](docs/maintenance/2026-12-25-offline-optimization-checklist.md)。OF16-R01 同路施工几何并发复用、OF16-W01 缓存校验写入和 OF16-S01 湿度格散列均已完成，道路全量 3920/3920、Fabric 7/7、Python 33/33，通过正式打包和启用包替换。生产中断回退候选已按证据撤回。完整联合结果见[第十六批交付](docs/maintenance/2026-12-25-independent-audits-sixteenth-fixes.md)。隔离服保持暂停。

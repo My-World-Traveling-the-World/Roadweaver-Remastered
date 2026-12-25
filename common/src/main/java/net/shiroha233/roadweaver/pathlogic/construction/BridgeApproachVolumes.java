@@ -15,9 +15,22 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 
 public final class BridgeApproachVolumes {
-    private static final Map<BuildFrame.Frames, Volumes> CACHE = new WeakHashMap<>();
+    private static final int MAX_ENTRIES = 128;
+    private static final Map<BuildFrame.Frames, CachedVolumes> CACHE = new WeakHashMap<>();
+    private static long accessSequence;
 
     private BridgeApproachVolumes() {}
+
+    /** 访问次序随值保存，不能额外用强键LRU表反向持有建造帧。 */
+    private static final class CachedVolumes {
+        private final Volumes volumes;
+        private long lastAccess;
+
+        private CachedVolumes(Volumes volumes, long lastAccess) {
+            this.volumes = volumes;
+            this.lastAccess = lastAccess;
+        }
+    }
 
     private record HeightBand(int bottom, int top) {}
 
@@ -47,7 +60,13 @@ public final class BridgeApproachVolumes {
         int tunnelClear = Math.max(2, config.tunnelClearHeight());
         int ramps = config.bridgeRampSegments();
         Volumes cached;
-        synchronized (CACHE) { cached = CACHE.get(frame); }
+        synchronized (CACHE) {
+            var entry = CACHE.get(frame);
+            cached = entry == null ? null : entry.volumes;
+            if (entry != null) {
+                entry.lastAccess = ++accessSequence;
+            }
+        }
         if (cached != null && cached.roadClear() == roadClear && cached.tunnelClear() == tunnelClear
                 && cached.ramps() == ramps && Arrays.equals(cached.profile(), profile)
                 && Arrays.equals(cached.bridges(), bridges)
@@ -75,9 +94,24 @@ public final class BridgeApproachVolumes {
         // 建造帧已有弱缓存，值不反向持有帧；坡面、配置或横断面变化后重新核对。
         var result = new Volumes(segments, profile.clone(), bridges.clone(), roadClear, tunnelClear, ramps, columns);
         synchronized (CACHE) {
-            if (CACHE.size() >= 128 && !CACHE.containsKey(frame)) CACHE.clear();
-            CACHE.put(frame, result);
+            if (CACHE.size() >= MAX_ENTRIES && !CACHE.containsKey(frame)) {
+                evictOldest();
+            }
+            CACHE.put(frame, new CachedVolumes(result, ++accessSequence));
         }
         return result;
+    }
+
+    /** 只在冷插入达到容量时扫描小表，长路体积计算始终放在缓存锁外。 */
+    private static void evictOldest() {
+        BuildFrame.Frames oldest = null;
+        long lastAccess = Long.MAX_VALUE;
+        for (var entry : CACHE.entrySet()) {
+            if (entry.getValue().lastAccess < lastAccess) {
+                oldest = entry.getKey();
+                lastAccess = entry.getValue().lastAccess;
+            }
+        }
+        CACHE.remove(oldest);
     }
 }

@@ -159,6 +159,88 @@ final class BridgeDeckGeometryTest {
         assertTrue(moved.test(new BlockPos(1,66,0)), "新铺装列按真实逐列插值保留");
     }
 
+    @Test void frequentlyUsedApproachSurvivesColdFramesPastCapacity() throws Exception {
+        var cache = approachCache();
+        synchronized (cache) {
+            cache.clear();
+        }
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 73, 0), new BlockPos(0, 90, 0));
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(64, 73, 90), 11, 12);
+        var config = new ModConfig();
+        var profile = new int[]{64, 73, 90};
+        var bridges = new boolean[]{false, true, false};
+        var hot = BuildFrame.of(300_000L, segments, List.of(), config);
+        var current = BridgeApproachVolumes.forRoad(road, bridges, profile, config, hot);
+        var held = new ArrayList<BuildFrame.Frames>();
+        int rebuilt = 0;
+        for (int i = 0; i < 300; i++) {
+            var cold = BuildFrame.of(400_000L + i, segments, List.of(), config);
+            held.add(cold);
+            BridgeApproachVolumes.forRoad(road, bridges, profile, config, cold);
+            var next = BridgeApproachVolumes.forRoad(road, bridges, profile, config, hot);
+            if (next != current) {
+                rebuilt++;
+            }
+            current = next;
+            assertTrue(current.test(new BlockPos(0, 63, 0)));
+            assertTrue(current.test(new BlockPos(0, 90, 0)));
+            assertFalse(current.test(new BlockPos(0, 77, 0)));
+        }
+        int size;
+        synchronized (cache) {
+            size = cache.size();
+        }
+        System.out.printf("CACHE_HOT_STREAM cache=BridgeApproachVolumes cold=300 hotRebuilds=%d size=%d%n",
+                rebuilt, size);
+        assertEquals(0, rebuilt);
+        assertEquals(128, size);
+        assertEquals(300, held.size());
+    }
+
+    @Test void approachCacheRetainsWeakEqualityKeysAndRebuildsAfterQueueEviction() throws Exception {
+        var cache = approachCache();
+        synchronized (cache) {
+            cache.clear();
+        }
+        var center = new BlockPos(0, 64, 0);
+        var segments = List.of(new RoadSegmentPlacement(center, List.of(center)),
+                new RoadSegmentPlacement(center.east(), List.of(center.east())));
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(64, 64), 1, 2);
+        var config = new ModConfig();
+        var frame = BuildFrame.of(500_000L, segments, List.of(), config);
+        var equal = new BuildFrame.Frames(frame.middlePositions(), frame.isBridge(), frame.mergedRanges(),
+                frame.skipSegments(), frame.stationSpacing());
+        assertEquals(frame, equal);
+        var profile = new int[]{64, 64};
+        var bridges = new boolean[]{false, true};
+        var first = BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame);
+        assertSame(first, BridgeApproachVolumes.forRoad(road, bridges, profile, config, equal),
+                "弱键仍按原Frames.equals命中，不能改成身份键");
+        assertFalse(BridgeApproachVolumes.forRoad(road, bridges, new int[0], config, frame).test(center));
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
+                () -> BridgeApproachVolumes.forRoad(road, bridges, profile, null, frame));
+        assertSame(first, BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame),
+                "无效输入与异常均不得覆盖已经验证的体积");
+        synchronized (cache) {
+            var entry = (java.lang.ref.Reference<?>) cache.entrySet().iterator().next();
+            entry.clear();
+            assertTrue(entry.enqueue());
+            assertEquals(0, cache.size(), "真实WeakHashMap队列须能清除已失效项");
+        }
+        var rebuilt = BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame);
+        assertNotSame(first, rebuilt);
+        for (int y = 60; y < 75; y++) {
+            assertEquals(first.test(center.atY(y)), rebuilt.test(center.atY(y)));
+        }
+    }
+
+    private static java.util.Map<?, ?> approachCache() throws ReflectiveOperationException {
+        var field = BridgeApproachVolumes.class.getDeclaredField("CACHE");
+        field.setAccessible(true);
+        return (java.util.Map<?, ?>) field.get(null);
+    }
+
     @Test
     void shortBridgePublishesItsNonlinearDeckProfileToEveryTemplateColumn() {
         var centers = java.util.stream.IntStream.range(0, 24).mapToObj(i -> new BlockPos(i, 64, i / 2)).toList();

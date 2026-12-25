@@ -5,9 +5,9 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
+import com.google.common.cache.CacheBuilder;
 import net.minecraft.core.BlockPos;
 
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -39,13 +39,12 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
  * 施工中的拒建和认领由各切片单独保存，不回写规划掩码。</p>
  *
  * <h2>缓存容量</h2>
- * <p>容量超过阈值时调用ConcurrentHashMap.clear，保持现有整表淘汰策略。
- * 清空需要遍历内部桶，不能标为O(1)；并发插入也使该阈值不是严格容量保证。
- * 再次访问被清条目会重算，本轮未测现场抖动，不对耗时作无依据保证。</p>
+ * <p>通过有界并发缓存逐项淘汰，避免冷道路流清掉整张热表。
+ * 缓存按内部并发分段维护访问次序，不承诺所有键共享一条全局LRU队列。</p>
  */
 public final class BuildFrame {
 
-    /** 缓存上限：超过就整表清空。 */
+    /** 有界并发缓存按访问情况逐项淘汰。 */
     private static final int MAX_ENTRIES = 512;
 
     // 道路指纹只用于缩小查找范围。首尾把正反向分桶，命中时仍核对准确的有序站点。
@@ -160,7 +159,8 @@ public final class BuildFrame {
         }
     }
 
-    private static final Map<Key, CachedFrame> CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<Key, CachedFrame> CACHE = CacheBuilder.newBuilder()
+            .maximumSize(MAX_ENTRIES).<Key, CachedFrame>build().asMap();
 
     private BuildFrame() {
     }
@@ -178,7 +178,6 @@ public final class BuildFrame {
     /** 已冻结配置的施工过程直接复用同一份桥范围参数。 */
     public static Frames withSettings(long fingerprint, List<RoadSegmentPlacement> segments,
                             List<RoadSpan> spans, BridgeRangeCalculator.Settings settings) {
-        if (CACHE.size() > MAX_ENTRIES) CACHE.clear();
         // RoadData 已用 List.copyOf 冻结列表；常见命中不会复制站位或重扫中心线。
         List<RoadSegmentPlacement> stations = List.copyOf(segments);
         List<RoadSpan> spanSnapshot = spans == null ? List.of() : List.copyOf(spans);

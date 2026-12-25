@@ -13,14 +13,23 @@ public final class ConstructionSpanMasks {
     private record Cached(int ramps,Masks masks) {}
     private ConstructionSpanMasks() {}
     /** 只留最近一个有效坡道宽度，热改往返不会为同一道路积累无界版本。 */
-    public static Masks of(RoadData road,int rampSegments) {
-        int ramps=Math.max(0,rampSegments);Cached cached=CACHE.get(road);
-        if(cached!=null && cached.ramps()==ramps) {
+    public static Masks of(RoadData road, int rampSegments) {
+        int ramps = Math.max(0, rampSegments);
+        Cached cached = CACHE.get(road);
+        if (cached != null && cached.ramps() == ramps) {
             return cached.masks();
         }
-        // 冷计算放锁外；并发首次允许重复纯计算，不让长路阻塞其他道路的热读取。
-        var centers=road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
-        Masks masks=build(centers,road,ramps);CACHE.put(road,new Cached(ramps,masks));return masks;
+        // 与施工几何共用道路监视器，冷调用复查后只构建一次，不持全局缓存锁计算。
+        synchronized (road) {
+            cached = CACHE.get(road);
+            if (cached != null && cached.ramps() == ramps) {
+                return cached.masks();
+            }
+            var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            Masks masks = build(centers, road, ramps);
+            CACHE.put(road, new Cached(ramps, masks));
+            return masks;
+        }
     }
     public static Masks build(List<BlockPos> centers,RoadData road,int rampSegments) {
         return forSpans(centers, road == null ? List.of() : road.spans(), rampSegments);

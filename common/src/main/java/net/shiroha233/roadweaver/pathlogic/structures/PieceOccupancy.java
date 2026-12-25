@@ -2,6 +2,10 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import it.unimi.dsi.fastutil.longs.Long2ByteArrayMap;
+import it.unimi.dsi.fastutil.longs.Long2ByteMap;
+import it.unimi.dsi.fastutil.longs.Long2ByteMaps;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
@@ -90,7 +94,7 @@ final class PieceOccupancy {
     private final boolean replaceJigsaws;
     private final List<StructureProcessor> processors;
     private final Function<List<BlockPos>, Map<Long, AccurateHeightSample>> terrainProjection;
-    private volatile Map<Long, Byte> occupied;
+    private volatile Long2ByteMap occupied;
     private volatile List<AABB> collisionBoxes;
     /** 所有碰撞形状的并集包围盒，用于在逐形状扫描前快速排除远离道路的查询。 */
     private volatile AABB collisionAabbBounds;
@@ -122,11 +126,11 @@ final class PieceOccupancy {
         this.terrainProjection = terrainProjection;
     }
 
-    private PieceOccupancy(Map<Long, Byte> occupied) {
+    private PieceOccupancy(Long2ByteMap occupied) {
         this(occupied, null);
     }
 
-    private PieceOccupancy(Map<Long, Byte> occupied, List<AABB> suppliedCollisionBoxes) {
+    private PieceOccupancy(Long2ByteMap occupied, List<AABB> suppliedCollisionBoxes) {
         this.templateResolver = null;
         this.origin = BlockPos.ZERO;
         this.mirror = Mirror.NONE;
@@ -135,7 +139,7 @@ final class PieceOccupancy {
         this.replaceJigsaws = false;
         this.processors = List.of();
         this.terrainProjection = null;
-        this.occupied = Map.copyOf(occupied);
+        this.occupied = freezeOccupied(occupied);
         if (suppliedCollisionBoxes == null) {
             List<AABB> boxes = new ArrayList<>(occupied.size());
             for (long key : occupied.keySet()) {
@@ -157,15 +161,17 @@ final class PieceOccupancy {
 
     /** 将已确认的实际方块固化成不可变占地，供现存功能建筑与测试夹具共用。 */
     static PieceOccupancy fromBlocks(Map<BlockPos, BlockState> blocks) {
-        Map<Long, Byte> classified = new HashMap<>();
+        // 实时传送石只有一两块，避免为它们保留整张哈希表。
+        Long2ByteMap classified = blocks == null || blocks.size() <= 2
+                ? new Long2ByteArrayMap() : new Long2ByteOpenHashMap();
         List<AABB> shapes = new ArrayList<>();
         if (blocks != null) {
             for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
                 BlockPos position = entry.getKey();
                 BlockState state = entry.getValue();
                 if (position == null || ignoredState(state)) continue;
-                classified.merge(position.asLong(), classify(state),
-                        (left, right) -> (byte) (left | right));
+                classified.mergeByte(position.asLong(), classify(state),
+                        (byte left, byte right) -> (byte) (left | right));
                 var collision = state.getCollisionShape(
                         EmptyBlockGetter.INSTANCE, position, CollisionContext.empty());
                 if (!AboveColumnClearer.isCapClutter(state) && !collision.isEmpty()) {
@@ -216,7 +222,7 @@ final class PieceOccupancy {
 
     Boolean intersects(int x, int z, int minY, int maxY, int horizontalRadius) {
         ensureResolved();
-        Map<Long, Byte> blocks = occupied;
+        Long2ByteMap blocks = occupied;
         if (!available || blocks == null) return null;
         List<AABB> shapes = collisionBoxes;
         // 已解析且碰撞盒为空的装饰模板有效，避免回退为整块占用。
@@ -246,27 +252,26 @@ final class PieceOccupancy {
     boolean isVillagePath(int x, int y, int z) {
         ensureResolved();
         if (!available || occupied == null) return false;
-        var kind = occupied.get(BlockPos.asLong(x, y, z));
-        return kind != null && (kind & VILLAGE_PATH) != 0;
+        byte kind = occupied.get(BlockPos.asLong(x, y, z));
+        return (kind & VILLAGE_PATH) != 0;
     }
 
     Boolean intersectsSolid(int x, int z, int minY, int maxY) {
         ensureResolved();
-        Map<Long, Byte> blocks = occupied;
+        Long2ByteMap blocks = occupied;
         if (!available || blocks == null) return null;
         for (int py = minY; py <= maxY; py++) {
-            Byte kind = blocks.get(BlockPos.asLong(x, py, z));
-            if (kind != null && (kind & SOLID) != 0) return true;
+            byte kind = blocks.get(BlockPos.asLong(x, py, z));
+            if ((kind & SOLID) != 0) return true;
         }
         return false;
     }
 
     FallingCapOccupancy fallingCapOccupancyAt(int x, int y, int z) {
         ensureResolved();
-        Map<Long, Byte> blocks = occupied;
+        Long2ByteMap blocks = occupied;
         if (!available || blocks == null) return FallingCapOccupancy.UNKNOWN;
-        Byte kind = blocks.get(BlockPos.asLong(x, y, z));
-        if (kind == null) return FallingCapOccupancy.AIR;
+        byte kind = blocks.get(BlockPos.asLong(x, y, z));
         if ((kind & FALLING) != 0) return FallingCapOccupancy.REMOVABLE;
         // 植物和薄雪由清障移除，不能单独把道路标成建筑保护缺口。
         return (kind & SOLID) != 0 ? FallingCapOccupancy.SOLID : FallingCapOccupancy.AIR;
@@ -313,7 +318,7 @@ final class PieceOccupancy {
                 // 投影预扫与正式落位共用本次解码结果，失败重试及其他模板仍读取当前标记。
                 Map<String, BlockState> replacements = new HashMap<>();
                 var projected = projectedHeights(palettes, replacements);
-                Map<Long, Byte> blocks = new HashMap<>();
+                var blocks = new Long2ByteOpenHashMap();
                 List<AABB> shapes = new ArrayList<>();
                 for (StructureTemplate.Palette palette : palettes) {
                     // 同一调色板只保留每个位置最后的有效落块。备选调色板独立落位，再合并保护范围。
@@ -330,8 +335,8 @@ final class PieceOccupancy {
                             // 与原版 TERRAIN_MATCHING 的 WORLD_SURFACE_WG、offset=-1 一致，保留模板局部高差。
                             transformed = transformed.atY(height.worldSurfaceWg() - 1 + info.pos().getY());
                         }
-                        blocks.merge(transformed.asLong(), classify(state),
-                                (left, right) -> (byte) (left | right));
+                        blocks.mergeByte(transformed.asLong(), classify(state),
+                                (byte left, byte right) -> (byte) (left | right));
                         BlockState transformedState = state.mirror(mirror).rotate(rotation);
                         var collision = transformedState.getCollisionShape(
                                 EmptyBlockGetter.INSTANCE, transformed, CollisionContext.empty());
@@ -344,7 +349,7 @@ final class PieceOccupancy {
                         if (blocks.size() > MAX_CACHED_BLOCKS) { overflow = true; return; }
                     }
                 }
-                occupied = Map.copyOf(blocks);
+                occupied = freezeOccupied(blocks);
                 collisionBoxes = List.copyOf(shapes);
                 collisionAabbBounds = unionBounds(collisionBoxes);
                 available = true;
@@ -363,6 +368,16 @@ final class PieceOccupancy {
                         nullTemplate, notPalette, overflow, failed);
             }
         }
+    }
+
+    /** 构建表只归本次解析持有，发布后不再修改；空和单格占地无需保留构建表。 */
+    private static Long2ByteMap freezeOccupied(Long2ByteMap blocks) {
+        if (blocks.isEmpty()) return Long2ByteMaps.EMPTY_MAP;
+        if (blocks.size() == 1) {
+            var entry = Long2ByteMaps.fastIterator(blocks).next();
+            return Long2ByteMaps.singleton(entry.getLongKey(), entry.getByteValue());
+        }
+        return Long2ByteMaps.unmodifiable(blocks);
     }
 
     /** 模板首次解码时批量补齐实际落块列，后续碰撞和村道查询共用同一份冻结投影。 */

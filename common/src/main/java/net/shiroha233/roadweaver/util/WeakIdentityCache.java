@@ -3,13 +3,13 @@ package net.shiroha233.roadweaver.util;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** 只按实例命中；值不得反向持有键，回收后在下次访问时排空失效项。 */
 public final class WeakIdentityCache<K, V> {
     private final ReferenceQueue<K> collected = new ReferenceQueue<>();
-    private final Map<Object, V> values = new HashMap<>();
+    private final Map<Object, V> values = new LinkedHashMap<>(16, 0.75F, true);
     private final Lookup<K> lookup = new Lookup<>();
     private final int capacity;
 
@@ -35,8 +35,12 @@ public final class WeakIdentityCache<K, V> {
     public synchronized void put(K key, V value) {
         drain();
         Key<K> reference = new Key<>(key, collected);
-        // 保留原有整批容量策略；覆盖同一实例不应驱逐其他仍可复用的数据。
-        if (values.size() >= capacity && !values.containsKey(reference)) values.clear();
+        // 只淘汰最久未访问的一项，冷道路流不能整批清掉仍在施工的热道路。
+        if (values.size() >= capacity && !values.containsKey(reference)) {
+            var oldest = values.entrySet().iterator();
+            oldest.next();
+            oldest.remove();
+        }
         values.put(reference, value);
     }
 

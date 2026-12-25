@@ -55,6 +55,73 @@ final class BuildFrameTest {
     }
 
     @Test
+    void frequentlyUsedFrameSurvivesColdKeysPastTheCapacityBoundary() {
+        var road = List.copyOf(stations(1024));
+        var spans = List.of(span(5, 99, SpanType.BRIDGE));
+        var config = new ModConfig();
+        config.bridge().setMaxLengthBlocks(0);
+        var current = BuildFrame.of(63_001L, road, spans, config);
+        var expected = current.copyForUser();
+        var cold = List.copyOf(stations(4));
+        int rebuilt = 0;
+        for (int i = 0; i < 1100; i++) {
+            BuildFrame.of(100_000L + i, cold, List.of(), config);
+            var next = BuildFrame.of(63_001L, road, spans, config);
+            if (next != current) {
+                rebuilt++;
+            }
+            current = next;
+        }
+        System.out.printf("CACHE_HOT_STREAM cache=BuildFrame cold=1100 hotRebuilds=%d size=%d%n",
+                rebuilt, BuildFrame.size());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(expected.isBridge(), current.isBridge());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(expected.skipSegments(), current.skipSegments());
+        assertEquals(0, rebuilt, "不断访问的整路建造帧不能因冷键流整表失效");
+        assertTrue(BuildFrame.size() <= 512);
+    }
+
+    @Test
+    void concurrentFramesKeepTheirOwnInputAndRemainBounded() throws Exception {
+        var source = List.copyOf(stations(16));
+        var config = new ModConfig();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            var tasks = new ArrayList<java.util.concurrent.Callable<Void>>();
+            for (int worker = 0; worker < 8; worker++) {
+                int start = worker * 100;
+                tasks.add(() -> {
+                    for (int i = start; i < start + 100; i++) {
+                        var spans = List.of(span(i % 4, 10, i % 2 == 0 ? SpanType.BRIDGE : SpanType.TUNNEL));
+                        var actual = BuildFrame.of(200_000L + i, source, spans, config);
+                        assertEquals(source.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                                actual.middlePositions());
+                        var expected = BridgeRangeCalculator.compute(BridgeRangeCalculator.Settings.from(config),
+                                actual.middlePositions(), spans);
+                        org.junit.jupiter.api.Assertions.assertArrayEquals(expected.isBridge(), actual.isBridge());
+                    }
+                    return null;
+                });
+            }
+            for (var result : workers.invokeAll(tasks)) {
+                result.get();
+            }
+        }
+        assertTrue(BuildFrame.size() <= 512);
+    }
+
+    @Test
+    void failedReplacementKeepsThePreviouslyComputedFrame() {
+        var source = List.copyOf(stations(16));
+        var config = new ModConfig();
+        var first = BuildFrame.of(250_000L, source, List.of(), config);
+        var invalid = new ArrayList<>(source);
+        invalid.set(5, new RoadSegmentPlacement(null, List.of()));
+        assertThrows(NullPointerException.class,
+                () -> BuildFrame.of(250_000L, invalid, List.of(), config));
+        assertSame(first, BuildFrame.of(250_000L, source, List.of(), config),
+                "替换计算失败不得丢掉此前仍可供原道路复用的建造帧");
+    }
+
+    @Test
     void 同一条路只算一次() {
         BuildFrame.Frames a = BuildFrame.of(1234L, stations(10), List.of(), null);
         BuildFrame.Frames b = BuildFrame.of(1234L, stations(10), List.of(), null);
