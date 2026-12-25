@@ -139,7 +139,7 @@ public final class ObstacleJudge {
         PlanningSnapshot snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
         if (!StructureAvoidanceCache.isUsableSnapshot(snapshot) || pos == null) return null;
         int minY = pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE;
+        int maxY = PlanningSnapshot.planningClearanceTop(pos.getY());
         int radius = Math.max(0, horizontalClearance);
         OwnedStructureBox owned = snapshot.findBuildingCollision(
                 pos.getX(), pos.getZ(), minY, maxY, radius);

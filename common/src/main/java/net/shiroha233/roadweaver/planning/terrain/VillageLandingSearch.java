@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -114,7 +115,8 @@ final class VillageLandingSearch {
         seenEntries.add(face(preferred.entry(), first));
         seenExits.add(face(preferred.exit(), exitVillage));
         for (int i = 0; i < EXTRA_LANDING_ATTEMPTS && !alternatives.isEmpty(); i++) {
-            if (!SearchBudgetPolicy.hasRecoveryTime()) break;
+            // 昂贵恢复停止后仍比较其他方向的粗走廊，不能把首个村口冻结成唯一入口。
+            TaskFailures.throwIfInterrupted();
             int selected = 0, novelty = -1;
             for (int j = 0; j < alternatives.size(); j++) {
                 var option = alternatives.get(j);

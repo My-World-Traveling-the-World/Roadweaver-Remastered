@@ -49,6 +49,46 @@ final class VillageLandingReuseTest {
                 "缺少村界精采入口的整批预筛不能直接跳过村口核对");
     }
 
+    @Test void expiredRecoveryStillComparesTheOtherVillageFacesAndReusesTheSelectedDraft() throws Exception {
+        var now = new java.util.concurrent.atomic.AtomicLong(1_000);
+        var constructor = net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget.Ledger.class
+                .getDeclaredConstructor(long.class, java.util.function.LongSupplier.class);
+        constructor.setAccessible(true);
+        var ledger = constructor.newInstance(100L, (java.util.function.LongSupplier) now::get);
+        var run = new Run();
+        run.height = 88;
+        run.otherHeight = 88;
+        run.afterPlanar = () -> now.addAndGet(100);
+        run.planar = (from, to) -> java.util.stream.IntStream.rangeClosed(0, 32).mapToObj(index -> {
+            double t = index / 32.0;
+            return new BlockPos((int) Math.round(from.getX() + (to.getX() - from.getX()) * t), 64,
+                    (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * t));
+        }).toList();
+        List<BlockPos> first;
+        try (var scope = ledger.open(run.edge)) {
+            net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget.deadlineNanos();
+            first = run.find(false);
+        }
+        assertNotNull(first, "恢复耗尽仍交接已找到的粗走廊");
+        assertEquals(4, run.faces.size(), "停止昂贵恢复后，四个方向仍须参加粗选");
+        int searches = run.searches.get();
+        assertEquals(first, run.find(true));
+        assertEquals(searches, run.searches.get(), "输入相同不能因正常预算结束而重做整组比较");
+        assertEquals(1, run.memo.draftHits());
+    }
+
+    @Test void aBoundedOptionalSwitchbackMissDoesNotInvalidateACompletedDraft() {
+        var from = new BlockPos(0, 64, 0);
+        var to = new BlockPos(80, 80, 0);
+        var edge = new StructureConnection(from, to);
+        assertClimbDeficitReplay(edge, inputs -> {
+            var result = MountainSwitchbackPlanner.findContourRoute(from, to, new FlatField(),
+                    new PathfindingCostConfig().withPathGridStep(4), 4_000, 0);
+            assertNull(result.path());
+            return RawPathSearch.publishDraft(new RawPathSearch.Draft(List.of(from, to), 4));
+        }, point -> new CoarseVillageLanding.Column(64, true), true);
+    }
+
     @Test void changedAccurateHeightAndWetnessSelectTheCurrentVillageEntrance() {
         var run = new Run();
         var initial = run.find(false);
@@ -311,7 +351,10 @@ final class VillageLandingReuseTest {
                 Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
         final AtomicInteger searches = new AtomicInteger(), comparisons = new AtomicInteger(), samples = new AtomicInteger();
         BoundingBox secondVillage;
-        int height = 64, exitHeight = 64, water = 1;
+        int height = 64, exitHeight = 64, otherHeight = 64, water = 1;
+        Runnable afterPlanar = () -> {};
+        java.util.function.BiFunction<BlockPos, BlockPos, List<BlockPos>> planar = List::of;
+        final Set<Integer> faces = new java.util.HashSet<>();
         boolean wet, unavailable;
         String config = "step4";
 
@@ -320,7 +363,7 @@ final class VillageLandingReuseTest {
                 samples.incrementAndGet();
                 if (point.equals(direct)) return unavailable ? null : new CoarseVillageLanding.Column(height, !wet);
                 if (point.equals(new BlockPos(83, 0, 0))) return new CoarseVillageLanding.Column(exitHeight, true);
-                return new CoarseVillageLanding.Column(64, true);
+                return new CoarseVillageLanding.Column(otherHeight, true);
             });
             var grid = new PathfindingCostConfig();
             grid.setPathGridStep(4);
@@ -332,7 +375,10 @@ final class VillageLandingReuseTest {
                             return new VillageLandingSearch(null, edge, grid, null, field, 4,
                                     (from, to, width, level, cache, sampled, settings) -> {
                                         searches.incrementAndGet();
-                                        return PathResult.raw(List.of(from, to));
+                                        faces.add(from.getX() < village.minX() ? 0 : from.getX() > village.maxX()
+                                                ? 1 : from.getZ() < village.minZ() ? 2 : 3);
+                                        afterPlanar.run();
+                                        return PathResult.raw(planar.apply(from, to));
                                     }, StreamsReflowingCompat.openSession(null))
                                     .find(edge.from(), edge.to(), village, secondVillage, inputs::sample, null, false);
                         }, () -> RawPathSearch.captureDraftProfile(edge),

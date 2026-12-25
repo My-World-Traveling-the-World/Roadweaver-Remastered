@@ -51,6 +51,22 @@ public record OwnedStructureBox(StructureOwnerKey owner, BoundingBox box, PieceO
         return Boolean.TRUE.equals(exact);
     }
 
+    /** 村口规划按整幅逐列检查实块，沿用施工的竖向判据，不把空包围盒变成禁行区。 */
+    boolean intersectsSolid(int x, int z, int minY, int maxY, int horizontalRadius) {
+        if (horizontalRadius <= 0) return intersectsSolid(x, z, minY, maxY);
+        if (box == null || minY > maxY || outsideRigidHeight(minY, maxY)) return false;
+        int firstX = Math.max(box.minX(), x - horizontalRadius);
+        int lastX = Math.min(box.maxX(), x + horizontalRadius);
+        int firstZ = Math.max(box.minZ(), z - horizontalRadius);
+        int lastZ = Math.min(box.maxZ(), z + horizontalRadius);
+        for (int columnX = firstX; columnX <= lastX; columnX++) {
+            for (int columnZ = firstZ; columnZ <= lastZ; columnZ++) {
+                if (intersectsSolid(columnX, columnZ, minY, maxY)) return true;
+            }
+        }
+        return false;
+    }
+
     FallingCapOccupancy fallingCapOccupancyAt(int x, int y, int z) {
         if (box == null || x < box.minX() || x > box.maxX()
                 || z < box.minZ() || z > box.maxZ() || outsideRigidHeight(y, y)) return FallingCapOccupancy.AIR;

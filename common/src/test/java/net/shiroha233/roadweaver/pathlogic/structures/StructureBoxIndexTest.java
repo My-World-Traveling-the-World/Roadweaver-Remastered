@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * {@link StructureBoxIndex} 的回归测试。
@@ -34,6 +35,70 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 class StructureBoxIndexTest {
+    @Test
+    void endpointVillageUsesActualWallsAndKeepsItsWalkableFloor() {
+        var owner = new StructureOwnerKey(0L, "minecraft:village_plains");
+        var floor = new BlockPos(15, 63, -1);
+        var wall = floor.above(2);
+        var piece = new OwnedStructureBox(owner, new BoundingBox(12, 60, -4, 18, 76, 2),
+                java.util.Map.of(floor, Blocks.DIRT_PATH.defaultBlockState(),
+                        floor.south(), Blocks.DIRT_PATH.defaultBlockState(),
+                        wall, Blocks.STONE_BRICKS.defaultBlockState(),
+                        floor.south().above(), Blocks.SHORT_GRASS.defaultBlockState()));
+        var connection = new StructureConnection(floor.above(), floor.east(80).above());
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(piece), Set.of(), Set.of(), Set.of(owner));
+
+        assertTrue(snapshot.blocks(floor.above(), 0), "规划必须看见村口站高以上的实墙");
+        assertSame(piece, snapshot.findBuildingCollision(15, -1, 62, 70, 0), "局修须定位同一面墙");
+        assertSame(piece, snapshot.findConstructionCollision(15, -1, 62, 70, 64), "终验须保护同一面墙");
+        assertFalse(snapshot.blocks(floor.south().above(), 0), "村道地板、草及空包围盒不能挡住接入");
+        assertNull(snapshot.findConstructionCollision(15, 0, 62, 70, 64));
+        assertFalse(snapshot.blocks(floor.above(14), 0), "上层道路不得被下层墙体误挡");
+        assertFalse(snapshot.blocks(floor.below(12), 0), "深处隧道不得被地表建筑投影误挡");
+    }
+
+    @Test
+    void endpointVillageShoulderIsCheckedAcrossChunkBoundaries() {
+        var owner = new StructureOwnerKey(0L, "ctov:small/village_dark_forest");
+        var wall = new BlockPos(16, 65, -1);
+        var piece = new OwnedStructureBox(owner, BoundingBox.fromCorners(wall, wall),
+                java.util.Map.of(wall, Blocks.OAK_PLANKS.defaultBlockState()));
+        var connection = new StructureConnection(wall.west(20), wall.east(80));
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(piece), Set.of(), Set.of(), Set.of(owner));
+        var center = new BlockPos(14, 64, -1);
+
+        assertFalse(snapshot.blocks(center, 0), "中心线本身没有实墙");
+        assertTrue(snapshot.blocks(center, 2), "路肩跨过区块边界后仍须看见村口实墙");
+        assertSame(piece, snapshot.findBuildingCollision(14, -1, 62, 70, 2));
+        assertSame(snapshot, snapshot.forceVerticalOwner(owner), "村口不得因重试被整列禁行");
+    }
+
+    @Test
+    void endpointVillageClearanceFollowsTheRouteConfiguration() {
+        var config = net.shiroha233.roadweaver.config.ConfigService.get().roadAppearance();
+        int previous = config.roadClearHeight();
+        var owner = new StructureOwnerKey(0L, "minecraft:village_plains");
+        var connection = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(80, 64, 0));
+        try {
+            for (int height : new int[]{68, 71}) {
+                var roof = new BlockPos(0, height, 0);
+                var piece = new OwnedStructureBox(owner, BoundingBox.fromCorners(roof, roof),
+                        java.util.Map.of(roof, Blocks.OAK_PLANKS.defaultBlockState()));
+                var snapshot = PlanningSnapshot.forRoute(connection, List.of(piece), Set.of(), Set.of(), Set.of(owner));
+                assertSame(piece, snapshot.findCollision(0, 0, height, height),
+                        "洞壳和清障逐体素查询必须仍能命中实块，不能再次上移两格");
+                for (int clearance : new int[]{4, 8}) {
+                    config.setRoadClearHeight(clearance);
+                    boolean blocked = clearance == 8;
+                    assertEquals(blocked, snapshot.blocks(connection.from(), 0), "村口规划不得使用固定六格上界");
+                    assertEquals(blocked, snapshot.blocksEndpointBuildingFootprint(connection.from()));
+                    assertEquals(blocked, snapshot.findConstructionCollision(0, 0, 62, 63 + clearance, 64) != null);
+                }
+            }
+        } finally {
+            config.setRoadClearHeight(previous);
+        }
+    }
 
     /** 造一个带 owner 的结构盒。 */
     private static OwnedStructureBox box(int minX, int minZ, int maxX, int maxZ) {

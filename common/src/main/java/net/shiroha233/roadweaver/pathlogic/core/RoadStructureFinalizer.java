@@ -106,8 +106,8 @@ final class RoadStructureFinalizer {
                 boolean repeated = !attemptedOwners.add(collision.owner());
                 if (repeated) StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
                 var rebuilt = repairCandidate(attempt);
-                if (rebuilt == null && !repeated && !ConnectionDeletionService.shouldAbort(level, connection)) {
-                    StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
+                if (rebuilt == null && !repeated && !ConnectionDeletionService.shouldAbort(level, connection)
+                        && StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner())) {
                     rebuilt = repairCandidate(attempt);
                 }
                 if (rebuilt == null) break;

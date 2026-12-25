@@ -167,6 +167,38 @@ class StructureRepairCandidateTest {
     }
 
     @Test
+    void endpointVillageWallIsActivelyDetouredBeforeFinalVolumeValidation() throws Exception {
+        try (var scene = new RepairScene(wall(-2, 2, 64), 64)) {
+            var snapshot = scene.asEndpointVillage();
+            assertFalse(StructureAvoidanceService.forceVerticalObstacle(
+                    scene.level, scene.connection, snapshot.endpointOwners().iterator().next()),
+                    "村口竖向投影没有变化，不能据此重复同一轮局修");
+            var repaired = scene.repair();
+            assertNull(repaired.lastRejectedCenter());
+            assertNotEquals(scene.path, repaired.path(), "村口实墙必须在局修中主动避开");
+            scene.assertClear(repaired.path());
+            var path = PathPostProcessor.densifyStationGaps(repaired.path(), 2);
+            var road = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(path, 5),
+                    List.of(), path.stream().map(BlockPos::getY).toList(), 1, 2);
+            var context = new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
+            assertTrue(RoadConstructionVolumePlanner.visit(road, context, volume ->
+                    snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(), volume.maxY(),
+                            volume.villageMinY()) == null), "绕行后完整路幅须通过相同村口的实际施工体积检查");
+        }
+    }
+
+    @Test
+    void verticalRetryReportsOnlyActualObstacleChanges() throws Exception {
+        try (var scene = new RepairScene(wall(-2, 2, 64), 64)) {
+            var snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(scene.key);
+            var owner = snapshot.boxes().iterator().next().owner();
+            assertTrue(StructureAvoidanceService.forceVerticalObstacle(scene.level, scene.connection, owner));
+            assertFalse(StructureAvoidanceService.forceVerticalObstacle(scene.level, scene.connection, owner),
+                    "已生效的同一投影不能再次领取结构重搜");
+        }
+    }
+
+    @Test
     void everyRejectedCandidateKeepsThePathAndReturnsTheConflict() throws Exception {
         try (var scene = new RepairScene(wall(-40, 40, 40), 64)) {
             var original = List.copyOf(scene.path);
@@ -257,6 +289,15 @@ class StructureRepairCandidateTest {
         StructureRepair.ExactStructureRepairOutcome repair() {
             return StructureRepair.repairStructureIntersectionsAtExactClearanceDetailed(
                     path, level, sampler, new PathfindingCostConfig(), connection, 32);
+        }
+
+        PlanningSnapshot asEndpointVillage() {
+            var owner = new StructureOwnerKey(0L, "ctov:small/village_plains");
+            var boxes = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(key).boxes().stream()
+                    .map(piece -> new OwnedStructureBox(owner, piece.box(), piece.occupancy())).toList();
+            var snapshot = PlanningSnapshot.forRoute(connection, boxes, Set.of(), Set.of(), Set.of(owner));
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(key, snapshot);
+            return snapshot;
         }
 
         void assertClear(List<BlockPos> result) {

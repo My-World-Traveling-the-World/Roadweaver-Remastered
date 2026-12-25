@@ -204,8 +204,7 @@ final class MountainSwitchbackPlanner {
             if ((expanded & 255) == 0) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 if (!SearchBudgetPolicy.hasRecoveryTime() || System.nanoTime() - started >= maxSearchNanos) {
-                    // 机器负载截断的盘山搜索不能作为下一遍确定的比较结果。
-                    RawPathSearch.markIncompleteSearch();
+                    // 此次可选盘山按预算结束，不撤销已经完成的主走廊及其输入证据。
                     return SearchResult.empty("time limit");
                 }
             }

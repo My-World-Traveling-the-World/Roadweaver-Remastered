@@ -314,29 +314,56 @@ final class RawPathSearch {
         }
 
         List<BlockPos> searchCandidate() {
+            long started = System.nanoTime();
+            long planarNanos = 0, prepareNanos = 0;
+            int phase = 0;
             InitialBandSolveReuse.countSearch();
-            var landing = new InitialBandSolveReuse.Landing(start, end,
-                    terrain.isRoutingWater(start.getX(), start.getZ()),
-                    terrain.isRoutingWater(end.getX(), end.getZ()));
-            PathResult result = InitialBandSolveReuse.planar(landing,
-                    () -> searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain),
-                    RawPathSearch::capturePlanarFrontier);
-            TaskFailures.throwIfInterrupted();
-            if (result == null || !result.success() || !result.hasRawPath()) return recoverAfterPlanarMiss();
-            prepareProfile(result.rawPath());
-            if (mountain && config.coarseDetourDisk()) {
-                offerSlopeShelf(routeProfile, terrain, config, streams, step, planning.surfaceFillMaxBlocks(), routeChoices);
+            try {
+                var landing = new InitialBandSolveReuse.Landing(start, end,
+                        terrain.isRoutingWater(start.getX(), start.getZ()),
+                        terrain.isRoutingWater(end.getX(), end.getZ()));
+                PathResult result = InitialBandSolveReuse.planar(landing,
+                        () -> searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain),
+                        RawPathSearch::capturePlanarFrontier);
+                planarNanos = System.nanoTime() - started;
+                phase = 2;
+                TaskFailures.throwIfInterrupted();
+                if (result == null || !result.success() || !result.hasRawPath()) return recoverAfterPlanarMiss();
+                long prepareStarted = System.nanoTime();
+                phase = 1;
+                prepareProfile(result.rawPath());
+                prepareNanos = System.nanoTime() - prepareStarted;
+                phase = 2;
+                if (!SearchBudgetPolicy.hasRecoveryTime()) {
+                    RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+                    LOGGER.info("【粗规划恢复预算已用完，交接当前走廊供精修】 [ROAD-COARSE-HANDOFF] from={} to={} "
+                                    + "entry={} exit={} reason=recovery_budget deficit={}",
+                            connection.from(), connection.to(), start, end, routeProfile.sketch().gradeDeficit());
+                    return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+                }
+                if (mountain && config.coarseDetourDisk()) {
+                    offerSlopeShelf(routeProfile, terrain, config, streams, step, planning.surfaceFillMaxBlocks(), routeChoices);
+                }
+                // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
+                var crossing = config.corridorAttract();
+                sharedCrossing = crossing != null && !crossing.isEmpty();
+                if (selectSurfaceProfile()) {
+                    RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+                    return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+                }
+                selectClimbProfile();
+                selectHeightAwareProfile();
+                return finishTunnelProfile();
+            } finally {
+                long total = System.nanoTime() - started;
+                if (phase == 0) planarNanos = total;
+                if (phase == 1) prepareNanos = Math.max(0, total - planarNanos);
+                // 分开平面求解、粗剖面与可选恢复，复测直接据此定位耗时阶段。
+                LOGGER.info("【村口粗候选分项耗时】 [ROAD-COARSE-CANDIDATE-TIMING] from={} to={} entry={} exit={} "
+                                + "step={} planarUs={} prepareUs={} recoveryUs={} totalUs={}",
+                        connection.from(), connection.to(), start, end, step, planarNanos / 1_000,
+                        prepareNanos / 1_000, Math.max(0, total - planarNanos - prepareNanos) / 1_000, total / 1_000);
             }
-            // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
-            var crossing = config.corridorAttract();
-            sharedCrossing = crossing != null && !crossing.isEmpty();
-            if (selectSurfaceProfile()) {
-                RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
-                return routeChoices.publish(routeProfile, exportSketch(routeProfile));
-            }
-            selectClimbProfile();
-            selectHeightAwareProfile();
-            return finishTunnelProfile();
         }
 
         private void prepareProfile(List<BlockPos> rawPath) {
@@ -465,7 +492,7 @@ final class RawPathSearch {
         private List<BlockPos> finishTunnelProfile() {
             // 山地比例决定是否尝试隧道，交给精修的倾向跟随最终保留的剖面。
             RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
-            if (routeProfile.needsTunnel()) {
+            if (routeProfile.needsTunnel() && SearchBudgetPolicy.hasRecoveryTime()) {
                 var hintedTerrain = new TunnelHintTerrainField(terrain, routeProfile.surface(), routeProfile.stations(), step);
                 // 三维走廊本身带洞内标高，空提示再搜只会重复原求解并可能覆盖已选剖面。
                 if (!hintedTerrain.hasHints()) return routeChoices.publish(routeProfile, exportSketch(routeProfile));

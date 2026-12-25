@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
@@ -347,17 +348,20 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private record RouteSearch(Request request, TerrainSamplingCache cache,
             StructureConnection edge, DraftCheckpoint checkpoint) {
         RawPathSearch.Draft solve(CoarseTerrainRegion terrain, Supplier<List<BlockPos>> search) {
-            boolean capture = request.initialSolvePass() == InitialSolvePass.CAPTURE;
-            var missing = terrain.new MissingTiles(MAX_FRONTIER_TILES);
-            long started = System.nanoTime();
-            var first = RawPathSearch.measure(search, missing);
-            // 复用的草稿也要交给本轮检查点。开局初稿等结构补扫完成后再扩廊。
-            if (checkpoint != null) {
-                checkpoint.firstMillis = elapsedMillis(started);
-                checkpoint.frontierTiles = missing.size();
-                checkpoint.offer(first, RouteProfileTendency.get(edge));
+            // 同一连接的换村口、接坡和扩廊共用恢复预算；预算耗尽仍交接已有粗稿。
+            try (var recovery = ConnectionRecoveryBudget.begin()) {
+                boolean capture = request.initialSolvePass() == InitialSolvePass.CAPTURE;
+                var missing = terrain.new MissingTiles(MAX_FRONTIER_TILES);
+                long started = System.nanoTime();
+                var first = RawPathSearch.measure(search, missing);
+                // 复用的草稿也要交给本轮检查点。开局初稿等结构补扫完成后再扩廊。
+                if (checkpoint != null) {
+                    checkpoint.firstMillis = elapsedMillis(started);
+                    checkpoint.frontierTiles = missing.size();
+                    checkpoint.offer(first, RouteProfileTendency.get(edge));
+                }
+                return capture || !first.needsWiderSearch() ? first : retryWider(first, missing);
             }
-            return capture || !first.needsWiderSearch() ? first : retryWider(first, missing);
         }
 
         private RawPathSearch.Draft retryWider(RawPathSearch.Draft first, CoarseTerrainRegion.MissingTiles missing) {

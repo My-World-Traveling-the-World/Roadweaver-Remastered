@@ -177,12 +177,19 @@ public final class StructureAvoidanceService {
         return snapshot;
     }
 
-    public static void forceVerticalObstacle(ServerLevel level,
+    /** 仅在避让输入确实改变时返回真，调用方据此决定是否值得再搜一次。 */
+    public static boolean forceVerticalObstacle(ServerLevel level,
                                       StructureConnection connection,
                                       StructureOwnerKey owner) {
-        if (level == null || connection == null || owner == null) return;
+        if (level == null || connection == null || owner == null) return false;
         RouteKey key = routeKey(level, connection);
-        StructureAvoidanceCache.PLANNING_SNAPSHOTS.computeIfPresent(key, (ignored, snapshot) -> snapshot.forceVerticalOwner(owner));
+        boolean[] changed = new boolean[1];
+        StructureAvoidanceCache.PLANNING_SNAPSHOTS.computeIfPresent(key, (ignored, snapshot) -> {
+            var next = snapshot.forceVerticalOwner(owner);
+            changed[0] = next != snapshot;
+            return next;
+        });
+        return changed[0];
     }
 
     /** 最终施工体积含侧列与壳层；只有已确认非端点建筑冲突才可转换内部保护缺口。 */

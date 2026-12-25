@@ -361,8 +361,7 @@ final class CoarseHeightAwarePlanner {
                 if (!ProfileCandidateScope.hasRecoveryTime()) return false;
                 if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return false;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
-                    // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
-                    RawPathSearch.markIncompleteSearch();
+                    // 可选绕坡按预算正常结束，已有粗稿仍可交接和复用，后续精采继续验收。
                     return false;
                 }
             }

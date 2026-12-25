@@ -96,7 +96,7 @@ public final class VillagePathConnector {
             int x = station.getX(), z = station.getZ(), y = station.getY();
             // 站高是铺面上方第一格。只在目标土径处放行原有地板，接驳带连同地板逐列检查。
             return snapshot.findConstructionCollision(x, z, y - StructureAvoidanceService.CONSTRUCTION_BELOW,
-                    y + StructureAvoidanceService.CONSTRUCTION_ABOVE, existingPath ? y : y - 1) != null;
+                    PlanningSnapshot.villageClearanceTop(y), existingPath ? y : y - 1) != null;
         }
 
         private boolean dry(BlockPos station) {

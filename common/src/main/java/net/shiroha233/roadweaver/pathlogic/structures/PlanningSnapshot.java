@@ -32,7 +32,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * 结构避让的规划快照。
  *
  * <h2>它是什么</h2>
- * <p>一条路在规划前先把「周围有哪些已验证建筑、哪些属于端点因此要豁免」固化下来，
+ * <p>一条路在规划前先把周围已验证建筑及端点归属固化下来。端点村庄仍保护站高以上的实块，
  * 之后的每次判定都只读这份不可变快照 —— 这样同一条路在整段规划里看到的
  * 结构集合是<b>一致的</b>，不会因为中途区块加载状态变化而前后矛盾。</p>
  *
@@ -279,7 +279,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     boolean hasUnresolvedBlock(BlockPos pos) {
         if (pos == null) return false;
         int minY = pos.getY() - CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + CONSTRUCTION_ABOVE;
+        int maxY = planningClearanceTop(pos.getY());
         OwnedStructureBox owned = findCollision(pos.getX(), pos.getZ(), minY, maxY, 0);
         return owned != null && "fallback-box".equals(owned.occupancyKind());
     }
@@ -287,7 +287,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     boolean blocks(BlockPos pos, int horizontalRadius) {
         if (pos == null) return false;
         int minY = pos.getY() - CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + CONSTRUCTION_ABOVE;
+        int maxY = planningClearanceTop(pos.getY());
         return findBuildingCollision(pos.getX(), pos.getZ(), minY, maxY, horizontalRadius) != null;
     }
 
@@ -305,8 +305,9 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return false;
     }
 
+    /** 直接体积查询使用原始高度带，逐体素调用不能再推断站高或缩短为规划净空。 */
     public OwnedStructureBox findCollision(int x, int z, int minY, int maxY) {
-        return findCollision(x, z, minY, maxY, 0);
+        return findConstructionCollision(x, z, minY, maxY, minY);
     }
 
     public OwnedStructureBox findFallingCapCollision(int x, int z, int minY, int maxY) {
@@ -349,7 +350,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     OwnedStructureBox findCollision(int x, int z, int minY, int maxY, int horizontalRadius) {
-        return findCollision(x, z, minY, maxY, horizontalRadius, false, minY);
+        return findCollision(x, z, minY, maxY, horizontalRadius, false, minY + CONSTRUCTION_BELOW);
     }
 
     /** 定稿和施工均保护端点村庄建筑。普通路接上已有路面，桥隧按完整工程体积查询。 */
@@ -365,8 +366,9 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         for (OwnedStructureBox owned : candidates) {
             if (owned == null) continue;
             if (ownsEndpoint(owned.owner())) {
-                if (construction && villageMinY <= maxY && isVillageStructure(owned.owner().structureId())
-                        && owned.intersectsSolid(x, z, villageMinY, maxY)) return owned;
+                int top = construction ? maxY : Math.min(maxY, villageClearanceTop(villageMinY));
+                if (villageMinY <= maxY && isVillageStructure(owned.owner().structureId())
+                        && owned.intersectsSolid(x, z, villageMinY, top, horizontalRadius)) return owned;
                 continue;
             }
             // 竖向投影只供重搜避让。施工已给出实际写入高度，投影不能把楼上其他层算作碰撞。
@@ -390,7 +392,15 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
         for (OwnedStructureBox owned : candidates) {
-            if (ownsEndpoint(owned.owner())) continue;
+            if (owned == null) continue;
+            if (ownsEndpoint(owned.owner())) {
+                // 站高为第一格空气，既有村道地板可以接入，墙、围栏和檐口仍按整幅避让。
+                int surfaceY = minY + CONSTRUCTION_BELOW;
+                if (isVillageStructure(owned.owner().structureId())
+                        && owned.intersectsSolid(x, z, surfaceY,
+                                Math.min(maxY, villageClearanceTop(surfaceY)), horizontalRadius)) return owned;
+                continue;
+            }
             if (forcedVerticalOwners.contains(owned.owner())) {
                 // 与碰撞查询一致，建筑下方的隧道按高度带重叠判定。
 
@@ -416,11 +426,21 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             if (!ownsEndpoint(owned.owner())) continue;
             // 站高是第一格空气，墙脚可能就在这一格。村道路面位于下一格。
             if (isVillageStructure(owned.owner().structureId())) {
-                if (owned.intersectsSolid(x, z, surfaceY, surfaceY + CONSTRUCTION_ABOVE)) return owned;
+                if (owned.intersectsSolid(x, z, surfaceY, villageClearanceTop(surfaceY))) return owned;
             } else if (intersectsPlanningBand(owned, x, z, surfaceY - CONSTRUCTION_BELOW, surfaceY + CONSTRUCTION_ABOVE, 0)
                     && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
         }
         return null;
+    }
+
+    /** 普通村口使用本条路线的清障配置，终验的深挖、桥隧另按实际工程体积查询。 */
+    static int villageClearanceTop(int surfaceY) {
+        return surfaceY + Math.max(1, ConfigService.routeSettings().roadAppearance().roadClearHeight()) - 1;
+    }
+
+    /** 高净空配置超过通用规划带时扩到真实清障顶，端点村庄在查询内再按自身净空裁切。 */
+    static int planningClearanceTop(int surfaceY) {
+        return Math.max(surfaceY + CONSTRUCTION_ABOVE, villageClearanceTop(surfaceY));
     }
 
     boolean ownsEndpoint(StructureOwnerKey owner) {
@@ -469,7 +489,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     String describeCollision(BlockPos pos) {
         if (pos == null) return "position=null";
         int minY = pos.getY() - CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + CONSTRUCTION_ABOVE;
+        int maxY = planningClearanceTop(pos.getY());
         OwnedStructureBox owned = findCollision(pos.getX(), pos.getZ(), minY, maxY, roadRadius);
         if (owned == null) {
             return "position=" + pos + " collision=none endpointOwners=" + endpointOwners.size();
@@ -495,7 +515,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                     (int) Math.round(from.getY() + (to.getY() - from.getY()) * t),
                     (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * t));
             int minY = sample.getY() - CONSTRUCTION_BELOW;
-            int maxY = sample.getY() + CONSTRUCTION_ABOVE;
+            int maxY = planningClearanceTop(sample.getY());
             if (findCollision(sample.getX(), sample.getZ(), minY, maxY, roadRadius) != null) {
                 return "edge=" + from + " -> " + to + " " + describeCollision(sample);
             }
@@ -754,7 +774,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             RoadSegmentPlacement segment = segments.get(index);
             if (segment == null || segment.middlePos() == null || segment.positions() == null) continue;
             int minY = segment.middlePos().getY();
-            int maxY = segment.middlePos().getY() + CONSTRUCTION_ABOVE;
+            int maxY = villageClearanceTop(segment.middlePos().getY());
             for (BlockPos position : segment.positions()) {
                 if (position == null) continue;
                 for (OwnedStructureBox owned : village) {
