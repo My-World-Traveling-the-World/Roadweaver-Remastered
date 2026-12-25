@@ -383,9 +383,8 @@ public final class InitialBandSolveReuse {
                     return saved.result();
                 }
                 owner.misses.increment();
-                return search.get();
             }
-            // 不缓存失败或中断结果，且限制大范围预热在交接时持有的路径数。
+            // 复核补齐或改变输入后，成功的新解也交给下一波。失败、中断与容量限制沿用首轮规则。
             PathResult result = search.get();
             if (result.success() && result.hasRawPath() && !Thread.currentThread().isInterrupted()) {
                 owner.capture(key, new Entry(terrain, parameters, structures, trees,

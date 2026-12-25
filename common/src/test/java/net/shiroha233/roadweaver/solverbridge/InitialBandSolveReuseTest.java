@@ -93,6 +93,15 @@ final class InitialBandSolveReuseTest {
                 InitialBandSolveReuse.current().solve(first, parameters, structures, trees,
                         () -> fail("满额之后仍应命中已有的平面解")));
         assertEquals(List.of(START, END), reused.rawPath());
+        var extraFrom = START.offset(0, 0, 2048);
+        var extraTo = END.offset(0, 0, 2048);
+        var extraKey = new InitialBandSolveReuse.Key(extraFrom, extraTo, first.mode());
+        var replayed = memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                InitialBandSolveReuse.current().solve(extraKey, parameters, structures, trees,
+                        () -> PathResult.raw(List.of(extraFrom, extraTo))));
+        assertEquals(List.of(extraFrom, extraTo), replayed.rawPath());
+        assertEquals(new InitialBandSolveReuse.CacheStats(2048, 0, 2048, 0, 2), memo.cacheStats(),
+                "复核新解同样受容量限制，拒绝时仍交付当前路线");
     }
 
     @Test
@@ -233,6 +242,82 @@ final class InitialBandSolveReuseTest {
         assertTrue(run(memo, true, region(firstTile, 80), solver, START, END, config).success());
         assertEquals(1, memo.hits());
         assertEquals(4, memo.misses());
+    }
+
+    @Test
+    void aRecomputedBandSolveIsReusableOnTheNextMatchingReplay() {
+        for (int change = 0; change < 4; change++) {
+            var firstTile = tile();
+            var terrain = region(firstTile, 64);
+            var memo = new InitialBandSolveReuse();
+            var structures = new AtomicReference<>(snapshot(Set.of(), LongSet.of(1)));
+            var tree = new AtomicReference<BlockPos>();
+            var solver = new BandPathfinder((level, a, b, c, d, radius) -> tree.get() == null
+                    ? HugeTreeReservationTest.mask(a, b, c, d, radius)
+                    : HugeTreeReservationTest.mask(a, b, c, d, radius, tree.get()), structures::get);
+            var config = new PathfindingCostConfig();
+            assertTrue(run(memo, false, terrain, solver, START, END, config).success());
+            switch (change) {
+                case 0 -> terrain = region(tile(), 64);
+                case 1 -> structures.set(snapshot(Set.of(new OwnedStructureBox(null,
+                        new BoundingBox(80, 60, 60, 112, 70, 68), null)), LongSet.of(1)));
+                case 2 -> config.setFinslerGradeWeight(config.finslerGradeWeight() + 1);
+                case 3 -> tree.set(new BlockPos(96, 64, 64));
+                default -> throw new AssertionError(change);
+            }
+            var recomputed = run(memo, true, terrain, solver, START, END, config);
+            assertTrue(recomputed.success());
+            var fresh = solver.findPath(START, END, 1, null, null, terrain, config);
+            assertEquals(fresh.rawPath(), recomputed.rawPath(), "变化后的复核必须与独立求解一致");
+            var reused = run(memo, true, terrain, solver, START, END, config);
+            assertEquals(recomputed.rawPath(), reused.rawPath(),
+                    "新地形、保护、成本或巨树身份的成功解应交给下一波复用，种类 " + change);
+            assertEquals(1, memo.hits());
+            assertEquals(1, memo.misses());
+        }
+    }
+
+    @Test
+    void replayCanPopulateAnEmptyBandCacheButFailuresAndInterruptionsCannot() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var structures = snapshot(Set.of(), LongSet.of(1));
+        var trees = HugeTreeReservationTest.mask(0, 0, 256, 256, 0);
+        var parameters = new InitialBandSolveReuse.Parameters(5, 5, 8, 64, 64, 1, 1, 1, 1, 1);
+        var key = new InitialBandSolveReuse.Key(START, END,
+                net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS);
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        var failure = memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                InitialBandSolveReuse.current().solve(key, parameters, structures, trees, () -> {
+                    searches.incrementAndGet();
+                    return PathResult.failure();
+                }));
+        assertFalse(failure.success());
+        assertEquals(0, memo.cacheStats().solves());
+        try {
+            memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                    InitialBandSolveReuse.current().solve(key, parameters, structures, trees, () -> {
+                        searches.incrementAndGet();
+                        Thread.currentThread().interrupt();
+                        return PathResult.raw(List.of(START, END));
+                    }));
+            assertEquals(0, memo.cacheStats().solves());
+        } finally {
+            Thread.interrupted();
+        }
+        var completed = memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                InitialBandSolveReuse.current().solve(key, parameters, structures, trees, () -> {
+                    searches.incrementAndGet();
+                    return PathResult.raw(List.of(START, END));
+                }));
+        var reused = memo.inPass(true, terrain, terrain.solveTerrain(), () ->
+                InitialBandSolveReuse.current().solve(key, parameters, structures, trees,
+                        () -> fail("成功复核后下一波应直接恢复平面解")));
+        assertEquals(completed.rawPath(), reused.rawPath());
+        assertEquals(3, searches.get());
+        assertEquals(1, memo.cacheStats().solves());
+        assertEquals(1, memo.hits());
+        assertEquals(3, memo.misses());
     }
 
     @Test
