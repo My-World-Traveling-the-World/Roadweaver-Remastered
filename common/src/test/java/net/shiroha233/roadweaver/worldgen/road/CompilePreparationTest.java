@@ -119,13 +119,20 @@ class CompilePreparationTest {
         int nonempty=0;
         for(int seed=0;seed<12;seed++) {
             // 分离各路的无主借道段。几条路同时收回同一段的旧行为由独立回归纠正。
-            var roads=List.of(road(-38,-17,64,seed+1),road(-38,-23,64,seed+20),road(-34,-17,75,seed+40));
+            // 保护缺口的圆头回写已有独立密度反例，冻结编译器只对拍本轮未改变的跨度。
+            var roads=List.of(road(-38,-17,64,seed+1),road(-38,-23,64,seed+20),road(-34,-17,75,seed+40))
+                    .stream().map(CompilePreparationTest::withoutProtectedGaps).toList();
             for(int x=-3;x<=3;x++)for(boolean include:new boolean[]{false,true}) {
                 var chunk=new ChunkPos(x,-2);var a=FrozenRoadChunkPlanCompiler.compile(chunk,roads,include,7,91);
                 var b=RoadChunkPlanCompiler.compile(chunk,roads,include,7,91);same(a,b);if(!b.isEmpty())nonempty++;
             }
         }
         assertTrue(nonempty>20);
+    }
+    private static RoadData withoutProtectedGaps(RoadData road) {
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(), road.roadSegmentList(),
+                road.spans().stream().filter(span -> span.type() != SpanType.PROTECTED_GAP).toList(),
+                road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
     @Test void sharedFingerprintCannotSilentlyChangeThePhysicalOwnerOrder() {
         // 三条路共用同一组跨零站点，只有归属端点不同。固定有符号指纹顺序，独立检查两套归一器。
@@ -207,6 +214,7 @@ class CompilePreparationTest {
         var spans = new ArrayList<RoadSpan>();
         int i = 2;
         for (var type : SpanType.values()) {
+            if (type == SpanType.PROTECTED_GAP) continue;
             // 跨区块桥模板独立于长边夹具，其他跨度放在长边之后。
             int from = type == SpanType.BRIDGE ? 3 : 64 + 22 * i++;
             spans.add(new RoadSpan(stations.get(from).middlePos(), stations.get(from + 9).middlePos(), type));

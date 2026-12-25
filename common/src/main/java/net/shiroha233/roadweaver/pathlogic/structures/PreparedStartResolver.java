@@ -50,10 +50,14 @@ public final class PreparedStartResolver {
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(
             ServerLevel level, List<PreparedStartKey> starts, boolean trackInitialProgress,
             PrepareTiming timing) {
-        ThreadPoolManager.TaskRole role = trackInitialProgress && InitialGenManager.isActive()
-                ? ThreadPoolManager.TaskRole.INITIAL
-                : ThreadPoolManager.TaskRole.STRUCTURE;
+        ThreadPoolManager.TaskRole role = resolutionRole(null);
         return resolvePreparedStartsAsync(level, starts, trackInitialProgress, role, timing);
+    }
+
+    /** 角色取决于实际启动阶段，是否回写主界面进度不参与调度决策。 */
+    static ThreadPoolManager.TaskRole resolutionRole(ThreadPoolManager.TaskRole requested) {
+        return InitialGenManager.isActive() ? ThreadPoolManager.TaskRole.INITIAL
+                : requested == null ? ThreadPoolManager.TaskRole.STRUCTURE : requested;
     }
 
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(

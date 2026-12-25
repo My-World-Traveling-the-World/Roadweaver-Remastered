@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
+import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
@@ -39,7 +40,9 @@ final class RoadStructureFinalizer {
 
     static RoadData finish(Road owner, RoadData rd, TerrainSamplingCache cache, PathTerrainField terrain,
             StreamsReflowingCompat.SamplingSession streams, UnaryOperator<RoadData> buildIntent) {
-        return new StructureRepair(owner, rd, cache, terrain, streams, buildIntent).run();
+        try (var columns = OriginalColumnReadScope.open(owner.level)) {
+            return new StructureRepair(owner, rd, cache, terrain, streams, buildIntent).run();
+        }
     }
 
     /** 后一处绕行失败时，前一处已绕开的建筑不应重新变成缺口。两稿按各自站序复核。 */
@@ -124,11 +127,22 @@ final class RoadStructureFinalizer {
 
         /** 侧壁隐水可能未出现在表面水验中。先比较闭洞，整路复验失败仍保留原稿。 */
         private void recoverWetHalfOpen() {
-            rd = HalfOpenTunnelRecovery.recover(level, rd, cache, streams, closed ->
-                    !ConnectionDeletionService.shouldAbort(level, connection)
-                            && RoadPathCalculator.hasBuildableConstructionHeight(closed, level, cache)
-                            && FinalRoadWaterValidator.validate(level, closed, cache, streams).safe()
-                            && FinalRoadStructureValidator.validate(level, connection, closed, cache, streams).safe());
+            var recovered = new java.util.concurrent.atomic.AtomicReference<RoadData>();
+            var closed = HalfOpenTunnelRecovery.recover(level, rd, cache, streams, candidate -> {
+                if (ConnectionDeletionService.shouldAbort(level, connection)) return false;
+                var complete = recoverGaps(candidate);
+                if (complete == null) return false;
+                recovered.set(complete);
+                return true;
+            });
+            rd = recovered.get() == null ? closed : recovered.get();
+        }
+
+        /** 闭洞与建筑停铺共用完整稿复验，允许二者在同一条路上组合。 */
+        private boolean buildableWater(RoadData candidate) {
+            return !ConnectionDeletionService.shouldAbort(level, connection)
+                    && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
+                    && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe();
         }
 
         private void logCollision(int attempt, FinalRoadStructureValidator.Collision collision) {
@@ -268,15 +282,9 @@ final class RoadStructureFinalizer {
 
         private RoadData recoverGaps(RoadData candidate) {
             refreshPlanningSnapshot(candidate);
-            RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
+            RoadData gapped = FinalRoadStructureValidator.retainConstructionGaps(
                     level, connection, candidate, cache, streams);
-            if (gapped == null) {
-                // 桥隧等非普通路面只允许对实物建筑留缺口。
-                gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                        level, connection, candidate, cache, streams);
-            }
-            return gapped != null && FinalRoadWaterValidator.validate(level, gapped, cache, streams).safe()
-                    ? gapped : null;
+            return gapped != null && buildableWater(gapped) ? gapped : null;
         }
 
         private void refreshPlanningSnapshotIfNeeded() {

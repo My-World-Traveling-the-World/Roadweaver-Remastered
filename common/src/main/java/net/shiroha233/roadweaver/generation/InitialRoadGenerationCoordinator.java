@@ -32,12 +32,12 @@ final class InitialRoadGenerationCoordinator {
     private final ServerLevel level;
     private final WorldDataProvider provider;
     private boolean riversNotified;
-    private final ConnectionRecoveryBudget.Ledger recoveryBudgets =
-            new ConnectionRecoveryBudget.Ledger();
+    private final ConnectionRecoveryBudget.Ledger recoveryBudgets;
 
     InitialRoadGenerationCoordinator(ServerLevel level) {
         this.level = level;
         this.provider = WorldDataProvider.getInstance();
+        this.recoveryBudgets = TerrainSamplingSessions.forLevel(level).recoveryBudgets();
     }
 
     public static void blockUntilDoneInternal(ServerLevel level) {

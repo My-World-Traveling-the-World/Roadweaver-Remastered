@@ -44,6 +44,7 @@ class PrewarmGateWorkTest {
         boolean required = true;
         boolean ready;
         boolean failed;
+        boolean committed;
         String signature = "working";
         boolean reject;
         boolean throwOnSchedule;
@@ -55,6 +56,7 @@ class PrewarmGateWorkTest {
         @Override public boolean ready() { queries++; return ready; }
         @Override public boolean terminalFailure() { return failed; }
         @Override public String signature() { return signature; }
+        @Override public boolean startupCommitted() { return committed; }
         @Override public boolean schedule(Runnable task, long delayMillis) {
             if (throwOnSchedule) throw new RejectedExecutionException("stopped");
             if (reject) return false;
@@ -85,6 +87,25 @@ class PrewarmGateWorkTest {
         assertEquals(0, f.queries);
     }
 
+    @Test void committedCurrentStartupSkipsGraceButFailureAndUnreadyStillWin() {
+        Fixture published = new Fixture();
+        published.ready = published.committed = true;
+        var ready = published.start(0);
+        published.pollAt(0);
+        published.assertResolved(ready, PrewarmGateWork.Resolution.READY);
+        Fixture pending = new Fixture();
+        pending.committed = true;
+        var waiting = pending.start(0);
+        pending.pollAt(0);
+        assertFalse(waiting.isDone(), "提交信号不能代替实时就绪复核");
+        waiting.cancel(false);
+        Fixture failed = new Fixture();
+        failed.ready = failed.committed = failed.failed = true;
+        var stopped = failed.start(0);
+        failed.pollAt(0);
+        assertTrue(stopped.isCompletedExceptionally());
+        assertEquals(List.of(PrewarmGateWork.Resolution.WALL_FAILED), failed.resolutions);
+    }
     @Test void confirmedWallFailureStopsTheStartupChainOnTheNextPoll() {
         Fixture f = new Fixture();
         var gate = RoadStartupGate.await(() -> true, () -> f.ready, () -> f.start(10_000),

@@ -36,6 +36,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StructureRepairCandidateTest {
+    @Test
+    void anOccupiedFixedEndpointSkipsEquivalentSearchesAndPreservesTheRoadForGapRecovery() throws Exception {
+        var points = java.util.stream.IntStream.rangeClosed(0, 48)
+                .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        try (var scene = new RepairScene(Map.of(points.getFirst(), Blocks.STONE_BRICKS.defaultBlockState()),
+                (x, z) -> { reads.incrementAndGet(); return 64; }, points,
+                new BoundingBox(0, 64, 0, 0, 64, 0))) {
+            var result = scene.repair();
+            assertEquals(points, result.path());
+            assertEquals("occupied_fixed_endpoint", result.lastRejectionReason());
+            assertEquals(0, result.lastRejectedIndex());
+            assertEquals(points.getFirst(), result.lastRejectedCenter());
+            assertEquals(0, reads.get(), "固定端点不变的地表、隧道和多半径重搜没有可用解");
+        }
+    }
+
     @BeforeAll
     static void bootstrapMinecraft() {
         net.minecraft.SharedConstants.tryDetectVersion();

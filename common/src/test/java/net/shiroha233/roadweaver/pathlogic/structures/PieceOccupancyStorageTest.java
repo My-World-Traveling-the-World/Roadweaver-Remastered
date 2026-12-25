@@ -84,7 +84,7 @@ class PieceOccupancyStorageTest {
         assertEquals(expected, collisionShapes(occupancy));
         assertFalse(occupancy.intersects(20, 0, 0, 0, 0), "薄雪保持可清杂物语义");
         assertEquals(FallingCapOccupancy.AIR, occupancy.fallingCapOccupancyAt(20, 0, 0));
-        assertTrue(occupancy.intersectsSolid(15, 0, 0, 0), "无碰撞的火把分类保持原样");
+        assertFalse(occupancy.intersectsSolid(15, 0, 0, 0), "可清理火把不能作为建筑实体拒路");
         assertFalse(occupancy.intersects(15, 0, 0, 0, 0), "空形状不产生建筑碰撞");
     }
 

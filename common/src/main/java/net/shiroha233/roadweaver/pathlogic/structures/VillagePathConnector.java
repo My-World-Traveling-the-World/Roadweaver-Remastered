@@ -58,13 +58,13 @@ public final class VillagePathConnector {
                 for (int side = -1; side <= 1; side += 2) {
                     for (int offset = 1; offset <= radius; offset++) {
                         var cell = center.offset(-dz * offset * side, 0, dx * offset * side);
-                        if (blocked(cell, false)) {
+                        int shoulderY = surface.applyAsInt(cell.getX(), cell.getZ());
+                        if (shoulderY == Integer.MIN_VALUE) return road;
+                        if (blocked(cell.atY(shoulderY), false)) {
                             if (offset == 1) return road;
                             break;
                         }
                         if (!dry(cell)) return road;
-                        int shoulderY = surface.applyAsInt(cell.getX(), cell.getZ());
-                        if (shoulderY == Integer.MIN_VALUE) return road;
                         if (shoulderY != terrainY) {
                             if (offset == 1) return road;
                             break;

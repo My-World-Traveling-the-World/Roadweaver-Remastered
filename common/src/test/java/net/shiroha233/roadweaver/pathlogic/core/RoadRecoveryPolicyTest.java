@@ -125,6 +125,78 @@ final class RoadRecoveryPolicyTest {
     }
 
     @Test
+    void failedInitialSteepTrialsReturnQuotaAndPermissionsBeforeTheNextCandidate() throws Exception {
+        var road = sparseCorner();
+        var segments = road.roadSegmentList();
+        for (int outcome = 0; outcome < 3; outcome++) {
+            int resultKind = outcome;
+            ProfileCandidateScope.inRoadCandidate(() -> ProfileCandidateScope.inRoute(
+                    () -> false, Long.MAX_VALUE, () -> {
+                var failure = new ProfileConflict.Rejected(new ProfileConflict(
+                        ProfileConflict.Reason.CUT_BUDGET, 4, 0, 66, 65));
+                var session = new ProfileRecoverySession(road.width(), line -> { throw failure; },
+                        (line, conflict, accept) -> fail("额度耗尽后不再搜索"),
+                        (line, station, conflict, accept) -> fail("额度耗尽后不再搜索"),
+                        (profile, conflict) -> {}, new ProfileFootprintHeightRepair.Budget(0));
+                assertThrows(ProfileConflict.Rejected.class, () -> session.solve(segments, 0, line -> {
+                    shortGrade(0, false);
+                    ProfileCandidateScope.inRoute(() -> false, System.nanoTime() - 1L, () -> null);
+                    if (resultKind == 0) return null;
+                    if (resultKind == 1) throw failure;
+                    return RoadProfileRecovery.Profile.fromRoad(road);
+                }, false));
+                assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+                assertTrue(ProfileCandidateScope.gradeState().permissions().isEmpty());
+                return null;
+            }));
+        }
+    }
+
+    @Test
+    void failedMountainFallbackRestoresTheQuotaAfterItsFullWidthRecoveryFails() throws Exception {
+        var road = sparseCorner();
+        var attempts = new AtomicInteger();
+        ProfileCandidateScope.inRoadCandidate(() -> ProfileCandidateScope.inRoute(
+                () -> false, Long.MAX_VALUE, () -> {
+            var witness = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0,
+                    road.roadSegmentList().size() - 1, 160, 64);
+            var session = new ProfileRecoverySession(road.width(),
+                    line -> { throw new ProfileConflict.Rejected(witness); },
+                    (line, conflict, accept) -> {},
+                    (line, station, conflict, accept) -> {},
+                    (profile, conflict) -> {}, new ProfileFootprintHeightRepair.Budget(0));
+            assertThrows(ProfileConflict.Rejected.class, () -> session.solve(road.roadSegmentList(), 0, line -> {
+                attempts.incrementAndGet();
+                shortGrade(0, false);
+                ProfileCandidateScope.inRoute(() -> false, System.nanoTime() - 1, () -> null);
+                return RoadProfileRecovery.Profile.fromRoad(road);
+            }, false));
+            assertEquals(1, attempts.get(), "必须经过末尾高山锁高回落分支");
+            assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertTrue(ProfileCandidateScope.gradeState().permissions().isEmpty());
+            return null;
+        }));
+    }
+
+    @Test
+    void acceptedInitialSteepTrialKeepsItsQuotaAndPermission() {
+        var segments = java.util.stream.IntStream.range(0, 9).mapToObj(i ->
+                new RoadSegmentPlacement(new BlockPos(i, 64, 0), List.of(new BlockPos(i, 64, 0)))).toList();
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            var session = new ProfileRecoverySession(1, line -> {
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 4, 0, 66, 65));
+            }, (line, conflict, accept) -> fail(), (line, station, conflict, accept) -> fail(),
+                    (profile, conflict) -> fail(), new ProfileFootprintHeightRepair.Budget(0));
+            var result = session.solve(segments, 0, line -> new RoadProfileRecovery.Profile(
+                    line, List.of(), Arrays.stream(shortGrade(0, false)).boxed().toList()), true);
+            assertNotNull(result);
+            assertEquals(2, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertFalse(ProfileCandidateScope.gradeState().permissions().isEmpty());
+            return null;
+        });
+    }
+
+    @Test
     void sequentialAndNestedRepairsShareTheFirstDeadlineUntilCandidateExits() {
         long firstDeadline = System.nanoTime() + 1_000_000_000L;
         ProfileCandidateScope.inRoadCandidate(() -> {

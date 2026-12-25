@@ -521,20 +521,22 @@ final class CoarseRouteHandoffTest {
         var entry = new BlockPos(32, 79, 6);
         var exit = new BlockPos(63, 81, 18);
         var connection = new StructureConnection(from, to);
+        var attempts = new java.util.ArrayList<List<BlockPos>>();
         try {
             // 斜线出盒点与村中心、另一端的坐标投影都不同，不能围绕中心先解整段路。
             var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 8,
                     (a, b, width, level, cache, field, cfg) -> {
-                        assertEquals(entry, a);
-                        assertEquals(exit, b);
+                        attempts.add(List.of(a, b));
+                        assertFalse(first.isInside(a), "平面预比较必须从村界外的真实高程开始");
+                        assertFalse(last.isInside(b));
                         assertTrue(cfg.corridorBan().intersectsSegment(8, 0, 32, 0));
                         assertTrue(cfg.corridorBan().intersectsSegment(63, 18, 80, 18));
                         return PathResult.raw(List.of(a, new BlockPos(40, 80, 8), new BlockPos(48, 80, 16), b));
                     }, StreamsReflowingCompat.openSession(null))
                     .find(from, to, first, last, point -> dry(point.getX() == 32 ? 79 : 81), null, false));
             assertNotNull(draft.path());
-            assertEquals(entry, draft.path().getFirst());
-            assertEquals(exit, draft.path().getLast());
+            assertEquals(List.of(entry, exit), attempts.getFirst(), "首选仍是两村连线的精确出盒点");
+            assertTrue(attempts.contains(List.of(draft.path().getFirst(), draft.path().getLast())));
             assertEquals(0.0D, draft.deficit());
         } finally {
             RouteProfileTendency.clear(connection);
@@ -552,22 +554,22 @@ final class CoarseRouteHandoffTest {
         var donorVillage = new BoundingBox(62, 64, -8, 80, 96, 8);
         var entry = new BlockPos(32, 80, 0);
         var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        var attempts = new java.util.ArrayList<BlockPos>();
         try {
             var path = new VillageLandingSearch(null, connection, grid, null, terrain, 4,
                     (a, b, width, level, cache, field, cfg) -> {
-                        assertEquals(entry, a);
+                        attempts.add(a);
+                        assertFalse(sourceBox.isInside(a), "源村允许比较四侧入口");
                         assertEquals(pin, b);
                         assertEquals(82, field.height(b.getX(), b.getZ()));
                         assertTrue(cfg.corridorBan().intersectsSegment(16, 0, 32, 0));
                         assertTrue(cfg.corridorBan().intersectsSegment(61, 0, 64, 0));
                         return PathResult.raw(List.of(a, new BlockPos(44, 80, 0), new BlockPos(56, 81, 0), b));
                     }, StreamsReflowingCompat.openSession(null))
-                    .find(source.atY(80), pin, sourceBox, donorVillage, point -> {
-                        assertEquals(entry.atY(0), point.atY(0));
-                        return dry(80);
-                    }, checkpoint, true);
+                    .find(source.atY(80), pin, sourceBox, donorVillage, point -> dry(80), checkpoint, true);
             assertNotNull(path);
-            assertEquals(entry, path.getFirst());
+            assertEquals(entry, attempts.getFirst());
+            assertTrue(attempts.contains(path.getFirst()));
             assertEquals(pin, path.getLast());
         } finally {
             RouteProfileTendency.clear(connection);

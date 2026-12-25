@@ -146,6 +146,25 @@ class VillagePathConnectorTest {
     }
 
     @Test
+    void aLowerApproachChecksItsShoulderAtTheActualGroundHeight() {
+        var pathFloor = PATH.below();
+        var terminator = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(pathFloor, pathFloor.above()),
+                Map.of(pathFloor, Blocks.DIRT_PATH.defaultBlockState()));
+        // 此檐口在原入口净空顶以内，却高于下降接坡的实际净空顶。
+        var eave = PATH.south(4).east(2).atY(PlanningSnapshot.villageClearanceTop(68));
+        var house = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(eave, eave),
+                Map.of(eave, Blocks.STONE_BRICKS.defaultBlockState()));
+        var snapshot = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, terminator, house));
+        var connected = VillagePathConnector.connect(road(5, false), ROUTE, false, snapshot,
+                (x, z) -> z <= PATH.getZ() + 4 ? 67 : 68, (x, z) -> Water.dry(),
+                r -> RoadDataValidator.validateForPublication(r).valid());
+        assertEquals(19, connected.roadSegmentList().size());
+        var row = connected.roadSegmentList().stream()
+                .filter(station -> station.middlePos().equals(PATH.south(4).above())).findFirst().orElseThrow();
+        assertEquals(5, row.positions().size(), "真实接坡净空之上的檐口不能误裁路肩");
+    }
+
+    @Test
     void elevatedAndLowerVillagePathsConnectAcrossGradeLimitedApproaches() {
         for (int delta : List.of(-1, 1)) {
             var pathFloor = PATH.above(delta);

@@ -49,6 +49,8 @@ public final class ObstacleJudge {
      */
     public static boolean blocksPlanningObstacle(BlockPos pos, int horizontalClearance) {
         if (pos == null) return false;
+        // 圣域是空间保护，不受普通建筑软代价模式的放宽影响。
+        if (SanctuaryPlanningMask.blocks(pos, horizontalClearance)) return true;
         BuildingObstacleMode mode = StructureAvoidanceService.BUILDING_OBSTACLE_MODE.get();
         if (mode == BuildingObstacleMode.PENALTY) return false;
         if (StructureAvoidanceService.shouldAvoidPlanning(pos, horizontalClearance)) return true;
@@ -120,6 +122,7 @@ public final class ObstacleJudge {
     /** 返回拒绝规划样本的保护部件，保留原因而不改避让行为。 */
     public static String describePlanningCollision(BlockPos pos) {
         PlanningSnapshot snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
+        if (SanctuaryPlanningMask.blocks(pos, snapshot == null ? 0 : snapshot.roadRadius())) return "sanctuary";
         // 快照缺失或仅有空哨兵时单列诊断，避免误判为已核实无冲突。
         return StructureAvoidanceCache.isUsableSnapshot(snapshot)
                 ? snapshot.describeCollision(pos)

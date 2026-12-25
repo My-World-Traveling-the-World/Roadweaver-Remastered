@@ -16,7 +16,7 @@ public final class GreatWallPrewarmCompat {
     /** 默认等待有进展的长城完成；停滞或长期没有状态信号时才结束等待。 */
     public static final long DEFAULT_TIMEOUT_MILLIS = 0L;
     private static final long POLL_MILLIS = 250L;
-    // 长城在 request 之前可能短暂返回 ready，已安装时仍保留五秒宽限。
+    // 旧提供方在 request 之前可能短暂返回 ready，只有完整启动提交凭据可省略宽限。
     private static final long FIRST_READY_GRACE_MILLIS = 5_000L;
     private static final long STALL_WINDOW_MILLIS =
             Long.getLong("roadweaver.greatwallStallWindowMillis", 600_000L);
@@ -64,6 +64,7 @@ public final class GreatWallPrewarmCompat {
         @Override public boolean ready() { return isPrewarmComplete(); }
         @Override public boolean terminalFailure() { return GreatWallReadinessApi.isTerminalFailure(); }
         @Override public String signature() { return GreatWallReadinessApi.progressSignature(); }
+        @Override public boolean startupCommitted() { return GreatWallReadinessApi.isStartupCommitted(); }
     };
 
     // 测试只替换外部状态、时间和调度边界，生产决策和默认限制不另造一套。

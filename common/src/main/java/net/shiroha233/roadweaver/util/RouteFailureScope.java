@@ -37,7 +37,7 @@ public final class RouteFailureScope implements AutoCloseable {
     public static Reason classify(Throwable failure) {
         TaskFailures.rethrowIfCancelledOrFatal(failure);
         var cause = TaskFailures.unwrap(failure);
-        if (cause instanceof TimeoutException) return Reason.DEADLINE;
+        if (cause instanceof TimeoutException || cause instanceof RoadPlanningTimeoutException) return Reason.DEADLINE;
         if (cause instanceof RoadInputUnavailableException || cause instanceof IOException || cause instanceof UncheckedIOException)
             return Reason.MISSING_INPUT;
         return cause instanceof ProfileConflict.Rejected ? Reason.NO_FEASIBLE : Reason.ERROR;

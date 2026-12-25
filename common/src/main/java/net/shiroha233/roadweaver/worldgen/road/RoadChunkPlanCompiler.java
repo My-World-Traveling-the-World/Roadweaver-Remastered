@@ -311,7 +311,16 @@ public final class RoadChunkPlanCompiler {
             for (int i = RoadStationBounds.Selection.start(selection, run); i < end; i++) {
                 if (!isRenderable(placements.get(i)) || !isRenderable(placements.get(i + 1))) continue;
                 // 共用段和保护缺口两侧的过渡边也跳过填挖，洞身与路口留给隧道施工器开挖。
-                if (coversEdge(masks.reuse, i) || coversEdge(masks.gap, i)) continue;
+                if (coversEdge(masks.reuse, i)) continue;
+                if (coversEdge(masks.gap, i)) {
+                    // 相邻有效边的圆头和边坡也可能伸回缺口，须从最终列写入中扣除同一范围。
+                    var a = placements.get(i).middlePos();
+                    var b = placements.get(i + 1).middlePos();
+                    terrainStampExclusions.add(new RasterSegment(a.getX(), a.getZ(),
+                            targetAt(targetY, i, a.getY()), b.getX(), b.getZ(),
+                            targetAt(targetY, i + 1, b.getY()), halfWidth));
+                    continue;
+                }
                 if (!includeBridgeSegments && coversEdge(masks.bridge, i)) continue;
                 if (coversEdge(masks.tunnel, i) || masks.junction[i] || masks.junction[i + 1]) continue;
 

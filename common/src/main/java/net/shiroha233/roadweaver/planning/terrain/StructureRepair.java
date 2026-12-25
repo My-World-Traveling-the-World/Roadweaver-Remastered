@@ -11,12 +11,11 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import java.util.ArrayList;
 import java.util.List;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.describePlanningCollision;
 
 /**
  * 在有界切片内依次尝试地表、隧道和硬绕行，候选统一经过坡度、结构净空与长度接纳。
@@ -84,6 +83,8 @@ public final class StructureRepair {
                 if (!SearchBudgetPolicy.hasRecoveryTime()) break;
                 Violation conflict = findConflict(false);
                 if (conflict == null) break;
+                var fixedEndpoint = blockedFixedEndpoint(conflict);
+                if (fixedEndpoint != null) return fixedEndpoint;
                 BlockPos localCenter = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
                 // 补齐整个搜索圆的结构证据，再合并触及当前路幅的邻近冲突。
                 if (localCenter != null && localDetourBlocks > 0) {
@@ -97,7 +98,7 @@ public final class StructureRepair {
 
                 RepairWindow window;
                 AcceptedRepair accepted;
-                try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, bodyRadius)) {
+                try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                     window = new RepairWindow(conflict, slices);
                     accepted = window.findCandidate();
                 }
@@ -117,8 +118,29 @@ public final class StructureRepair {
             return new ExactStructureRepairOutcome(List.copyOf(working), null, -1, null);
         }
 
+        /** 固定三维端点的通行体积已被实物占据时，换搜索半径无法改变端点，交回上层保留局部缺口。 */
+        private ExactStructureRepairOutcome blockedFixedEndpoint(Violation conflict) {
+            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
+                var snapshot = ObstacleJudge.activeRoutingSnapshot();
+                if (snapshot == null) return null;
+                for (int index : new int[]{0, working.size() - 1}) {
+                    if (index < conflict.start() || index > conflict.end()) continue;
+                    var point = working.get(index);
+                    var collision = snapshot.findConstructionCollision(point.getX(), point.getZ(),
+                            point.getY(), point.getY() + 2, point.getY());
+                    if (collision == null) continue;
+                    AccurateGradeRepairPlanner.LOGGER.info(
+                            "【固定端点实物占用，保留可用稿交回缺口恢复】 [ROAD-LOCAL-ENDPOINT] reason=occupied_fixed_endpoint station={} pos={} owner={}",
+                            index, point, collision.owner());
+                    return new ExactStructureRepairOutcome(List.copyOf(working), point, index, "occupied_fixed_endpoint");
+                }
+                return null;
+            }
+        }
+
         private Violation findConflict(boolean expandCluster) {
-            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, bodyRadius)) {
+            // 快照已包含清障半径。显式列检查继续传本体半径，不能再把它附加到快照上。
+            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 Violation conflict = ConflictDetector.findFirstStructureConflict(working, bodyRadius);
                 return conflict != null && expandCluster
                         ? ConflictDetector.expandNearbyStructureCluster(working, conflict, bodyRadius, localDetourBlocks)
@@ -154,8 +176,8 @@ public final class StructureRepair {
                 center = first == null || last == null ? first : new BlockPos(
                         (first.getX() + last.getX()) / 2, (first.getY() + last.getY()) / 2,
                         (first.getZ() + last.getZ()) / 2);
-                box = planningCollisionBox(first, bodyRadius);
-                detail = describePlanningCollision(first, last);
+                box = ObstacleJudge.planningCollisionBox(first, bodyRadius);
+                detail = ObstacleJudge.describePlanningCollision(first, last);
             }
 
             AcceptedRepair findCandidate() {
@@ -238,7 +260,7 @@ public final class StructureRepair {
             BlockPos from = candidate.get(Math.max(0, structure.start()));
             BlockPos to = candidate.get(Math.max(0, Math.min(candidate.size() - 1, structure.end())));
             return "structure edge=" + structure.start() + ".." + structure.end() + " "
-                    + describePlanningCollision(from, to);
+                    + ObstacleJudge.describePlanningCollision(from, to);
         }
         return "rejected_by_acceptance_policy";
     }

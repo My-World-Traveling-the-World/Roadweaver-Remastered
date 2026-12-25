@@ -12,6 +12,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.junit.jupiter.api.*;
@@ -93,6 +94,32 @@ class CoarsePathTasksTest {
             }
             assertSame(ConfigService.get(), executor.submit(ConfigService::routeSettings).get(3, TimeUnit.SECONDS));
         }
+    }
+
+    @Test void actualCoarseSubmissionSharesTheConnectionLedgerAndDoesNotLeakItToTheWorker() throws Exception {
+        var constructor = ConnectionRecoveryBudget.Ledger.class
+                .getDeclaredConstructor(long.class, java.util.function.LongSupplier.class);
+        constructor.setAccessible(true);
+        var now = new AtomicLong(1_000L);
+        var ledger = constructor.newInstance(100L, (java.util.function.LongSupplier) now::get);
+        var edge = new StructureConnection(BlockPos.ZERO, new BlockPos(80, 10, 0));
+        var tasks = new CoarsePathTasks(workers);
+        try (var parent = ledger.open(edge)) {
+            long deadline = ConnectionRecoveryBudget.deadlineNanos();
+            assertEquals(deadline, tasks.submit(() ->
+                    ConnectionRecoveryBudget.deadlineNanos()).get(3, TimeUnit.SECONDS));
+            tasks.submit(() -> { now.addAndGet(40); return null; }).get(3, TimeUnit.SECONDS);
+        }
+        try (var nextPass = ledger.open(edge)) {
+            assertEquals(60L, ConnectionRecoveryBudget.remainingNanos(),
+                    "粗稿退出后的精修与下一批仅继承余额");
+        }
+        assertEquals(Long.MAX_VALUE, tasks.submit(() ->
+                ConnectionRecoveryBudget.remainingNanos()).get(3, TimeUnit.SECONDS));
+        var checked = new java.io.IOException("保留粗搜的受检失败");
+        var failure = assertThrows(ExecutionException.class, () ->
+                tasks.submit(() -> { throw checked; }).get(3, TimeUnit.SECONDS));
+        assertSame(checked, failure.getCause());
     }
 
     @Test void pathAndCheckedFailureAreDeliveredWithoutChangingResults() throws Exception {
@@ -360,6 +387,27 @@ class CoarsePathTasksTest {
         assertTrue(nextSibling.isCancelled());
         assertEquals(parallel, Thread.currentThread().isInterrupted());
         Thread.interrupted();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void aRealSnapshotWaitTimeoutOnlyFailsItsOwnRoute(boolean parallel) {
+        var snapshot = new CompletableFuture<Void>() {
+            @Override public Void get(long timeout, TimeUnit unit) throws TimeoutException {
+                throw new TimeoutException("模拟专用快照线程停滞");
+            }
+        };
+        var failure = assertThrows(net.shiroha233.roadweaver.util.RoadPlanningTimeoutException.class,
+                () -> net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.awaitPlanningSnapshot(snapshot));
+        assertTrue(snapshot.isCancelled());
+        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.DEADLINE,
+                net.shiroha233.roadweaver.util.RouteFailureScope.classify(failure));
+        var sibling = CompletableFuture.completedFuture(PATH);
+        var batch = CoarsePathTasks.collect(twoPaths(CompletableFuture.failedFuture(failure), sibling),
+                180_000L, true, parallel, ignored -> fail());
+        assertEquals(Map.of("sibling", PATH), batch.finished());
+        assertEquals(Set.of("first"), batch.failed());
+        assertFalse(Thread.currentThread().isInterrupted());
+        assertFalse(sibling.isCancelled());
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

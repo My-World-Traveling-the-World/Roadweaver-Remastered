@@ -83,6 +83,23 @@ final class RoadChunkDensityRasterTest {
     }
 
     @Test
+    void neighboringEdgeCapsCannotFillOrCarveBackIntoAProtectedEndpointGap() {
+        var original = road(1, 4, -14, -8, 2, 0, 12, 64, 0, null);
+        for (boolean reverse : List.of(false, true)) {
+            var stations = reverse ? original.roadSegmentList().reversed() : original.roadSegmentList();
+            var gap = new RoadSpan(new BlockPos(-14, 64, -8), new BlockPos(-14, 64, -8),
+                    SpanType.PROTECTED_GAP, "building-protection");
+            var road = new RoadData(4, 1, List.of(), List.of(), stations, List.of(gap),
+                    original.targetY(), 1, 2);
+            var stamp = stamp(road);
+            assertEquals(Integer.MIN_VALUE, stamp.targetY(2, 8));
+            assertEquals(0.0D, stamp.density(-14, 62, -8), "停铺处不能被相邻边的填方圆头覆盖");
+            assertEquals(0.0D, stamp.density(-14, 66, -8), "停铺处不能被相邻边的清障圆头开挖");
+            assertTrue(stamp.density(-4, 62, -8) > 0, "缺口范围以外仍有正常施工");
+        }
+    }
+
+    @Test
     void equalWeightsKeepTheFirstCanonicalRoadEvenWhenInputOrderIsReversed() {
         RoadData low = road(30, 4, -18, -8, 2, 0, 11, 64, 0, null);
         RoadData high = road(40, 4, -18, -8, 2, 0, 11, 77, 0, null);

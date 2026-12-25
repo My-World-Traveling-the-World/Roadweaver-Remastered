@@ -99,6 +99,43 @@ public final class FinalRoadStructureValidator {
         return retainLocalizedSurfaceGaps(snapshot, road, context);
     }
 
+    /** 普通路和桥隧碰撞在同一稿内结算，避免两套恢复互相要求对方先无冲突。 */
+    public static RoadData retainConstructionGaps(ServerLevel level, StructureConnection connection,
+            RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        if (level == null || road == null || cache == null) return null;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return road;
+        var snapshot = snapshotForRoad(level, connection, road);
+        var sampler = cache.getAccurateSampler(level);
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
+                prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
+        return retainConstructionGaps(snapshot, road, context, collision ->
+                StructureAvoidanceService.isVerifiedBuildingCollision(level, connection, collision.owner(),
+                        collision.position(), collision.minY(), collision.maxY()));
+    }
+
+    static RoadData retainConstructionGaps(PlanningSnapshot snapshot, RoadData road,
+            RoadConstructionVolumePlanner.Context context, java.util.function.Predicate<Collision> verified) {
+        RoadData current = road;
+        var checks = new VolumeRechecks(snapshot, context);
+        while (true) {
+            var gaps = new LocalizedSurfaceGaps(current);
+            boolean complete = RoadConstructionVolumePlanner.visitForStructures(current, context, snapshot, volume -> {
+                if (!isRoadBodyVolume(volume.kind())) return true;
+                var hit = checks.find(volume);
+                if (hit == null || gaps.record(hit)) return true;
+                if (!verified.test(hit)) return false;
+                gaps.hit.set(hit.segmentIndex());
+                return true;
+            }, null);
+            if (!complete) return null;
+            if (gaps.hit.isEmpty()) return RoadDataValidator.validateFinalRoad(current).valid() ? current : null;
+            var candidate = gaps.finish();
+            if (candidate == null) return null;
+            current = smoothProtectedGapApproaches(candidate);
+            if (!RoadDataValidator.validateFinalRoad(current).valid()) return null;
+        }
+    }
+
     /** 合路、村口接驳和局修均可能移动最终足迹，终验统一先补齐实际路径的保护证据。 */
     private static PlanningSnapshot snapshotForRoad(ServerLevel level, StructureConnection connection, RoadData road) {
         StructureConnection owner = connection;

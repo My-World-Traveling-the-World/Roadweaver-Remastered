@@ -13,6 +13,7 @@ final class PrewarmGateWork {
         boolean ready();
         boolean terminalFailure();
         String signature();
+        default boolean startupCommitted() { return false; }
     }
 
     @FunctionalInterface
@@ -67,7 +68,7 @@ final class PrewarmGateWork {
             return;
         }
         if (probe.ready()) {
-            if (elapsed >= nanos(limits.firstReadyGraceMillis())) finish(Resolution.READY);
+            if (probe.startupCommitted() || elapsed >= nanos(limits.firstReadyGraceMillis())) finish(Resolution.READY);
             else arm(limits.pollMillis());
             return;
         }

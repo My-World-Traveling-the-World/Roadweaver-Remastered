@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import org.slf4j.LoggerFactory;
 
-/** 台账由开局协调器持有，单路任务退出结算，世界与新一轮规划之间不共享全局状态。 */
+/** 开局地形会话持有连接台账，粗稿、精修与后台续建按同一连接结算，换世界后释放。 */
 public final class ConnectionRecoveryBudget implements AutoCloseable {
     public static final class Ledger {
         private final ConcurrentHashMap<PlannedPathKey, Account> connections = new ConcurrentHashMap<>();
@@ -106,6 +106,23 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
             try {
                 if (captured.closed) throw new CancellationException("所属连接恢复任务已结束");
                 return work.get();
+            } finally {
+                if (previous == null) CURRENT.remove();
+                else CURRENT.set(previous);
+            }
+        };
+    }
+
+    /** 粗搜池的 Callable 保留受检异常，也继承同一连接的恢复作用域。 */
+    public static <T> java.util.concurrent.Callable<T> propagateChecked(java.util.concurrent.Callable<T> work) {
+        var captured = CURRENT.get();
+        if (captured == null) return work;
+        return () -> {
+            var previous = CURRENT.get();
+            CURRENT.set(captured);
+            try {
+                if (captured.closed) throw new CancellationException("所属连接恢复任务已结束");
+                return work.call();
             } finally {
                 if (previous == null) CURRENT.remove();
                 else CURRENT.set(previous);

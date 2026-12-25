@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -104,7 +105,7 @@ public final class LoadedRoadFluids {
         } else {
             for (int first = 0; first < requests.size(); first += CHUNKS_PER_TASK) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException("已加载流体快照等待中断");
-                if (System.nanoTime() >= deadline) throw new CancellationException("已加载流体快照超时");
+                if (System.nanoTime() >= deadline) throw new RoadPlanningTimeoutException("已加载流体快照超时");
                 var batch = requests.subList(first, Math.min(first + CHUNKS_PER_TASK, requests.size()));
                 long queuedAt = System.nanoTime();
                 var future = new CompletableFuture<ReadBatch>();
@@ -129,7 +130,7 @@ public final class LoadedRoadFluids {
                     throw new CancellationException("已加载流体快照等待中断");
                 } catch (TimeoutException timeout) {
                     future.cancel(false);
-                    throw new CancellationException("已加载流体快照超时");
+                    throw new RoadPlanningTimeoutException("已加载流体快照超时");
                 } catch (ExecutionException failure) {
                     throw new IllegalStateException("读取已加载道路流体失败", failure.getCause());
                 }

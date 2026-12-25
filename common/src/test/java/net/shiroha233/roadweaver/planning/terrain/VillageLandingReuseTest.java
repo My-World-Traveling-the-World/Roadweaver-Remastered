@@ -35,14 +35,16 @@ final class VillageLandingReuseTest {
         Bootstrap.bootStrap();
     }
 
-    @Test void unchangedVillageInputsReuseTheCompleteDraftAfterCheckingOneBoundaryColumn() {
+    @Test void unchangedVillageInputsReuseTheCompleteDraftAfterCheckingAllComparedBoundaryColumns() {
         var run = new Run();
         var first = run.find(false);
+        int searches = run.searches.get(), samples = run.samples.get();
+        assertEquals(4, run.faces.size(), "四方向先参加平面质量比较");
         assertEquals(first, run.find(true));
         assertEquals(first, run.find(true));
         assertEquals(1, run.comparisons.get());
-        assertEquals(1, run.searches.get());
-        assertEquals(3, run.samples.get(), "每批只确认实际使用的首选列");
+        assertEquals(searches, run.searches.get(), "已比较的平面稿与正式恢复共用求解结果");
+        assertEquals(3 * samples, run.samples.get(), "每批核对所有参与比较的准确列");
         assertEquals(2, run.memo.draftHits());
         assertFalse(run.memo.retainedInputsMatch(run.edge.from(), run.edge.to(), run.protection, 1,
                 ignored -> true, run.terrain),
@@ -92,53 +94,62 @@ final class VillageLandingReuseTest {
     @Test void changedAccurateHeightAndWetnessSelectTheCurrentVillageEntrance() {
         var run = new Run();
         var initial = run.find(false);
+        int searches = run.searches.get();
         run.height = 68;
         var raised = run.find(true);
-        assertEquals(initial.getFirst().atY(68), raised.getFirst());
+        assertNotEquals(initial.getFirst().atY(68), raised.getFirst(), "首选抬高后优先采用更平缓的侧向入口");
+        assertEquals(64, raised.getFirst().getY());
         assertEquals(raised, run.find(true));
-        assertEquals(2, run.searches.get());
+        assertEquals(2 * searches, run.searches.get());
         run.wet = true;
         var drySide = run.find(true);
-        assertNotEquals(raised.getFirst(), drySide.getFirst(), "变湿的入口应重新比较其他村界");
+        assertNotEquals(run.direct, drySide.getFirst().atY(0), "变湿的首选入口不能恢复旧稿");
         assertEquals(64, drySide.getFirst().getY());
         assertEquals(drySide, run.find(true));
         assertEquals(3, run.comparisons.get());
-        assertEquals(3, run.searches.get());
+        assertEquals(3 * searches, run.searches.get());
     }
 
     @Test void theOtherVillagesAccurateExitHeightAlsoBelongsToTheDraftIdentity() {
         var run = new Run();
         run.secondVillage = new BoundingBox(84, 55, -7, 104, 90, 4);
         var initial = run.find(false);
+        int searches = run.searches.get(), samples = run.samples.get();
         run.exitHeight = 68;
         var raised = run.find(true);
-        assertEquals(initial.getLast().atY(68), raised.getLast());
+        assertNotEquals(initial.getLast().atY(68), raised.getLast(), "出口抬高后重新比较对侧村界");
+        assertEquals(64, raised.getLast().getY());
         assertEquals(raised, run.find(true));
-        assertEquals(2, run.searches.get());
-        assertEquals(6, run.samples.get(), "两端村界每批各确认一列");
+        assertEquals(2 * searches, run.searches.get());
+        assertTrue(run.samples.get() >= 3 * samples, "两端所有比较列都须随批确认");
     }
 
     @Test void aPreviouslyRejectedWetFaceIsReconsideredWhenItBecomesDry() {
         var run = new Run();
         run.wet = true;
         var alternative = run.find(false);
+        int searches = run.searches.get();
         assertNotEquals(run.direct, alternative.getFirst().atY(0));
         run.wet = false;
         var direct = run.find(true);
         assertEquals(run.direct, direct.getFirst().atY(0), "完整身份须包括曾经淘汰的首选列");
         assertEquals(direct, run.find(true));
-        assertEquals(2, run.searches.get());
+        assertEquals(2 * searches, run.searches.get());
     }
 
     @Test void unavailableBoundaryColumnsKeepOtherCompletedCandidatesWithoutPublishingAWholeDraft() {
         var run = new Run();
         run.find(false);
+        int searches = run.searches.get();
         run.unavailable = true;
         var alternative = run.find(true);
+        int secondSearches = run.searches.get();
         assertNotNull(alternative);
         assertEquals(alternative, run.find(true));
+        assertEquals(secondSearches, run.searches.get(), "第三批只复核入口证据，已完成平面候选不重搜");
         assertEquals(3, run.comparisons.get(), "缺列时每批仍需重新确认村口");
-        assertEquals(2, run.searches.get(), "其他已完成村口仍按准确入口身份复用");
+        assertTrue(run.searches.get() <= searches + 5,
+                "缺失首选列只触发一次新比较，下一批复用其他入口的平面求解");
         assertEquals(0, run.memo.draftHits());
         run.unavailable = false;
         var restored = run.find(true);
@@ -150,12 +161,13 @@ final class VillageLandingReuseTest {
     @Test void waterOrConfigurationChangesCannotReuseAnEarlierVillageDraft() {
         var run = new Run();
         run.find(false);
+        int searches = run.searches.get();
         run.water++;
         run.find(true);
         run.config = "step4-new-cost";
         run.find(true);
         run.find(true);
-        assertEquals(3, run.searches.get());
+        assertEquals(3 * searches, run.searches.get());
         assertEquals(1, run.memo.draftHits());
     }
 

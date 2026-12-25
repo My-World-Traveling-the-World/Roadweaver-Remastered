@@ -578,7 +578,10 @@ public final class AboveColumnClearer {
 
     public static boolean isCapClutter(BlockState state) {
         return state != null
-                && (state.getBlock() instanceof BushBlock || state.getBlock() instanceof SnowLayerBlock);
+                && !state.hasBlockEntity()
+                && (state.getBlock() instanceof BushBlock || state.getBlock() instanceof SnowLayerBlock
+                || state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH)
+                || state.is(Blocks.SOUL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH));
     }
 
     public static boolean isFallingBlock(BlockState state) {

@@ -39,6 +39,7 @@ final class VillageLandingSearch {
     private final Pathfinder pathfinder;
     private final StreamsReflowingCompat.SamplingSession rivers;
     private final VillageLandingInputs boundaryInputs;
+    private final java.util.Map<VillageApproach, RawPathSearch.CandidateSearch> candidates = new java.util.HashMap<>();
 
     VillageLandingSearch(ServerLevel level, StructureConnection connection, PathfindingCostConfig config,
             TerrainSamplingCache cache, PathTerrainField terrain, int step, Pathfinder pathfinder,
@@ -82,14 +83,6 @@ final class VillageLandingSearch {
         if (entries.preferred() == null || exits.preferred() == null) return null;
         var original = new VillageApproach(start, end);
         var preferred = new VillageApproach(entries.preferred(), exits.preferred());
-        Function<VillageApproach, LandingDraft> search = approach -> searchLanding(first, last, approach, fixedEnd,
-                entries.isWet(approach.entry()), exits.isWet(approach.exit()));
-
-        var best = search.apply(preferred);
-        // 此时村界禁入、地形模式与桥隧倾向已确定，其他入口耗尽预算时仍可将草稿交给精修。
-        if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
-        if (best.buildable()) return publishLanding(original, best);
-
         var alternatives = new ArrayList<VillageApproach>();
         var exitOptions = exits.options().get();
         for (BlockPos entry : entries.options().get()) {
@@ -100,8 +93,6 @@ final class VillageLandingSearch {
                 }
             }
         }
-        if (alternatives.isEmpty()) return publishLanding(original, best);
-
         // 只按必需行程的下界排序。超过直线的爬升或下降仍可盘山或走上坡隧道。
         var appearance = ConfigService.routeSettings().roadAppearance();
         boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
@@ -114,30 +105,46 @@ final class VillageLandingSearch {
         var seenExits = new java.util.HashSet<Integer>();
         seenEntries.add(face(preferred.entry(), first));
         seenExits.add(face(preferred.exit(), exitVillage));
+        var selected = new ArrayList<VillageApproach>();
+        selected.add(preferred);
         for (int i = 0; i < EXTRA_LANDING_ATTEMPTS && !alternatives.isEmpty(); i++) {
             // 昂贵恢复停止后仍比较其他方向的粗走廊，不能把首个村口冻结成唯一入口。
             TaskFailures.throwIfInterrupted();
-            int selected = 0, novelty = -1;
+            int selectedIndex = 0, novelty = -1;
             for (int j = 0; j < alternatives.size(); j++) {
                 var option = alternatives.get(j);
                 int score = (seenEntries.contains(face(option.entry(), first)) ? 0 : 1)
                         + (seenExits.contains(face(option.exit(), exitVillage)) ? 0 : 1);
-                if (score > novelty) { selected = j; novelty = score; }
+                if (score > novelty) { selectedIndex = j; novelty = score; }
             }
-            var approach = alternatives.remove(selected);
+            var approach = alternatives.remove(selectedIndex);
             seenEntries.add(face(approach.entry(), first));
             seenExits.add(face(approach.exit(), exitVillage));
-            var candidate = search.apply(approach);
-            if (candidate.buildable()) {
-                if (checkpoint != null) checkpoint.offer(candidate.draft(), candidate.tendency());
-                return publishLanding(original, candidate);
-            }
-            // 坡度预检失败也能把已找到的走廊交给精修。因此空稿不能和未知坡度的有效走廊打平。
-            if (candidate.draft().path() != null
-                    && (best.draft().path() == null || candidate.deficit() < best.deficit())) {
+            selected.add(approach);
+        }
+        var previews = new ArrayList<LandingDraft>();
+        for (var approach : selected) {
+            TaskFailures.throwIfInterrupted();
+            var preview = searchLanding(first, last, approach, fixedEnd,
+                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), true);
+            previews.add(preview);
+            if (checkpoint != null) checkpoint.offer(preview.draft(), preview.tendency());
+        }
+        previews.sort(LANDING_ORDER);
+        var best = previews.getFirst();
+        if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+        // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
+        for (var preview : previews) {
+            TaskFailures.throwIfInterrupted();
+            if (!SearchBudgetPolicy.hasRecoveryTime()) break;
+            var approach = preview.approach();
+            var candidate = searchLanding(first, last, approach, fixedEnd,
+                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), false);
+            if (LANDING_ORDER.compare(candidate, best) <= 0) {
                 best = candidate;
                 if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
             }
+            if (candidate.buildable()) return publishLanding(original, candidate);
         }
         return publishLanding(original, best);
     }
@@ -158,18 +165,49 @@ final class VillageLandingSearch {
         }
     }
 
-    private record LandingDraft(VillageApproach approach, RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency) {
+    private static final Comparator<LandingDraft> LANDING_ORDER = Comparator
+            .comparing((LandingDraft value) -> value.draft().path() == null)
+            .thenComparing(LandingDraft::blocked)
+            .thenComparingDouble(LandingDraft::deficit)
+            .thenComparingDouble(value -> value.quality().maxGrade())
+            .thenComparingDouble(value -> value.quality().gradeEnergy())
+            .thenComparingDouble(value -> value.quality().detour())
+            .thenComparingDouble(value -> value.quality().length());
+
+    private record PathQuality(double maxGrade, double gradeEnergy, double detour, double length) {
+        static PathQuality of(List<BlockPos> path) {
+            if (path == null || path.size() < 2)
+                return new PathQuality(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 0);
+            double max = 0, energy = 0, length = 0;
+            for (int i = 1; i < path.size(); i++) {
+                var a = path.get(i - 1);
+                var b = path.get(i);
+                double run = Math.hypot((double) b.getX() - a.getX(), (double) b.getZ() - a.getZ());
+                double rise = Math.abs((double) b.getY() - a.getY());
+                max = Math.max(max, run == 0 ? (rise == 0 ? 0 : Double.POSITIVE_INFINITY) : rise / run);
+                energy += run == 0 ? rise : rise * rise / run;
+                length += run;
+            }
+            var a = path.getFirst();
+            var b = path.getLast();
+            double chord = Math.hypot((double) b.getX() - a.getX(), (double) b.getZ() - a.getZ());
+            return new PathQuality(max, energy, length / Math.max(1, chord), length);
+        }
+    }
+
+    private record LandingDraft(VillageApproach approach, RawPathSearch.Draft draft,
+            RouteProfileTendency.Tendency tendency, boolean blocked, PathQuality quality) {
         double deficit() { return draft.path() == null ? Double.POSITIVE_INFINITY : draft.deficit(); }
-        boolean buildable() { return deficit() == 0.0D; }
+        boolean buildable() { return deficit() == 0.0D && !blocked; }
     }
 
     private LandingDraft searchLanding(BoundingBox first, BoundingBox last,
-            VillageApproach approach, boolean fixedEnd, boolean wetEntry, boolean wetExit) {
+            VillageApproach approach, boolean fixedEnd, boolean wetEntry, boolean wetExit, boolean preview) {
         var entry = approach.entry();
         var exit = approach.exit();
         var tendency = RouteProfileTendency.get(connection);
         if (approach.sameColumn())
-            return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency);
+            return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency, true, PathQuality.of(null));
 
         var villageBan = CorridorBan.villageBoxes(first, last);
         var routeConfig = config;
@@ -187,9 +225,10 @@ final class VillageLandingSearch {
         long started = System.nanoTime();
         try {
             var key = new InitialBandSolveReuse.Landing(entry, exit, wetEntry, wetExit);
-            var draft = RawPathSearch.measureLanding(connection, key, () -> new RawPathSearch.CandidateSearch(
-                    level, connection, candidateConfig, cache, candidateTerrain, entry, exit, step, pathfinder, rivers)
-                    .searchCandidate());
+            var candidate = candidates.computeIfAbsent(approach, ignored -> new RawPathSearch.CandidateSearch(
+                    level, connection, candidateConfig, cache, candidateTerrain, entry, exit, step, pathfinder, rivers));
+            var draft = preview ? RawPathSearch.measurePlanarLanding(candidate::searchPlanarCandidate)
+                    : RawPathSearch.measureLanding(connection, key, candidate::searchCandidate);
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new RawPathSearch.Draft(null, 0);
             if (draft.path() != null && (wetEntry || wetExit) && draft.deficit() == 0.0D) {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。
@@ -199,7 +238,8 @@ final class VillageLandingSearch {
                     connection.from(), connection.to(), entry, exit, face(entry, first), face(exit, fixedEnd ? null : last),
                     (System.nanoTime() - started) / 1_000_000L,
                     draft.path() == null ? "no_path" : draft.deficit() == 0.0D ? "ready" : "needs_profile", draft.deficit());
-            return new LandingDraft(approach, draft, RouteProfileTendency.get(connection));
+            return new LandingDraft(approach, draft, RouteProfileTendency.get(connection),
+                    candidate.hasStructureProblem(), PathQuality.of(draft.path()));
         } finally {
             // 未入选的路线不能把桥隧倾向留给后续精修。
             RouteProfileTendency.set(connection, tendency);

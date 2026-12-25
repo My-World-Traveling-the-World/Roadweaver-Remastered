@@ -5,6 +5,7 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.WorldGenLevel;
@@ -109,10 +110,12 @@ public final class SegmentPaver {
                 .pave(request.segment(), request.station(), request.grade(), request.openCut(), request.tunnelPavement());
     }
 
-    /** 只保留真实材质及半砖形状相符的既有底层，禁止用受保护实体方块冒充定稿铺面。 */
+    /** 保留可平接的原村道，其他受保护底层须与定稿材质及半砖形状相符。 */
     static boolean protectedRoadbedFits(BlockState existing, List<BlockState> materials,
             List<BlockState> slabs, boolean baseSlab) {
-        if (!existing.getFluidState().isEmpty()) return false;
+        if (!existing.getFluidState().isEmpty() || existing.hasBlockEntity()) return false;
+        // 原村道低于整格 1/16，仍可步行平接。半砖底层不能借此获得整格高度。
+        if (!baseSlab && existing.is(Blocks.DIRT_PATH)) return true;
         boolean fullBlock = net.minecraft.world.level.block.Block.isShapeFullBlock(existing.getCollisionShape(
                 net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
         if (!baseSlab || slabs == null || slabs.isEmpty()) return fullBlock && materials.contains(existing);

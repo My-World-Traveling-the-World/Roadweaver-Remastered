@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
@@ -349,7 +350,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             StructureConnection edge, DraftCheckpoint checkpoint) {
         RawPathSearch.Draft solve(CoarseTerrainRegion terrain, Supplier<List<BlockPos>> search) {
             // 同一连接的换村口、接坡和扩廊共用恢复预算；预算耗尽仍交接已有粗稿。
-            try (var recovery = ConnectionRecoveryBudget.begin()) {
+            boolean startup = request.initialSolvePass() != InitialSolvePass.NONE
+                    || InitialGenManager.isActive();
+            try (var recovery = startup
+                    ? TerrainSamplingSessions.forLevel(request.level()).recoveryBudgets().open(edge)
+                    : ConnectionRecoveryBudget.begin()) {
                 boolean capture = request.initialSolvePass() == InitialSolvePass.CAPTURE;
                 var missing = terrain.new MissingTiles(MAX_FRONTIER_TILES);
                 long started = System.nanoTime();

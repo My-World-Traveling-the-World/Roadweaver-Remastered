@@ -28,6 +28,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -83,7 +84,7 @@ public final class PathMetricsOps {
         } catch (java.util.concurrent.TimeoutException timedOut) {
             result = "timeout";
             future.cancel(true);
-            throw new CancellationException("Road structure-corridor prediction timed out");
+            throw new RoadPlanningTimeoutException("道路结构走廊快照等待超时");
         } catch (InterruptedException interrupted) {
             result = "interrupted";
             future.cancel(true);

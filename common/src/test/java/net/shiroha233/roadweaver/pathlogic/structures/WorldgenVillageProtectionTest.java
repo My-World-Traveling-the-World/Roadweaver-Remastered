@@ -25,6 +25,32 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 施工时用已解码的模板验证村口占地，区块查询和挖填快照必须认出同一处建筑。 */
 class WorldgenVillageProtectionTest {
     @Test
+    void constructionChecksTheActualSanctuaryColumnInsteadOfItsChunkCenter() {
+        var sanctuary = net.minecraft.core.Holder.Reference.createStandAlone(
+                new net.minecraft.core.HolderOwner<net.minecraft.world.level.biome.Biome>() {},
+                ResourceKey.create(net.minecraft.core.registries.Registries.BIOME,
+                        net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                                "plaincraft_erdtree_sanctuary", "test")));
+        var ordinary = net.minecraft.core.Holder.Reference.createStandAlone(
+                new net.minecraft.core.HolderOwner<net.minecraft.world.level.biome.Biome>() {},
+                net.minecraft.world.level.biome.Biomes.PLAINS);
+        for (int protectedX : List.of(0, 8)) {
+            var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getLevel" -> null;
+                        case "getBiome" -> (((BlockPos) args[0]).getX() >> 2) == (protectedX >> 2) ? sanctuary : ordinary;
+                        case "getBlockState" -> Blocks.AIR.defaultBlockState();
+                        default -> throw new AssertionError("未声明的世界访问 " + method.getName());
+                    });
+            assertTrue(net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety.isProtectedColumn(
+                    world, new BlockPos(protectedX, 80, 1)));
+            assertFalse(net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety.isProtectedColumn(
+                    world, new BlockPos(5, 80, 1)), "同块内另一普通群系列允许施工");
+        }
+    }
+
+    @Test
     void unknownStructureSnapshotDoesNotBlockWorldgenDecoration() throws Exception {
         var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
@@ -128,6 +154,73 @@ class WorldgenVillageProtectionTest {
             scene.assertProtected(path.south(2).above(), false);
             scene.assertProtected(path.south(3), false);
             assertFalse(WorldgenAvoidance.shouldAvoidPrepared(scene.level, path.south().above(), scene.road));
+        }
+    }
+
+    @Test
+    void looseTorchesDoNotProtectTheRoadButTheirSupportsAndContainersStillDo() throws Exception {
+        var torch = new BlockPos(1073, 68, -1158);
+        var owner = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");
+        try (var scene = new Scene(owner, torch, Map.of(
+                torch, Blocks.TORCH.defaultBlockState(),
+                torch.east(), Blocks.SOUL_WALL_TORCH.defaultBlockState(),
+                torch.below(), Blocks.COBBLESTONE_WALL.defaultBlockState(),
+                torch.west(), Blocks.CHEST.defaultBlockState()))) {
+            scene.assertProtected(torch, false);
+            scene.assertProtected(torch.east(), false);
+            scene.assertProtected(torch.below(), true);
+            scene.assertProtected(torch.west(), true);
+        }
+    }
+
+    @Test
+    void actualPaverPreservesEndpointVillagePathInNaturalAndArtificialRoads() throws Exception {
+        var floor = new BlockPos(1073, 67, -1158);
+        var owner = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");
+        for (int roadType : List.of(0, 1)) {
+            for (boolean halfStep : List.of(false, true)) {
+                try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState()))) {
+                    var writes = new java.util.HashMap<BlockPos, BlockState>();
+                    var biome = net.minecraft.core.Holder.direct(
+                            new net.minecraft.world.level.biome.Biome.BiomeBuilder()
+                                    .hasPrecipitation(true).temperature(0.8F).downfall(0.4F)
+                                    .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
+                                            .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
+                                    .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY)
+                                    .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY).build());
+                    var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                            getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
+                            (proxy, method, args) -> switch (method.getName()) {
+                                case "getLevel" -> scene.level;
+                                case "getBiome" -> biome;
+                                case "getMinBuildHeight" -> -64;
+                                case "getMaxBuildHeight" -> 320;
+                                case "getSeaLevel" -> 63;
+                                case "hasChunk" -> true;
+                                case "getFluidState" -> net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+                                case "getHeight" -> floor.getY() + 1;
+                                case "getBlockState" -> writes.getOrDefault(args[0],
+                                        floor.equals(args[0]) ? Blocks.DIRT_PATH.defaultBlockState() : Blocks.AIR.defaultBlockState());
+                                case "isEmptyBlock" -> !floor.equals(args[0]) && !writes.containsKey(args[0]);
+                                case "setBlock" -> { writes.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]); yield true; }
+                                default -> throw new AssertionError("未声明的世界访问 " + method.getName());
+                            });
+                    var surface = floor.above();
+                    var refusals = new java.util.HashMap<Integer, String>();
+                    var segment = new net.shiroha233.roadweaver.core.model.RoadSegmentPlacement(surface, List.of(surface));
+                    var grade = new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.SegmentGrade(
+                            new int[]{surface.getY()}, new int[]{surface.getY()}, false, true, halfStep);
+                    var road = new RoadData(1, roadType, List.of(), List.of(), List.of(segment), List.of(),
+                            List.of(surface.getY()), scene.road.ownerA2dKey(), scene.road.ownerB2dKey());
+                    var request = new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PaveRequest(
+                            road, segment, 0, List.of(surface), new int[]{surface.getY()}, grade, roadType,
+                            List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                            net.minecraft.util.RandomSource.create(1), new net.shiroha233.roadweaver.config.ModConfig(),
+                            refusals, false, false, null);
+                    assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(world, request), refusals::toString);
+                    assertFalse(writes.containsKey(floor), "村道保持原高程与材质");
+                }
+            }
         }
     }
 

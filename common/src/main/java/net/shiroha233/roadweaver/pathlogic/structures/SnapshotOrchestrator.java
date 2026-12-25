@@ -120,17 +120,9 @@ public final class SnapshotOrchestrator {
         });
     }
 
-    /** 单个圆域结构探测允许准备的区块数量。 */
-    public static final int MAX_CIRCLE_PROBE_CHUNKS = 256;
-
-    /** 按区块中心枚举方式限制圆窗半径，使探测量不超过既定上限。 */
+    /** 保留调用入口，只归一化非法半径。解析并发由起点窗口控制，不能缩小实际搜索范围。 */
     public static int clampCircleProbeRadius(int requestedRadius) {
-        int radius = Math.max(1, requestedRadius);
-        while (radius > 16
-                && (long) (Math.PI * radius * radius / 256.0D) > MAX_CIRCLE_PROBE_CHUNKS) {
-            radius -= 16;
-        }
-        return radius;
+        return Math.max(1, requestedRadius);
     }
 
     public static CompletableFuture<Void> ensurePlanningSnapshotForCircleAsync(
@@ -139,12 +131,7 @@ public final class SnapshotOrchestrator {
             BlockPos center,
             int radius) {
         if (radius <= 0) return CompletableFuture.completedFuture(null);
-        int effectiveRadius = clampCircleProbeRadius(radius);
-        if (effectiveRadius < radius) {
-            StructureAvoidanceService.LOGGER.info("【结构探测预算不足，圆形快照半径已夹取】 " + "RoadWeaver circle snapshot radius clamped by probe budget: requested={} effective={} maxProbeChunks={}",
-                    radius, effectiveRadius, MAX_CIRCLE_PROBE_CHUNKS);
-        }
-        return preparePlanningSnapshotForSearchWindow(level, connection, center, effectiveRadius);
+        return preparePlanningSnapshotForSearchWindow(level, connection, center, radius);
     }
 
     /** 已选定搜索圆窗时，结构证据要覆盖同一个圆窗，不能悄悄缩小用户配置的采样范围。 */
@@ -153,6 +140,16 @@ public final class SnapshotOrchestrator {
         if (level == null || connection == null || center == null || effectiveRadius <= 0) {
             return CompletableFuture.completedFuture(null);
         }
+        var probes = circleProbes(center, effectiveRadius);
+        StructureAvoidanceService.LOGGER.info("【局部圆形结构快照探测范围】 " + "RoadWeaver local structure circle snapshot: center=({}, {}) radius={} probeChunks={}",
+                center.getX(), center.getZ(), effectiveRadius, probes.size());
+        return preparePlanningSnapshotsForPathsAsync(
+                level, Map.of(connection, probes), false,
+                ThreadPoolManager.TaskRole.SNAPSHOT);
+    }
+
+    /** 枚举实际需要的圆窗，已有起点与模板继续由共享快照缓存复用，分批解析不设面积拒收门槛。 */
+    static List<BlockPos> circleProbes(BlockPos center, int effectiveRadius) {
         int minChunkX = Math.floorDiv(center.getX() - effectiveRadius, 16);
         int maxChunkX = Math.floorDiv(center.getX() + effectiveRadius, 16);
         int minChunkZ = Math.floorDiv(center.getZ() - effectiveRadius, 16);
@@ -171,11 +168,7 @@ public final class SnapshotOrchestrator {
                 }
             }
         }
-        StructureAvoidanceService.LOGGER.info("【局部圆形结构快照探测范围】 " + "RoadWeaver local structure circle snapshot: center=({}, {}) radius={} probeChunks={}",
-                center.getX(), center.getZ(), effectiveRadius, probes.size());
-        return preparePlanningSnapshotsForPathsAsync(
-                level, Map.of(connection, List.copyOf(probes)), false,
-                ThreadPoolManager.TaskRole.SNAPSHOT);
+        return List.copyOf(probes);
     }
 
     static CompletableFuture<Void> preparePlanningSnapshotsForPathsAsync(
@@ -291,9 +284,7 @@ public final class SnapshotOrchestrator {
         long startedAt = System.nanoTime();
         long epoch = ThreadPoolManager.currentEpoch();
         StructureFileStorage.StructureSnapshot storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
-        ThreadPoolManager.TaskRole role = trackInitialProgress
-                ? ThreadPoolManager.TaskRole.INITIAL
-                : requestedRole == null ? ThreadPoolManager.TaskRole.STRUCTURE : requestedRole;
+        ThreadPoolManager.TaskRole role = PreparedStartResolver.resolutionRole(requestedRole);
         if (trackInitialProgress) {
             // 此时已生成候选路径，走廊细查只更新子操作，保留真实路径阶段。
             SamplingTelemetry.enterCorridorCheck();

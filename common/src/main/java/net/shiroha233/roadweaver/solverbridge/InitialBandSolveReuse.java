@@ -134,6 +134,12 @@ public final class InitialBandSolveReuse {
         if (pass != null) pass.trace().incomplete = true;
     }
 
+    /** 在单候选平面求解内部读取完成状态，供本轮预比较与正式恢复共同保留。 */
+    public static boolean searchIncomplete() {
+        Pass pass = current();
+        return pass != null && pass.trace().incomplete;
+    }
+
     /** 零亏损的入选草稿沿用开局复核原有的复用规则。 */
     public static void allowFeasibleDraftCapture() {
         Pass pass = current();

@@ -1,5 +1,6 @@
 /* 文件职责：保存单个世界会话的地形采样模式与降级状态。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -25,6 +26,12 @@ public final class TerrainSamplingSession {
     private final AtomicReference<DeferredRouteBatch> deferred = new AtomicReference<>();
     private final AtomicReference<DeferredRouteBatch.Capture> captured = new AtomicReference<>();
     private final Set<StructureConnection> pendingReview = ConcurrentHashMap.newKeySet();
+    private final ConnectionRecoveryBudget.Ledger recoveryBudgets = new ConnectionRecoveryBudget.Ledger();
+
+    /** 粗稿、重放和精修使用同一世界会话台账，停服后随采样会话释放。 */
+    public ConnectionRecoveryBudget.Ledger recoveryBudgets() {
+        return recoveryBudgets;
+    }
 
     public TerrainSamplingSession(TerrainSamplingMode configuredMode) {
         this.configuredMode = Objects.requireNonNullElse(configuredMode, TerrainSamplingMode.LEGACY_DIRECT);

@@ -457,7 +457,7 @@ final class CoarseSurfacePreferenceTest {
                             point.equals(preferred.atY(0)) || point.equals(north.atY(0)) ? dry(64) : null, null, false));
             assertEquals(List.of(preferred, north), List.copyOf(attempts));
             assertTrue(faultInjected.get());
-            assertEquals(Double.POSITIVE_INFINITY, draft.deficit());
+            assertEquals(0.0D, draft.deficit(), "正式恢复重新取得完整粗剖面后可接纳，平面走廊仍复用");
             assertEquals(corridor, draft.path(), "坡度未知时保留能交给精修的唯一走廊");
         } finally {
             planning.setCoarseHeightAwareEnabled(saved);
@@ -465,7 +465,7 @@ final class CoarseSurfacePreferenceTest {
         }
     }
 
-    @Test void reachableCoastalGateDoesNotSampleOtherSidesOrReroute() {
+    @Test void reachableCoastalGateStillComparesFourFacesAndReusesItsPlanarResult() {
         var grid = config();
         grid.setPathGridStep(4);
         var terrain = new Field((x, z) -> 64, false);
@@ -487,10 +487,15 @@ final class CoarseSurfacePreferenceTest {
                         samples.add(point);
                         return dry(64);
                     }, null, false);
-            // 确认可接坡就停止，正常沿海路线不多开任何精采列或搜索。
+            // 先比较四侧，再复用最优入口的平面稿，正式恢复不重复调用寻路器。
             assertEquals(route, result);
-            assertEquals(List.of(gate), starts);
-            assertEquals(List.of(gate.atY(0)), samples);
+            assertEquals(gate, starts.getFirst());
+            assertEquals(5, starts.size());
+            assertEquals(5, starts.stream().distinct().count());
+            assertTrue(starts.stream().anyMatch(p -> p.getX() > box.maxX()));
+            assertTrue(starts.stream().anyMatch(p -> p.getZ() < box.minZ()));
+            assertTrue(starts.stream().anyMatch(p -> p.getZ() > box.maxZ()));
+            assertTrue(samples.containsAll(starts.stream().map(p -> p.atY(0)).toList()));
         } finally {
             RouteProfileTendency.clear(connection);
         }

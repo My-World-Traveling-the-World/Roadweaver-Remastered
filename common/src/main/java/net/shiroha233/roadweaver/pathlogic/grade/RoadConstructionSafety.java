@@ -17,6 +17,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.decoration.system.PlacementRules;
 
@@ -325,7 +326,7 @@ public final class RoadConstructionSafety {
                             .removableLampDetector(world, volume, road)) continue;
                     LOGGER.warn("【切方命中实际保护，保留当次拒因】 [ROAD-CUT-PROTECTION] pos={} state={} tree={} sanctuary={} prepared={}",
                             volume, world.getBlockState(volume), HugeTreeReservation.isReserved(world.getLevel(), volume),
-                            isSanctuary(world, new ChunkPos(volume)),
+                            isSanctuary(world, volume),
                             WorldgenAvoidance.shouldAvoidPreparedExact(world, volume, road));
                     return GradePreparation.failure("protected-cut-volume", volume, depth);
                 }
@@ -385,8 +386,8 @@ public final class RoadConstructionSafety {
             return isProtectedState(world.getBlockState(position))
                     || protectedLocations.computeIfAbsent(position.asLong(), key ->
                     HugeTreeReservation.isReserved(world.getLevel(), position)
-                            || sanctuaries.computeIfAbsent(new ChunkPos(position).toLong(),
-                            chunk -> isSanctuary(world, new ChunkPos(chunk)))
+                            || sanctuaries.computeIfAbsent(CoordKeys.blockXz(
+                                    position.getX() >> 2, position.getZ() >> 2), column -> isSanctuary(world, position))
                             || WorldgenAvoidance.shouldAvoidPreparedExact(world, position, road));
         }
 
@@ -476,7 +477,7 @@ public final class RoadConstructionSafety {
     public static boolean isProtectedColumn(WorldGenLevel world, BlockPos pos) {
         if (pos == null) return true;
         if (HugeTreeReservation.isReserved(world.getLevel(), pos)) return true;
-        if (isSanctuary(world, new ChunkPos(pos))) return true;
+        if (isSanctuary(world, pos)) return true;
         for (int y = pos.getY() - 1; y <= pos.getY() + 5; y++) {
             if (isProtectedState(world.getBlockState(new BlockPos(pos.getX(), y, pos.getZ())))) return true;
         }
@@ -491,7 +492,7 @@ public final class RoadConstructionSafety {
     public static boolean isProtectedExactConstructionBlock(WorldGenLevel world, BlockPos pos, RoadData road) {
         if (world == null || pos == null) return true;
         return HugeTreeReservation.isReserved(world.getLevel(), pos)
-                || isSanctuary(world, new ChunkPos(pos))
+                || isSanctuary(world, pos)
                 || isProtectedState(world.getBlockState(pos))
                 || WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road);
     }
@@ -506,7 +507,7 @@ public final class RoadConstructionSafety {
     public static boolean isProtectedPreparedLocation(WorldGenLevel world, BlockPos pos, RoadData road) {
         if (world == null || pos == null) return true;
         return HugeTreeReservation.isReserved(world.getLevel(), pos)
-                || isSanctuary(world, new ChunkPos(pos))
+                || isSanctuary(world, pos)
                 || WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road);
     }
 
@@ -515,7 +516,7 @@ public final class RoadConstructionSafety {
                                                   BlockState state, int columnTerrainY) {
         if (world == null || pos == null) return true;
         if (pos.getY() >= columnTerrainY && HugeTreeReservation.isReserved(world.getLevel(), pos)) return true;
-        if (isSanctuary(world, new ChunkPos(pos))) return true;
+        if (isSanctuary(world, pos)) return true;
         if (WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road)) return true;
         return isProtectedState(state);
     }
@@ -538,7 +539,7 @@ public final class RoadConstructionSafety {
                                                                    int columnTerrainY) {
         if (world == null || pos == null) return true;
         if (pos.getY() >= columnTerrainY && HugeTreeReservation.isReserved(world.getLevel(), pos)) return true;
-        if (isSanctuary(world, new ChunkPos(pos))) return true;
+        if (isSanctuary(world, pos)) return true;
         return isProtectedState(world.getBlockState(pos));
     }
 
@@ -547,7 +548,7 @@ public final class RoadConstructionSafety {
             WorldGenLevel world, BlockPos pos, RoadData road) {
         if (world == null || pos == null
                 || HugeTreeReservation.isReserved(world.getLevel(), pos)
-                || isSanctuary(world, new ChunkPos(pos))
+                || isSanctuary(world, pos)
                 || isProtectedState(world.getBlockState(pos))) {
             return false;
         }
@@ -595,9 +596,8 @@ public final class RoadConstructionSafety {
         return state.hasBlockEntity() || state.is(BlockTags.FEATURES_CANNOT_REPLACE) || state.is(Blocks.BEDROCK);
     }
 
-    private static boolean isSanctuary(WorldGenLevel world, ChunkPos chunk) {
-        BlockPos sample = new BlockPos(chunk.getMiddleBlockX(), world.getSeaLevel(), chunk.getMiddleBlockZ());
-        return world.getBiome(sample).unwrapKey()
+    private static boolean isSanctuary(WorldGenLevel world, BlockPos position) {
+        return world.getBiome(position).unwrapKey()
                 .map(key -> "plaincraft_erdtree_sanctuary".equals(key.location().getNamespace())).orElse(false);
     }
 

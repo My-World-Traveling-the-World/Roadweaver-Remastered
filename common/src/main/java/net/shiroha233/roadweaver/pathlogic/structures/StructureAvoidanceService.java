@@ -104,19 +104,22 @@ public final class StructureAvoidanceService {
         PlanningSnapshot selected = level == null || connection == null
                 ? PlanningSnapshot.EMPTY
                 : StructureAvoidanceCache.PLANNING_SNAPSHOTS.getOrDefault(routeKey(level, connection), PlanningSnapshot.EMPTY);
-        return PlanningSnapshotActivation.activate(selected, additionalRoadRadius);
+        return PlanningSnapshotActivation.activate(selected, additionalRoadRadius, SanctuaryPlanningMask.forLevel(level));
     }
 
     /**
      * 仅在已确认实物结构与道路施工高度带相交时返回真，缺快照由缓存层记录诊断。
      */
     public static boolean shouldAvoidPlanning(BlockPos pos) {
-        return StructureAvoidanceCache.shouldAvoidPlanning(pos);
+        var snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
+        int radius = snapshot == null ? 0 : snapshot.roadRadius();
+        return SanctuaryPlanningMask.blocks(pos, radius) || StructureAvoidanceCache.shouldAvoidPlanning(pos);
     }
 
     /** 用显式水平余量检查规划位置，避免调用方各自追加不同安全带。 */
     public static boolean shouldAvoidPlanning(BlockPos pos, int horizontalClearance) {
-        return StructureAvoidanceCache.shouldAvoidPlanning(pos, horizontalClearance);
+        return SanctuaryPlanningMask.blocks(pos, horizontalClearance)
+                || StructureAvoidanceCache.shouldAvoidPlanning(pos, horizontalClearance);
     }
 
     /** 已记录归属映射日志的端点，用于重复日志去重。 */

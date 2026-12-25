@@ -59,7 +59,7 @@ class ConstructionChunkSafetyTest {
     @Test void crossSectionReusesReadOnlyEvidenceAndStillDetectsLaterProtectedBlocks() {
         var site = new Site(70);
         assertTrue(prepare(site, (x, z) -> 70).ready());
-        assertEquals(2, site.biomeReads, "同次横断面的两个区块各读取一次圣地归属");
+        assertEquals(2, site.biomeReads, "同次横断面的两个四格群系列各读取一次圣域归属");
         assertEquals(8, site.heightReads.size(), "两个相邻路幅列共用八个真实观水列");
         assertTrue(site.heightReads.values().stream().allMatch(count -> count == 2),
                 "每列两份高度图只读取一轮，不能为相邻路幅反复扫描");

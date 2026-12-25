@@ -119,7 +119,7 @@ final class PlanningSnapshotPreparation {
         }
         long resolutionStartedAt = System.nanoTime();
         var resolution = PreparedStartResolver.resolvePreparedStartsAsync(
-                level, preparation.uniqueStarts(), trackInitialProgress, timing);
+                level, preparation.uniqueStarts(), trackInitialProgress, predictionRole, timing);
         return TaskFutures.compose(resolution, resolvedStarts -> {
             publish(preparation, resolvedStarts, resolutionStartedAt);
             return CompletableFuture.completedFuture(null);

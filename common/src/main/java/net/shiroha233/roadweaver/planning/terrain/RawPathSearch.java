@@ -217,7 +217,8 @@ final class RawPathSearch {
     }
 
     private static Runnable capturePlanarFrontier() {
-        if (!(missingTerrainProbe() instanceof Frontier frontier)) return null;
+        if (!(missingTerrainProbe() instanceof Frontier frontier))
+            return InitialBandSolveReuse.requiresFrontier() ? null : () -> {};
         var keys = frontier.missing().keys();
         return () -> restoreMissing(keys);
     }
@@ -231,6 +232,15 @@ final class RawPathSearch {
         if (!(missingTerrainProbe() instanceof Frontier frontier)) return measure(attempt);
         var local = frontier.missing().forCandidate();
         Draft draft = measure(attempt, local);
+        restoreMissing(local.keys());
+        return draft;
+    }
+
+    /** 预比较单独记录缺片，随后正式恢复复用平面结果时仍能交接本入口的边界证据。 */
+    static Draft measurePlanarLanding(Supplier<List<BlockPos>> search) {
+        if (!(missingTerrainProbe() instanceof Frontier frontier)) return measure(search);
+        var local = frontier.missing().forCandidate();
+        var draft = measure(search, local);
         restoreMissing(local.keys());
         return draft;
     }
@@ -296,6 +306,10 @@ final class RawPathSearch {
         private double initialDeficit;
         private int heightAwareStates;
         private int initialNodes;
+        private PathResult planarResult;
+        private boolean planarReady;
+        private boolean planarIncomplete;
+        private Runnable planarFrontier;
 
         CandidateSearch(ServerLevel level, StructureConnection connection,
                 PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
@@ -314,26 +328,54 @@ final class RawPathSearch {
         }
 
         List<BlockPos> searchCandidate() {
+            return searchCandidate(true);
+        }
+
+        /** 全方向先比较平面与粗剖面，尚不消耗接坡、盘山和隧道恢复预算。 */
+        List<BlockPos> searchPlanarCandidate() {
+            return searchCandidate(false);
+        }
+
+        boolean hasStructureProblem() { return structureProblem; }
+
+        private List<BlockPos> searchCandidate(boolean allowRecovery) {
             long started = System.nanoTime();
             long planarNanos = 0, prepareNanos = 0;
             int phase = 0;
-            InitialBandSolveReuse.countSearch();
+            if (!planarReady) InitialBandSolveReuse.countSearch();
             try {
                 var landing = new InitialBandSolveReuse.Landing(start, end,
                         terrain.isRoutingWater(start.getX(), start.getZ()),
                         terrain.isRoutingWater(end.getX(), end.getZ()));
-                PathResult result = InitialBandSolveReuse.planar(landing,
-                        () -> searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain),
+                if (!planarReady) {
+                    planarResult = InitialBandSolveReuse.planar(landing,
+                        () -> {
+                            var found = searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain);
+                            planarIncomplete = InitialBandSolveReuse.searchIncomplete();
+                            return found;
+                        },
                         RawPathSearch::capturePlanarFrontier);
+                    planarReady = true;
+                    planarFrontier = capturePlanarFrontier();
+                } else if (planarFrontier != null) {
+                    planarFrontier.run();
+                }
+                if (planarIncomplete) InitialBandSolveReuse.skipDraftCapture();
+                PathResult result = planarResult;
                 planarNanos = System.nanoTime() - started;
                 phase = 2;
                 TaskFailures.throwIfInterrupted();
-                if (result == null || !result.success() || !result.hasRawPath()) return recoverAfterPlanarMiss();
+                if (result == null || !result.success() || !result.hasRawPath())
+                    return allowRecovery ? recoverAfterPlanarMiss() : null;
                 long prepareStarted = System.nanoTime();
                 phase = 1;
-                prepareProfile(result.rawPath());
+                prepareProfile(result.rawPath(), allowRecovery);
                 prepareNanos = System.nanoTime() - prepareStarted;
                 phase = 2;
+                if (!allowRecovery) {
+                    RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+                    return exportSketch(routeProfile);
+                }
                 if (!SearchBudgetPolicy.hasRecoveryTime()) {
                     RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
                     LOGGER.info("【粗规划恢复预算已用完，交接当前走廊供精修】 [ROAD-COARSE-HANDOFF] from={} to={} "
@@ -360,14 +402,14 @@ final class RawPathSearch {
                 if (phase == 1) prepareNanos = Math.max(0, total - planarNanos);
                 // 分开平面求解、粗剖面与可选恢复，复测直接据此定位耗时阶段。
                 LOGGER.info("【村口粗候选分项耗时】 [ROAD-COARSE-CANDIDATE-TIMING] from={} to={} entry={} exit={} "
-                                + "step={} planarUs={} prepareUs={} recoveryUs={} totalUs={}",
-                        connection.from(), connection.to(), start, end, step, planarNanos / 1_000,
+                                + "step={} phase={} planarUs={} prepareUs={} recoveryUs={} totalUs={}",
+                        connection.from(), connection.to(), start, end, step, allowRecovery ? "recovery" : "preview", planarNanos / 1_000,
                         prepareNanos / 1_000, Math.max(0, total - planarNanos - prepareNanos) / 1_000, total / 1_000);
             }
         }
 
-        private void prepareProfile(List<BlockPos> rawPath) {
-            List<BlockPos> route = keepAllowedReplacement(config, rawPath,
+        private void prepareProfile(List<BlockPos> rawPath, boolean allowRecovery) {
+            List<BlockPos> route = !allowRecovery ? rawPath : keepAllowedReplacement(config, rawPath,
                     MountainSwitchbackPlanner.replaceIfSafer(
                             rawPath, start, end, terrain, config, true));
             // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。

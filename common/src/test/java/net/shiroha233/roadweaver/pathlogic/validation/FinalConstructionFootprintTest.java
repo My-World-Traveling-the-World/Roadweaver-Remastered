@@ -346,6 +346,71 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void ordinaryEndpointAndVerifiedBridgeCollisionsCanBeRetainedInOneRoad() {
+        var centers = java.util.stream.IntStream.range(0, 100).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var bridge = new RoadSpan(centers.get(20), centers.get(30), SpanType.BRIDGE);
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(bridge),
+                java.util.Collections.nCopies(100, 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var snapshot = FootprintStructureFixture.buildings(List.of(centers.getFirst(), centers.get(25).below()));
+        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, FLAT));
+        assertNull(FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT, hit -> true));
+        var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT, hit -> true);
+        assertNotNull(candidate, "两类可局部停铺的碰撞不应互相阻止整稿恢复");
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(candidate, 0);
+        assertTrue(masks.protectedGapAt(0));
+        assertTrue(masks.protectedGapAt(25));
+        assertFalse(masks.protectedGapAt(60));
+        assertEquals(road.targetY(), candidate.targetY());
+        assertTrue(candidate.spans().contains(bridge));
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, FLAT).safe());
+        assertNull(FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT, hit -> false),
+                "桥隧仍须有实物建筑碰撞证据");
+    }
+
+    @Test
+    void aWetTunnelCanCloseWhileAnUnrelatedEndpointBuildingBecomesALocalGap() {
+        var centers = java.util.stream.IntStream.range(0, 60).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var stations = new ArrayList<>(PathPostProcessor.rasterizeStations(centers, 5));
+        for (int i = 21; i < 40; i++) {
+            var station = stations.get(i);
+            stations.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), false, 1));
+        }
+        var shelf = new RoadData(5, 0, List.of(), List.of(), stations,
+                List.of(new RoadSpan(centers.get(20), centers.get(40), SpanType.TUNNEL)),
+                Collections.nCopies(60, 64), 121L, 122L);
+        java.util.function.ToIntFunction<BlockPos> ground = column -> {
+            if (column.getX() < 20 || column.getX() > 40) return 64;
+            return column.getZ() <= -3 ? 66 : column.getZ() < 0 ? 64 : 55;
+        };
+        assertEquals(1, shelf.roadSegmentList().get(30).openTunnelSide());
+        var wet = new BlockPos(30, 65, -3);
+        var context = new RoadConstructionVolumePlanner.Context(null,
+                (x, z) -> ground.applyAsInt(new BlockPos(x, 0, z)),
+                (x, z) -> ground.applyAsInt(new BlockPos(x, 0, z)),
+                (x, z) -> false, null, null, null,
+                position -> position.equals(wet) ? Blocks.WATER.defaultBlockState() : Blocks.STONE.defaultBlockState());
+        var snapshot = FootprintStructureFixture.buildings(List.of(centers.getFirst()));
+        var accepted = new java.util.concurrent.atomic.AtomicReference<RoadData>();
+        var closed = net.shiroha233.roadweaver.pathlogic.tunnel.HalfOpenTunnelRecovery.recover(
+                shelf, context, candidate -> {
+                    var complete = FinalRoadStructureValidator.retainConstructionGaps(
+                            snapshot, candidate, context, hit -> true);
+                    if (complete == null || !RoadConstructionVolumePlanner.visit(complete, context, volume -> true))
+                        return false;
+                    accepted.set(complete);
+                    return true;
+                });
+        assertNotSame(shelf, closed, "端点建筑不能阻止另一处隐水断面闭洞");
+        var result = accepted.get();
+        assertNotNull(result);
+        assertEquals(0, result.roadSegmentList().get(30).openTunnelSide());
+        assertTrue(net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(result, 0).protectedGapAt(0));
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, result, context).safe());
+        assertTrue(RoadConstructionVolumePlanner.visit(result, context, volume -> true));
+    }
+
+    @Test
     void observesTreeReservationAtFinalOuterColumnWithoutChangingTheRoadDecision() {
         var snapshot = FootprintStructureFixture.snapshot(null);
         var lookup = (FinalRoadStructureValidator.ReservationLookup)
