@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
@@ -107,6 +109,7 @@ public final class StructureAvoidanceCache {
     static final CorridorSnapshotQueue RUNTIME_CORRIDORS = new CorridorSnapshotQueue();
     static final AtomicReference<ExecutorService> NATIVE_DIRECT_EXECUTOR = new AtomicReference<>();
     static final Set<String> UNSUPPORTED_PIECE_CLASSES = ConcurrentHashMap.newKeySet();
+    static final BiomeIntersectionCache<Holder<Biome>> BIOME_INTERSECTIONS = new BiomeIntersectionCache<>(512);
     static final ConcurrentLinkedQueue<RouteKey> PLANNING_SNAPSHOT_ORDER = new ConcurrentLinkedQueue<>();
     static final ConcurrentLinkedQueue<PreparedStartKey> PREPARED_START_ORDER = new ConcurrentLinkedQueue<>();
     static final ConcurrentLinkedQueue<ObstacleTileKey> OBSTACLE_TILE_ORDER = new ConcurrentLinkedQueue<>();

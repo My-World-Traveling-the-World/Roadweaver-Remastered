@@ -151,6 +151,7 @@ public final class WorldgenAvoidance {
         ExecutorService nativeExecutor = StructureAvoidanceCache.NATIVE_DIRECT_EXECUTOR.getAndSet(null);
         if (nativeExecutor != null) nativeExecutor.shutdownNow();
         StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES.clear();
+        StructureAvoidanceCache.BIOME_INTERSECTIONS.clear();
         StructureAvoidanceDiagnostics.PENDING_REQUESTS.set(0L);
         StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.remove();
         StructureAvoidanceCache.STRUCTURE_SELECTION_RANDOM.remove();

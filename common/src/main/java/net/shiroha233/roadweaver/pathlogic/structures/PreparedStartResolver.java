@@ -383,7 +383,9 @@ public final class PreparedStartResolver {
             }
             Structure structure = candidates.get(selectedIndex).structure().value();
             StructureStart start = null;
-            if (hasAnyPossibleBiome(possibleBiomes, structure.biomes())) {
+            var allowedBiomes = structure.biomes();
+            if (StructureAvoidanceCache.BIOME_INTERSECTIONS.intersects(
+                    possibleBiomes, allowedBiomes, allowedBiomes::contains)) {
                 long started = timing == null ? 0 : System.nanoTime();
                 try {
                     start = structure.generate(level.registryAccess(), generator, generator.getBiomeSource(),
@@ -413,12 +415,6 @@ public final class PreparedStartResolver {
         }
         traceOverlap(level, structureSetHolder, pos, scanStarted, "empty");
         return List.of();
-    }
-
-    /** 只使用生成器声明的完整集合，地下或高空群系只要可能出现就必须保留候选。 */
-    static <T> boolean hasAnyPossibleBiome(Set<T> possible, Iterable<T> allowed) {
-        for (T biome : allowed) if (possible.contains(biome)) return true;
-        return false;
     }
 
     /** 只比对本次完成的原生候选，不将放置规则拒绝或异常回退计作空结构。 */
@@ -573,6 +569,10 @@ public final class PreparedStartResolver {
         StructureAvoidanceService.LOGGER.info("【结构起点缓存命中与驱逐统计】 RoadWeaver prepared-start cache stats: hits={} evictions={} capacity={} size={}",
                 StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get(), StructureAvoidanceService.PREPARED_CACHE_EVICTIONS.get(),
                 StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY, StructureAvoidanceCache.PREPARED_START_BOXES.size());
+        var biomes = StructureAvoidanceCache.BIOME_INTERSECTIONS.stats();
+        StructureAvoidanceService.LOGGER.info(
+                "【结构完整群系交集复用】 STRUCTURE_BIOME_INTERSECTION retained={} hits={} scans={} visited={}",
+                biomes.retained(), biomes.hits(), biomes.scans(), biomes.visited());
     }
 
     /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。 */
