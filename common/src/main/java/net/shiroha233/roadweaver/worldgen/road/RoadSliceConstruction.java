@@ -75,14 +75,25 @@ final class RoadSliceConstruction {
 
         static PreparedGeometry of(RoadData road, BuildFrame.Frames frame, ModConfig config) {
             var cached = GEOMETRY_CACHE.getIfPresent(road);
-            if (cached != null && cached.frame == frame && cached.roadClear == config.roadClearHeight()
-                    && cached.tunnelClear == config.tunnelClearHeight()
-                    && cached.ramps == config.bridgeRampSegments()) {
+            if (cached != null && cached.matches(frame, config)) {
                 return cached;
             }
-            var geometry = new PreparedGeometry(road, frame, config);
-            GEOMETRY_CACHE.put(road, geometry);
-            return geometry;
+            // 同一道路的跨区块预热与施工共用冷构造，锁内复查以免重复复制整路高程和桥线。
+            synchronized (road) {
+                cached = GEOMETRY_CACHE.getIfPresent(road);
+                if (cached != null && cached.matches(frame, config)) {
+                    return cached;
+                }
+                var geometry = new PreparedGeometry(road, frame, config);
+                GEOMETRY_CACHE.put(road, geometry);
+                return geometry;
+            }
+        }
+
+        private boolean matches(BuildFrame.Frames frame, ModConfig config) {
+            return this.frame == frame && roadClear == config.roadClearHeight()
+                    && tunnelClear == config.tunnelClearHeight()
+                    && ramps == config.bridgeRampSegments();
         }
 
         int[] copyProfile() { return profile.clone(); }

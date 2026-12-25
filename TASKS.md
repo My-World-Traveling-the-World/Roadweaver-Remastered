@@ -1,5 +1,9 @@
 # 道路模组整体任务清单
 
+## 2026-12-25 第十六批具体离线任务
+
+本轮逐项状态见[离线优化执行清单](docs/maintenance/2026-12-25-offline-optimization-checklist.md)。OF16-R01 同路施工几何并发复用、OF16-W01 缓存校验写入和 OF16-S01 湿度格散列均已完成，道路全量 3920/3920、Fabric 7/7、Python 33/33，通过正式打包和启用包替换。生产中断回退候选已按证据撤回。完整联合结果见[第十六批交付](docs/maintenance/2026-12-25-independent-audits-sixteenth-fixes.md)。隔离服保持暂停。
+
 ## 2026-12-25 当前任务统计更正
 
 前面各批已交付的具体修复均保留完成记录。旧“11 组有余项”统计原审查主题，包含优化设想、持续维护及实机证据，停止用于表示待修缺陷数量。逐项交付与当前分类见[任务状态更正](docs/maintenance/2026-12-25-task-status-correction.md)。

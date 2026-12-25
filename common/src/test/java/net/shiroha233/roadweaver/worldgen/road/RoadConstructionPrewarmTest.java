@@ -9,6 +9,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.world.level.ChunkPos;
@@ -17,6 +18,8 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -65,6 +68,162 @@ class RoadConstructionPrewarmTest {
         config.bridge().setMaxLengthBlocks(10);
         var shorter = BuildFrame.of(slice.fingerprint(), stations, road.spans(), config);
         assertNull(RoadSliceConstruction.PreparedGeometry.of(road, shorter, config).bridge().getLine(25));
+    }
+
+    @Test void concurrentChunksShareOneGeometryWhileAnotherRoadKeepsPreparing() throws Exception {
+        var road = bridgeRoad();
+        var config = new ModConfig();
+        config.bridge().setMaxLengthBlocks(0);
+        var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config);
+        int callers = 8;
+        var threads = new AtomicReferenceArray<Thread>(callers);
+        var start = new CountDownLatch(1);
+        var results = new java.util.ArrayList<java.util.concurrent.Future<RoadSliceConstruction.PreparedGeometry>>();
+        int constructors;
+        try (var workers = Executors.newFixedThreadPool(callers);
+             var independent = Executors.newSingleThreadExecutor()) {
+            synchronized (approachCacheLock()) {
+                for (int i = 0; i < callers; i++) {
+                    int index = i;
+                    results.add(workers.submit(() -> {
+                        threads.set(index, Thread.currentThread());
+                        await(start);
+                        return RoadSliceConstruction.PreparedGeometry.of(road, frame, config);
+                    }));
+                }
+                start.countDown();
+                awaitGeometryBlocked(threads);
+                constructors = activeGeometryConstructors(threads);
+
+                var other = CompilePreparationTest.rangeRoad(128, false);
+                var otherFrame = BuildFrame.of(RoadFingerprint.compute(other),
+                        other.roadSegmentList(), other.spans(), config);
+                var ready = independent.submit(() ->
+                        RoadSliceConstruction.PreparedGeometry.of(other, otherFrame, config)).get(5, TimeUnit.SECONDS);
+                assertArrayEquals(other.targetY().stream().mapToInt(Integer::intValue).toArray(), ready.copyProfile(),
+                        "同路冷准备暂停期间，无桥的其他道路仍应独立完成");
+            }
+            var geometries = new java.util.ArrayList<RoadSliceConstruction.PreparedGeometry>();
+            for (var result : results) {
+                geometries.add(result.get(10, TimeUnit.SECONDS));
+            }
+            var profiles = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<int[], Boolean>());
+            for (var geometry : geometries) {
+                profiles.add(geometry.profile());
+            }
+            System.out.printf("GEOMETRY_CONCURRENCY callers=%d activeConstructors=%d uniqueProfiles=%d%n",
+                    callers, constructors, profiles.size());
+            assertEquals(1, constructors, "同一道路的整路高程和桥线只允许一个线程构造");
+            assertEquals(1, profiles.size());
+            var first = geometries.getFirst();
+            for (var geometry : geometries) {
+                assertSame(first, geometry);
+                assertSame(first.bridge().getLine(25), geometry.bridge().getLine(25));
+                assertArrayEquals(road.targetY().stream().mapToInt(Integer::intValue).toArray(), geometry.copyProfile());
+            }
+        }
+    }
+
+    @Test void overlappingGeometrySettingsKeepTheirOwnBridgeApproachVolumes() throws Exception {
+        var road = bridgeRoad();
+        var lower = new ModConfig();
+        lower.bridge().setMaxLengthBlocks(0);
+        lower.roadAppearance().setRoadClearHeight(3);
+        var higher = lower.snapshot();
+        higher.roadAppearance().setRoadClearHeight(6);
+        var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), lower);
+        var threads = new AtomicReferenceArray<Thread>(2);
+        java.util.concurrent.Future<RoadSliceConstruction.PreparedGeometry> low;
+        java.util.concurrent.Future<RoadSliceConstruction.PreparedGeometry> high;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            synchronized (approachCacheLock()) {
+                low = workers.submit(() -> {
+                    threads.set(0, Thread.currentThread());
+                    return RoadSliceConstruction.PreparedGeometry.of(road, frame, lower);
+                });
+                high = workers.submit(() -> {
+                    threads.set(1, Thread.currentThread());
+                    return RoadSliceConstruction.PreparedGeometry.of(road, frame, higher);
+                });
+                awaitGeometryBlocked(threads);
+            }
+            var lowGeometry = low.get(10, TimeUnit.SECONDS);
+            var highGeometry = high.get(10, TimeUnit.SECONDS);
+            var shoulder = road.roadSegmentList().getFirst().middlePos().above(5);
+            assertFalse(lowGeometry.bridge().getLine(25).isApproachVolume(shoulder));
+            assertTrue(highGeometry.bridge().getLine(25).isApproachVolume(shoulder));
+            assertNotSame(lowGeometry, highGeometry);
+            assertArrayEquals(lowGeometry.copyProfile(), highGeometry.copyProfile());
+            var restored = RoadSliceConstruction.PreparedGeometry.of(road, frame, lower);
+            assertFalse(restored.bridge().getLine(25).isApproachVolume(shoulder));
+            assertSame(restored, RoadSliceConstruction.PreparedGeometry.of(road, frame, lower.snapshot()));
+        }
+    }
+
+    @Test void failedGeometryConstructionPreservesThePreviousEntryAndRemainsRetryable() {
+        var road = bridgeRoad();
+        var config = new ModConfig();
+        config.bridge().setMaxLengthBlocks(0);
+        var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config);
+        var geometry = RoadSliceConstruction.PreparedGeometry.of(road, frame, config);
+        var incomplete = new BuildFrame.Frames(frame.middlePositions(), new boolean[0], frame.mergedRanges(),
+                frame.skipSegments(), frame.stationSpacing());
+
+        assertThrows(ArrayIndexOutOfBoundsException.class,
+                () -> RoadSliceConstruction.PreparedGeometry.of(road, incomplete, config));
+        assertSame(geometry, RoadSliceConstruction.PreparedGeometry.of(road, frame, config));
+
+        var cold = bridgeRoad();
+        assertThrows(ArrayIndexOutOfBoundsException.class,
+                () -> RoadSliceConstruction.PreparedGeometry.of(cold, incomplete, config));
+        var recovered = RoadSliceConstruction.PreparedGeometry.of(cold, frame, config);
+        assertArrayEquals(geometry.copyProfile(), recovered.copyProfile());
+        assertSame(recovered, RoadSliceConstruction.PreparedGeometry.of(cold, frame, config));
+    }
+
+    private static RoadData bridgeRoad() {
+        var base = CompilePreparationTest.rangeRoad(512, false);
+        var stations = base.roadSegmentList();
+        var span = new RoadSpan(stations.get(3).middlePos(), stations.get(99).middlePos(), SpanType.BRIDGE);
+        return new RoadData(5, 0, List.of(), List.of(), stations, List.of(span), base.targetY(), 1, 2);
+    }
+
+    private static Object approachCacheLock() throws ReflectiveOperationException {
+        var field = BridgeApproachVolumes.class.getDeclaredField("CACHE");
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
+    /** 暂停真实桥头缓存读取，让所有冷调用都停在构造或同路认领处，无须用耗时猜交错。 */
+    private static void awaitGeometryBlocked(AtomicReferenceArray<Thread> threads) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            boolean blocked = true;
+            for (int i = 0; i < threads.length(); i++) {
+                var thread = threads.get(i);
+                blocked &= thread != null && thread.getState() == Thread.State.BLOCKED
+                        && java.util.Arrays.stream(thread.getStackTrace()).anyMatch(element ->
+                                element.getClassName().equals(RoadSliceConstruction.PreparedGeometry.class.getName())
+                                        && element.getMethodName().equals("of"));
+            }
+            if (blocked) {
+                return;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        fail("等待真实道路几何构造进入受控暂停点超时");
+    }
+
+    private static int activeGeometryConstructors(AtomicReferenceArray<Thread> threads) {
+        int constructors = 0;
+        for (int i = 0; i < threads.length(); i++) {
+            if (java.util.Arrays.stream(threads.get(i).getStackTrace()).anyMatch(element ->
+                    element.getClassName().equals(RoadSliceConstruction.PreparedGeometry.class.getName())
+                            && element.getMethodName().equals("<init>"))) {
+                constructors++;
+            }
+        }
+        return constructors;
     }
 
     @Test void preparationRunsRootAndNestedStaticInitializersOnTheWorkerExactlyOnce() throws Exception {
