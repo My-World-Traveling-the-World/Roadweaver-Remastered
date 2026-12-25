@@ -310,14 +310,16 @@ final class PieceOccupancy {
                 source = template;
                 if (!(template instanceof StructureTemplatePaletteAccess paletteAccess)) { notPalette = true; return; }
                 List<StructureTemplate.Palette> palettes = paletteAccess.roadweaver$getPalettes();
-                var projected = projectedHeights(palettes);
+                // 投影预扫与正式落位共用本次解码结果，失败重试及其他模板仍读取当前标记。
+                Map<String, BlockState> replacements = new HashMap<>();
+                var projected = projectedHeights(palettes, replacements);
                 Map<Long, Byte> blocks = new HashMap<>();
                 List<AABB> shapes = new ArrayList<>();
                 for (StructureTemplate.Palette palette : palettes) {
                     // 同一调色板只保留每个位置最后的有效落块。备选调色板独立落位，再合并保护范围。
                     var placed = new LongOpenHashSet();
                     for (var info : palette.blocks().reversed()) {
-                        BlockState state = placementState(info);
+                        BlockState state = placementState(info, replacements);
                         if (ignoredState(state) || !placed.add(info.pos().asLong())) continue;
                         BlockPos transformed = StructureTemplate.transform(
                                 info.pos(), mirror, rotation, rotationPivot).offset(origin);
@@ -364,12 +366,13 @@ final class PieceOccupancy {
     }
 
     /** 模板首次解码时批量补齐实际落块列，后续碰撞和村道查询共用同一份冻结投影。 */
-    private Map<Long, AccurateHeightSample> projectedHeights(List<StructureTemplate.Palette> palettes) {
+    private Map<Long, AccurateHeightSample> projectedHeights(List<StructureTemplate.Palette> palettes,
+                                                            Map<String, BlockState> replacements) {
         if (terrainProjection == null) return Map.of();
         var columns = new java.util.LinkedHashMap<Long, BlockPos>();
         for (var palette : palettes) {
             for (var info : palette.blocks()) {
-                if (ignoredState(placementState(info))) continue;
+                if (ignoredState(placementState(info, replacements))) continue;
                 var transformed = StructureTemplate.transform(info.pos(), mirror, rotation, rotationPivot).offset(origin);
                 columns.putIfAbsent(AccurateHeightSample.key(transformed.getX(), transformed.getZ()), transformed);
             }
@@ -384,15 +387,19 @@ final class PieceOccupancy {
     }
 
     /** 原版先用拼图的最终状态替换连接标记，落位时再镜像和旋转。解析无需读取世界区块。 */
-    private BlockState placementState(StructureTemplate.StructureBlockInfo info) {
+    private BlockState placementState(StructureTemplate.StructureBlockInfo info, Map<String, BlockState> replacements) {
         if (!replaceJigsaws || !info.state().is(Blocks.JIGSAW) || info.nbt() == null) return info.state();
         String finalState = info.nbt().getString("final_state");
         if (finalState.isEmpty()) return null;
+        return replacements.computeIfAbsent(finalState, PieceOccupancy::parseReplacement);
+    }
+
+    private static BlockState parseReplacement(String finalState) {
         try {
             return BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK.asLookup(), finalState, true).blockState();
         } catch (CommandSyntaxException invalid) {
             // 原版处理器舍弃无法解析的连接点，模板中其他方块仍然有效。
-            return null;
+            return Blocks.AIR.defaultBlockState();
         }
     }
 

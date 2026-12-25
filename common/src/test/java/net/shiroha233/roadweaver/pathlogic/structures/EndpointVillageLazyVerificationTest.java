@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
@@ -14,17 +15,21 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.shiroha233.roadweaver.compat.StructureTemplatePaletteAccess;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EndpointVillageLazyVerificationTest {
@@ -77,6 +82,107 @@ class EndpointVillageLazyVerificationTest {
         var placed = new PieceOccupancy(() -> template, BlockPos.ZERO, Mirror.NONE, Rotation.NONE, BlockPos.ZERO, true);
         for (int x = 0; x < 4; x++) assertEquals(false, placed.intersectsSolid(x, 0, 0, 0));
         assertTrue(placed.isVillagePath(4, 0, 0));
+    }
+
+    @Test
+    void repeatedInvalidAndIgnoredStatesPreserveTheLastEffectivePlacement() throws Exception {
+        String invalid = "minecraft:unknown_block";
+        String duplicateProperty = "minecraft:oak_fence[north=true,north=false]";
+        var template = new JigsawPalette(List.of(
+                jigsaw(0, "minecraft:dirt_path"), jigsaw(0, invalid), jigsaw(0, "minecraft:air"),
+                jigsaw(0, "minecraft:structure_void"),
+                jigsaw(1, "minecraft:oak_fence"), jigsaw(1, duplicateProperty),
+                jigsaw(1, "minecraft:structure_void"),
+                jigsaw(2, duplicateProperty), jigsaw(2, "minecraft:dirt_path"), jigsaw(2, invalid),
+                jigsaw(3, "minecraft:dandelion"), jigsaw(3, invalid), jigsaw(3, "minecraft:air"),
+                jigsaw(4, invalid), jigsaw(4, "minecraft:structure_void")));
+        var placed = new PieceOccupancy(() -> template, BlockPos.ZERO, Mirror.NONE, Rotation.NONE,
+                BlockPos.ZERO, true);
+
+        assertTrue(placed.isVillagePath(0, 0, 0));
+        assertTrue(placed.intersectsSolid(0, 0, 0, 0));
+        assertTrue(placed.intersects(1, 0, 1, 1, 0), "重复属性解析失败后仍保留之前有效的栅栏高度");
+        assertTrue(placed.isVillagePath(2, 0, 0));
+        assertFalse(placed.intersectsSolid(3, 0, 0, 0), "可清装饰不因非法后继标记变成建筑");
+        assertEquals(FallingCapOccupancy.AIR, placed.fallingCapOccupancyAt(3, 0, 0));
+        assertFalse(placed.intersectsSolid(4, 0, 0, 0));
+        assertEquals("template-blocks", placed.kind());
+    }
+
+    @Test
+    void repeatedJigsawStatesKeepProjectedCollisionAndClutterAcrossTransforms() throws Exception {
+        var states = Map.of(
+                "minecraft:dirt_path", Blocks.DIRT_PATH.defaultBlockState(),
+                "minecraft:oak_fence", Blocks.OAK_FENCE.defaultBlockState(),
+                "minecraft:dandelion", Blocks.DANDELION.defaultBlockState(),
+                "minecraft:gravel", Blocks.GRAVEL.defaultBlockState(),
+                "minecraft:oak_stairs[facing=east]",
+                Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.EAST));
+        var names = new java.util.ArrayList<>(states.keySet());
+        names.addAll(List.of("minecraft:air", "minecraft:unknown_block", ""));
+        var markers = new java.util.ArrayList<StructureBlockInfo>();
+        for (int z : List.of(0, 2)) {
+            for (int x = 0; x < names.size(); x++) {
+                var marker = jigsaw(x, names.get(x));
+                markers.add(new StructureBlockInfo(marker.pos().offset(0, 0, z), marker.state(), marker.nbt()));
+            }
+        }
+        var template = new JigsawPalette(markers);
+        var origin = new BlockPos(100, 64, -100);
+        var pivot = new BlockPos(1, 0, 1);
+        for (Mirror mirror : Mirror.values()) {
+            for (Rotation rotation : Rotation.values()) {
+                var expectedBlocks = new java.util.HashMap<BlockPos, BlockState>();
+                for (var marker : markers) {
+                    var state = states.get(marker.nbt().getString("final_state"));
+                    if (state == null) continue;
+                    var position = StructureTemplate.transform(marker.pos(), mirror, rotation, pivot).offset(origin);
+                    position = position.atY(69 + Math.floorMod(position.getX() + position.getZ(), 3));
+                    expectedBlocks.put(position, state.mirror(mirror).rotate(rotation));
+                }
+                var columns = new AtomicInteger();
+                var placed = new PieceOccupancy(() -> template, origin, mirror, rotation, pivot, true,
+                        List.of(), positions -> {
+                            columns.addAndGet(positions.size());
+                            var samples = new java.util.HashMap<Long, AccurateHeightSample>();
+                            for (var position : positions) {
+                                int y = 70 + Math.floorMod(position.getX() + position.getZ(), 3);
+                                samples.put(AccurateHeightSample.key(position.getX(), position.getZ()),
+                                        new AccurateHeightSample(y, y, y));
+                            }
+                            return samples;
+                        });
+                var expected = PieceOccupancy.fromBlocks(expectedBlocks);
+                for (var marker : markers) {
+                    var position = StructureTemplate.transform(marker.pos(), mirror, rotation, pivot).offset(origin);
+                    for (int y = 68; y <= 74; y++) {
+                        int x = position.getX(), z = position.getZ();
+                        assertEquals(expected.intersects(x, z, y, y, 0), placed.intersects(x, z, y, y, 0));
+                        assertEquals(expected.intersectsSolid(x, z, y, y), placed.intersectsSolid(x, z, y, y));
+                        assertEquals(expected.isVillagePath(x, y, z), placed.isVillagePath(x, y, z));
+                        assertEquals(expected.fallingCapOccupancyAt(x, y, z), placed.fallingCapOccupancyAt(x, y, z));
+                    }
+                }
+                assertEquals(10, columns.get(), "无效与空气标记不补采，重复状态的不同列仍分别保留");
+            }
+        }
+    }
+
+    @Test
+    void incompleteProjectionReparsesCurrentJigsawStateOnRetry() throws Exception {
+        var marker = jigsaw(0, "minecraft:dirt_path");
+        var template = new JigsawPalette(List.of(marker));
+        var attempts = new AtomicInteger();
+        var placed = new PieceOccupancy(() -> template, BlockPos.ZERO, Mirror.NONE, Rotation.NONE,
+                BlockPos.ZERO, true, List.of(), positions -> attempts.getAndIncrement() == 0
+                        ? Map.of() : Map.of(AccurateHeightSample.key(0, 0), new AccurateHeightSample(70, 70, 70)));
+
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> placed.isVillagePath(0, 69, 0));
+        marker.nbt().putString("final_state", "minecraft:stone_bricks");
+
+        assertFalse(placed.isVillagePath(0, 69, 0));
+        assertTrue(placed.intersectsSolid(0, 0, 69, 69));
+        assertEquals(2, attempts.get());
     }
 
     private static StructureBlockInfo jigsaw(int x, String finalState) {
