@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import com.mojang.serialization.Lifecycle;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -19,8 +20,11 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.StructureManager;
@@ -28,7 +32,9 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
@@ -44,6 +50,7 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import net.shiroha233.roadweaver.compat.StructureTemplatePaletteAccess;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -224,6 +231,110 @@ class NonJigsawStructureConsumersTest {
                 "原生落位调整后下一轮必须按当前模板位置重新收集");
     }
 
+    @Test
+    void manualReferencesLoadOneChunkForDifferentStructureOwners() throws Exception {
+        var scene = new WorldgenScene();
+        var template = scene.structure("ruin");
+        var fallback = scene.structure("mine");
+        var chunk = scene.chunk(new ChunkPos(6, 6));
+        chunk.starts.put(template, start(chunk.position, shipwreck()));
+        chunk.starts.put(fallback, start(chunk.position, new BoxPiece()));
+
+        var boxes = PreparedStartResolver.requestManualStartChunks(scene.level, List.of(
+                new ManualStartReference(template, chunk.position.toLong()),
+                new ManualStartReference(fallback, chunk.position.toLong()))).join();
+
+        assertEquals(1, scene.level.chunks.requests, "同块不同结构应共用一次真实起始块请求");
+        assertEquals(Set.of(new StructureOwnerKey(chunk.position.toLong(), "fixture:ruin"),
+                        new StructureOwnerKey(chunk.position.toLong(), "fixture:mine")),
+                boxes.stream().map(OwnedStructureBox::owner).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(2, boxes.size());
+    }
+
+    @Test
+    void repeatedManualReferenceDoesNotDuplicateNativeTemplateOccupancy() throws Exception {
+        var scene = new WorldgenScene();
+        var structure = scene.structure("ruin");
+        var chunk = scene.chunk(new ChunkPos(6, 6));
+        chunk.starts.put(structure, start(chunk.position, shipwreck()));
+        var reference = new ManualStartReference(structure, chunk.position.toLong());
+
+        var boxes = PreparedStartResolver.requestManualStartChunks(
+                scene.level, List.of(reference, reference, reference)).join();
+
+        assertEquals(1, boxes.size(), "模板占地按实例比较，必须在收集前按引用身份去重");
+        assertEquals(1, scene.level.chunks.requests);
+        assertTrue(boxes.getFirst().intersects(100, 100, 64, 64, 0));
+        assertFalse(boxes.getFirst().intersects(102, 100, 64, 66, 0));
+    }
+
+    @Test
+    void manualReferencesKeepDifferentOriginsAndRefreshMovedTemplates() throws Exception {
+        var scene = new WorldgenScene();
+        var structure = scene.structure("ruin");
+        var first = scene.chunk(new ChunkPos(6, 6));
+        var second = scene.chunk(new ChunkPos(7, 6));
+        var piece = shipwreck();
+        first.starts.put(structure, start(first.position, piece));
+        second.starts.put(structure, start(second.position, new BoxPiece()));
+        var references = List.of(new ManualStartReference(structure, first.position.toLong()),
+                new ManualStartReference(structure, second.position.toLong()));
+        var before = PreparedStartResolver.requestManualStartChunks(scene.level, references).join();
+        assertEquals(2, before.size());
+        assertEquals(2, scene.level.chunks.requests);
+
+        piece.move(0, 10, 0);
+        var after = PreparedStartResolver.requestManualStartChunks(scene.level, references).join();
+
+        assertEquals(4, scene.level.chunks.requests, "每轮都请求当前区块，不能跨轮保留过期的模板位置");
+        assertEquals(Set.of(new StructureOwnerKey(first.position.toLong(), "fixture:ruin"),
+                        new StructureOwnerKey(second.position.toLong(), "fixture:ruin")),
+                after.stream().map(OwnedStructureBox::owner).collect(java.util.stream.Collectors.toSet()));
+        var moved = after.stream().filter(box -> box.owner().startChunkKey() == first.position.toLong())
+                .findFirst().orElseThrow();
+        assertFalse(moved.intersects(100, 100, 64, 64, 0));
+        assertTrue(moved.intersects(100, 100, 74, 74, 0));
+    }
+
+    @Test
+    void missingManualStartFailsTheBatchAndCanBeRetriedAfterLoading() throws Exception {
+        var scene = new WorldgenScene();
+        var structure = scene.structure("mine");
+        var first = scene.chunk(new ChunkPos(6, 6));
+        first.starts.put(structure, start(first.position, new BoxPiece()));
+        var references = List.of(new ManualStartReference(structure, first.position.toLong()),
+                new ManualStartReference(structure, ChunkPos.asLong(7, 6)));
+        assertThrows(java.util.concurrent.CompletionException.class,
+                () -> PreparedStartResolver.requestManualStartChunks(scene.level, references).join());
+
+        var second = scene.chunk(new ChunkPos(7, 6));
+        second.starts.put(structure, start(second.position, new BoxPiece()));
+        var recovered = PreparedStartResolver.requestManualStartChunks(scene.level, references).join();
+
+        assertEquals(2, recovered.size(), "缺失块恢复后重新请求，不能保留失败或部分成功结果");
+        assertEquals(4, scene.level.chunks.requests);
+    }
+
+    @Test
+    void queuedManualResolutionKeepsTheReferencesCapturedAtSubmission() throws Exception {
+        var scene = new WorldgenScene();
+        var structure = scene.structure("mine");
+        var chunk = scene.chunk(new ChunkPos(6, 6));
+        chunk.starts.put(structure, start(chunk.position, new BoxPiece()));
+        var references = new ArrayList<>(List.of(
+                new ManualStartReference(structure, chunk.position.toLong())));
+        scene.level.server.queued = true;
+
+        var pending = PreparedStartResolver.requestManualStartChunks(scene.level, references);
+        assertFalse(pending.isDone());
+        references.clear();
+        scene.level.server.queued = false;
+        scene.level.server.tasks.removeFirst().run();
+
+        assertEquals(1, pending.join().size(), "调用方清空临时列表不能让已提交的建筑保护静默消失");
+        assertEquals(1, scene.level.chunks.requests);
+    }
+
     private static ShipwreckPieces.ShipwreckPiece shipwreck() throws Exception {
         var manager = allocate(TemplateManager.class);
         manager.source = new PaletteTemplate();
@@ -263,6 +374,8 @@ class NonJigsawStructureConsumersTest {
         WorldgenScene() throws Exception {
             level = allocate(TestLevel.class);
             level.registry = new RegistryAccess.ImmutableRegistryAccess(List.of(structures));
+            level.server = allocate(TestServer.class);
+            level.server.tasks = new ArrayList<>();
             level.chunks = allocate(TestChunks.class);
             level.chunks.loaded = new HashMap<>();
         }
@@ -285,19 +398,53 @@ class NonJigsawStructureConsumersTest {
     private static final class TestLevel extends ServerLevel {
         RegistryAccess registry;
         TestChunks chunks;
+        TestServer server;
         private TestLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
         @Override public RegistryAccess registryAccess() { return registry; }
         @Override public ServerChunkCache getChunkSource() { return chunks; }
+        @Override public TestServer getServer() { return server; }
+        @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
+            return net.minecraft.world.level.Level.OVERWORLD;
+        }
+        @Override public long getSeed() { return 37612L; }
     }
 
-    private static final class TestChunks extends ServerChunkCache {
+    private static final class TestServer extends DedicatedServer {
+        boolean queued;
+        List<Runnable> tasks;
+        private TestServer() { super(null, null, null, null, null, null, null, null); }
+        @Override public boolean isSameThread() { return !queued; }
+        @Override public void execute(Runnable task) {
+            if (queued) tasks.add(task);
+            else task.run();
+        }
+    }
+
+    private static final class TestChunks extends ServerChunkCache implements NonBlockingChunkFutureAccess {
         Map<Long, TestChunk> loaded;
         int reads;
+        int requests;
         private TestChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
         @Override public LevelChunk getChunkNow(int x, int z) {
             reads++;
             return loaded.get(ChunkPos.asLong(x, z));
         }
+        @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
+            requests++;
+            var chunk = loaded.get(ChunkPos.asLong(x, z));
+            if (chunk == null) throw new IllegalStateException("离线起始块尚未提供");
+            return chunk;
+        }
+        @Override public CompletableFuture<ChunkResult<ChunkAccess>> roadweaver$invokeGetChunkFutureMainThread(
+                int x, int z, ChunkStatus status, boolean create) {
+            try {
+                return CompletableFuture.completedFuture(ChunkResult.of(getChunk(x, z, status, create)));
+            } catch (RuntimeException failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+        }
+        @Override public <T> void addRegionTicket(TicketType<T> type, ChunkPos pos, int distance, T key) {}
+        @Override public <T> void removeRegionTicket(TicketType<T> type, ChunkPos pos, int distance, T key) {}
     }
 
     private static final class TestChunk extends LevelChunk {

@@ -84,7 +84,7 @@ public final class InitialBandSolveReuse {
         if (draft == null) return requiredTerrain == null;
         return (requiredTerrain == null || draft.terrain() == requiredTerrain) && snapshot != PlanningSnapshot.EMPTY
                 && draft.complete() != null && draft.trees() == trees
-                // 整批筛选没有精采入口，村口证据仍须交给本轮路线入口逐列核对。
+                // 整批筛选没有精采入口，村界及接坡证据仍须交给路线入口逐列核对。
                 && (draft.villages() == null || draft.villages().isEmpty())
                 && draft.structures().sameRoutingObstacles(snapshot) && waterMatches.test(draft.water());
     }
@@ -141,7 +141,7 @@ public final class InitialBandSolveReuse {
     }
 
     private record Endpoints(BlockPos from, BlockPos to) {}
-    /** 村盒由整路保护快照核对。精采列的高程和干湿决定入口能否锁高。 */
+    /** 村盒由整路保护快照核对。准确列的高程和干湿决定入口及接坡能否锁高。 */
     public record Landing(BlockPos entry, BlockPos exit, boolean wetEntry, boolean wetExit) {}
     private record SavedPath(List<BlockPos> path, Runnable restoreProfile) {
         List<BlockPos> restore() {
@@ -162,12 +162,14 @@ public final class InitialBandSolveReuse {
         }
     }
 
-    /** 村界只消费实际地表高程与干湿；证据按水平列冻结，不持有旧世界或采样器。 */
+    /** 村界及接坡只消费实际地表高程与干湿，证据不持有旧世界或采样器。 */
     public record VillageColumn(int height, boolean dry) {}
 
     public interface VillageInputs {
         /** 出现未知列时返回空引用，已完成的其他候选仍可单独交接。 */
         Map<BlockPos, VillageColumn> capture();
+        /** 部分稿仍保留已知列，恢复完成候选之前须重新核对它们。 */
+        default Map<BlockPos, VillageColumn> knownColumns() { return Map.of(); }
         boolean unchanged(Map<BlockPos, VillageColumn> saved);
     }
 
@@ -339,8 +341,9 @@ public final class InitialBandSolveReuse {
             Map<BlockPos, VillageColumn> villages = checks.villages() == null ? null : checks.villages().capture();
             if (!checks.stable().getAsBoolean()) return Decision.INPUT_CHANGED_DURING_SEARCH;
             // 只保留一种结果。整稿可复用时，未入选的村口无需再占用内存。
-            // 未记录精采身份的村口，包括首次成稿，都必须在下一批重新确认。
-            boolean partial = trace.incomplete || trace.landingsUsed && villages == null;
+            // 村界或普通接坡出现未知准确列，都必须在下一批重新确认。
+            boolean partial = trace.incomplete || villages == null && (trace.landingsUsed || checks.villages() != null);
+            if (villages == null && checks.villages() != null) villages = checks.villages().knownColumns();
             var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
             return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence, villages,
                     complete, partial ? Map.copyOf(trace.landings) : Map.of(),

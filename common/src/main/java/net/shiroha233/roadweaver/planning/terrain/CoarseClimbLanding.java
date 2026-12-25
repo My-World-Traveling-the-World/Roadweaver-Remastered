@@ -72,8 +72,9 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
                 unknown = true;
                 continue;
             }
-            var column = sample.apply(position);
+            var column = VillageLandingInputs.sampleClimb(position, sample);
             if (column == null) {
+                RawPathSearch.markIncompleteSearch();
                 unknown = true;
                 continue;
             }
@@ -84,8 +85,11 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
         }
         if (reachable) {
             for (var position : disconnectedBoundary(terrain, goal, neighbors, confirmed, approach)) {
-                var column = sample.apply(position);
-                if (column == null) continue;
+                var column = VillageLandingInputs.sampleClimb(position, sample);
+                if (column == null) {
+                    RawPathSearch.markIncompleteSearch();
+                    continue;
+                }
                 sampled++;
                 if (column.dry()) confirmed.put(position.asLong(), position.atY(column.height()));
             }

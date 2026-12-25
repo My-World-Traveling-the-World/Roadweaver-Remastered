@@ -148,7 +148,7 @@ final class RawPathSearch {
             }
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), ObstacleJudge.activeRoutingSnapshot(), trees,
-                    () -> landings.find(start, end, checkpoint, false),
+                    () -> landings.boundaryInputs().inScope(() -> landings.find(start, end, checkpoint, false)),
                     () -> captureDraftProfile(connection),
                     new InitialBandSolveReuse.DraftChecks(
                             new InitialBandSolveReuse.DraftWater<>(rivers::planningEvidence,

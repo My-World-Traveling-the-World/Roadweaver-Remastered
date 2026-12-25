@@ -623,15 +623,21 @@ public final class PreparedStartResolver {
     public static CompletableFuture<List<OwnedStructureBox>> requestManualStartChunks(
             ServerLevel level, List<ManualStartReference> references) {
         if (references.isEmpty()) return CompletableFuture.completedFuture(List.of());
+        // 冻结本轮归属并按首次出现顺序去重，异步解析期间不再依赖调用方的可变列表。
+        var uniqueReferences = List.copyOf(new java.util.LinkedHashSet<>(references));
         return StructureAvoidanceService.callOnServerThread(level, () -> {
             List<CompletableFuture<net.minecraft.server.level.ChunkResult<ChunkAccess>>> futures =
-                    new ArrayList<>(references.size());
-            for (ManualStartReference reference : references) {
-                ChunkPos pos = new ChunkPos(reference.chunkKey());
-                futures.add(requestChunkOnServerThread(
-                        level, pos.x, pos.z, ChunkStatus.STRUCTURE_STARTS));
+                    new ArrayList<>(uniqueReferences.size());
+            Map<Long, CompletableFuture<net.minecraft.server.level.ChunkResult<ChunkAccess>>> chunks =
+                    new java.util.HashMap<>();
+            for (ManualStartReference reference : uniqueReferences) {
+                // 同块不同结构各自解析归属，区块请求只提交一次，完成后也不跨轮保留。
+                futures.add(chunks.computeIfAbsent(reference.chunkKey(), key -> {
+                    ChunkPos pos = new ChunkPos(key);
+                    return requestChunkOnServerThread(level, pos.x, pos.z, ChunkStatus.STRUCTURE_STARTS);
+                }));
             }
-            return new ManualStartBatch(references, futures);
+            return new ManualStartBatch(uniqueReferences, futures);
         }).thenCompose(batch -> {
             CompletableFuture<?>[] pending = batch.futures().toArray(CompletableFuture[]::new);
             return CompletableFuture.allOf(pending).thenCompose(ignored -> StructureAvoidanceService.callOnServerThread(level, () -> {

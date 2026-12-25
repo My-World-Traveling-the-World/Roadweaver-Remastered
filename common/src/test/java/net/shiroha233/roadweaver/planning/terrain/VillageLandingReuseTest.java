@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.junit.jupiter.api.BeforeAll;
@@ -135,6 +136,140 @@ final class VillageLandingReuseTest {
         assertTrue(known.unchanged(saved));
     }
 
+    @Test void accurateClimbRingsBelongToTheWholeDraftIdentity() {
+        for (int change = 0; change < 3; change++) {
+            var run = new ClimbRun();
+            var initial = run.find(false);
+            assertFalse(run.memo.retainedInputsMatch(run.start, run.goal, run.protection, 1,
+                    ignored -> true, run.terrain), "整批预筛必须把准确接坡列交回逐路核对");
+            assertEquals(initial, run.find(true));
+            assertEquals(1, run.searches.get());
+            if (change == 0) run.innerHeight = 74;
+            if (change == 1) run.outerHeight = 74;
+            if (change == 2) run.wet = true;
+            var changed = run.find(true);
+            assertNotEquals(initial, changed, "内圈高程、外圈高程和干湿变化都须重新判断接坡");
+            assertEquals(changed, run.find(true));
+            assertEquals(2, run.searches.get(), "变化后只重算一次，再复用当前准确证据");
+        }
+    }
+
+    @Test void unknownClimbColumnsCannotPublishACompleteOrdinaryDraft() {
+        for (boolean retainCandidate : List.of(false, true)) {
+            var run = new ClimbRun();
+            run.retainCandidate = retainCandidate;
+            run.unknown = true;
+            run.find(false);
+            run.find(true);
+            assertEquals(2, run.searches.get(), "含未知接坡列的候选也不能冻结为完成");
+            assertEquals(0, run.memo.draftHits());
+        }
+    }
+
+    @Test void repeatedClimbChecksShareColumnsAndReleaseTheirScope() {
+        var calls = new AtomicInteger();
+        var run = new ClimbRun();
+        var inputs = new VillageLandingInputs(run::sample);
+        inputs.inScope(() -> {
+            for (int i = 0; i < 2; i++) run.check(point -> {
+                calls.incrementAndGet();
+                return run.sample(point);
+            });
+            return null;
+        });
+        assertEquals(17, calls.get());
+        assertEquals(inputs.capture().size(), calls.get(), "同一条粗稿的重复接坡检查只精采一次");
+        int before = calls.get();
+        run.check(point -> {
+            calls.incrementAndGet();
+            return run.sample(point);
+        });
+        assertTrue(calls.get() > before, "离开整稿作用域后不能继续读上一条路的准确列");
+    }
+
+    @Test void aPartialDraftRechecksKnownClimbInputsBeforeRestoringCompletedCandidates() {
+        var run = new ClimbRun();
+        run.retainCandidate = true;
+        run.unknownOther = true;
+        var initial = run.find(false);
+        assertEquals(initial, run.find(true));
+        assertEquals(1, run.searches.get(), "另一候选缺列时仍可沿用完成的接坡候选");
+        run.innerHeight = 74;
+        assertNotEquals(initial, run.find(true), "完整候选的接坡列变化时不能因另一候选缺列丢掉已知证据");
+        assertEquals(2, run.searches.get());
+    }
+
+    @Test void failedAndNestedClimbScopesRestoreThePreviousCollector() {
+        var outer = new VillageLandingInputs(point -> new CoarseVillageLanding.Column(80, true));
+        var inner = new VillageLandingInputs(point -> new CoarseVillageLanding.Column(70, true));
+        var first = new BlockPos(1, 0, 0);
+        var second = new BlockPos(2, 0, 0);
+        outer.inScope(() -> {
+            VillageLandingInputs.sampleClimb(first, point -> new CoarseVillageLanding.Column(80, true));
+            assertThrows(IllegalStateException.class, () -> inner.inScope(() -> {
+                VillageLandingInputs.sampleClimb(first, point -> new CoarseVillageLanding.Column(70, true));
+                throw new IllegalStateException("失败候选");
+            }));
+            VillageLandingInputs.sampleClimb(second, point -> new CoarseVillageLanding.Column(81, true));
+            return null;
+        });
+        assertEquals(2, outer.capture().size());
+        assertEquals(1, inner.capture().size());
+        assertEquals(80, outer.capture().get(first).height());
+        assertEquals(70, inner.capture().get(first).height());
+    }
+
+    private static final class ClimbRun {
+        final BlockPos start = new BlockPos(40, 82, 0), goal = new BlockPos(20, 88, 0);
+        final InitialBandSolveReuse memo = new InitialBandSolveReuse();
+        final AtomicInteger searches = new AtomicInteger();
+        final PathTerrainField field = new FlatField() {
+            @Override public int height(int x, int z) { return x >= 32 ? 82 : 74; }
+        };
+        final CoarseTerrainRegion.SolveTerrain terrain = new CoarseTerrainRegion.SolveTerrain(
+                CoarseRegionBounds.aligned(ResourceLocation.withDefaultNamespace("overworld"), 0, -16, 112, 24, 4),
+                63, Map.of());
+        final PlanningSnapshot protection = new PlanningSnapshot(
+                Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
+        int innerHeight = 85, outerHeight = 83;
+        boolean wet, unknown, retainCandidate, unknownOther;
+
+        CoarseVillageLanding.Column sample(BlockPos point) {
+            if (unknown || unknownOther && point.equals(start.atY(0))) return null;
+            int height = point.getX() == 24 ? innerHeight : point.getX() == 28 ? outerHeight : 74;
+            return new CoarseVillageLanding.Column(height, !wet);
+        }
+
+        CoarseClimbLanding check(java.util.function.Function<BlockPos, CoarseVillageLanding.Column> sample) {
+            return CoarseClimbLanding.check(field, goal, 4, false, 0.5, 12, 3, sample);
+        }
+
+        List<BlockPos> find(boolean replay) {
+            var inputs = new VillageLandingInputs(this::sample);
+            return memo.inPass(replay, null, terrain, "step4", () -> InitialBandSolveReuse.wholeDraft(
+                    start, goal, protection, 1, () -> inputs.inScope(() -> {
+                        java.util.function.Supplier<List<BlockPos>> search = () -> {
+                            searches.incrementAndGet();
+                            var landing = check(this::sample);
+                            // 用真实接坡搜索的可达性区分当前整稿，同时保留失败时的独立备选。
+                            var grid = new PathfindingCostConfig().withPathGridStep(4).forCoarseDetourDisk();
+                            try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+                                var path = CoarseHeightAwarePlanner.findCoarseClimb(null, start, goal, landing.terrain(),
+                                        grid, 4_000, 4.0, candidate -> true).path();
+                                return path == null ? List.of(start, goal) : path;
+                            }
+                        };
+                        var path = retainCandidate ? InitialBandSolveReuse.landing(
+                                new InitialBandSolveReuse.Landing(start, goal, false, false), search, () -> () -> {})
+                                : search.get();
+                        if (unknownOther) inputs.sample(start);
+                        return path;
+                    }), () -> () -> {}, new InitialBandSolveReuse.DraftChecks(
+                            new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1),
+                            inputs, () -> true)));
+        }
+    }
+
     /** 粗坡测试共用正式交接入口，分别确认度量与桥隧倾向恢复。 */
     static RawPathSearch.Draft assertClimbDeficitReplay(StructureConnection connection,
             java.util.function.Function<VillageLandingInputs, List<BlockPos>> search,
@@ -209,7 +344,7 @@ final class VillageLandingReuseTest {
         }
     }
 
-    private static final class FlatField implements PathTerrainField {
+    private static class FlatField implements PathTerrainField {
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return 64; }
         public int oceanFloor(int x, int z) { return 64; }
