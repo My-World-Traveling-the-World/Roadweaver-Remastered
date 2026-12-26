@@ -36,6 +36,8 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
     private final PlannedWater water;
     private final BiPredicate<RoadData, BlockPos> optionalProtection;
     private final Map<Long, NoiseColumn> columns = new HashMap<>();
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<StreamsReflowingCompat.SurfaceWater>
+            confirmedWater = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
 
     PlanningBlockReads(Set<Long> authorized, Function<BlockPos, BlockState> loaded,
             BridgeConstructionWater.OriginalColumns original, PlannedWater water) {
@@ -90,7 +92,15 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
         int x = position.getX(), z = position.getZ();
         long key = AccurateHeightSample.key(x, z);
         if (!authorized.contains(key)) throw unavailable("缺少候选走廊精采列", x, z);
-        var planned = water.get(x, z);
+        // 同一次终验固定已确认的河湖输入。实时方块仍按请求读取，不缓存区块是否已加载。
+        var planned = confirmedWater.get(key);
+        if (planned == null && !confirmedWater.containsKey(key)) {
+            planned = water.get(x, z);
+            if (planned == null || (planned.surfaceY() != Integer.MIN_VALUE
+                    && planned.bedY() != Integer.MIN_VALUE && planned.surfaceY() >= planned.bedY())) {
+                confirmedWater.put(key, planned);
+            }
+        }
         if (planned != null && (planned.surfaceY() == Integer.MIN_VALUE || planned.bedY() == Integer.MIN_VALUE
                 || planned.surfaceY() < planned.bedY())) throw unavailable("河湖水位数值尚未确认", x, z);
         if (planned != null && position.getY() > planned.bedY() && position.getY() <= planned.surfaceY())

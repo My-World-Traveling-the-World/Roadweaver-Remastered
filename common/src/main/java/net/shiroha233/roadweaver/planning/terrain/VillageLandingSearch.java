@@ -7,6 +7,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
@@ -134,19 +135,50 @@ final class VillageLandingSearch {
         var best = previews.getFirst();
         if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
+        // 能完整接坡的候选直接交给精采。否则只对首选走廊做整路恢复。
+        // 其他入口的有效草稿继续可用，由精采判断是否需要换口。
         for (var preview : previews) {
             TaskFailures.throwIfInterrupted();
             if (!SearchBudgetPolicy.hasRecoveryTime()) break;
             var approach = preview.approach();
             var candidate = searchLanding(first, last, approach, fixedEnd,
                     entries.isWet(approach.entry()), exits.isWet(approach.exit()), false);
-            if (LANDING_ORDER.compare(candidate, best) <= 0) {
-                best = candidate;
+            if (LANDING_ORDER.compare(candidate, best) <= 0) best = candidate;
+            if (best.draft().path() instanceof PlannedRoute && !best.blocked()
+                    && Double.isFinite(best.deficit())
+                    && !candidates.get(best.approach()).planarIncomplete()
+                    && !InitialBandSolveReuse.reviewingPartialLandings()) {
+                if (InitialBandSolveReuse.trackingLandings()) {
+                    // 接坡已完成的备选只登记交接凭据，复核阶段仍可单独复用这些入口。
+                    for (var other : previews.subList(previews.indexOf(preview) + 1, previews.size())) {
+                        var gate = other.approach();
+                        if (other.buildable() && candidates.get(gate).readySurface()) {
+                            searchLanding(first, last, gate, fixedEnd,
+                                    entries.isWet(gate.entry()), exits.isWet(gate.exit()), false);
+                        }
+                    }
+                }
+                best = withOtherLandings(best, previews);
                 if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+                break;
             }
-            if (candidate.buildable()) return publishLanding(original, candidate);
+            if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         }
         return publishLanding(original, best);
+    }
+
+    private static LandingDraft withOtherLandings(LandingDraft chosen, List<LandingDraft> previews) {
+        var selected = (PlannedRoute) chosen.draft().path();
+        var alternatives = new ArrayList<>(PlannedRoute.alternativesOf(selected));
+        for (var other : previews) {
+            if (other.blocked() || !Double.isFinite(other.deficit())
+                    || !(other.draft().path() instanceof PlannedRoute route)
+                    || route.equals(selected) || alternatives.contains(route)) continue;
+            alternatives.add(route);
+        }
+        return new LandingDraft(chosen.approach(),
+                new RawPathSearch.Draft(selected.withAlternatives(alternatives), chosen.deficit()),
+                chosen.tendency(), chosen.blocked(), chosen.quality());
     }
 
     private static int face(BlockPos point, BoundingBox village) {

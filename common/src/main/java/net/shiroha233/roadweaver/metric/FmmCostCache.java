@@ -108,7 +108,12 @@ final class FmmCostCache {
         double inverseLength = 1.0 / Math.hypot(dx, dz);
         double ux = dx * inverseLength;
         double uz = dz * inverseLength;
-        return length * (directionalCost(from, ux, uz) + directionalCost(to, ux, uz)) * 0.5;
+        double cost = length * (directionalCost(from, ux, uz) + directionalCost(to, ux, uz)) * 0.5;
+        if (!metric.hasCrossingCost()) return cost;
+        int step = grid.step();
+        return cost + metric.crossingPenalty(grid.minX() + from % width * step,
+                grid.minZ() + from / width * step, grid.minX() + to % width * step,
+                grid.minZ() + to / width * step, length);
     }
 
     private double directionalCost(int index, double ux, double uz) {

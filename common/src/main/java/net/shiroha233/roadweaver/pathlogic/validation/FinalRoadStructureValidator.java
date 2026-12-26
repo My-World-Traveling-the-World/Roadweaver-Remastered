@@ -108,13 +108,11 @@ public final class FinalRoadStructureValidator {
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
                 prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
-        return retainConstructionGaps(snapshot, road, context, collision ->
-                StructureAvoidanceService.isVerifiedBuildingCollision(level, connection, collision.owner(),
-                        collision.position(), collision.minY(), collision.maxY()));
+        return retainConstructionGaps(snapshot, road, context);
     }
 
     static RoadData retainConstructionGaps(PlanningSnapshot snapshot, RoadData road,
-            RoadConstructionVolumePlanner.Context context, java.util.function.Predicate<Collision> verified) {
+            RoadConstructionVolumePlanner.Context context) {
         RoadData current = road;
         var checks = new VolumeRechecks(snapshot, context);
         while (true) {
@@ -123,7 +121,8 @@ public final class FinalRoadStructureValidator {
                 if (!isRoadBodyVolume(volume.kind())) return true;
                 var hit = checks.find(volume);
                 if (hit == null || gaps.record(hit)) return true;
-                if (!verified.test(hit)) return false;
+                // 当前覆盖快照给出了实际相交的施工体积。停止这一站的写入，并复核
+                // 其他站仍会写到的桥墩、洞壳及路肩。无需再向全局快照证明同一次碰撞。
                 gaps.hit.set(hit.segmentIndex());
                 return true;
             }, null);

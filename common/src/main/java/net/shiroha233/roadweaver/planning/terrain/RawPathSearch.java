@@ -369,10 +369,17 @@ final class RawPathSearch {
                     return allowRecovery ? recoverAfterPlanarMiss() : null;
                 long prepareStarted = System.nanoTime();
                 phase = 1;
-                prepareProfile(result.rawPath(), allowRecovery);
+                if (routeProfile == null || allowRecovery
+                        && !Double.isFinite(routeProfile.sketch().gradeDeficit())) prepareProfile(result.rawPath());
+                if (allowRecovery && !readySurface() && SearchBudgetPolicy.hasRecoveryTime()) {
+                    var rerouted = keepAllowedReplacement(config, result.rawPath(),
+                            MountainSwitchbackPlanner.replaceIfSafer(result.rawPath(),
+                                    start, end, terrain, config, true));
+                    if (!rerouted.equals(result.rawPath())) prepareProfile(rerouted);
+                }
                 prepareNanos = System.nanoTime() - prepareStarted;
                 phase = 2;
-                if (!allowRecovery) {
+                if (!allowRecovery || readySurface()) {
                     RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
                     return exportSketch(routeProfile);
                 }
@@ -389,13 +396,18 @@ final class RawPathSearch {
                 // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
                 var crossing = config.corridorAttract();
                 sharedCrossing = crossing != null && !crossing.isEmpty();
-                if (selectSurfaceProfile()) {
-                    RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
-                    return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+                if (!selectSurfaceProfile()) {
+                    // 有实际洞深提示时先比较穿山走廊，成功接坡即可省掉后面的整路多层搜索。
+                    boolean earlyTunnel = config.coarseDetourDisk() && step >= 8 && routeProfile.needsTunnel();
+                    if (earlyTunnel) offerTunnelProfile();
+                    if (routeProfile.sketch().gradeDeficit() > 0.0D || structureProblem) {
+                        selectClimbProfile();
+                        selectHeightAwareProfile();
+                    }
+                    if (!earlyTunnel) offerTunnelProfile();
                 }
-                selectClimbProfile();
-                selectHeightAwareProfile();
-                return finishTunnelProfile();
+                RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+                return routeChoices.publish(routeProfile, exportSketch(routeProfile));
             } finally {
                 long total = System.nanoTime() - started;
                 if (phase == 0) planarNanos = total;
@@ -408,10 +420,14 @@ final class RawPathSearch {
             }
         }
 
-        private void prepareProfile(List<BlockPos> rawPath, boolean allowRecovery) {
-            List<BlockPos> route = !allowRecovery ? rawPath : keepAllowedReplacement(config, rawPath,
-                    MountainSwitchbackPlanner.replaceIfSafer(
-                            rawPath, start, end, terrain, config, true));
+        boolean planarIncomplete() { return planarIncomplete; }
+
+        boolean readySurface() {
+            return routeProfile != null && !routeProfile.needsTunnel() && !structureProblem
+                    && routeProfile.sketch().gradeDeficit() == 0.0D;
+        }
+
+        private void prepareProfile(List<BlockPos> route) {
             // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。
             routeProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config, streams);
             initialNodes = route.size();
@@ -531,13 +547,11 @@ final class RawPathSearch {
             }
         }
 
-        private List<BlockPos> finishTunnelProfile() {
-            // 山地比例决定是否尝试隧道，交给精修的倾向跟随最终保留的剖面。
-            RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+        private void offerTunnelProfile() {
             if (routeProfile.needsTunnel() && SearchBudgetPolicy.hasRecoveryTime()) {
                 var hintedTerrain = new TunnelHintTerrainField(terrain, routeProfile.surface(), routeProfile.stations(), step);
                 // 三维走廊本身带洞内标高，空提示再搜只会重复原求解并可能覆盖已选剖面。
-                if (!hintedTerrain.hasHints()) return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+                if (!hintedTerrain.hasHints()) return;
                 // 隧道提示重搜沿用建筑硬障碍，避免为缩短走廊重新穿入已确认建筑。
                 final PathResult hintedResult;
                 try (StructureAvoidanceService.BuildingObstacleScope tunnelScope =
@@ -557,13 +571,13 @@ final class RawPathSearch {
                                 && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
                             LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
                                     initialNodes, rerouted.size(), step);
-                            RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, candidate.needsTunnel()));
-                            return routeChoices.publish(candidate, exportSketch(candidate));
+                            routeProfile = candidate;
+                            structureProblem = false;
+                            routeChoices.offer(candidate);
                         }
                     }
                 }
             }
-            return routeChoices.publish(routeProfile, exportSketch(routeProfile));
         }
 
         /** 地表搜索只交回改善接坡或隧道占比的候选，接纳与交接由调用方完成。 */

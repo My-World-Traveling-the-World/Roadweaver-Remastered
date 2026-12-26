@@ -140,6 +140,12 @@ public final class InitialBandSolveReuse {
         return pass != null && pass.trace().incomplete;
     }
 
+    /** 部分留稿仍需确认其余入口，已经完成的入口从对应草稿和前沿恢复。 */
+    public static boolean reviewingPartialLandings() {
+        Pass pass = current();
+        return pass != null && (pass.trace().incomplete || pass.trace().decision == Decision.RECHECK_LANDINGS);
+    }
+
     /** 零亏损的入选草稿沿用开局复核原有的复用规则。 */
     public static void allowFeasibleDraftCapture() {
         Pass pass = current();

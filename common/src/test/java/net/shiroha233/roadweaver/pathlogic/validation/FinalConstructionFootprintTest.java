@@ -355,7 +355,7 @@ final class FinalConstructionFootprintTest {
         var snapshot = FootprintStructureFixture.buildings(List.of(centers.getFirst(), centers.get(25).below()));
         assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, FLAT));
         assertNull(FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT, hit -> true));
-        var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT, hit -> true);
+        var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT);
         assertNotNull(candidate, "两类可局部停铺的碰撞不应互相阻止整稿恢复");
         var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(candidate, 0);
         assertTrue(masks.protectedGapAt(0));
@@ -364,8 +364,6 @@ final class FinalConstructionFootprintTest {
         assertEquals(road.targetY(), candidate.targetY());
         assertTrue(candidate.spans().contains(bridge));
         assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, FLAT).safe());
-        assertNull(FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT, hit -> false),
-                "桥隧仍须有实物建筑碰撞证据");
     }
 
     @Test
@@ -395,7 +393,7 @@ final class FinalConstructionFootprintTest {
         var closed = net.shiroha233.roadweaver.pathlogic.tunnel.HalfOpenTunnelRecovery.recover(
                 shelf, context, candidate -> {
                     var complete = FinalRoadStructureValidator.retainConstructionGaps(
-                            snapshot, candidate, context, hit -> true);
+                            snapshot, candidate, context);
                     if (complete == null || !RoadConstructionVolumePlanner.visit(complete, context, volume -> true))
                         return false;
                     accepted.set(complete);

@@ -182,6 +182,13 @@ public final class BandPathfinder implements Pathfinder {
         return search.solve();
     }
 
+    /** 延用旧版的分段超坡计费，首档跟随目标长坡档，第二档显著压低翻越陡坎的优先级。 */
+    static double coarseGradePenalty(double rise, double length, double grade) {
+        double excess = Math.max(0, rise - length * grade);
+        double steep = Math.max(0, rise - length * (grade + 0.04));
+        return 12.0 * excess + 48.0 * steep;
+    }
+
     /** 同次求解的网格原点、维度与采样步长。 */
     private record Grid(int minX, int minZ, int columns, int rows, int step) {}
 
@@ -264,7 +271,8 @@ public final class BandPathfinder implements Pathfinder {
             var from = new RoadNode("start", start.getX(), start.getZ());
             var to = new RoadNode("end", end.getX(), end.getZ());
             var smoother = ConfiguredRouteSolvers.smoother(config);
-            var metric = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, edgeBlock);
+            var crossingCost = crossingCost(samples, terrainField);
+            var metric = metric(terrainField, obstacles, costScale, edgeBlock, crossingCost);
             // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
                     || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z)
@@ -274,7 +282,7 @@ public final class BandPathfinder implements Pathfinder {
             if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
                 FinslerMetric.EdgeBlock strict = (x0, z0, x1, z1) -> edgeBlock.blocks(x0, z0, x1, z1)
                         || BandEdgeClearance.blocked(x0, z0, x1, z1, exactBlock);
-                var refined = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, strict);
+                var refined = metric(terrainField, obstacles, costScale, strict, crossingCost);
                 solution = new BandRouteSolver(refined, smoother, excludeFromFit).solve(from, to, exactBlock);
             }
             if (!solution.reachable()) {
@@ -287,6 +295,30 @@ public final class BandPathfinder implements Pathfinder {
                 path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
             }
             return PathResult.raw(path);
+        }
+
+        private FinslerMetric metric(StridedTerrainField field, ObstacleField obstacles,
+                FinslerMetric.CostScale scale, FinslerMetric.EdgeBlock blocked, FinslerMetric.CrossingCost crossingCost) {
+            return new FinslerMetric(field, obstacles, config.finslerGradeWeight(),
+                    config.finslerObstacleWeight(), scale, blocked, crossingCost);
+        }
+
+        private FinslerMetric.CrossingCost crossingCost(TerrainSamples samples, StridedTerrainField field) {
+            if (!config.coarseDetourDisk() || config.pinnedGradeRetry()) return null;
+            var settings = ConfigService.routeSettings();
+            double grade = GradeCap.gradePercent(GradeCap.current()) / 100.0;
+            int clearance = Math.max(1, settings.bridgeDeckClearance());
+            return (x0, z0, x1, z1, length) -> {
+                int from = field.indexAt(x0, z0), to = field.indexAt(x1, z1);
+                int first = samples.heights()[from], last = samples.heights()[to];
+                byte[] surface = samples.surface();
+                boolean firstWet = surface != null && surface[from] == WATER;
+                boolean lastWet = surface != null && surface[to] == WATER;
+                // 把水上桥面标高计入接岸代价，防止先按水位选中陡岸再反复换桥位。
+                double rise = Math.abs((double) first + (firstWet ? clearance : 0)
+                        - last - (lastWet ? clearance : 0));
+                return coarseGradePenalty(rise, length, grade);
+            };
         }
 
         /** 高端缓坡只用于选线，实际坡长、深挖转洞和建筑净空仍按拼接后的整路计算。 */

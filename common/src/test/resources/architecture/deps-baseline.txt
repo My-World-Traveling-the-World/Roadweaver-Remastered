@@ -65,7 +65,7 @@ generation -> config 29
 generation -> core 93
 generation -> map 5
 generation -> pathfinding 7
-generation -> pathlogic 32
+generation -> pathlogic 33
 generation -> persistence 49
 generation -> planning 45
 generation -> route 7
@@ -133,7 +133,7 @@ pipeline -> metric 5
 pipeline -> topology 8
 planning -> compat 13
 planning -> config 72
-planning -> core 98
+planning -> core 99
 planning -> decoration 1
 planning -> generation 15
 planning -> map 2

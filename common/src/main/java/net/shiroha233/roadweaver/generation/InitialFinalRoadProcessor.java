@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
 import net.shiroha233.roadweaver.generation.InitialRoutePersistOps.FinalChecks;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -46,7 +47,9 @@ final class InitialFinalRoadProcessor {
     FinalRoadWork process(RoadData connectedRoad, Map<PlannedPathKey, RoadData> originalsByEdge,
             Set<Long> refinedRoadFingerprints) {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
-        try (var failure = RouteFailureScope.open(); var scope = ConfigService.useRouteSettings(settings)) {
+        try (var failure = RouteFailureScope.open();
+                var scope = ConfigService.useRouteSettings(settings);
+                var columns = level == null ? null : OriginalColumnReadScope.open(level)) {
             RoadData road = connectedRoad;
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
             road = repairMergedRoad(road, original, connectedRoad, refinedRoadFingerprints);

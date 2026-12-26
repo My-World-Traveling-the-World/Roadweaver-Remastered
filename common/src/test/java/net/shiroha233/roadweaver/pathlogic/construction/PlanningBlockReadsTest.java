@@ -76,13 +76,18 @@ final class PlanningBlockReadsTest {
 
     @Test
     void confirmedRiverWaterUsesTheBedAndSurfaceBounds() {
+        var waterReads = new AtomicInteger();
         var blocks = new PlanningBlockReads(Set.of(KEY), position -> Blocks.STONE.defaultBlockState(),
                 (x, z) -> { throw new AssertionError("已加载数据不补采噪声列"); },
-                (x, z) -> new StreamsReflowingCompat.SurfaceWater(66, 64, false));
+                (x, z) -> {
+                    waterReads.incrementAndGet();
+                    return new StreamsReflowingCompat.SurfaceWater(66, 64, false);
+                });
         assertTrue(blocks.get(POSITION.atY(64)).is(Blocks.STONE));
         assertTrue(blocks.get(POSITION).is(Blocks.WATER));
         assertTrue(blocks.get(POSITION.atY(66)).is(Blocks.WATER));
         assertTrue(blocks.get(POSITION.atY(67)).is(Blocks.STONE));
+        assertEquals(1, waterReads.get(), "同一候选的整列水位只读一次");
         var unknown = new PlanningBlockReads(Set.of(KEY), position -> Blocks.STONE.defaultBlockState(),
                 (x, z) -> null, (x, z) -> new StreamsReflowingCompat.SurfaceWater(Integer.MIN_VALUE, Integer.MIN_VALUE, false));
         assertThrows(PlanningSnapshotUnavailableException.class, () -> unknown.get(POSITION));

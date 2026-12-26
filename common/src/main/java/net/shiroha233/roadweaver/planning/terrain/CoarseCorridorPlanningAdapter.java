@@ -63,7 +63,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var cache = new TerrainSamplingCache();
         long startedAt = System.nanoTime();
         var terrain = sampleCorridors(request, connections);
-        var coarseConfig = request.pathfinding().forCoarseDetourDisk();
+        var coarseConfig = initialSearchConfig(request.pathfinding());
         long samplingMillis = elapsedMillis(startedAt);
         checkActive(cancelled);
         SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
@@ -140,6 +140,12 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         }
         selected.tendencies.forEach(RouteProfileTendency::set);
         return new Result(TerrainSamplingMode.COARSE_CORRIDOR, selected.paths);
+    }
+
+    private static PathfindingCostConfig initialSearchConfig(PathfindingCostConfig cost) {
+        var coarse = cost.forCoarseDetourDisk();
+        // 首轮只选主走廊，原采样步长仍用于窄口失败后的细化。
+        return coarse.withPathGridStep(Math.max(8, coarse.effectivePathGridStep()));
     }
 
     /** 搜索边距、临时锁坡和细网格重试不参与持久配置序列化，但会改变候选。 */
@@ -371,6 +377,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
 
         private RawPathSearch.Draft retryWider(RawPathSearch.Draft first, CoarseTerrainRegion.MissingTiles missing) {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            // 已有可精修草稿时，恢复预算耗尽就停止补采和重搜，精修仍可接手。
+            if (first.path() != null && !ConnectionRecoveryBudget.hasTime()) return first;
             long started = System.nanoTime();
             var targeted = CoarseTerrainRegionSampler.sampleMissing(request.level(), missing);
             if (targeted != null) {
@@ -468,7 +476,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 CorridorAttract attract = agreement.attractFor(connection);
                 if (attract == null || attract.isEmpty()) continue;
                 // 显式配置与线程作用域分别服务于两种吸引器读取入口。
-                var routeConfig = request.pathfinding().forCoarseDetourDisk();
+                var routeConfig = initialSearchConfig(request.pathfinding());
                 routeConfig.setCorridorAttract(attract);
                 var firstTendency = tendencies.get(connection);
                 futures.put(connection, CoarsePathTasks.DEFAULT.submit(() ->

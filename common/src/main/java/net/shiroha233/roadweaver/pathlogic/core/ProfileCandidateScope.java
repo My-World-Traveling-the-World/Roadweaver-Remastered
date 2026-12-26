@@ -35,21 +35,23 @@ public final class ProfileCandidateScope {
         private final BooleanSupplier recoveryTrial;
         private final Map<List<BlockPos>, boolean[]> approvedGrades;
         private final Recovery recovery;
+        private final long deadline;
 
-        private Route(BooleanSupplier recoveryTrial, Map<List<BlockPos>, boolean[]> approvedGrades, Recovery recovery) {
+        private Route(BooleanSupplier recoveryTrial, Map<List<BlockPos>, boolean[]> approvedGrades, Recovery recovery,
+                      long deadline) {
             this.recoveryTrial = recoveryTrial;
             this.approvedGrades = approvedGrades;
             this.recovery = recovery;
+            this.deadline = deadline;
         }
     }
     private static final class Recovery {
-        private long deadline;
+        private long firstDeadline = Long.MAX_VALUE;
         private int gradeExceptions;
         private FailedProfile failedProfile;
         private FailedProfile firstFailedProfile;
         private RoadProfileRecovery.Profile usableProfile;
 
-        private Recovery(long deadline) { this.deadline = deadline; }
     }
     record FailedProfile(ProfileFailureSnapshot snapshot, List<RoadSpan> spans) {}
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
@@ -117,15 +119,20 @@ public final class ProfileCandidateScope {
     /** 多窗口、断面枚举和嵌套验收共用本条候选首次恢复的截止时间。 */
     static <T> T inRoute(BooleanSupplier recoveryTrial, long deadline, Supplier<T> action) {
         var enclosing = ROUTE.get();
-        var recovery = enclosing == null ? new Recovery(deadline) : enclosing.recovery;
-        recovery.deadline = Math.min(Math.min(recovery.deadline, deadline), ConnectionRecoveryBudget.deadlineNanos());
+        var recovery = enclosing == null ? new Recovery() : enclosing.recovery;
+        long inherited = enclosing == null ? Long.MAX_VALUE : enclosing.deadline;
+        long limit = Math.min(Math.min(inherited, deadline), ConnectionRecoveryBudget.deadlineNanos());
+        // 连续恢复共享首次总时限。内部窗口只缩短本作用域，退出后继续使用外层余额。
+        if (recovery.firstDeadline == Long.MAX_VALUE) recovery.firstDeadline = limit;
         return withRoute(new Route(recoveryTrial,
-                enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades, recovery), action);
+                enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades, recovery, limit), action);
     }
 
     public static long recoveryDeadlineNanos() {
         var route = ROUTE.get();
-        return Math.min(route == null ? Long.MAX_VALUE : route.recovery.deadline, ConnectionRecoveryBudget.deadlineNanos());
+        long candidateDeadline = route == null ? Long.MAX_VALUE
+                : Math.min(route.deadline, route.recovery.firstDeadline);
+        return Math.min(candidateDeadline, ConnectionRecoveryBudget.deadlineNanos());
     }
 
     public static boolean hasRecoveryTime() {
@@ -183,7 +190,7 @@ public final class ProfileCandidateScope {
 
     /** 单条候选的后处理沿用已求解许可；另一条道路和取消退出都不能继承本次资格。 */
     static <T> T inRoadCandidate(Supplier<T> action) {
-        return withRoute(new Route(() -> false, new LinkedHashMap<>(), new Recovery(Long.MAX_VALUE)), action);
+        return withRoute(new Route(() -> false, new LinkedHashMap<>(), new Recovery(), Long.MAX_VALUE), action);
     }
 
     private static <T> T withRoute(Route route, Supplier<T> action) {

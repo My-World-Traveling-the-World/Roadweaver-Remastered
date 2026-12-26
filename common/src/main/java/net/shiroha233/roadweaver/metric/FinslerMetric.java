@@ -25,11 +25,18 @@ public final class FinslerMetric {
     private final double obstacleWeight;
     private final CostScale costScale;
     private final EdgeBlock edgeBlock;
+    private final CrossingCost crossingCost;
 
     /** 位置代价倍率：给桥位共用这类软偏好留端口，度量层无需认识配置或世界。 */
     @FunctionalInterface
     public interface CostScale {
         double at(int x, int z);
+    }
+
+    /** 由道路规划提供的附加边代价。正反向边使用同一口径。 */
+    @FunctionalInterface
+    public interface CrossingCost {
+        double penalty(int x0, int z0, int x1, int z1, double length);
     }
 
     /** 绝对禁止通过的边：粗网格的两端可能合法，边本身仍可能穿过窄禁区。 */
@@ -52,6 +59,11 @@ public final class FinslerMetric {
 
     public FinslerMetric(TerrainField terrain, ObstacleField obstacles,
                          double gradeWeight, double obstacleWeight, CostScale costScale, EdgeBlock edgeBlock) {
+        this(terrain, obstacles, gradeWeight, obstacleWeight, costScale, edgeBlock, null);
+    }
+
+    public FinslerMetric(TerrainField terrain, ObstacleField obstacles, double gradeWeight,
+                         double obstacleWeight, CostScale costScale, EdgeBlock edgeBlock, CrossingCost crossingCost) {
         if (terrain == null) throw new IllegalArgumentException("terrain 不能为 null");
         this.terrain = terrain;
         this.obstacles = obstacles == null ? ObstacleField.NONE : obstacles;
@@ -59,6 +71,7 @@ public final class FinslerMetric {
         this.obstacleWeight = Math.max(0.0, obstacleWeight);
         this.costScale = costScale;
         this.edgeBlock = edgeBlock;
+        this.crossingCost = crossingCost;
     }
 
     /** 用出厂权重构造。 */
@@ -93,7 +106,13 @@ public final class FinslerMetric {
         if (length < 1e-12) return 0.0;
         double from = cost(x0, z0, dx, dz);
         double to = cost(x1, z1, dx, dz);
-        return length * (from + to) * 0.5;
+        return length * (from + to) * 0.5 + crossingPenalty(x0, z0, x1, z1, length);
+    }
+
+    boolean hasCrossingCost() { return crossingCost != null; }
+
+    double crossingPenalty(int x0, int z0, int x1, int z1, double length) {
+        return crossingCost == null ? 0 : crossingCost.penalty(x0, z0, x1, z1, length);
     }
 
     /** 缓存单位方向的二次型系数。斜向边计算时须保留两倍交叉项，才能区分顺坡与沿等高线移动。 */

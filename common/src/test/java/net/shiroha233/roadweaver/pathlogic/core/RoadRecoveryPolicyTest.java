@@ -203,6 +203,12 @@ final class RoadRecoveryPolicyTest {
             assertEquals(Long.MAX_VALUE, ProfileCandidateScope.recoveryDeadlineNanos());
             ProfileCandidateScope.inRoute(() -> true, firstDeadline, () -> {
                 assertEquals(firstDeadline, ProfileCandidateScope.recoveryDeadlineNanos());
+                long shortDeadline = firstDeadline - 500_000_000L;
+                ProfileCandidateScope.inRoute(() -> true, shortDeadline, () -> {
+                    assertEquals(shortDeadline, ProfileCandidateScope.recoveryDeadlineNanos());
+                    return null;
+                });
+                assertEquals(firstDeadline, ProfileCandidateScope.recoveryDeadlineNanos());
                 return ProfileCandidateScope.inRoute(() -> true, firstDeadline + 1_000_000L, () -> {
                     assertEquals(firstDeadline, ProfileCandidateScope.recoveryDeadlineNanos());
                     return null;
