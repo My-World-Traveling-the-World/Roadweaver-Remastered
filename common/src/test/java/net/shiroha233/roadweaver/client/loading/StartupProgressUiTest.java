@@ -15,6 +15,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class StartupProgressUiTest {
     @AfterEach void clear() { SamplingTelemetry.reset(); }
 
+    @Test void delayedTaskUsesOriginalOrdinalAfterDeduplicationAndDisappearsOnFinish() {
+        SamplingTelemetry.reset();
+        var first = new StructureConnection(BlockPos.ZERO, new BlockPos(64, 0, 0), ConnectionStatus.PLANNED);
+        var second = new StructureConnection(BlockPos.ZERO, new BlockPos(96, 0, 0), ConnectionStatus.PLANNED);
+        SamplingTelemetry.beginNetworkPlan(java.util.List.of(first, first, second));
+        SamplingTelemetry.beginRoadTask("road_grade_repair", second, 2);
+        try {
+            assertNull(SamplingTelemetry.longestRunningRoute(Long.MAX_VALUE));
+            var active = SamplingTelemetry.longestRunningRoute(0);
+            assertEquals(2, active.ordinal());
+            assertEquals("road_grade_repair", active.state());
+        } finally {
+            SamplingTelemetry.finishRoadTask();
+        }
+        assertNull(SamplingTelemetry.longestRunningRoute(0));
+    }
+
     @Test void corridorCheckKeepsPathStageAndPublishesItsOwnLabel() {
         SamplingTelemetry.reset();
         SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "pathing");
@@ -75,17 +92,36 @@ class StartupProgressUiTest {
         SamplingTelemetry.updateConnections(1, 0, 1, 0);
         var line = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(SamplingTelemetry.snapshot(true)).getContents();
         assertEquals("gui.roadweaver.initgen.network_progress", line.getKey());
-        assertArrayEquals(new Object[]{4, 1, 1}, line.getArgs());
+        assertArrayEquals(new Object[]{4, 3, 1}, line.getArgs());
 
         SamplingTelemetry.recordNetworkResult(roads.get(1), ConnectionStatus.COMPLETED);
         SamplingTelemetry.recordNetworkResult(roads.get(3), ConnectionStatus.FILTERED);
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         var snapshot = SamplingTelemetry.snapshot(true);
         line = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(snapshot).getContents();
-        assertArrayEquals(new Object[]{4, 2, 0}, line.getArgs());
+        assertArrayEquals(new Object[]{4, 4, 0}, line.getArgs());
         assertEquals(0, snapshot.networkRoutes().protectedGaps());
         assertEquals(1, snapshot.networkRoutes().failed());
         assertEquals(1, snapshot.networkRoutes().filtered());
+    }
+
+    @Test void protectedRoutesCountAsProcessedWithoutClaimingTheyAreComplete() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
+        var counting = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(
+                SamplingTelemetry.snapshot(true)).getContents();
+        assertEquals("gui.roadweaver.initgen.network_counting", counting.getKey());
+        var roads = java.util.stream.IntStream.rangeClosed(1, 5).mapToObj(i ->
+                new StructureConnection(BlockPos.ZERO, new BlockPos(i * 32, 0, 0), ConnectionStatus.PLANNED)).toList();
+        SamplingTelemetry.beginNetworkPlan(roads);
+        for (var road : roads) SamplingTelemetry.recordNetworkResult(road, ConnectionStatus.PROTECTED_GAP);
+
+        var snapshot = SamplingTelemetry.snapshot(true);
+        var count = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(snapshot).getContents();
+        var outcome = (TranslatableContents) LoadingGenerationOverlayRenderer.outcomeLine(snapshot.networkRoutes()).getContents();
+        assertArrayEquals(new Object[]{5, 5, 0}, count.getArgs());
+        assertEquals("gui.roadweaver.initgen.network_outcomes", outcome.getKey());
+        assertArrayEquals(new Object[]{0, 5, 0, 0}, outcome.getArgs());
     }
 
     @Test void unexecutedExactBranchIsNeverCheckedByCoarsePathing() {
@@ -128,8 +164,6 @@ class StartupProgressUiTest {
         var renderer = Files.readString(root.resolve("client/loading/LoadingGenerationOverlayRenderer.java"));
         assertTrue(renderer.contains("LoadingCardLayout.fit(sw, sh, 360, detailLines)"));
         assertTrue(renderer.contains("LoadingOverlayText.displayStages(snapshot.visitedStages())"));
-        assertTrue(renderer.contains("LoadingOverlayText.detailLineCount(snapshot.stage(), fallbackReason)"));
-        assertTrue(renderer.contains("drawDetail(graphics, font, snapshot, session, fallbackReason,"));
         assertTrue(renderer.contains("graphics.pose().scale(layout.scale(), layout.scale(), 1F)"));
     }
 }

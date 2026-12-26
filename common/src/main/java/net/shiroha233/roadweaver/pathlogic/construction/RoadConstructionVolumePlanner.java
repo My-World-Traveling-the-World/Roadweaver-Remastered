@@ -108,6 +108,10 @@ public final class RoadConstructionVolumePlanner {
         TemplateBridgePlan plan(BridgeStation station);
     }
 
+    /** 仅原生投影及空模板保证所有模板列落在 ProjectionBounds 内。外部提供者仍完整枚举。 */
+    @FunctionalInterface
+    interface ProjectedTemplates extends TemplateBridgeProvider {}
+
     public record TemplateBridgePlan(List<BlockPos> blocks, boolean centerChunkHandles) {
         public TemplateBridgePlan {
             blocks = blocks == null || blocks.isEmpty() ? List.of() : List.copyOf(blocks);
@@ -167,7 +171,7 @@ public final class RoadConstructionVolumePlanner {
             foundation = foundation == null ? terrain : foundation;
             watercourse = watercourse == null ? (x, z) -> false : watercourse;
             templateBridgeProvider = templateBridgeProvider == null
-                    ? station -> TemplateBridgePlan.none() : templateBridgeProvider;
+                    ? (ProjectedTemplates) station -> TemplateBridgePlan.none() : templateBridgeProvider;
             // 旧的纯高度夹具保持干燥几何语义，真实世界入口始终提供受候选精采范围约束的方块读取。
             blockAt = blockAt == null ? HEIGHT_ONLY_BLOCKS : blockAt;
         }
@@ -232,7 +236,7 @@ public final class RoadConstructionVolumePlanner {
                                     cachedOceanFloor(level, samples, waterX, waterZ));
                         });
                     },
-                    station -> {
+                    (ProjectedTemplates) station -> {
                         BridgeSegmentPlannerNew.PlannedBridge planned = BridgeSegmentPlannerNew.plannedBridge(
                                 level, station.line(), station.segment(), station.middle(), station.previous(),
                                 station.deckY(), station.landing(), templateWater);
@@ -416,7 +420,7 @@ public final class RoadConstructionVolumePlanner {
         return visit(road, context, visitor, templatePierAudit, bridgeWater, null);
     }
 
-    private static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
+    static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
             Consumer<ColumnVolume> templatePierAudit, BridgeConstructionWater bridgeWater, PlanningSnapshot snapshot) {
         if (road == null || context == null || visitor == null
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()
@@ -446,7 +450,7 @@ public final class RoadConstructionVolumePlanner {
             if (masks.networkReuse[index] || masks.protectedGap[index]) continue;
             RoadSegmentPlacement segment = segments.get(index);
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
-                if (!bridgeVolumes.visit(index)) return false;
+                if (!bridgeVolumes.visit(index, snapshot)) return false;
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {

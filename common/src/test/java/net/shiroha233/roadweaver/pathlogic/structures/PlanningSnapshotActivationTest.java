@@ -10,6 +10,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PlanningSnapshotActivationTest {
     @Test
+    void sanctuaryPagesDoNotAliasNegativeColumnsOrHideFailedSamples() {
+        var calls = new HashMap<String, Integer>();
+        var sanctuary = new SanctuaryPlanningMask((x, z) -> {
+            int attempt = calls.merge(x + "," + z, 1, Integer::sum);
+            if (x == -1 && z == -1 && attempt == 1) throw new IllegalStateException("首次取样失败");
+            return x == -1 && z == -1;
+        });
+        var negative = new net.minecraft.core.BlockPos(-1, 64, -1);
+        try (var scope = PlanningSnapshotActivation.activate(PlanningSnapshot.EMPTY, 0, sanctuary)) {
+            assertThrows(IllegalStateException.class, () -> SanctuaryPlanningMask.blocks(negative, 0));
+            assertTrue(SanctuaryPlanningMask.blocks(negative, 0));
+            assertFalse(SanctuaryPlanningMask.blocks(negative.offset(128, 0, 128), 0));
+            assertFalse(SanctuaryPlanningMask.blocks(negative.offset(128, 0, 0), 0));
+            assertFalse(SanctuaryPlanningMask.blocks(negative.offset(0, 0, 128), 0));
+            for (var mode : StructureAvoidanceService.BuildingObstacleMode.values()) {
+                try (var active = ObstacleJudge.withBuildingObstacleMode(mode)) {
+                    assertTrue(ObstacleJudge.blocksPlanningObstacle(negative.offset(1, -35, 1), 1));
+                }
+            }
+            assertEquals(2, calls.get("-1,-1"));
+            assertEquals(4, calls.size());
+        }
+    }
+
+    @Test
     void sanctuaryUsesTheActualBiomeColumnsAndCannotBeDisabledByTheBuildingPenaltyMode() throws Exception {
         var reads = new java.util.concurrent.atomic.AtomicInteger();
         var sanctuary = new SanctuaryPlanningMask((x, z) -> {

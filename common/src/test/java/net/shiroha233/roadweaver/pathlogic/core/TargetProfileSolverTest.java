@@ -29,6 +29,41 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
     @Test
+    void returnedVillageEntryUsesAPlatformInBothDirectionsWithoutChangingTheInput() {
+        var points = new ArrayList<BlockPos>();
+        int[] terrain = new int[100];
+        Arrays.fill(terrain, 80);
+        for (int x = 0; x < terrain.length; x++) points.add(new BlockPos(x, 80, 0));
+        assertSame(terrain, TargetProfileRepair.approachPreference(points, 0, 99, 108, terrain, 4, terrain));
+        points.set(5, points.get(3).atY(83));
+        var forward = TargetProfileRepair.approachPreference(points, 0, 99, 108, terrain, 4, terrain);
+        var reverse = TargetProfileRepair.approachPreference(points.reversed(), 99, 0, 108, terrain, 4, terrain);
+        assertEquals(108, forward[5]);
+        assertEquals(108, forward[8]);
+        assertEquals(82, forward[99]);
+        for (int i = 0; i < terrain.length; i++) {
+            assertEquals(80, terrain[i]);
+            assertEquals(forward[i], reverse[99 - i]);
+            if (i > 0) assertTrue(forward[i - 1] - forward[i] >= 0 && forward[i - 1] - forward[i] <= 1);
+        }
+    }
+
+    @Test
+    void closeParallelArmsOfAVillageHairpinShareTheLanding() {
+        int[] terrain = new int[100];
+        Arrays.fill(terrain, 80);
+        var centers = new ArrayList<BlockPos>();
+        for (int z = 0; z <= 7; z++) centers.add(new BlockPos(0, 80, z));
+        for (int z = 7; z >= 5; z--) centers.add(new BlockPos(1, 80, z));
+        while (centers.size() < terrain.length) centers.add(new BlockPos(centers.size() - 9, 80, 5));
+        var preferred = TargetProfileRepair.approachPreference(centers, 0, 99, 108, terrain, 4, terrain);
+        assertEquals(108, preferred[5]);
+        assertEquals(108, preferred[10]);
+        assertEquals(82, preferred[99]);
+        assertEquals(80, terrain[5]);
+    }
+
+    @Test
     void emptyRepairUsesTheRecoverableProfileFailureType() {
         var request = new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL,
                 PINNED, 71, 71, config(true), LIMITS, null);

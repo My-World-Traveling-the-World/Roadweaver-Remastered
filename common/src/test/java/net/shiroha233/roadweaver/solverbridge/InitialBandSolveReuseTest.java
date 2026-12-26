@@ -7,6 +7,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
@@ -102,6 +103,35 @@ final class InitialBandSolveReuseTest {
         assertEquals(List.of(extraFrom, extraTo), replayed.rawPath());
         assertEquals(new InitialBandSolveReuse.CacheStats(2048, 0, 2048, 0, 2), memo.cacheStats(),
                 "复核新解同样受容量限制，拒绝时仍交付当前路线");
+    }
+
+    @Test
+    void aSplitRouteCanUseItsOriginalBatchButCannotMixDraftsOrSkipObstacleReview() {
+        var terrain = region(tile(), 64);
+        var identity = terrain.solveTerrain();
+        var memo = new InitialBandSolveReuse();
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var water = new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1);
+        var first = new StructureConnection(START, END);
+        var next = new StructureConnection(END, END.east(64));
+        var both = List.of(first, next);
+        for (var edge : both) {
+            memo.inPass(false, terrain, identity, "step8", () -> InitialBandSolveReuse.wholeDraft(
+                    edge.from(), edge.to(), protection, 1, () -> List.of(edge.from(), edge.to()),
+                    () -> () -> {}, water, () -> true));
+        }
+        assertSame(identity, memo.capturedTerrain(List.of(first), "step8"));
+        assertSame(identity, memo.capturedTerrain(both, "step8"));
+        assertNull(memo.capturedTerrain(List.of(first), "step4"));
+        assertNull(memo.capturedTerrain(List.of(new StructureConnection(END, START)), "step8"));
+        var replay = new InitialBandSolveReuse.Trace();
+        var detour = List.of(START, START.south(16), END);
+        assertEquals(detour, memo.inPass(true, terrain, terrain.solveTerrain(), "step8", replay,
+                () -> InitialBandSolveReuse.wholeDraft(START, END, protection, 2, () -> detour,
+                        () -> () -> {}, water, () -> true)));
+        assertEquals(InitialBandSolveReuse.Decision.SAVED, replay.decision());
+        assertEquals(InitialBandSolveReuse.Decision.TREES_CHANGED, replay.replayMiss());
+        assertNull(memo.capturedTerrain(both, "step8"), "后续批次刚重搜的路线不能混入首轮视图");
     }
 
     @Test

@@ -55,13 +55,18 @@ public final class FillBridgeExtender {
             if (special[index]) continue;
             var segment = segments.get(index);
             List<BlockPos> footprint = segment.positions();
-            if (footprint == null || footprint.isEmpty() || footprint.contains(null)) continue;
+            if (footprint == null || footprint.isEmpty() || footprint.stream().anyMatch(java.util.Objects::isNull)) continue;
             // 弯道外肩可沿用邻站高度，对角接坡也可能单独调高。填深必须在同一列上相减。
             int[] paving = RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, masks, segment, index);
             for (int column = 0; column < footprint.size(); column++) {
                 BlockPos position = footprint.get(column);
                 AccurateHeightSample sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
-                if (sample != null) depths[index] = Math.max(depths[index], paving[column] - accurate.surfaceHeight(sample));
+                if (sample == null) {
+                    // 路肩缺列时不把已知的半幅当作完整承托依据。
+                    depths[index] = 0;
+                    break;
+                }
+                depths[index] = Math.max(depths[index], paving[column] - accurate.surfaceHeight(sample));
             }
         }
         return refineByDepth(spans, centers, targetY, depths, special);
@@ -256,7 +261,11 @@ public final class FillBridgeExtender {
             if (bridgeStart < 0 && unsafeStart == 0 && !special[0]) bridgeStart = 0;
             if (bridgeEnd < 0 && unsafeEnd == unsafeFill.length - 1
                     && !special[unsafeFill.length - 1]) bridgeEnd = unsafeFill.length - 1;
-            if (bridgeStart < 0 || bridgeEnd < 0 || bridgeStart >= bridgeEnd) continue;
+            if (bridgeStart < 0 || bridgeEnd < 0 || bridgeStart > bridgeEnd) continue;
+            // 两段短跨夹住一站时，左右找岸都会停在本站。只补这一站，不改两侧既有工法。
+            if (bridgeStart == bridgeEnd && !canJoinCrossings(spans, centers, targetY, bridgeStart, depths[bridgeStart])) {
+                continue;
+            }
             int maximumDepth = 0;
             for (int candidate = unsafeStart; candidate <= unsafeEnd; candidate++) {
                 maximumDepth = Math.max(maximumDepth, depths[candidate]);
@@ -275,6 +284,26 @@ public final class FillBridgeExtender {
                     type, widthBlocks, unsafeStart, unsafeEnd, bridgeStart, bridgeEnd,
                     maximumDepth, bankHeightDelta);
         }
+    }
+
+    private static boolean canJoinCrossings(List<RoadSpan> spans, List<BlockPos> centers,
+            List<Integer> targetY, int station, int depth) {
+        if (station <= 0 || station + 1 >= centers.size() || depth <= 0
+                || depth >= PathSpanExtractor.DRY_DEPRESSION_FORCE_BRIDGE_DEPTH) return false;
+        int y = targetY.get(station);
+        if (Math.abs(y - targetY.get(station - 1)) > 1 || Math.abs(y - targetY.get(station + 1)) > 1) return false;
+        var indices = RoadSpanStationIndex.firstMatch(centers);
+        boolean left = false, right = false;
+        for (var span : spans) {
+            Integer a = indices.findExact(span.start()), b = indices.findExact(span.end());
+            if (a == null || b == null) continue;
+            int start = Math.min(a, b), end = Math.max(a, b);
+            if (start > station + 1 || end < station - 1) continue;
+            if (span.type() != SpanType.ROAD_CROSSING) return false;
+            left |= end == station - 1;
+            right |= start == station + 1;
+        }
+        return left && right;
     }
 
     public static int findDryDepressionBank(int start,

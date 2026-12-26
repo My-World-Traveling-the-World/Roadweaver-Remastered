@@ -29,6 +29,89 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void restoredProfileRebuildsSupportOnceAndKeepsOverlappingProtection() {
+        var building = new RoadSpan(centers.get(2), centers.get(3), SpanType.PROTECTED_GAP, "building-protection");
+        var wall = new RoadSpan(centers.get(6), centers.get(8), SpanType.PROTECTED_GAP, "wall-biome");
+        var first = new RoadSpan(centers.get(3), centers.get(4), SpanType.PROTECTED_GAP, "profile-conflict");
+        var second = new RoadSpan(centers.get(5), centers.get(6), SpanType.PROTECTED_GAP, "profile-conflict");
+        var input = road(List.of(first, building, wall, second));
+        var expected = List.of(building, wall, span(4, 5, SpanType.ROAD_CROSSING));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+            assertEquals(List.of(building, wall), candidate.spans());
+            return expected;
+        }, candidate -> {
+            calls.incrementAndGet();
+            assertEquals(expected, candidate.spans());
+            return RoadDataValidator.validateForPublication(candidate).valid();
+        });
+        assertEquals(expected, result.spans());
+        assertEquals(1, calls.get());
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> false));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+                    throw new java.util.concurrent.CancellationException();
+                }, candidate -> true));
+    }
+
+    @Test
+    void aBlockedWindowDoesNotConsumeAnIndependentSingleStationRepair() {
+        var window = new RoadSpan(centers.get(1), centers.get(4), SpanType.PROTECTED_GAP, "profile-conflict");
+        var isolated = new RoadSpan(centers.get(7), centers.get(7), SpanType.PROTECTED_GAP, "profile-conflict");
+        var input = road(List.of(window, isolated));
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+            attempts.incrementAndGet();
+            if (candidate.spans().contains(window)) return candidate.spans();
+            return List.of(new RoadSpan(centers.get(1), new BlockPos(40, 0, 0), SpanType.BRIDGE));
+        }, candidate -> true);
+        assertEquals(2, attempts.get());
+        assertEquals(List.of(window), result.spans());
+    }
+
+    @Test
+    void stillBrokenSlopeDoesNotPreventAnIndependentLevelGapFromClosing() {
+        var broken = new RoadSpan(centers.get(2), centers.get(2), SpanType.PROTECTED_GAP, "profile-conflict");
+        var level = new RoadSpan(centers.get(7), centers.get(7), SpanType.PROTECTED_GAP, "profile-conflict");
+        var input = road(List.of(broken, level));
+        for (int drop : List.of(2, 27)) {
+            var heights = new ArrayList<>(input.targetY());
+            heights.set(0, 64 + drop);
+            heights.set(1, 64 + drop);
+            heights.set(2, 65);
+            var slope = new RoadData(3, 0, List.of(), List.of(), input.roadSegmentList(), input.spans(), heights, 1, 2);
+            var result = RoadPlanConsistencyService.restoreConnectedProfiles(slope, RoadData::spans,
+                    candidate -> RoadDataValidator.validateForPublication(candidate).valid());
+            assertEquals(List.of(broken), result.spans());
+        }
+    }
+
+    @Test
+    void crossingClearsOnlyFullySupportedConstructionGapsAfterRevalidation() {
+        var crossing = span(3, 5, SpanType.ROAD_CROSSING);
+        var height = new RoadSpan(centers.get(4), centers.get(4), SpanType.PROTECTED_GAP, "construction-height-limit");
+        var partial = new RoadSpan(centers.get(5), centers.get(6), SpanType.PROTECTED_GAP, height.reason());
+        var retained = new ArrayList<>(List.of(crossing, partial));
+        for (String reason : List.of("building-protection", "wall-biome", "profile-conflict")) {
+            retained.add(new RoadSpan(centers.get(3), centers.get(3), SpanType.PROTECTED_GAP, reason));
+        }
+        var all = new ArrayList<>(retained);
+        all.add(height);
+        var input = road(all);
+        assertSame(input, RoadPlanConsistencyService.restoreSupportedHeights(input, candidate -> false));
+        assertSame(input, RoadPlanConsistencyService.restoreSupportedHeights(input, candidate -> {
+            throw new IllegalStateException("补采缺列");
+        }));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                RoadPlanConsistencyService.restoreSupportedHeights(input, candidate -> {
+                    throw new java.util.concurrent.CancellationException();
+                }));
+        var result = RoadPlanConsistencyService.restoreSupportedHeights(input, candidate -> true);
+        assertEquals(retained, result.spans());
+        assertSame(result, RoadPlanConsistencyService.restoreSupportedHeights(result, candidate -> fail("没有待恢复站")));
+    }
+
+    @Test
     void sameLayerSelfOverlapStaysValidWithoutManufacturingFixedJunctions() {
         var points = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
                 new BlockPos(1, 64, 0), new BlockPos(2, 64, 0), new BlockPos(3, 64, 0), new BlockPos(4, 64, 0));

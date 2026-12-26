@@ -1,6 +1,7 @@
 /* 文件职责：结构避让的规划快照 —— 哪些结构盒会挡路、哪些端点归属者要豁免。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
@@ -141,7 +142,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     private static Map<Long, List<OwnedStructureBox>> indexBoxes(Set<OwnedStructureBox> boxes, int roadRadius) {
         // 结构局修会查询十格前方净空，建桶须覆盖该实际查询半径。
         int indexedRadius = Math.max(10, roadRadius);
-        Map<Long, List<OwnedStructureBox>> mutable = new HashMap<>();
+        // 区块坐标的高低位沿斜路高度相关，按完整的 64 位键散列。桶内仍保留首次碰撞顺序。
+        var mutable = new Long2ObjectOpenHashMap<List<OwnedStructureBox>>();
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.box() == null) continue;
             BoundingBox box = owned.box();
@@ -149,15 +151,20 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                  cx <= (box.maxX() + indexedRadius) >> 4; cx++) {
                 for (int cz = (box.minZ() - indexedRadius) >> 4;
                      cz <= (box.maxZ() + indexedRadius) >> 4; cz++) {
-                    mutable.computeIfAbsent(ChunkPos.asLong(cx, cz), ignored -> new ArrayList<>()).add(owned);
+                    long key = ChunkPos.asLong(cx, cz);
+                    var bucket = mutable.get(key);
+                    if (bucket == null) {
+                        bucket = new ArrayList<>();
+                        mutable.put(key, bucket);
+                    }
+                    bucket.add(owned);
                 }
             }
         }
-        Map<Long, List<OwnedStructureBox>> immutable = new HashMap<>();
-        for (Map.Entry<Long, List<OwnedStructureBox>> entry : mutable.entrySet()) {
-            immutable.put(entry.getKey(), List.copyOf(entry.getValue()));
+        for (var entry : mutable.long2ObjectEntrySet()) {
+            entry.setValue(List.copyOf(entry.getValue()));
         }
-        return Map.copyOf(immutable);
+        return java.util.Collections.unmodifiableMap(mutable);
     }
 
     static PlanningSnapshot merge(StructureConnection connection,
@@ -816,7 +823,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 forcedVerticalOwners, resolvedStarts, coveredCandidateChunks, expandedRadius);
     }
 
-    private static Map<StructureOwnerKey, BoundingBox> aggregateByOwner(Collection<OwnedStructureBox> boxes,
+    static Map<StructureOwnerKey, BoundingBox> aggregateByOwner(Collection<OwnedStructureBox> boxes,
             java.util.function.Predicate<StructureOwnerKey> include) {
         Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
         for (OwnedStructureBox owned : boxes) {
@@ -867,7 +874,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 * ENDPOINT_VILLAGE_GROUP_RADIUS_BLOCKS;
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.owner() == null || owned.box() == null
-                    || !isVillageStructure(owned.owner().structureId())) continue;
+                    || expanded.contains(owned.owner()) || !isVillageStructure(owned.owner().structureId())) continue;
             // 只聚合与端点村庄同 family 的建筑片,相邻独立村庄保持为过路障碍。
             if (!endpointVillageFamilies.contains(
                     endpointStructureFamily(owned.owner().structureId()))) continue;

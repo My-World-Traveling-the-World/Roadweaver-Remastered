@@ -225,11 +225,16 @@ public final class PathSpanExtractor {
     public static RoadData refineRoadTunnels(RoadData road,
                                              ServerLevel level,
                                              TerrainSamplingCache cache) {
-        if (road == null || level == null || cache == null) return road;
-        List<RoadSpan> refined = refineTunnelSpans(
-                road.spans(), road.roadSegmentList(), road.targetY(), level, cache);
-        // 路口改写可能产生新的干洼地，重跑有界最终高程分类，避免普通施工逐站跳过后留下缺口。
+        return refineRoadEarthwork(road, level, cache, true);
+    }
 
+    /** 路口改写可能带来新的深填方。只补短跨时沿用已核定的洞壳。 */
+    public static RoadData refineRoadEarthwork(RoadData road, ServerLevel level,
+                                               TerrainSamplingCache cache, boolean updateTunnels) {
+        if (road == null || level == null || cache == null) return road;
+        List<RoadSpan> refined = updateTunnels
+                ? refineTunnelSpans(road.spans(), road.roadSegmentList(), road.targetY(), level, cache)
+                : road.spans();
         refined = FillBridgeExtender.refineFinalFillBridgeSpans(
                 refined, road.roadSegmentList(), road.targetY(), level, cache);
         if (refined.equals(road.spans())) return road;

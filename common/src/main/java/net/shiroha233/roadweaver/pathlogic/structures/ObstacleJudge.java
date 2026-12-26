@@ -11,10 +11,9 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 
 /**
@@ -49,10 +48,9 @@ public final class ObstacleJudge {
      */
     public static boolean blocksPlanningObstacle(BlockPos pos, int horizontalClearance) {
         if (pos == null) return false;
-        // 圣域是空间保护，不受普通建筑软代价模式的放宽影响。
-        if (SanctuaryPlanningMask.blocks(pos, horizontalClearance)) return true;
         BuildingObstacleMode mode = StructureAvoidanceService.BUILDING_OBSTACLE_MODE.get();
-        if (mode == BuildingObstacleMode.PENALTY) return false;
+        // 硬避让的建筑查询已包含圣域。罚分模式只保留圣域的禁行约束。
+        if (mode == BuildingObstacleMode.PENALTY) return SanctuaryPlanningMask.blocks(pos, horizontalClearance);
         if (StructureAvoidanceService.shouldAvoidPlanning(pos, horizontalClearance)) return true;
         return mode == BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS
                 && blocksVillageCluster(pos, horizontalClearance);
@@ -87,34 +85,27 @@ public final class ObstacleJudge {
     }
 
     static Map<StructureOwnerKey, BoundingBox> buildClusterBoxes(PlanningSnapshot snapshot) {
-        // 同一建筑盒可出现在多个区块桶里，先按所属结构去重再统计。
-        Map<StructureOwnerKey, Set<OwnedStructureBox>> pieces = new HashMap<>();
-        for (List<OwnedStructureBox> list : snapshot.boxesByChunk().values()) {
-            if (list == null) continue;
-            for (OwnedStructureBox owned : list) {
-                if (owned == null || owned.box() == null) continue;
-                StructureOwnerKey owner = owned.owner();
-                if (owner == null || snapshot.ownsEndpoint(owner)) continue;
-                // 被端点豁免的建筑不参与绕行簇，没必要解析真实占用。
-                if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
-                pieces.computeIfAbsent(owner, ignored -> new LinkedHashSet<>()).add(owned);
-            }
+        // 一个结构片会落入多个区块桶。先用快照的唯一结构片计数，够成簇才解码模板。
+        Map<StructureOwnerKey, List<OwnedStructureBox>> pieces = new HashMap<>();
+        for (OwnedStructureBox owned : snapshot.boxes()) {
+            if (owned == null || owned.box() == null || owned.occupancy() == null) continue;
+            StructureOwnerKey owner = owned.owner();
+            if (owner == null || snapshot.ownsEndpoint(owner)) continue;
+            pieces.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(owned);
         }
         Map<StructureOwnerKey, BoundingBox> clusters = new HashMap<>();
-        for (Map.Entry<StructureOwnerKey, Set<OwnedStructureBox>> entry : pieces.entrySet()) {
+        for (var entry : pieces.entrySet()) {
             if (entry.getValue().size() < VILLAGE_CLUSTER_MIN_PIECES) continue;
-            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
-            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            int verified = 0;
+            BoundingBox bounds = null;
             for (OwnedStructureBox owned : entry.getValue()) {
-                BoundingBox box = owned.box();
-                minX = Math.min(minX, box.minX());
-                minY = Math.min(minY, box.minY());
-                minZ = Math.min(minZ, box.minZ());
-                maxX = Math.max(maxX, box.maxX());
-                maxY = Math.max(maxY, box.maxY());
-                maxZ = Math.max(maxZ, box.maxZ());
+                if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
+                verified++;
+                bounds = bounds == null ? owned.box() : StructureAvoidanceService.encapsulate(bounds, owned.box());
             }
-            clusters.put(entry.getKey(), new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ));
+            if (verified >= VILLAGE_CLUSTER_MIN_PIECES) {
+                clusters.put(entry.getKey(), bounds);
+            }
         }
         return clusters;
     }

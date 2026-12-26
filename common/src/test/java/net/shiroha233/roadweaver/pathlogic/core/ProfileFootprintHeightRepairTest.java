@@ -36,6 +36,19 @@ final class ProfileFootprintHeightRepairTest {
     }
 
     @Test
+    void largeEndpointDeficitUsesConfirmedTerrainBeforeGeometrySearch() {
+        var source = steepFallbackCorridor();
+        var result = RoadProfileRecovery.solve(source.roadSegmentList(), 5, true, line -> {
+            throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                    0, line.size() - 1, 100, 76));
+        }, (line, conflict, accept) -> fail("接坡已可用，不重复换口"),
+                (line, station, conflict, accept) -> fail("接坡已可用，不做长距离改线"),
+                line -> new RoadProfileRecovery.Profile(line, List.of(), java.util.Collections.nCopies(line.size(), 100)),
+                (profile, conflict) -> fail("可用路幅不应记失败"));
+        assertEquals(source.roadSegmentList().size(), result.heights().size());
+    }
+
+    @Test
     void aSteepFallbackStillRunsTheFormalPlatformAndFullWidthRecovery() {
         var source = steepFallbackCorridor();
         var calls = new AtomicInteger();

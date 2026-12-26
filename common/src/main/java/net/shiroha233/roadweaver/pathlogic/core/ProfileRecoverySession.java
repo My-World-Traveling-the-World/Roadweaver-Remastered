@@ -80,7 +80,8 @@ final class ProfileRecoverySession {
                 }
             }
             // 保留原始冲突坐标供外层局部拼接。短接坡在这里扩大采样会越过已精采的走廊。
-            if (deferInitialFootprint && !ProfileSurfaceRepair.needsMountainDetour(
+            if (deferInitialFootprint && !(steepApproach != null && TargetProfileRepair.mountainEndpoint(witness, segments.size()))
+                    && !ProfileSurfaceRepair.needsMountainDetour(
                     segments.stream().map(RoadSegmentPlacement::middlePos).toList(), failure.conflict())) {
                 // 同站锁高与桥面冲突时，外层绕行仍会落回同一圆头。先尝试岸边接入，跨站短坡仍交给原有拼接。
                 var conflict = failure.conflict();
@@ -157,6 +158,12 @@ final class ProfileRecoverySession {
                 RoadProfileRecovery.recordFootprintFailure(failureOutput, before, conflict);
                 throw failure;
             }
+            // 大高差先用当前精采走廊联合求坡和选洞，避免几何重搜耗尽整条路的恢复时间。
+            boolean earlyApproach = steepApproach != null && TargetProfileRepair.mountainEndpoint(conflict, segments.size());
+            if (earlyApproach) {
+                var recovered = trySteepApproach();
+                if (recovered != null) return recovered;
+            }
             var landingResult = tryLanding(segments, conflict);
             if (landingResult != null) return landingResult;
             lateralCandidates = ProfileLateralDetour.candidates(before, width, footprintClash);
@@ -179,28 +186,33 @@ final class ProfileRecoverySession {
             if (accepted == null) search.tryAround(searchLine, station, conflict, this::acceptCandidate);
             if (accepted == null) tryEndpointDetour();
             if (accepted != null) return accepted;
-            if (ProfileCandidateScope.hasRecoveryTime() && steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+            if (!earlyApproach && steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
-                var recovered = ProfileCandidateScope.gradeTrial(() -> {
-                    Profile steep;
-                    try {
-                        steep = steepApproach.apply(segments);
-                    } catch (ProfileConflict.Rejected rejected) {
-                        Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
-                        return null;
-                    }
-                    if (steep == null) return null;
-                    // 整格许可只解决纵断面，宽路幅仍须走原平台与改线恢复，不能被旧普通坡失败吞掉。
-                    // 复用同一额度并关闭重复整格回落；随后失败要保留当前全幅见证，不能退回最初锁高原因。
-                    Road.LOGGER.info("【高山整格剖面已定高，继续完整路幅恢复】 [ROAD-STEEP-APPROACH] result=profile_ready action=full_width_recovery stations={} remainingRepairs={} budget=shared",
-                            steep.segments().size(), repairsRemaining);
-                    return recoverFootprint(steep.segments(), repairsRemaining, steep, null);
-                }, java.util.Objects::nonNull);
+                var recovered = trySteepApproach();
                 if (recovered != null) return recovered;
             }
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
             RoadProfileRecovery.recordFootprintFailure(failureOutput, before, conflict);
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
+        }
+
+        private Profile trySteepApproach() {
+            if (!ProfileCandidateScope.hasRecoveryTime()) return null;
+            return ProfileCandidateScope.gradeTrial(() -> {
+                Profile steep;
+                try {
+                    steep = steepApproach.apply(segments);
+                } catch (ProfileConflict.Rejected rejected) {
+                    Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
+                    return null;
+                }
+                if (steep == null) return null;
+                // 整格许可只解决纵断面，宽路幅仍须走原平台与改线恢复，不能被旧普通坡失败吞掉。
+                // 复用同一额度并关闭重复整格回落；随后失败要保留当前全幅见证，不能退回最初锁高原因。
+                Road.LOGGER.info("【高山整格剖面已定高，继续完整路幅恢复】 [ROAD-STEEP-APPROACH] result=profile_ready action=full_width_recovery stations={} remainingRepairs={} budget=shared",
+                        steep.segments().size(), repairsRemaining);
+                return recoverFootprint(steep.segments(), repairsRemaining, steep, null);
+            }, java.util.Objects::nonNull);
         }
 
         /** 已定稿的洞内接缝沿用路面高。首稿求坡失败时，只有锁高见证能覆盖草稿端点。 */

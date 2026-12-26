@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
 import net.shiroha233.roadweaver.pathlogic.bridge.ScenicBridgeShell;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.util.Line;
 
 import static net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.*;
@@ -51,11 +52,14 @@ final class BridgeConstructionVolumes {
         this.bridgeWater = bridgeWater;
     }
 
-    boolean visit(int index) {
+    boolean visit(int index, PlanningSnapshot snapshot) {
         var segment = geometry.segments().get(index);
         var middle = geometry.centers().get(index);
         var previous = geometry.centers().get(Math.max(0, index - 2));
         var line = geometry.bridge().getLine(index);
+        // 只验建筑时先查平面范围。远离结构的桥站无需取生成器原始列来区分水廊和干桥。
+        if (snapshot != null && pierSweeps == null && context.templateBridgeProvider() instanceof ProjectedTemplates
+                && !nearStructure(snapshot, index, line, previous, middle, segment)) return true;
         int deckY = geometry.profile()[index];
         if (bridgeWater != null && BridgeSegment.submerged(segment, line, deckY, bridgeWater)) {
             // 确认淹没时施工走完整水廊，保护终验也检查外侧玻璃，并跳过模板和桥墩。
@@ -92,6 +96,36 @@ final class BridgeConstructionVolumes {
         return visitSupports(index, section, templateChunks)
                 && visitEdges(index, section, templateChunks)
                 && (coveredByTemplate(templateChunks, middle) || visitPier(index, line, middle));
+    }
+
+    /** 模板沿原弦投影。程序桥、玻璃外壳及桥墩随弯线偏移，桥口补板还有自己的落脚列。 */
+    private boolean nearStructure(PlanningSnapshot snapshot, int index, Line line, BlockPos previous,
+                                  BlockPos middle, RoadSegmentPlacement segment) {
+        var chunks = snapshot.boxesByChunk();
+        if (chunks.isEmpty()) return false;
+        var bounds = BridgeSegmentPlannerNew.ProjectionBounds.around(previous, middle);
+        var pier = line == null ? middle : line.mapRoadPosition(middle);
+        int reach = Math.max(0, context.config().bridgePierWidth() - 1);
+        int minX = Math.min(bounds.minX(), pier.getX() - reach);
+        int minZ = Math.min(bounds.minZ(), pier.getZ() - reach);
+        int maxX = Math.max(bounds.maxX(), pier.getX() + reach);
+        int maxZ = Math.max(bounds.maxZ(), pier.getZ() + reach);
+        var deck = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
+        for (var column : deck) {
+            minX = Math.min(minX, column.getX() - ScenicBridgeShell.SIDE_REACH);
+            minZ = Math.min(minZ, column.getZ() - ScenicBridgeShell.SIDE_REACH);
+            maxX = Math.max(maxX, column.getX() + ScenicBridgeShell.SIDE_REACH);
+            maxZ = Math.max(maxZ, column.getZ() + ScenicBridgeShell.SIDE_REACH);
+        }
+        for (int x = minX >> 4; x <= maxX >> 4; x++) {
+            for (int z = minZ >> 4; z <= maxZ >> 4; z++) {
+                if (chunks.containsKey(ChunkPos.asLong(x, z))) return true;
+            }
+        }
+        for (var pavement : geometry.bridge().gradePavements(index)) {
+            if (chunks.containsKey(ChunkPos.asLong(pavement.deck()))) return true;
+        }
+        return false;
     }
 
     private boolean visitLandingPavement(int index) {

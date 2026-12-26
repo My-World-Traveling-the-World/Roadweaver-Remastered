@@ -1,7 +1,7 @@
 /* 文件职责：在单次规划作用域内按实际群系列避让圣域，不生成或加载区块。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -15,7 +15,14 @@ final class SanctuaryPlanningMask {
 
     private final BiomeColumns source;
     private final ServerLevel level;
-    private final Long2BooleanOpenHashMap columns = new Long2BooleanOpenHashMap();
+    // 粗搜沿网格连续访问。每页覆盖 32×32 个群系列，每列一字节，零值表示尚未取样。
+    private static final int PAGE_SHIFT = 5;
+    private static final int PAGE_MASK = (1 << PAGE_SHIFT) - 1;
+    private static final byte CLEAR = 1;
+    private static final byte PROTECTED = 2;
+    private final Long2ObjectOpenHashMap<byte[]> pages = new Long2ObjectOpenHashMap<>();
+    private long lastPageKey;
+    private byte[] lastPage;
 
     SanctuaryPlanningMask(BiomeColumns source) {
         this(null, source);
@@ -47,10 +54,15 @@ final class SanctuaryPlanningMask {
     private boolean intersects(BlockPos position, int radius) {
         for (int x = (position.getX() - radius) >> 2; x <= (position.getX() + radius) >> 2; x++) {
             for (int z = (position.getZ() - radius) >> 2; z <= (position.getZ() + radius) >> 2; z++) {
-                int sampleX = x;
-                int sampleZ = z;
-                if (columns.computeIfAbsent(CoordKeys.blockXz(x, z),
-                        key -> source.contains(sampleX, sampleZ))) return true;
+                long key = CoordKeys.blockXz(x >> PAGE_SHIFT, z >> PAGE_SHIFT);
+                if (lastPage == null || key != lastPageKey) {
+                    lastPage = pages.computeIfAbsent(key, ignored -> new byte[1 << (2 * PAGE_SHIFT)]);
+                    lastPageKey = key;
+                }
+                int index = ((x & PAGE_MASK) << PAGE_SHIFT) | (z & PAGE_MASK);
+                var page = lastPage;
+                if (page[index] == 0) page[index] = source.contains(x, z) ? PROTECTED : CLEAR;
+                if (page[index] == PROTECTED) return true;
             }
         }
         return false;

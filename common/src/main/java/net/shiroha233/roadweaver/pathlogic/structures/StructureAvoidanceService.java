@@ -1,6 +1,8 @@
 /* 文件职责：缓存已加载区块的结构边界，让路面铺设 worker 线程无需同步触发主线程 chunk 加载。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import java.util.ArrayList;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -250,6 +252,8 @@ public final class StructureAvoidanceService {
 
     static void indexConstructionBoxes(Collection<OwnedStructureBox> boxes) {
         if (boxes == null || boxes.isEmpty()) return;
+        // 同一区块的一批结构片只合并一次，按最后访问顺序发布，沿用施工缓存的淘汰顺序。
+        var grouped = new Long2ObjectLinkedOpenHashMap<List<OwnedStructureBox>>();
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.box() == null) continue;
             BoundingBox box = owned.box();
@@ -259,9 +263,22 @@ public final class StructureAvoidanceService {
             int maxChunkZ = box.maxZ() >> 4;
             for (int cx = minChunkX; cx <= maxChunkX; cx++) {
                 for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                    mergeConstructionBoxes(ChunkPos.asLong(cx, cz), List.of(owned));
+                    long key = ChunkPos.asLong(cx, cz);
+                    var bucket = grouped.getAndMoveToLast(key);
+                    if (bucket == null) {
+                        bucket = new ArrayList<>();
+                        grouped.put(key, bucket);
+                        if (grouped.size() > StructureAvoidanceCache.CACHE_CAPACITY) {
+                            long oldest = grouped.firstLongKey();
+                            mergeConstructionBoxes(oldest, grouped.removeFirst());
+                        }
+                    }
+                    bucket.add(owned);
                 }
             }
+        }
+        for (var entry : grouped.long2ObjectEntrySet()) {
+            mergeConstructionBoxes(entry.getLongKey(), entry.getValue());
         }
     }
 

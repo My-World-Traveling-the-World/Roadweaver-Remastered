@@ -24,6 +24,45 @@ import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 final class TargetProfileRepair implements TargetProfileSolver.Solver {
     private static final int MIN_STEEP_GRADE_DEFICIT = 12;
 
+    static boolean mountainEndpoint(ProfileConflict conflict, int size) {
+        return conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                && (conflict.station() == 0 || conflict.station() == size - 1)
+                && conflict.limitingStation() >= 0 && conflict.limitingStation() < size
+                && Math.abs(conflict.station() - conflict.limitingStation()) >= 2
+                && (long) conflict.requiredMinY() - conflict.reachableMaxY() >= MIN_STEEP_GRADE_DEFICIT;
+    }
+
+    /** 村口短折返的两条腿共用路面。在重合列两侧留出两个缓坡窗口，再把余下坡长均匀用到限制站。 */
+    static int[] approachPreference(List<BlockPos> centers, int entry, int limiter, int pinY,
+            int[] terrain, int fill, int[] seed) {
+        if (centers == null || centers.size() != terrain.length) return seed;
+        int direction = Integer.signum(limiter - entry);
+        int length = Math.abs(limiter - entry);
+        int shoulder = 2 * GradeCap.riseStations(GradeCap.current());
+        int platform = 0;
+        for (int i = 2; i <= shoulder && i + shoulder < length; i++) {
+            var here = centers.get(entry + i * direction);
+            for (int j = 0; j < i - 1; j++) {
+                var earlier = centers.get(entry + j * direction);
+                // 回头弯的两腿即使相隔一格，普通路幅也会重叠。排除相邻站及普通的直角转弯。
+                int distance = Math.abs(here.getX() - earlier.getX()) + Math.abs(here.getZ() - earlier.getZ());
+                if (distance == 0 || distance == 1 && i - j >= 3) {
+                    platform = i + shoulder;
+                    break;
+                }
+            }
+        }
+        if (platform == 0) return seed;
+        int target = terrain[limiter] + fill / 2;
+        if (target >= pinY || pinY - target > length - platform) return seed;
+        int[] preferred = (seed == null ? terrain : seed).clone();
+        for (int i = 0; i <= length; i++) {
+            double fraction = (double) Math.max(0, i - platform) / (length - platform);
+            preferred[entry + direction * i] = pinY + (int) Math.round((target - pinY) * fraction);
+        }
+        return preferred;
+    }
+
     /** 仅两个目标坡窗内、缺少不超过两格高程的冲突，才在原施工上下界内试算短坡。 */
     static boolean minorGradeConflict(ProfileConflict conflict, int size) {
         int station = conflict.station(), limiter = conflict.limitingStation();
@@ -274,10 +313,8 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
             while (true) {
                 int entry = conflict.station(), limiter = conflict.limitingStation();
                 boolean minor = minorGradeConflict(conflict, terrain.length);
-                boolean mountainEnd = minorCount == 0 && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
-                        && (entry == 0 || entry == terrain.length - 1) && constraints.pinned(entry)
-                        && limiter >= 0 && limiter < terrain.length
-                        && (long) conflict.requiredMinY() - conflict.reachableMaxY() >= MIN_STEEP_GRADE_DEFICIT;
+                boolean mountainEnd = minorCount == 0 && mountainEndpoint(conflict, terrain.length)
+                        && constraints.pinned(entry);
                 if (!ProfileCandidateScope.hasRecoveryTime() || !minor && !mountainEnd) throw failure;
                 if (minor && ++minorCount > ProfileCandidateScope.remainingMinorGradeExceptions()) throw failure;
                 int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
@@ -289,8 +326,15 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                 }
                 if (eligible == 0) throw failure;
                 var rejected = new ProfileConflict[1];
-                var result = solve(tunnels,
-                        reason -> rejected[0] = reason, null, wholeStepPairs, seed, seed == null);
+                var preferred = mountainEnd ? approachPreference(centers, entry, limiter,
+                        constraints.pin()[entry], terrain, fill, seed) : seed;
+                Consumer<ProfileConflict> recordFailure = reason -> rejected[0] = reason;
+                var result = solve(tunnels, recordFailure, null, wholeStepPairs, preferred, preferred == null);
+                // 平台只是偏好。真实洞壳或桥面不容纳时，仍允许原剖面在同一预算内竞争。
+                if (result.isEmpty() && preferred != seed && ProfileCandidateScope.hasRecoveryTime()) {
+                    rejected[0] = null;
+                    result = solve(tunnels, recordFailure, null, wholeStepPairs, seed, seed == null);
+                }
                 LOGGER.info("【局部整格接坡试算】 [ROAD-STEEP-APPROACH] entry={} fromStation={} toStation={} missingY={} allowedPairs={} result={} conflict={}",
                         centers == null ? entry : centers.get(entry), first, last,
                         (long) conflict.requiredMinY() - conflict.reachableMaxY(), eligible,

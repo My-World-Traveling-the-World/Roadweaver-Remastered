@@ -28,6 +28,46 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 验证慢瓦片共享结果、等待取消和世界换代，正常工作的加载者不会被轮询超时抢占。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
     @Test
+    void splitReplayCanRestoreOnlyTheUnchangedCompleteParentWindow() throws Exception {
+        var first = new CoarseTerrainRegionSampler.Corridor(0, 0, -1376, 96);
+        var second = new CoarseTerrainRegionSampler.Corridor(-1600, 256, -1888, 1184);
+        var window = CoarseRegionBounds.aligned(key(1).dimensionId(), -2048, -2048, 2048, 2048, 4);
+        var joint = List.of(first, second);
+        var solo = List.of(first);
+        var bounds = CoarseTerrainRegionSampler.roadDiskBounds(window, joint, 256);
+        int size = CoarseTerrainRegionSampler.resolveTileSizeChunks(window.step(), true);
+        var all = CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, size, joint, 256);
+        var required = CoarseTerrainRegionSampler.roadDiskTileKeys(window, size, solo, 256);
+        var outer = all.stream().filter(key -> !required.contains(key)).findFirst().orElseThrow();
+        var tiles = new HashMap<CoarseTerrainTileKey, CoarseTerrainTile>();
+        var state = CoarseTerrainTileCache.class.getDeclaredField("state");
+        state.setAccessible(true);
+        var put = CoarseTerrainTileCache.class.getDeclaredMethod("putMemory", state.getType(),
+                CoarseTerrainTileKey.class, CoarseTerrainTile.class);
+        put.setAccessible(true);
+        for (var key : all) {
+            var tile = tile(key, (short) 65);
+            tiles.put(key, tile);
+            put.invoke(null, state.get(null), key, tile);
+        }
+        var captured = new CoarseTerrainRegion(bounds, 63, tiles).solveTerrain();
+        tiles.keySet().retainAll(required);
+        var current = new CoarseTerrainRegion(window, 63, tiles, 4);
+        var restored = CoarseTerrainTileCache.restoreCoveringView(current, captured, solo, 256);
+        assertEquals(captured, restored.solveTerrain());
+        assertEquals(4, restored.verticalSampleStep());
+        assertSame(current, CoarseTerrainTileCache.restoreCoveringView(current, captured, joint, 256),
+                "当前应采的走廊有缺片时必须正常重试");
+        var seaChanged = new CoarseTerrainRegion(window, 62, tiles);
+        assertSame(seaChanged, CoarseTerrainTileCache.restoreCoveringView(seaChanged, captured, solo, 256));
+        put.invoke(null, state.get(null), outer, tile(outer, (short) 65));
+        assertSame(current, CoarseTerrainTileCache.restoreCoveringView(current, captured, solo, 256),
+                "首轮外围片换代后，即使本轮全部瓦片未变也要重搜");
+        CoarseTerrainTileCache.clearAll();
+        assertSame(current, CoarseTerrainTileCache.restoreCoveringView(current, captured, solo, 256));
+    }
+
+    @Test
     void replayRequiresEveryTileFromTheCurrentGeneration() throws Exception {
         var roads = List.of(new CoarseTerrainRegionSampler.Corridor(0, 0, 480, 0));
         var bounds = CoarseRegionBounds.aligned(key(1).dimensionId(), -1024, -1024, 1024, 1024, 8);

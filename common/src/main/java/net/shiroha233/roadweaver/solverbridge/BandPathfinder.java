@@ -1,8 +1,10 @@
 /* 文件职责：将地形场、避让快照和方向代价接入场求解及弹性带，输出单路中心线。 */
 package net.shiroha233.roadweaver.solverbridge;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.shouldAvoidPlanning;
+import com.google.common.base.Suppliers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -71,55 +73,22 @@ public final class BandPathfinder implements Pathfinder {
     /** 路幅净空已在采样时计入，额外的软避让沿用逐格网格的三格衰减距离。 */
     private static final double OBSTACLE_FALLOFF_BLOCKS = 3.0;
 
-    /** 边级采样的结果位：中间点踩到硬障碍（受 BuildingObstacleMode 门控）。 */
-    private static final int EDGE_HARD = 1;
-    /** 边级采样的结果位：中间点踩到真实建筑占用（不受模式门控）。 */
-    private static final int EDGE_SOFT = 2;
-
-    /** 边内采样共用的硬禁行与建筑占用判据，测试可单独注入几何。 */
+    /** 跨边禁行与格点邻接势分别注入所需的判据。 */
+    @FunctionalInterface
     interface EdgeProbe {
-        /** 该点是否命中硬障碍（受 BuildingObstacleMode 门控）。 */
-        boolean hard(int x, int y, int z);
-
-        /** 该点是否命中真实建筑占用（不受模式门控）。 */
-        boolean soft(int x, int y, int z);
+        boolean hit(int x, int y, int z);
     }
 
-    /**
-     * 沿一条网格边采 3 个中间点（1/4、1/2、3/4），返回命中的障碍类型位。
-     *
-     * <p>中间采样间隔为步长的四分之一，补查落在两个格点之间的建筑占用。</p>
-     */
-    static int sampleEdge(int ax, int ay, int az, int bx, int by, int bz, EdgeProbe probe) {
-        int hits = 0;
+    /** 传播和回溯只需要禁行结论。软势已由正交边写入相邻格点。 */
+    static boolean sampleEdge(int ax, int ay, int az, int bx, int by, int bz, EdgeProbe probe) {
         for (int k = 1; k <= 3; k++) {
             double t = k / 4.0;
             int px = (int) Math.round(ax + (bx - ax) * t);
             int py = (int) Math.round(ay + (by - ay) * t);
             int pz = (int) Math.round(az + (bz - az) * t);
-            if (probe.hard(px, py, pz)) {
-                return hits | EDGE_HARD;                      // 硬命中已是最强结论，提前退出
-            }
-            if (probe.soft(px, py, pz)) {
-                hits |= EDGE_SOFT;
-            }
+            if (probe.hit(px, py, pz)) return true;
         }
-        return hits;
-    }
-
-    /** 生产用的边级判定：走既有避让判据，口径与格点采样完全一致。 */
-    private static EdgeProbe avoidanceProbe(int clearance) {
-        return new EdgeProbe() {
-            @Override
-            public boolean hard(int x, int y, int z) {
-                return ObstacleJudge.blocksPlanningObstacle(new BlockPos(x, y, z), clearance);
-            }
-
-            @Override
-            public boolean soft(int x, int y, int z) {
-                return shouldAvoidPlanning(new BlockPos(x, y, z), clearance);
-            }
-        };
+        return false;
     }
 
     /**
@@ -132,8 +101,25 @@ public final class BandPathfinder implements Pathfinder {
                                ServerLevel level,
                                TerrainSamplingCache cache, PathTerrainField terrain,
                                PathfindingCostConfig config) {
+        return prepare(start, end, width, level, terrain, config).findRawPath();
+    }
+
+    /** 同一对出入口的硬避让和软避让共享地形。每次求解重新读取当前障碍模式。 */
+    @FunctionalInterface
+    public interface RawSearch {
+        PathResult findRawPath();
+    }
+
+    public static RawSearch prepareRawSearch(Pathfinder finder, BlockPos start, BlockPos end, ServerLevel level,
+                                              TerrainSamplingCache cache, PathTerrainField terrain, PathfindingCostConfig config) {
+        if (finder instanceof BandPathfinder band) return band.prepare(start, end, 1, level, terrain, config);
+        return () -> finder.findRawPath(start, end, level, cache, terrain, config);
+    }
+
+    private RawSearch prepare(BlockPos start, BlockPos end, int width, ServerLevel level,
+                              PathTerrainField terrain, PathfindingCostConfig config) {
         if (start == null || end == null || terrain == null || config == null) {
-            return PathResult.failure();
+            return PathResult::failure;
         }
 
         int step = Math.max(1, config.effectivePathGridStep());
@@ -169,17 +155,20 @@ public final class BandPathfinder implements Pathfinder {
         var waterCost = WaterCost.from(config);
         var search = new Search(start, end, terrain, config,
                 new Grid(minX, minZ, columns, rows, step), footprint, trees, waterCost);
+        // 两趟只共享同一走廊的列高、水域和路肩。端点直接被挡或命中整稿缓存时，无需铺采样网格。
+        var samples = Suppliers.memoize(search::sampleTerrain);
+        Supplier<PathResult> solve = () -> search.solve(samples);
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
         if (reuse != null && !hasBan && !hasAttract && !config.pinnedGradeRetry() && terrain == reuse.activeTerrain()) {
-            return reuse.solve(new InitialBandSolveReuse.Key(start, end, ObstacleJudge.buildingObstacleMode()),
-                    new InitialBandSolveReuse.Parameters(footprint.width(), footprint.clearance(), step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
-                            config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
-                    routingSnapshot.get(), trees,
-                    search::solve);
+            var parameters = new InitialBandSolveReuse.Parameters(footprint.width(), footprint.clearance(), step,
+                    paddingX, paddingZ, waterCost.wet(), waterCost.dry(), config.finslerGradeWeight(),
+                    config.finslerObstacleWeight(), config.elasticBandStiffness());
+            return () -> reuse.solve(new InitialBandSolveReuse.Key(start, end, ObstacleJudge.buildingObstacleMode()),
+                    parameters, routingSnapshot.get(), trees, solve);
         }
-        return search.solve();
+        return solve::get;
     }
 
     /** 延用旧版的分段超坡计费，首档跟随目标长坡档，第二档显著压低翻越陡坎的优先级。 */
@@ -209,7 +198,7 @@ public final class BandPathfinder implements Pathfinder {
         private static final byte DRY = 0, WATER = 1, EXCESS_EARTHWORK = 2;
         private static final int SHALLOW_CUT = 2;
 
-        private PathResult solve() {
+        private PathResult solve(Supplier<TerrainSamples> survey) {
             int clearance = footprint.clearance();
             int minX = grid.minX();
             int minZ = grid.minZ();
@@ -220,7 +209,15 @@ public final class BandPathfinder implements Pathfinder {
             var ban = config.corridorBan();
             boolean hasBan = ban != null && !ban.isEmpty();
             boolean hasTrees = !trees.isEmpty();
-            var samples = sampleTerrain();
+            // 精确接边必经真实端点。已确认端点被挡时跳过这一趟铺网，外层仍可按原规则换口或软避让。
+            var blockedEnd = blockedEndpoint(start, clearance) ? start : blockedEndpoint(end, clearance) ? end : null;
+            if (blockedEnd != null) {
+                org.slf4j.LoggerFactory.getLogger("roadweaver").info(
+                        "【粗选端点命中硬障碍】 [ROAD-PLANAR-BLOCK] mode={} pos={} clearance={} step={}",
+                        ObstacleJudge.buildingObstacleMode(), blockedEnd, clearance, step);
+                return PathResult.failure();
+            }
+            var samples = survey.get();
             int[] heights = samples.heights();
             boolean[] outOfTerrain = samples.outOfTerrain();
             StridedTerrainField terrainField = StridedTerrainField.of(
@@ -229,6 +226,9 @@ public final class BandPathfinder implements Pathfinder {
             // 建筑硬禁行服从降级模式，软势始终读取真实占用。树木与改道禁行保持硬约束。
             boolean[] blocked = new boolean[columns * rows];
             boolean[] penalized = new boolean[columns * rows];
+            boolean penaltyMode = ObstacleJudge.buildingObstacleMode() == BuildingObstacleMode.PENALTY;
+            EdgeProbe hardProbe = (x, y, z) -> ObstacleJudge.blocksPlanningObstacle(new BlockPos(x, y, z), clearance);
+            EdgeProbe occupied = (x, y, z) -> shouldAvoidPlanning(new BlockPos(x, y, z), clearance);
             for (int iz = 0; iz < rows; iz++) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 for (int ix = 0; ix < columns; ix++) {
@@ -242,13 +242,13 @@ public final class BandPathfinder implements Pathfinder {
                     // 改道禁行与建筑硬转软无关；只将建筑放进软势，避免把禁行带再膨胀一层。
                     // 巨树是硬禁列，不受建筑 PENALTY 模式的降级影响。
                     blocked[index] = hard || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
-                    penalized[index] = hard || shouldAvoidPlanning(pos, clearance);
+                    penalized[index] = hard || (penaltyMode && shouldAvoidPlanning(pos, clearance));
                 }
             }
 
             // 边上的软障碍形成邻接势，硬障碍由移动边判断，保留格点的其他出口。
-            EdgeProbe probe = avoidanceProbe(clearance);
-            markEdgePenalties(samples, penalized, probe);
+            // 罚分模式下占用查询涵盖圣域，硬避让模式下禁行查询涵盖建筑与圣域。
+            markEdgePenalties(samples, penalized, penaltyMode ? occupied : hardProbe);
 
             ObstacleField obstacles = new StridedObstacleField(
                     minX, minZ, columns, rows, step, blocked, penalized, outOfTerrain);
@@ -261,12 +261,12 @@ public final class BandPathfinder implements Pathfinder {
                         || x1 < terrainField.minX() || x1 > terrainField.maxX()
                         || z0 < terrainField.minZ() || z0 > terrainField.maxZ()
                         || z1 < terrainField.minZ() || z1 > terrainField.maxZ()) return true;
-                return (sampleEdge(x0, terrainField.height(x0, z0), z0,
-                        x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
+                return sampleEdge(x0, terrainField.height(x0, z0), z0,
+                        x1, terrainField.height(x1, z1), z1, hardProbe);
             };
             var costScale = terrainCost(samples, terrainField);
             ElasticBandSolver.BlockedCheck exactBlock = (x, z) -> !terrain.contains(x, z)
-                    || probe.hard(x, terrain.height(x, z), z)
+                    || hardProbe.hit(x, terrain.height(x, z), z)
                     || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
             var from = new RoadNode("start", start.getX(), start.getZ());
             var to = new RoadNode("end", end.getX(), end.getZ());
@@ -275,7 +275,7 @@ public final class BandPathfinder implements Pathfinder {
             var metric = metric(terrainField, obstacles, costScale, edgeBlock, crossingCost);
             // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
-                    || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z)
+                    || terrain.isRoutingWater(x, z) || occupied.hit(x, start.getY(), z)
                     || shoulderRisk(x, z, start.getY(), null, 0) != DRY;
             var solution = new BandRouteSolver(metric, smoother, excludeFromFit).solve(from, to, exactBlock);
             // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
@@ -295,6 +295,12 @@ public final class BandPathfinder implements Pathfinder {
                 path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
             }
             return PathResult.raw(path);
+        }
+
+        private boolean blockedEndpoint(BlockPos endpoint, int clearance) {
+            int x = endpoint.getX(), z = endpoint.getZ();
+            return terrain.contains(x, z)
+                    && ObstacleJudge.blocksPlanningObstacle(endpoint.atY(terrain.height(x, z)), clearance);
         }
 
         private FinslerMetric metric(StridedTerrainField field, ObstacleField obstacles,
@@ -462,7 +468,7 @@ public final class BandPathfinder implements Pathfinder {
                 int px = alongX ? x + offset : x;
                 int pz = alongX ? z : z + offset;
                 int y = (int) Math.round(heights[start] + (heights[end] - heights[start]) * t);
-                if (probe.hard(px, y, pz) || probe.soft(px, y, pz)) {
+                if (probe.hit(px, y, pz)) {
                     if (nearStart) penalized[start] = true;
                     if (nearEnd) penalized[end] = true;
                 }

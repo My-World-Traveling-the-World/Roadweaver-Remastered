@@ -25,6 +25,8 @@ record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockP
     }
 
     void pinEnds(List<BlockPos> path, int[] profile) {
+        // 外层只补采接坡邻列时，整路求坡仍要锁住内层的村口或借道接点。
+        if (delegate instanceof ConfirmedLandingTerrain source) source.pinEnds(path, profile);
         // 接坡粗算可以切削沿线高地，但村口是已选定的实体入口，仍须按真实高程评价和交付。
         pin(path.getFirst(), 0, profile);
         pin(path.getLast(), profile.length - 1, profile);

@@ -17,6 +17,8 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePl
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.Kind;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.TemplateBridgePlan;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
@@ -34,6 +36,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 覆盖体积规划的完整路幅、路肩关闭、访问器短路和输入长度契约。模板桥复用生产预取入口，以固定地形和河道样本替代世界查询。
  */
 class VolumePlannerVisitTest {
+    @Test
+    void structureOnlyBridgeCheckSkipsRemoteColumnsButKeepsTemplateAndGlassAcrossChunks() {
+        var base = straightRoad(80, 64);
+        var segments = base.roadSegmentList();
+        var span = new net.shiroha233.roadweaver.core.model.RoadSpan(
+                segments.getFirst().middlePos(), segments.getLast().middlePos(),
+                net.shiroha233.roadweaver.core.model.SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(span), base.targetY(), 1L, 2L);
+        var settings = ConfigService.get().snapshot();
+        settings.bridge().setEnabled(true);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var context = new Context(settings, (x, z) -> 52, (x, z) -> false,
+                    (RoadConstructionVolumePlanner.ProjectedTemplates) station ->
+                            new TemplateBridgePlan(List.of(station.middle().offset(0, 1, -10)), false));
+            for (boolean wet : List.of(false, true)) {
+                var reads = new ArrayList<BlockPos>();
+                var all = bridgeVolumes(road, context, null, wet, reads);
+                int fullReads = reads.size();
+                assertTrue(fullReads > 0);
+                reads.clear();
+                var far = FootprintStructureFixture.snapshot(new BlockPos(-500, 64, 0));
+                assertTrue(bridgeVolumes(road, context, far, wet, reads).isEmpty());
+                assertTrue(reads.isEmpty());
+                // 长桥会弯曲，取生产枚举得到的最外侧壳层，不能把玻璃位置写死在原弦上。
+                var edge = all.stream().filter(v -> v.segmentIndex() == 40
+                                && v.kind() == (wet ? Kind.BRIDGE_GLASS : Kind.BRIDGE_TEMPLATE))
+                        .max(java.util.Comparator.comparingInt(v -> Math.abs(v.z()))).orElseThrow();
+                var hit = FootprintStructureFixture.snapshot(new BlockPos(edge.x(), edge.minY(), edge.z()));
+                var nearby = bridgeVolumes(road, context, hit, wet, reads);
+                java.util.function.Predicate<ColumnVolume> relevant = v -> v.x() == edge.x() && v.z() == edge.z();
+                var expected = all.stream().filter(relevant).toList();
+                assertFalse(expected.isEmpty());
+                assertEquals(expected, nearby.stream().filter(relevant).toList());
+                assertTrue(reads.size() > 0 && reads.size() < fullReads);
+                System.out.printf("bridge wet=%s full=%d near=%d far=0%n", wet, fullReads, reads.size());
+            }
+            // 外部模板可以伸出原生投影范围，不能据此跳过远处的结构碰撞。
+            var extra = new BlockPos(160, 65, -70);
+            var external = new Context(settings, (x, z) -> 52, (x, z) -> false,
+                    station -> new TemplateBridgePlan(List.of(extra), false));
+            assertTrue(bridgeVolumes(road, external, FootprintStructureFixture.snapshot(extra), false, new ArrayList<>())
+                    .stream().anyMatch(v -> v.x() == extra.getX() && v.z() == extra.getZ()));
+        }
+    }
+
+    private static List<ColumnVolume> bridgeVolumes(RoadData road, Context context, PlanningSnapshot snapshot,
+                                                   boolean wet, List<BlockPos> reads) {
+        var result = new ArrayList<ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, context, result::add, null, (column, y) -> {
+            reads.add(column);
+            return wet;
+        }, snapshot));
+        return result;
+    }
+
     @Test
     void bridgePrefetchUsesThePierWidthOfTheCurrentRoute() {
         var line = straightRoad(20, 64);

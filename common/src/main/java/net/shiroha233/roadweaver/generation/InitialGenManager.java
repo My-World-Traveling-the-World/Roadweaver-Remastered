@@ -112,6 +112,10 @@ public final class InitialGenManager {
     public static int getDone() { return done.get(); }
     public static int getGenerating() { return generating.get(); }
     public static int getFailed() { return failed.get(); }
+    public static SamplingTelemetry.SlowRoute longestRunningRoute() {
+        return SamplingTelemetry.longestRunningRoute(10_000L);
+    }
+
     public static InitialGenerationProgressSnapshot getProgressSnapshot() {
         return SamplingTelemetry.snapshot(active);
     }

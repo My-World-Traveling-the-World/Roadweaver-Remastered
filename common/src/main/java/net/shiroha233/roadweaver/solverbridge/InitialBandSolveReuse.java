@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation.PlanningMask;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
@@ -71,6 +72,18 @@ public final class InitialBandSolveReuse {
         return new CacheStats(MAX_ENTRIES, drafts.size(), entries.size(), draftRefusals.sum(), solveRefusals.sum());
     }
 
+    /** 拆批时只能恢复同一轮已完成粗稿共用的地形。各路的保护、水文、村口仍由整稿入口独立核对。 */
+    public CoarseTerrainRegion.SolveTerrain capturedTerrain(List<StructureConnection> connections, String config) {
+        CoarseTerrainRegion.SolveTerrain shared = null;
+        for (var edge : connections) {
+            var draft = drafts.get(new Endpoints(edge.from(), edge.to()));
+            if (draft == null || draft.complete() == null || !draft.config().equals(config)) return null;
+            if (shared != null && shared != draft.terrain()) return null;
+            shared = draft.terrain();
+        }
+        return shared;
+    }
+
     /** 开局已有首稿时，补稿筛选也要核实它曾查过的水文列和建筑占地。 */
     public boolean retainedInputsMatch(BlockPos from, BlockPos to, PlanningSnapshot snapshot, long trees,
                                        Predicate<Object> waterMatches) {
@@ -100,17 +113,23 @@ public final class InitialBandSolveReuse {
     /** 只属于当前工作线程。协调线程在对应任务完成后读取，超时任务由批次另计。 */
     public static final class Trace {
         private Decision decision = Decision.NO_SESSION;
+        private Decision replayMiss;
         private int searches;
         private int reusedLandings;
         private boolean incomplete;
+        private boolean comparedClearLandings;
         private boolean landingsUsed;
         private Map<Landing, SavedPath> landings;
         private Map<Landing, SavedPlanar> planar;
         private BooleanSupplier stableInputs;
 
         public Decision decision() { return decision; }
+        public Decision replayMiss() { return replayMiss; }
         public int searches() { return searches; }
         public int reusedLandings() { return reusedLandings; }
+        public boolean comparedClearLandings() {
+            return comparedClearLandings && (decision == Decision.SAVED || decision == Decision.REUSED);
+        }
     }
 
     public static void bypass(Decision reason) {
@@ -164,7 +183,7 @@ public final class InitialBandSolveReuse {
     private record SavedPlanar(PathResult result, Runnable restoreFrontier) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
                          PlanningSnapshot structures, long trees, Object water,
-                         Map<BlockPos, VillageColumn> villages,
+                         Map<BlockPos, VillageColumn> villages, boolean comparedClearLandings,
                          SavedPath complete, Map<Landing, SavedPath> landings, Map<Landing, SavedPlanar> planar) {}
 
     /** 采集和核验绑定同一水文会话，首轮求解成功后才采集，复核时才查询已访问过的列。 */
@@ -204,6 +223,7 @@ public final class InitialBandSolveReuse {
         if (pass == null) return search.get();
         InitialBandSolveReuse owner = pass.owner();
         Trace trace = pass.trace();
+        trace.comparedClearLandings = false;
         Endpoints endpoints = new Endpoints(from, to);
         TaskFailures.throwIfInterrupted();
         // 自适应扩窗可能再次处理同一路线，后一轮失败时不能捞回前一轮过期的结果。
@@ -217,8 +237,11 @@ public final class InitialBandSolveReuse {
             TaskFailures.throwIfInterrupted();
             if (trace.decision == Decision.REUSED) {
                 owner.draftHits.increment();
+                trace.comparedClearLandings = draft.comparedClearLandings();
                 return draft.complete().restore();
             }
+            // 重搜成功会把最终结果记为 SAVED，保留最先导致重算的输入差异。
+            if (trace.replayMiss == null) trace.replayMiss = trace.decision;
             if (trace.decision == Decision.RECHECK_LANDINGS) {
                 trace.landings = new HashMap<>(draft.landings());
                 trace.planar = new HashMap<>(draft.planar());
@@ -285,6 +308,12 @@ public final class InitialBandSolveReuse {
     public static boolean trackingLandings() {
         Pass pass = current();
         return pass != null && pass.trace().landings != null;
+    }
+
+    /** 本轮已完成村口预选且入选稿避开建筑，后续扩廊只是在现有草稿上争取更小的坡差。 */
+    public static void markClearLandingComparison() {
+        Pass pass = current();
+        if (pass != null) pass.trace().comparedClearLandings = true;
     }
 
     /** 单个村口比较超时仍重算该口，已完成的其他候选按本轮顺序重新参与比较。 */
@@ -358,7 +387,7 @@ public final class InitialBandSolveReuse {
             if (villages == null && checks.villages() != null) villages = checks.villages().knownColumns();
             var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
             return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence, villages,
-                    complete, partial ? Map.copyOf(trace.landings) : Map.of(),
+                    trace.comparedClearLandings, complete, partial ? Map.copyOf(trace.landings) : Map.of(),
                     partial ? Map.copyOf(trace.planar) : Map.of()));
         }
 

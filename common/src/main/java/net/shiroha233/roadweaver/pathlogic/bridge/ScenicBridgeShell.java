@@ -10,7 +10,7 @@ import java.util.function.Predicate;
 
 /** 共用玻璃侧墙的水平轮廓，索引和施工才能看见同一批区块。 */
 public final class ScenicBridgeShell {
-    static final int SIDE_REACH = 3;
+    public static final int SIDE_REACH = 3;
     private ScenicBridgeShell() {}
 
     @FunctionalInterface

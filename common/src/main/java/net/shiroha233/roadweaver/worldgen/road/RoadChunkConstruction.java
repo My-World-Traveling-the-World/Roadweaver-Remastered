@@ -298,6 +298,13 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         return !pendingDecorations.hasNext();
     }
     @Override public void commitCompleted() {
+        if (completedRoads.isEmpty()) return;
+        // 世界生成时仍可能处于 FEATURES 之前。只取正在施工的区块，禁止为提交台账加载邻块。
+        var chunk = world == server ? server.getChunkSource().getChunkNow(currentChunk.x, currentChunk.z)
+                : world.getChunk(currentChunk.x, currentChunk.z,
+                        net.minecraft.world.level.chunk.status.ChunkStatus.EMPTY, false);
+        if (chunk == null) throw new RoadChunkPlan.Deferred();
+        chunk.setUnsaved(true);
         boolean trace = RoadFlowDiagnostics.enabled();
         for (long roadFingerprint : completedRoads) {
             long startedAt = trace ? System.nanoTime() : 0L;
@@ -307,7 +314,9 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                 RoadFlowDiagnostics.log("construction.ledger.complete",
                         server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z
                                 + ":" + Long.toUnsignedString(roadFingerprint, 16),
-                        "result=committed duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
+                        "result=committed source=" + (world == server ? "loaded" : "worldgen")
+                                + " status=" + chunk.getPersistedStatus() + " dirty=" + chunk.isUnsaved()
+                                + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
             }
         }
     }

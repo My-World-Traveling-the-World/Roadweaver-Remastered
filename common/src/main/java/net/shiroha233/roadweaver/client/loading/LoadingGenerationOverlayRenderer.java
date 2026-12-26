@@ -1,38 +1,27 @@
-/* 文件职责：以常显详情卡片渲染初始道路生成的阶段、设备与实时吞吐信息。 */
+/* 文件职责：绘制开局道路的阶段、原路线计数与处理结果。 */
 package net.shiroha233.roadweaver.client.loading;
 
-import net.minecraft.world.level.Level;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.Minecraft;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.client.tips.LoadingTipsRenderer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-
-import java.util.Locale;
 
 /** 世界创建期间按进度快照绘制道路、已访问阶段和当前任务详情。 */
 public final class LoadingGenerationOverlayRenderer {
     private static final int CARD_PADDING = 10;
     private static final int LINE = 12;
-    // 不透明底色遮住原版中央百分比，避免同时显示两套进度。
     private static final int CARD_BG = 0xFF10131A;
     private static final int CARD_BORDER = 0xFF404B5A;
     private static final int TEXT_PRIMARY = 0xFFFFFFFF;
     private static final int TEXT_SECONDARY = 0xFFB7C0CC;
     private static final int TEXT_MUTED = 0xFF8D97A6;
     private static final int TEXT_ACCENT = 0xFF8CE0FF;
-    private static final int TEXT_FALLBACK = 0xFFFFB86B;
     private static final int THEME = 0xFFD8C9A0;          // 沙白色
     private static final int THEME_DIM = 0xFF6E6450;      // 未点亮的线稿
     private static final int STEP_DONE = 0xFF7FD07F;
@@ -48,15 +37,20 @@ public final class LoadingGenerationOverlayRenderer {
     private LoadingGenerationOverlayRenderer() {
     }
 
+    /** 原版区块进度与道路卡片共用此显示条件。 */
+    public static boolean isOverlayActive() {
+        if (!InitialGenManager.isActive()) return false;
+        ModConfig config = ConfigService.get();
+        return config == null || config.loadingProgressEnabled();
+    }
+
     public static void render(GuiGraphics graphics) {
         LoadingTipsRenderer.render(graphics);
 
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) return;
 
-        ModConfig config = ConfigService.get();
-        if (config != null && !config.loadingProgressEnabled()) return;
-        if (!InitialGenManager.isActive()) return;
+        if (!isOverlayActive()) return;
 
         InitialGenerationProgressSnapshot snapshot = InitialGenManager.getProgressSnapshot();
         if (!snapshot.active()) return;
@@ -64,10 +58,8 @@ public final class LoadingGenerationOverlayRenderer {
         Font font = mc.font;
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
-        // 布局与绘制使用同一份采样会话，回退原因不能在算高度后再换来源。
-        TerrainSamplingSessionSnapshot session = samplingSession(mc, config);
-        String fallbackReason = session.hasFallbackReason() ? session.fallbackReason() : snapshot.fallbackReason();
-        int detailLines = LoadingOverlayText.detailLineCount(snapshot.stage(), fallbackReason);
+        var outcome = outcomeLine(snapshot.networkRoutes());
+        int detailLines = outcome == null ? 1 : 2;
         LoadingCardLayout layout = LoadingCardLayout.fit(sw, sh, 360, detailLines);
         int cardWidth = layout.width();
         int innerWidth = cardWidth - CARD_PADDING * 2;
@@ -111,13 +103,16 @@ public final class LoadingGenerationOverlayRenderer {
         drawStepper(graphics, x, y, innerWidth, snapshot);
 
         y += LINE + 4;
-        drawFitted(graphics, font, progressLine(snapshot), x, y, innerWidth, TEXT_SECONDARY);
+        drawFitted(graphics, font, progressLine(snapshot), x, y, innerWidth, TEXT_PRIMARY);
 
         y += LINE;
-        drawFitted(graphics, font, etaLine(snapshot), x, y, innerWidth, TEXT_MUTED);
+        drawFitted(graphics, font, LoadingOverlayText.etaLine(snapshot.elapsedMillis()), x, y, innerWidth, TEXT_MUTED);
 
         y += LINE + 4;
-        drawDetail(graphics, font, snapshot, session, fallbackReason, x, y, innerWidth);
+        drawFitted(graphics, font, stageSummary(snapshot), x, y, innerWidth, TEXT_SECONDARY);
+        if (outcome != null) {
+            drawFitted(graphics, font, outcome, x, y + LINE, innerWidth, TEXT_SECONDARY);
+        }
         graphics.pose().popPose();
     }
 
@@ -199,69 +194,6 @@ public final class LoadingGenerationOverlayRenderer {
         }
     }
 
-    /** 固定八行详情，按阶段和回退原因追加诊断行。行数与 {@link LoadingOverlayText#detailLineCount} 对齐。 */
-    private static void drawDetail(GuiGraphics graphics, Font font,
-                                  InitialGenerationProgressSnapshot snapshot,
-                                  TerrainSamplingSessionSnapshot samplingSession, String fallbackReason,
-                                  int x, int y, int width) {
-        boolean showFallback = fallbackReason != null && !fallbackReason.isBlank();
-        boolean showDebug = snapshot.stage() == InitialGenerationStage.ROAD_GENERATION
-                || snapshot.stage() == InitialGenerationStage.POST_PROCESSING;
-
-        drawFitted(graphics, font, stageSummary(snapshot), x, y, width, TEXT_SECONDARY);
-
-        y += LINE;
-        drawFitted(graphics, font, routePhaseLine(
-                "gui.roadweaver.initgen.route_original", snapshot.originalRoutes()), x, y, width, TEXT_SECONDARY);
-        y += LINE;
-        drawFitted(graphics, font, routePhaseLine(
-                "gui.roadweaver.initgen.route_local", snapshot.localRepairRoutes()), x, y, width, TEXT_SECONDARY);
-
-        y += LINE;
-        drawFitted(graphics, font, Component.translatable(
-                "gui.roadweaver.initgen.sampling_modes",
-                samplingModeLabel(samplingSession.configuredMode()),
-                samplingModeLabel(samplingSession.effectiveMode())), x, y, width, TEXT_MUTED);
-
-        y += LINE;
-        drawFitted(graphics, font, Component.translatable(
-                "gui.roadweaver.initgen.sampling_step",
-                snapshot.currentSamplingStep() > 0 ? snapshot.currentSamplingStep() : "-"), x, y, width, TEXT_MUTED);
-
-        y += LINE;
-        drawFitted(graphics, font, Component.translatable(
-                "gui.roadweaver.initgen.device",
-                printable(snapshot.backend()), printableDevice(snapshot),
-                printable(snapshot.devicePreference())), x, y, width, TEXT_MUTED);
-
-        y += LINE;
-        drawFitted(graphics, font, stageDetail(snapshot), x, y, width, TEXT_MUTED);
-        y += LINE;
-        drawFitted(graphics, font, stageThroughput(snapshot), x, y, width, TEXT_MUTED);
-
-        if (showDebug) {
-            y += LINE;
-            drawFitted(graphics, font, Component.translatable(
-                    "gui.roadweaver.initgen.debug",
-                    snapshot.terrainCacheHitPercent(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.terrainNoiseSamplesPerSec()),
-                    snapshot.terrainNoiseSamplesTotal()), x, y, width, TEXT_MUTED);
-            y += LINE;
-            drawFitted(graphics, font, Component.translatable(
-                    "gui.roadweaver.initgen.debug2",
-                    snapshot.accurateCacheHitPercent(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.accurateBaseHeightPerSec()),
-                    snapshot.accurateBaseHeightTotal()), x, y, width, TEXT_MUTED);
-        }
-
-        if (showFallback) {
-            y += LINE;
-            drawFitted(graphics, font,
-                    Component.translatable("gui.roadweaver.initgen.fallback", fallbackReason),
-                    x, y, width, TEXT_FALLBACK);
-        }
-    }
-
     private static Component stageSummary(InitialGenerationProgressSnapshot snapshot) {
         return switch (snapshot.stage()) {
             case PLANNING -> Component.translatable(
@@ -278,79 +210,39 @@ public final class LoadingGenerationOverlayRenderer {
             case COARSE_SAMPLING -> Component.translatable(
                     "gui.roadweaver.initgen.coarse_sampling_summary",
                     snapshot.tilesLoaded(), snapshot.tilesTotal());
-            case COARSE_PATHING -> Component.literal(snapshot.subProgressLabel());
+            case COARSE_PATHING -> operationLine(snapshot);
             case POST_PROCESSING -> Component.translatable(
                     "gui.roadweaver.initgen.construction_chunks",
                     snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
-            case ROAD_GENERATION, FINISHED -> Component.translatable(
-                    "gui.roadweaver.initgen.route_stage_operation",
-                    Component.literal(operationLabel(snapshot.currentOperation())));
+            case ROAD_GENERATION, FINISHED -> operationLine(snapshot);
         };
     }
 
-    /** 路网登记后始终按原连接显示主进度，候补和重试仍在批次详情中显示。 */
+    private static Component operationLine(InitialGenerationProgressSnapshot snapshot) {
+        var longest = InitialGenManager.longestRunningRoute();
+        String state = longest == null ? snapshot.currentOperation() : longest.state();
+        String operation = LoadingOverlayText.operationLabel(state);
+        Component label = operation.equals(state) || "-".equals(operation)
+                ? Component.translatable(snapshot.stageLabel()) : Component.literal(operation);
+        if (longest == null) return label;
+        return Component.translatable("gui.roadweaver.initgen.longest_route", longest.ordinal(),
+                LoadingOverlayText.formatDuration(longest.elapsedMs()), label);
+    }
+
+    /** 每条原路线只计一次，重试和候补沿用该路线的计数。 */
     static Component progressLine(InitialGenerationProgressSnapshot snapshot) {
         var network = snapshot.networkRoutes();
-        if (network.total() > 0) {
-            return Component.translatable("gui.roadweaver.initgen.network_progress",
-                    network.total(), network.completed(), network.pending());
+        if (network.total() == 0 && snapshot.stage().basePercent() < InitialGenerationStage.ROAD_GENERATION.basePercent()) {
+            return Component.translatable("gui.roadweaver.initgen.network_counting");
         }
-        String sub = snapshot.subProgressLabel();
-        var label = Component.translatable(snapshot.stageLabel());
-        return sub.isBlank() ? label : label.append("  " + sub);
+        return Component.translatable("gui.roadweaver.initgen.network_progress",
+                network.total(), network.processed(), network.pending());
     }
 
-    private static Component stageDetail(InitialGenerationProgressSnapshot snapshot) {
-        var network = snapshot.networkRoutes();
-        if (network.protectedGaps() + network.failed() + network.filtered() > 0) {
-            return Component.translatable("gui.roadweaver.initgen.network_outcomes",
-                    network.protectedGaps(), network.failed(), network.filtered());
-        }
-        return switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_detail",
-                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(), snapshot.activeWorkers());
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_batch",
-                    snapshot.lastBatchSamples(), snapshot.lastBatchMillis(), exactBatchRate(snapshot));
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths",
-                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_chunks",
-                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
-            default -> Component.translatable(
-                    "gui.roadweaver.initgen.tiles",
-                    snapshot.tilesLoaded(), snapshot.tilesTotal(), snapshot.tilesFromMemory(),
-                    snapshot.tilesFromDisk(), snapshot.tilesSampled());
-        };
-    }
-
-    private static Component stageThroughput(InitialGenerationProgressSnapshot snapshot) {
-        return switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_operation", operationLabel(snapshot.currentOperation()));
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_throughput",
-                    snapshot.samplesDone(), snapshot.samplesTotal(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()), exactSamplingEta(snapshot));
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths_remaining",
-                    Math.max(0, snapshot.exactPathsTotal() - snapshot.exactPathsDone()), snapshot.stagePercent());
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_remaining",
-                    Math.max(0, snapshot.constructionChunksTotal() - snapshot.constructionChunksDone()),
-                    snapshot.stagePercent());
-            default -> Component.translatable(
-                    "gui.roadweaver.initgen.throughput",
-                    snapshot.lastBatchSamples(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()),
-                    snapshot.initialThreads(), snapshot.activeWorkers());
-        };
-    }
-
-    private static Component etaLine(InitialGenerationProgressSnapshot snapshot) {
-        return LoadingOverlayText.etaLine(snapshot.elapsedMillis());
+    static Component outcomeLine(InitialGenerationProgressSnapshot.NetworkProgress network) {
+        if (network.processed() == network.completed()) return null;
+        return Component.translatable("gui.roadweaver.initgen.network_outcomes",
+                network.completed(), network.protectedGaps(), network.failed(), network.filtered());
     }
 
     private static void drawCheck(GuiGraphics graphics, int cx, int cy, int color) {
@@ -382,20 +274,6 @@ public final class LoadingGenerationOverlayRenderer {
         graphics.fill(cx - radius + 1, cy + radius - 1, cx + radius - 1, cy + radius, color);
     }
 
-    private static TerrainSamplingSessionSnapshot samplingSession(Minecraft minecraft, ModConfig config) {
-        MinecraftServer server = minecraft.getSingleplayerServer();
-        if (server != null) {
-            ServerLevel level = server.getLevel(Level.OVERWORLD);
-            if (level != null) return TerrainSamplingSessions.forLevel(level).snapshot();
-        }
-        var configured = config == null ? null : config.planning().terrainSamplingMode();
-        return new TerrainSamplingSessionSnapshot(configured, configured, "", "", "");
-    }
-
-    private static Component samplingModeLabel(TerrainSamplingMode mode) {
-        return LoadingOverlayText.samplingModeLabel(mode);
-    }
-
     private static void drawFitted(GuiGraphics graphics, Font font, Component text,
                                    int x, int y, int maxWidth, int color) {
         String raw = text.getString();
@@ -407,31 +285,4 @@ public final class LoadingGenerationOverlayRenderer {
         String clipped = font.plainSubstrByWidth(raw, Math.max(0, maxWidth - suffixWidth));
         graphics.drawString(font, clipped + "...", x, y, color, false);
     }
-
-    private static Component routePhaseLine(String key, RoutePhaseProgress progress) {
-        return LoadingOverlayText.routePhaseLine(key, progress);
-    }
-
-    private static String operationLabel(String operation) {
-        return LoadingOverlayText.operationLabel(operation);
-    }
-
-    private static String printable(String value) {
-        return LoadingOverlayText.printable(value);
-    }
-
-    private static String printableDevice(InitialGenerationProgressSnapshot snapshot) {
-        return LoadingOverlayText.printableDevice(snapshot.deviceName(), snapshot.backend());
-    }
-
-    private static String exactSamplingEta(InitialGenerationProgressSnapshot snapshot) {
-        return LoadingOverlayText.exactSamplingEta(
-                snapshot.samplesPerSecond(), snapshot.samplesTotal(), snapshot.samplesDone());
-    }
-
-    private static String exactBatchRate(InitialGenerationProgressSnapshot snapshot) {
-        return LoadingOverlayText.exactBatchRate(
-                snapshot.lastBatchSamples(), snapshot.lastBatchMillis());
-    }
-
 }

@@ -117,11 +117,7 @@ public final class StructureBoxIndex {
      */
     public static StructureBoxIndex fromChunkBuckets(Map<Long, List<OwnedStructureBox>> buckets) {
         if (buckets == null || buckets.isEmpty()) return empty();
-        int entries = 0;
-        for (List<OwnedStructureBox> list : buckets.values()) {
-            if (list != null) entries += list.size();
-        }
-        return new StructureBoxIndex(DEFAULT_CELL_SIZE, buckets, null, entries);
+        return new StructureBoxIndex(DEFAULT_CELL_SIZE, buckets, null, -1);
     }
 
     /**
@@ -130,7 +126,7 @@ public final class StructureBoxIndex {
      * <p>返回的是<b>候选超集</b>，调用方必须自己再做精确相交判定。</p>
      */
     public List<OwnedStructureBox> query(int minX, int minZ, int maxX, int maxZ) {
-        if (size == 0) return List.of();
+        if (cells.isEmpty()) return List.of();
         int loX = Math.min(minX, maxX);
         int hiX = Math.max(minX, maxX);
         int loZ = Math.min(minZ, maxZ);
@@ -162,9 +158,14 @@ public final class StructureBoxIndex {
         return found.isEmpty() ? List.of() : List.copyOf(found);
     }
 
-    /** 索引里的结构盒数量（构建时跳过的 null 盒不计）。 */
+    /** 仅在显式统计外部桶时遍历，端点邻域查询只访问矩形内的桶。 */
     public int size() {
-        return size;
+        if (size >= 0) return size;
+        int entries = 0;
+        for (var list : cells.values()) {
+            if (list != null) entries += list.size();
+        }
+        return entries;
     }
 
     /** 实际用到的桶数量（用于诊断与测试）。 */

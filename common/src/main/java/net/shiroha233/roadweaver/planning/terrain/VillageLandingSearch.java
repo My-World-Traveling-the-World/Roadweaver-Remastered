@@ -127,16 +127,18 @@ final class VillageLandingSearch {
         long started = System.nanoTime();
         for (var approach : selected) {
             TaskFailures.throwIfInterrupted();
+            // 首轮、缺片或尚无可交接路线时始终比完所有方向。可选扩廊只在入口之间检查预算。
+            if (!previews.isEmpty() && checkpoint != null && checkpoint.expansionExpired()) break;
             var preview = searchLanding(first, last, approach, fixedEnd,
                     entries.isWet(approach.entry()), exits.isWet(approach.exit()), true);
             previews.add(preview);
-            if (checkpoint != null) checkpoint.offer(preview.draft(), preview.tendency());
+            if (checkpoint != null) checkpoint.offerLanding(preview.draft(), preview.tendency(), preview.blocked());
         }
         long previewNanos = System.nanoTime() - started;
         previews.sort(LANDING_ORDER);
         var best = previews.getFirst();
         int recoveryAttempts = 0;
-        if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+        if (checkpoint != null) checkpoint.offerLanding(best.draft(), best.tendency(), best.blocked());
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
         // 能完整接坡的候选直接交给精采。否则只对首选走廊做整路恢复。
         // 其他入口的有效草稿继续可用，由精采判断是否需要换口。
@@ -164,22 +166,30 @@ final class VillageLandingSearch {
                 }
                 break;
             }
-            if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+            if (checkpoint != null) checkpoint.offerLanding(best.draft(), best.tendency(), best.blocked());
         }
         // 恢复阶段超时也要交接其他已确认的入口，精修失败后可以换口。
         if (best.draft().path() instanceof PlannedRoute && !best.blocked() && Double.isFinite(best.deficit())) {
-            best = withOtherLandings(best, previews);
+            if (previews.size() == selected.size() && !InitialBandSolveReuse.searchIncomplete()) {
+                InitialBandSolveReuse.markClearLandingComparison();
+            }
+            best = withOtherLandings(best, previews, previews.size() < selected.size() ? checkpoint : null);
             if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         }
         long totalNanos = System.nanoTime() - started;
         LOGGER.info("【村口整组选线耗时】 [ROAD-LANDING-TIMING] from={} to={} step={} previews={} recoveryAttempts={} "
-                        + "previewMs={} recoveryAndHandoffMs={} selectedEntry={} selectedExit={} deficit={}",
+                        + "previewMs={} recoveryAndHandoffMs={} selectedEntry={} selectedExit={} deficit={} "
+                        + "blocked={} plannedPreviews={} budgetSkipped={}",
                 connection.from(), connection.to(), step, previews.size(), recoveryAttempts, previewNanos / 1_000_000L,
-                (totalNanos - previewNanos) / 1_000_000L, best.approach().entry(), best.approach().exit(), best.deficit());
+                (totalNanos - previewNanos) / 1_000_000L, best.approach().entry(), best.approach().exit(), best.deficit(),
+                best.blocked(), selected.size(), selected.size() - previews.size());
+        // 可选扩廊未比完时，不能拿撞建筑的临时候选替换原先已避开建筑的首稿。
+        if (previews.size() < selected.size() && best.blocked()) return null;
         return publishLanding(original, best);
     }
 
-    private static LandingDraft withOtherLandings(LandingDraft chosen, List<LandingDraft> previews) {
+    private static LandingDraft withOtherLandings(LandingDraft chosen, List<LandingDraft> previews,
+                                                   CoarseCorridorPlanningAdapter.DraftCheckpoint partial) {
         var selected = (PlannedRoute) chosen.draft().path();
         var alternatives = new ArrayList<>(PlannedRoute.alternativesOf(selected));
         for (var other : previews) {
@@ -188,9 +198,9 @@ final class VillageLandingSearch {
                     || route.equals(selected) || alternatives.contains(route)) continue;
             alternatives.add(route);
         }
-        return new LandingDraft(chosen.approach(),
-                new RawPathSearch.Draft(selected.withAlternatives(alternatives), chosen.deficit()),
-                chosen.tendency(), chosen.blocked(), chosen.quality());
+        var draft = new RawPathSearch.Draft(selected.withAlternatives(alternatives), chosen.deficit());
+        if (partial != null) draft = partial.retainFirstChoices(draft);
+        return new LandingDraft(chosen.approach(), draft, chosen.tendency(), chosen.blocked(), chosen.quality());
     }
 
     private static int face(BlockPos point, BoundingBox village) {
@@ -261,6 +271,8 @@ final class VillageLandingSearch {
                 var routeConfig = config;
                 var routeTerrain = terrain;
                 if (first != null || last != null) {
+                    if (first != null && !wetEntry) logLandingHeight(entry, "entry");
+                    if (last != null && !fixedEnd && !wetExit) logLandingHeight(exit, "exit");
                     // 精采只覆盖入口列。借道支路也不得穿入附近的村盒。
                     routeConfig = config.snapshot();
                     routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
@@ -287,6 +299,15 @@ final class VillageLandingSearch {
         } finally {
             // 未入选的路线不能把桥隧倾向留给后续精修。
             RouteProfileTendency.set(connection, tendency);
+        }
+    }
+
+    private void logLandingHeight(BlockPos point, String side) {
+        if (!terrain.contains(point.getX(), point.getZ())) return;
+        int coarse = terrain.height(point.getX(), point.getZ());
+        if (coarse != point.getY()) {
+            LOGGER.info("【村口锁高】 [ROAD-LANDING-HEIGHT] side={} pos={} coarseY={} actualY={} delta={}",
+                    side, point, coarse, point.getY(), point.getY() - coarse);
         }
     }
 

@@ -93,15 +93,14 @@ final class RoadWaterFinalizer {
             if (!waterValidation.safe()) {
                 promoteStreamCrossing();
                 tryRiverRepair();
-                tryObservedCrossing();
-                tryCulvert();
+                tryWaterSpans();
             }
-            // 每轮必须新增保护缺口或完成绕行，后一阶段始终沿用前一阶段已经验过的局部进展。
-            for (int pass = 0; !waterValidation.safe() && pass < rd.roadSegmentList().size()
-                    && ConnectionRecoveryBudget.hasTime(); pass++) {
+            // 搜索超时仍可一次收集剩余水站并复验干路。只有继续寻找绕行才消耗搜索额度。
+            for (int pass = 0; !waterValidation.safe() && pass < rd.roadSegmentList().size(); pass++) {
                 TaskFailures.throwIfInterrupted();
                 RoadData before = rd;
                 retainProtectedGaps();
+                if (waterValidation.safe() || !ConnectionRecoveryBudget.hasTime()) break;
                 tryLoadedFluidRepair();
                 if (rd == before) break;
             }
@@ -149,25 +148,55 @@ final class RoadWaterFinalizer {
             waterCollision = waterValidation.collision();
         }
 
-        private void tryObservedCrossing() {
-            if (!automatic || waterCollision == null
-                    || !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) return;
+        private void tryWaterSpans() {
+            if (waterCollision == null || !"ordinary_construction_in_water".equals(waterValidation.reason())) return;
+            if (automatic && FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) {
+                tryCrossing(FinalRoadWaterValidator.loadedWaterProbe(level, rd), true);
+                if (waterValidation.safe()) return;
+            }
+            boolean allowCrossing = automatic && roadCfg.bridgeEnabled() && !roadCfg.bridgeUseBuoysInstead();
+            boolean allowCulvert = roadCfg.culvertEnabled();
+            if (!allowCrossing && !allowCulvert) return;
+            var probe = FinalRoadWaterValidator.probe(level, cache, streams);
+            if (allowCulvert && allowCrossing) probe = sharedTerrainWater(probe);
+            if (allowCulvert) tryCulvert(probe);
+            if (allowCrossing && waterCollision != null && "ordinary_construction_in_water".equals(waterValidation.reason())
+                    && !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) {
+                tryCrossing(probe, false);
+            }
+        }
+
+        /** 涵洞和补跨共用本次精采列。现场流体依赖路面高度，始终由独立探针读取。 */
+        private static CulvertPlanner.Probe sharedTerrainWater(CulvertPlanner.Probe source) {
+            var columns = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<CulvertPlanner.Water>();
+            return (x, z) -> {
+                long key = BlockPos.asLong(x, 0, z);
+                var column = columns.get(key);
+                if (column == null) {
+                    column = source.at(x, z);
+                    columns.put(key, column);
+                }
+                return column;
+            };
+        }
+
+        private void tryCrossing(CulvertPlanner.Probe probe, boolean observed) {
             var limits = new CulvertPlanner.CrossingLimits(roadCfg.planning().shortCrossingMaxWidthBlocks(),
                     roadCfg.bridgeUseBuoysInstead() ? 0 : roadCfg.bridgeMaxLengthBlocks(), roadCfg.bridgeDeckClearance());
-            var observed = CulvertPlanner.crossObserved(rd, limits,
-                    owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2,
-                    owner.genConfig.bridgeRampSegments(),
-                    FinalRoadWaterValidator.loadedWaterProbe(level, rd));
-            if (!observed.changed()) {
+            int perTwo = owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2;
+            int ramp = owner.genConfig.bridgeRampSegments();
+            var crossing = observed ? CulvertPlanner.crossObserved(rd, limits, perTwo, ramp, probe)
+                    : CulvertPlanner.crossSampled(rd, limits, perTwo, ramp, probe);
+            if (!crossing.changed()) {
                 LOGGER.info("【已加载地表水跨越未找到可施工的引道】 [ROAD-SURFACE-WATER] connection={}->{} station={}",
                         rawStart, rawEnd, waterCollision.segmentIndex());
                 return;
             }
-            var candidate = observed.road();
+            var candidate = crossing.road();
             var geometry = RoadDataValidator.validateFinalRoad(candidate);
             if (!geometry.valid() || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) {
                 LOGGER.info("【已加载地表水跨越不能接坡或全幅施工】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} geometry={}",
-                        rawStart, rawEnd, observed.runs(), observed.stations(), geometry.reason());
+                        rawStart, rawEnd, crossing.runs(), crossing.stations(), geometry.reason());
                 return;
             }
             var checked = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
@@ -176,18 +205,16 @@ final class RoadWaterFinalizer {
                 waterValidation = checked;
                 waterCollision = null;
             }
-            LOGGER.info("【已加载地表水跨越复验】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} safe={} reason={}",
-                    rawStart, rawEnd, observed.runs(), observed.stations(), checked.safe(), checked.reason());
+            LOGGER.info("【地表水跨越复验】 [ROAD-SURFACE-WATER] connection={}->{} source={} runs={} stations={} safe={} reason={}",
+                    rawStart, rawEnd, observed ? "loaded" : "sampled", crossing.runs(), crossing.stations(),
+                    checked.safe(), checked.reason());
         }
 
-        private void tryCulvert() {
-            if (!"ordinary_construction_in_water".equals(waterValidation.reason()) || waterCollision == null
-                    || !roadCfg.culvertEnabled()) return;
+        private void tryCulvert(CulvertPlanner.Probe probe) {
             CulvertPlanner.Result culvert = CulvertPlanner.cross(rd,
                     roadCfg.culvertMaxStations(), roadCfg.culvertMaxWaterDepth(),
                     owner.genConfig.slopeLimitEnabled() ? owner.genConfig.maxSlopeStepPerTwoSegments() : 2,
-                    roadCfg.planning().shortCrossingMaxWidthBlocks(),
-                    FinalRoadWaterValidator.probe(level, cache, streams));
+                    roadCfg.planning().shortCrossingMaxWidthBlocks(), probe);
             if (!culvert.changed() || !RoadDataValidator.validateFinalRoad(culvert.road()).valid()
                     || !RoadPathCalculator.hasBuildableConstructionHeight(culvert.road(), level, cache)) return;
             rd = culvert.road();

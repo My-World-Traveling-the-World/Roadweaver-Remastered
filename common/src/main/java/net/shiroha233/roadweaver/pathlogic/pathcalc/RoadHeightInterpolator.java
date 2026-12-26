@@ -154,6 +154,16 @@ public final class RoadHeightInterpolator {
         return (int) Math.round(interpolated);
     }
 
+    /** 判定本站是否值得逐列投影。搜索范围与半格取高共用，末站锚定最后一条边。 */
+    public static boolean hasTransitionEdge(int station, int centerCount, IntPredicate eligibleEdge) {
+        int anchor = Math.min(centerCount - 2, station);
+        int last = Math.min(centerCount - 2, anchor + LOCAL_SEGMENT_RADIUS);
+        for (int edge = Math.max(0, anchor - LOCAL_SEGMENT_RADIUS); edge <= last; edge++) {
+            if (eligibleEdge.test(edge)) return true;
+        }
+        return false;
+    }
+
     /** 沿整数铺面的同一局部投影取半格，调用方限定哪些边可以使用半砖。 */
     public static int getDiagonalTransitionHalfY(BlockPos column, int station,
             List<BlockPos> centers, int[] profile, IntPredicate eligibleEdge) {

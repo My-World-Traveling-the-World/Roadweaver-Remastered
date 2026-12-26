@@ -303,10 +303,6 @@ public final class FinalRoadWaterValidator {
         for (int index = 0; index < size; index++) {
             if (recovery != null) {
                 TaskFailures.throwIfInterrupted();
-                if (!ConnectionRecoveryBudget.hasTime()) {
-                    recovery.complete = false;
-                    break;
-                }
                 recovery.stations++;
             }
             if (reused[index] || protectedGap[index]) continue;
@@ -425,7 +421,6 @@ public final class FinalRoadWaterValidator {
         private int columns;
         private int wetColumns;
         private int missingColumns;
-        private boolean complete = true;
     }
 
     /** 正式世界入口一次收集普通水和缺采样站，连续站合并成范围，最后完整复验剩余道路。 */
@@ -442,7 +437,7 @@ public final class FinalRoadWaterValidator {
     public static GapRecovery recoverProtectedGaps(ServerLevel level, RoadData road, TerrainSamplingCache cache,
             StreamsReflowingCompat.SamplingSession streams) {
         TaskFailures.throwIfInterrupted();
-        if (road == null || road.roadSegmentList() == null || !ConnectionRecoveryBudget.hasTime()) return null;
+        if (road == null || road.roadSegmentList() == null) return null;
         int size = road.roadSegmentList().size();
         boolean[] gaps = spanMask(road, SpanType.PROTECTED_GAP, stationIndices(road));
         int existing = 0;
@@ -452,7 +447,7 @@ public final class FinalRoadWaterValidator {
         var scanned = validate(level, road, cache, streams, recovery);
         if (recovery.collisions.isEmpty()) {
             // 同站另一侧可能先遇到岩浆，沿用这次真实拒因，让编排层接着处理危险流体。
-            return recovery.complete ? new GapRecovery(road, scanned) : null;
+            return new GapRecovery(road, scanned);
         }
         TaskFailures.throwIfInterrupted();
         if (existing + recovery.collisions.size() >= size) {
@@ -480,7 +475,7 @@ public final class FinalRoadWaterValidator {
         var first = recovery.collisions.getFirst();
         LOGGER.info("【水域缺口批量恢复】 [ROAD-WATER-GAP-BATCH] owners={}->{} scannedStations={} checkedColumns={} wetColumns={} missingColumns={} newGapStations={} newGapRanges={} scanComplete={} scanReason={} firstStation={} firstSource={} finalSafe={} finalReason={}",
                 road.ownerA2dKey(), road.ownerB2dKey(), recovery.stations, recovery.columns,
-                recovery.wetColumns, recovery.missingColumns, recovery.collisions.size(), ranges, recovery.complete, scanned.reason(),
+                recovery.wetColumns, recovery.missingColumns, recovery.collisions.size(), ranges, recovery.stations == size, scanned.reason(),
                 first.segmentIndex(), first.source(), checked.safe(), checked.reason());
         return new GapRecovery(candidate, checked);
     }

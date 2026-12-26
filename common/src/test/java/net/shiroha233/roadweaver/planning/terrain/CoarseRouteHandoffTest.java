@@ -643,6 +643,23 @@ final class CoarseRouteHandoffTest {
         }
     }
 
+    @Test void refiningClimbNeighborsPreservesBothEntranceHeightsInEitherDirection() {
+        var start = new BlockPos(0, 307, 0);
+        var end = new BlockPos(64, 130, 0);
+        var middle = new BlockPos(32, 201, 0);
+        var coarse = new Field((x, z) -> x < 32 ? 268 : 120, false);
+        var pinned = new ConfirmedLandingTerrain(coarse, start, end);
+        var refined = new ConfirmedLandingTerrain(pinned, null, null,
+                java.util.Map.of(middle.atY(0).asLong(), middle));
+        assertEquals(201, refined.height(32, 0));
+        int[] forward = {268, 201, 120};
+        refined.pinEnds(List.of(start, middle, end), forward);
+        assertArrayEquals(new int[]{307, 201, 130}, forward);
+        int[] reverse = {120, 201, 268};
+        refined.pinEnds(List.of(end, middle, start), reverse);
+        assertArrayEquals(new int[]{130, 201, 307}, reverse);
+    }
+
     @Test void realBandAndThreeDimensionalSolverKeepOffGridBoundaryCoordinates() {
         var grid = config();
         grid.setPathGridStep(4);

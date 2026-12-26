@@ -26,6 +26,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ConstructionContinuityInspectorTest {
     @Test
+    void onlyTwoCompatibleCrossingsSupportAnIsolatedStation() {
+        var centers = java.util.stream.IntStream.range(0, 9).mapToObj(x -> new BlockPos(x, 80, 0)).toList();
+        var left = new RoadSpan(centers.get(1), centers.get(3), SpanType.ROAD_CROSSING);
+        var right = new RoadSpan(centers.get(5), centers.get(7), SpanType.ROAD_CROSSING);
+        var support = new RoadSpan(centers.get(4), centers.get(4), SpanType.ROAD_CROSSING);
+        for (var order : List.of(centers, centers.reversed())) {
+            var surface = new int[]{80, 80, 80, 80, 71, 80, 80, 80, 80};
+            var heights = java.util.Collections.nCopies(9, 80);
+            var spans = List.of(left, right);
+            var joined = FillBridgeExtender.refineFinalFillBridgeSpans(spans, order, heights, surface);
+            assertEquals(List.of(left, right, support), joined);
+            assertEquals(joined, FillBridgeExtender.refineFinalFillBridgeSpans(joined, order, heights, surface));
+            for (var type : List.of(SpanType.TUNNEL, SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE)) {
+                var mixed = List.of(left, new RoadSpan(right.start(), right.end(), type));
+                assertEquals(mixed, FillBridgeExtender.refineFinalFillBridgeSpans(mixed, order, heights, surface));
+            }
+            var step = new java.util.ArrayList<>(heights);
+            step.set(5, 82);
+            assertEquals(spans, FillBridgeExtender.refineFinalFillBridgeSpans(spans, order, step, surface));
+            for (int missingOrDeep : new int[]{Integer.MAX_VALUE, 64}) {
+                surface[4] = missingOrDeep;
+                assertEquals(spans, FillBridgeExtender.refineFinalFillBridgeSpans(spans, order, heights, surface));
+            }
+        }
+    }
+
+    @Test
     void deepShoulderEndsBeforeTunnelInBothDirections() {
         var centers = java.util.stream.IntStream.range(0, 9).mapToObj(x -> new BlockPos(x, 336, 0)).toList();
         var tunnel = new RoadSpan(centers.get(4), centers.get(8), SpanType.TUNNEL);

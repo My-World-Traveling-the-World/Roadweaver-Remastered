@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -32,6 +33,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,6 +51,19 @@ class WaterRecoveryFinalizerTest {
 
     @Test void fiveContinuousWetStationsKeepAllOtherStations() throws Exception {
         verify(Set.of(60, 61, 62, 63, 64), -1);
+    }
+
+    @Test void expiredSearchBudgetStillPreservesDryBanksInOnePass() throws Exception {
+        var constructor = ConnectionRecoveryBudget.Ledger.class.getDeclaredConstructor(long.class, LongSupplier.class);
+        constructor.setAccessible(true);
+        var ledger = constructor.newInstance(0L, (LongSupplier) () -> 1L);
+        var edge = new StructureConnection(new BlockPos(8, 64, 16), new BlockPos(135, 64, 16));
+        try (var budget = ledger.open(edge)) {
+            assertFalse(ConnectionRecoveryBudget.hasTime());
+            var result = verify(Set.of(48, 49, 68, 69), -1);
+            assertEquals(2, fluidGaps(result.road()).size());
+            assertTrue(result.queries() <= 200);
+        }
     }
 
     @Test void waterThenLavaKeepBothLocalRecoveryResults() throws Exception { verify(Set.of(28), 108); }
@@ -77,6 +92,17 @@ class WaterRecoveryFinalizerTest {
                 + " ranges=" + gaps.size() + " loadedChunkQueries=" + observation.queries());
     }
 
+    @Test void sampledWideWaterCanUseABridgeBeforeResortingToGaps() throws Exception {
+        var ponds = IntStream.rangeClosed(48, 88).boxed().collect(Collectors.toSet());
+        var result = finish(ponds, -1, 14, true);
+        var candidate = result.road();
+        assertTrue(fluidGaps(candidate).isEmpty());
+        assertTrue(candidate.spans().stream().anyMatch(span -> span.type() == SpanType.BRIDGE));
+        for (int x : ponds) assertTrue(candidate.targetY().get(x - 8) >= 68);
+        assertEquals(64, candidate.targetY().getFirst());
+        assertEquals(64, candidate.targetY().getLast());
+    }
+
     @Test void backgroundConstructionWriteDoesNotPauseUnrelatedWorldLedgerCallers() throws Exception {
         try (var access = access(Set.of(), 14)) {
             assertTrue(RoadConstructionLedger.isAvailable(access.level));
@@ -86,10 +112,16 @@ class WaterRecoveryFinalizerTest {
 
     @Test void waterOnlyOnTheOuterShoulderStillRetainsItsStation() throws Exception {
         verify(Set.of(60), -1, 18);
+        var crossing = finish(Set.of(60), -1, 18, true).road();
+        assertTrue(fluidGaps(crossing).isEmpty());
+        assertTrue(crossing.spans().stream().anyMatch(span -> span.type() == SpanType.ROAD_CROSSING));
+        assertTrue(crossing.targetY().get(60 - 8) >= 68);
     }
 
     @Test void waterBeforeLavaOnTheSameStationKeepsTheHazardRecoveryStage() throws Exception {
         verify(Set.of(60), 60);
+        var protectedRoad = finish(Set.of(60), 60, 14, true).road();
+        assertTrue(ConstructionSpanMasks.of(protectedRoad, 0).protectedGapAt(60 - 8));
     }
 
     @Test void formalBatchRejectsAnAllWetRoadAndAnAlreadyFullyGappedRoad() throws Exception {
@@ -184,6 +216,16 @@ class WaterRecoveryFinalizerTest {
     }
 
     private Observation verify(Set<Integer> ponds, int lavaX, int wetStartZ) throws Exception {
+        // 关闭架桥验证最后的留缺路径。相同宽水面在开启架桥时应优先贯通。
+        var result = finish(ponds, lavaX, wetStartZ, false);
+        assertEquals(road().targetY(), result.road().targetY());
+        var masks = ConstructionSpanMasks.of(result.road(), 0);
+        for (int x : ponds) assertTrue(masks.protectedGapAt(x - 8), "涉水站 " + x);
+        if (lavaX >= 0) assertTrue(masks.protectedGapAt(lavaX - 8), "岩浆站");
+        return result;
+    }
+
+    private Observation finish(Set<Integer> ponds, int lavaX, int wetStartZ, boolean bridges) throws Exception {
         try (var access = access(ponds, wetStartZ);
              var planning = BenchmarkPlanningScope.openWithoutStructures()) {
             var base = road();
@@ -202,6 +244,8 @@ class WaterRecoveryFinalizerTest {
             var connection = new StructureConnection(segments.getFirst().middlePos(), segments.getLast().middlePos());
             var settings = ConfigService.get().snapshot();
             settings.roadAppearance().setRoadWidth(5);
+            settings.bridge().setEnabled(bridges);
+            settings.bridge().setDeckClearance(2);
             try (var scope = ConfigService.useRouteSettings(settings)) {
                 var streams = StreamsReflowingCompat.openSession(null);
                 var owner = new Road(access.level, connection, null, RoadGenerationConfig.from(settings));
@@ -217,12 +261,9 @@ class WaterRecoveryFinalizerTest {
                 assertNotNull(result, "局部水域冲突不得丢弃其余可用路段");
                 assertTrue(FinalRoadWaterValidator.validate(access.level, result, access.cache, streams).safe());
                 assertTrue(RoadDataValidator.validateForPublication(result).valid());
-                assertEquals(road.targetY(), result.targetY());
                 assertEquals(road.roadSegmentList(), result.roadSegmentList());
                 assertTrue(result.spans().containsAll(road.spans()), "原有缺口及其拒因保留");
                 var masks = ConstructionSpanMasks.of(result, 0);
-                for (int x : ponds) assertTrue(masks.protectedGapAt(x - 8), "涉水站 " + x);
-                if (lavaX >= 0) assertTrue(masks.protectedGapAt(lavaX - 8), "岩浆站");
                 assertFalse(masks.protectedGapAt(0));
                 assertFalse(masks.protectedGapAt(127));
                 return new Observation(result, queries);

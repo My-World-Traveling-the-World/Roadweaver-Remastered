@@ -11,10 +11,11 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import org.slf4j.LoggerFactory;
 
-/** 开局地形会话持有连接台账，粗稿、精修与后台续建按同一连接结算，换世界后释放。 */
+/** 每条连接的粗选和精修各结算一次额度，同阶段换口、反向、降步长及后台续建都沿用余额。 */
 public final class ConnectionRecoveryBudget implements AutoCloseable {
     public static final class Ledger {
-        private final ConcurrentHashMap<PlannedPathKey, Account> connections = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<PlannedPathKey, Account> coarse = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<PlannedPathKey, Account> fine = new ConcurrentHashMap<>();
         private final long limitNanos;
         private final LongSupplier clock;
 
@@ -26,14 +27,23 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         }
 
         public ConnectionRecoveryBudget open(StructureConnection connection) {
+            return open(connection, fine, "fine");
+        }
+
+        public ConnectionRecoveryBudget openCoarse(StructureConnection connection) {
+            return open(connection, coarse, "coarse");
+        }
+
+        private ConnectionRecoveryBudget open(StructureConnection connection,
+                ConcurrentHashMap<PlannedPathKey, Account> balances, String phase) {
             if (CURRENT.get() != null) return null;
             var key = PlannedPathKey.of(connection);
-            return new ConnectionRecoveryBudget(connections.computeIfAbsent(key, ignored -> new Account(limitNanos)),
-                    clock, key.toString());
+            return new ConnectionRecoveryBudget(balances.computeIfAbsent(key, ignored -> new Account(limitNanos)),
+                    clock, key + " phase=" + phase);
         }
 
         public boolean exhausted(StructureConnection connection) {
-            var account = connections.get(PlannedPathKey.of(connection));
+            var account = fine.get(PlannedPathKey.of(connection));
             return account != null && account.remaining.get() == 0;
         }
     }
@@ -82,6 +92,17 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
             deadline = started + account.remaining.get();
         }
         return deadline;
+    }
+
+    /** 等待其他连接的粗瓦片时，仅遵守已启动的截止时间，避免等瓦片先扣掉整条路的恢复额度。 */
+    public static long tileWaitNanos() {
+        var scope = CURRENT.get();
+        if (scope == null) return Long.MAX_VALUE;
+        synchronized (scope) {
+            if (scope.closed || scope.account.remaining.get() <= 0L) return 0L;
+            return scope.deadline == Long.MAX_VALUE ? Long.MAX_VALUE
+                    : Math.max(0L, scope.deadline - scope.clock.getAsLong());
+        }
     }
 
     public static boolean hasTime() {

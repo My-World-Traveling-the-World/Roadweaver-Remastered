@@ -34,6 +34,49 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EndpointVillageLazyVerificationTest {
     @Test
+    void endpointInferenceUsesWholeVillageBeforeDecodingAndVerifiedHousesAfterwards() throws Exception {
+        var lamp = villageJigsaws("plains_lamp_1");
+        var decoded = new AtomicInteger();
+        Supplier<StructureTemplate> probe = () -> { decoded.incrementAndGet(); return lamp; };
+        var village = new StructureOwnerKey(1L, "minecraft:village_plains");
+        var distant = new StructureOwnerKey(2L, "minecraft:village_plains");
+        var east = lazyHouse(village, 32, probe);
+        var west = lazyHouse(village, -32, probe);
+        var far = lazyHouse(distant, 160, probe);
+        var inferred = EndpointOwnerResolver.inferNearbyEndpointOwner(BlockPos.ZERO, List.of(east, west, far));
+        assertEquals(village, inferred.owner(), "端点夹在两座远房之间，也归属同一村庄");
+        assertEquals(2, decoded.get(), "整村都在匹配范围之外时不解析该村模板");
+
+        var fallback = new OwnedStructureBox(village, new BoundingBox(0, 62, 0, 1, 69, 1));
+        assertEquals(null, EndpointOwnerResolver.inferNearbyEndpointOwner(BlockPos.ZERO, List.of(east, fallback)),
+                "仅有未核实的盒贴近端点，实物仍在匹配范围外");
+    }
+
+    @Test
+    void clusterCountUsesDistinctVerifiedPiecesInsteadOfOverlappingChunkBuckets() throws Exception {
+        var lamp = villageJigsaws("plains_lamp_1");
+        var decoded = new AtomicInteger();
+        Supplier<StructureTemplate> probe = () -> { decoded.incrementAndGet(); return lamp; };
+        var owner = new StructureOwnerKey(5L, "test:tower");
+        var first = lazyHouse(owner, -16, probe);
+        var second = lazyHouse(owner, 0, probe);
+        var fallback = new OwnedStructureBox(owner, new BoundingBox(64, 60, 0, 65, 68, 1));
+        var route = new StructureConnection(BlockPos.ZERO, new BlockPos(100, 64, 0));
+        var pair = PlanningSnapshot.forRoute(route, List.of(first, second, fallback), Set.of(), Set.of(), Set.of());
+        assertTrue(ObstacleJudge.buildClusterBoxes(pair).isEmpty());
+        assertEquals(0, decoded.get(), "两个实物片即使跨块也不足成簇");
+        var third = lazyHouse(owner, 16, probe);
+        var cluster = PlanningSnapshot.forRoute(route, List.of(first, second, fallback, third), Set.of(), Set.of(), Set.of());
+        assertEquals(new BoundingBox(-16, 64, 0, 18, 69, 2), ObstacleJudge.buildClusterBoxes(cluster).get(owner));
+        assertEquals(3, decoded.get());
+    }
+
+    private static OwnedStructureBox lazyHouse(StructureOwnerKey owner, int x, Supplier<StructureTemplate> template) {
+        return new OwnedStructureBox(owner, new BoundingBox(x, 64, 0, x + 2, 69, 2),
+                new PieceOccupancy(template, new BlockPos(x, 64, 0), Mirror.NONE, Rotation.NONE, BlockPos.ZERO, true));
+    }
+
+    @Test
     void savedPlainsLampHasFenceCollisionOnlyAfterJigsawReplacement() throws Exception {
         var lamp = villageJigsaws("plains_lamp_1");
         var origin = new BlockPos(1046, 68, -1214);

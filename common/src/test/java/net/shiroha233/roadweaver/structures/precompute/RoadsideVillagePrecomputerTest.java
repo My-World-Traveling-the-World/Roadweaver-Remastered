@@ -5,7 +5,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,7 +19,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
@@ -27,6 +32,10 @@ import net.shiroha233.roadweaver.config.sub.RoadsideVillageConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -76,6 +85,65 @@ final class RoadsideVillagePrecomputerTest {
     @AfterEach
     void restoreConfig() throws Exception {
         configField.set(null, previousConfig);
+    }
+
+    @Test
+    void overlappingWindowsUseSparseColumnsAndKeepTheSameRankingAndSlots() throws Exception {
+        var road = road(241);
+        var heights = Collections.nCopies(road.size(), 64);
+        var reference = site(road, heights, terrain((x, z) -> z > 0));
+        var backend = new VillageColumns();
+        var cache = new TerrainSamplingCache();
+        var sampler = TerrainSamplingCache.class.getDeclaredField("accurateSampler");
+        sampler.setAccessible(true);
+        sampler.set(cache, AccurateSamplerFixture.create(backend));
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var level = (SeaLevelOnly) ((sun.misc.Unsafe) field.get(null)).allocateInstance(SeaLevelOnly.class);
+        var constructor = reference.getClass().getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        var sparse = constructor.newInstance(level, road, heights, 3, cache, null, settings);
+
+        var excluded = Set.copyOf(IntStream.range(0, road.size()).boxed().toList());
+        assertEquals(List.of(), call(sparse, "chooseCandidateWindows", excluded));
+        assertEquals(0, backend.calls, "几何初筛淘汰的窗口不应发起地形请求");
+        var candidates = (List<?>) call(sparse, "chooseCandidateWindows", Set.of());
+        assertEquals(41, candidates.size());
+        assertEquals(call(reference, "chooseCandidateWindows", Set.of()), candidates);
+        var window = candidates.getFirst();
+        assertEquals(slots(call(reference, "createSlots", window)), slots(call(sparse, "createSlots", window)));
+        assertTrue(backend.calls > 0 && backend.calls < candidates.size(), "按窗口批次精采");
+        assertTrue(backend.columns.size() < backend.chunks.size() * 128, "实际请求列数应少于整块的一半");
+    }
+
+    /** 左侧浅水，右侧平地。任何整块请求和重复精算都会导致测试失败。 */
+    private static final class VillageColumns implements AccurateHeightBackend {
+        private final Set<Long> columns = new HashSet<>();
+        private final Set<Long> chunks = new HashSet<>();
+        private int calls;
+
+        @Override public String backendName() { return "village-columns"; }
+
+        @Override public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) {
+            throw new AssertionError("沿路村庄只取圆形占地内的采样列");
+        }
+
+        @Override public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions) {
+            calls++;
+            var result = new HashMap<Long, AccurateHeightSample>();
+            for (BlockPos pos : positions) {
+                long key = AccurateHeightSample.key(pos.getX(), pos.getZ());
+                assertTrue(columns.add(key), "批次和布局之间应复用同一列");
+                chunks.add(new ChunkPos(pos).toLong());
+                result.put(key, new AccurateHeightSample(64, pos.getZ() > 0 ? 61 : 64, 64));
+            }
+            return result;
+        }
+    }
+
+    private static final class SeaLevelOnly extends ServerLevel {
+        private SeaLevelOnly() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public int getSeaLevel() { return 63; }
     }
 
     @Test

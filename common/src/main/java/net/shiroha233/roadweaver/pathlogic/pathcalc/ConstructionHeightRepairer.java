@@ -40,11 +40,13 @@ final class ConstructionHeightRepairer {
                 || road.roadSegmentList() == null || road.targetY() == null
                 || road.targetY().size() != road.roadSegmentList().size()) return null;
         ConstructionContinuity continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache);
-        // 合路和接坡可能把已选路面压入山体。先用定稿路幅补齐洞身，保留可通的缓坡。
-        if (continuity.maxCutDepth() > RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH) {
-            RoadData tunneled = PathSpanExtractor.refineRoadTunnels(road, level, cache);
-            if (tunneled != road && RoadDataValidator.validateFinalRoad(tunneled).valid()) {
-                road = tunneled;
+        // 先用定稿路幅补深挖洞身或短跨，避免为了单个路肩改动整路纵坡。
+        boolean deepCut = continuity.maxCutDepth() > RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH;
+        if (deepCut || continuity.unsafeSideFill()
+                || continuity.maxFillDepth() > RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH) {
+            RoadData supported = PathSpanExtractor.refineRoadEarthwork(road, level, cache, deepCut);
+            if (supported != road && RoadDataValidator.validateFinalRoad(supported).valid()) {
+                road = supported;
                 continuity = RoadPathCalculator.inspectConstructionContinuity(road, level, cache);
             }
         }

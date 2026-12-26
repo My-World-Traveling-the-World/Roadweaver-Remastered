@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
@@ -20,6 +21,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -148,6 +150,73 @@ final class InitialBandHandoffTest {
             assertFalse(remaining.keys().contains(north.key()));
             assertEquals(1, memo.draftHits());
             assertNull(RawPathSearch.missingTerrainProbe());
+        }
+    }
+
+    @Test
+    void onlyOptionalExpansionMayStopBetweenPreviewsAndKeepItsImprovedDraft() throws Exception {
+        var constructor = ConnectionRecoveryBudget.Ledger.class
+                .getDeclaredConstructor(long.class, java.util.function.LongSupplier.class);
+        constructor.setAccessible(true);
+        var clock = new java.util.concurrent.atomic.AtomicLong(100);
+        var ledger = constructor.newInstance(10L, (java.util.function.LongSupplier) clock::get);
+        var first = tile(0);
+        var north = tile(-1);
+        var terrain = new CoarseTerrainRegion(CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4), 63,
+                Map.of(first.key(), first, north.key(), north));
+        var village = new BoundingBox(5, 50, -3, 11, 100, 3);
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setCoarseHeightAwareEnabled(false);
+        var memo = new InitialBandSolveReuse();
+        var selected = new ArrayList<BlockPos>();
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        Supplier<List<BlockPos>> compare = () -> new VillageLandingSearch(null, EDGE,
+                settings.pathfindingCost().withPathGridStep(4), null, terrain, 4, (a, b, width, level, cache, field, config) -> {
+                    selected.add(a);
+                    clock.addAndGet(15);
+                    return PathResult.raw(List.of(a, new BlockPos(16, 64, a.getZ()), new BlockPos(20, 64, 0), b));
+                }, StreamsReflowingCompat.openSession(null)).find(START, END, village, null,
+                point -> CoarseSurfacePreferenceTest.dry(64), checkpoint, false);
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures(); var scope = ConfigService.useRouteSettings(settings);
+             var budget = ledger.openCoarse(EDGE)) {
+            ConnectionRecoveryBudget.deadlineNanos();
+            var initial = RawPathSearch.measure(() -> memo.inPass(false, terrain, terrain.solveTerrain(), "step4",
+                    checkpoint.trace, () -> InitialBandSolveReuse.wholeDraft(START, END, PROTECTION, 1, compare,
+                    () -> RawPathSearch.captureDraftProfile(EDGE), new InitialBandSolveReuse.DraftChecks(
+                            new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> true),
+                            new InitialBandSolveReuse.VillageInputs() {
+                                public Map<BlockPos, InitialBandSolveReuse.VillageColumn> capture() { return Map.of(); }
+                                public boolean unchanged(Map<BlockPos, InitialBandSolveReuse.VillageColumn> saved) { return true; }
+                            }, () -> true))), terrain.new MissingTiles(6));
+            assertTrue(selected.size() >= 4, "首轮即使没有恢复额度仍须遍历各村界方向");
+            assertTrue(checkpoint.trace.comparedClearLandings());
+            assertTrue(initial.deficit() > 0);
+            checkpoint.beginExpansion(initial, 1);
+            assertFalse(checkpoint.expansionExpired(), "缺片补搜不能按可选扩廊截断");
+            checkpoint.beginExpansion(new RawPathSearch.Draft(null, 0), 0);
+            assertFalse(checkpoint.expansionExpired(), "没有粗稿时必须保留重搜");
+            checkpoint.beginExpansion(new RawPathSearch.Draft(initial.path(), Double.POSITIVE_INFINITY), 0);
+            assertFalse(checkpoint.expansionExpired(), "未知高程仍须重搜");
+            var base = new PlannedRoute(List.of(START, START.south(16), END),
+                    java.util.Collections.nCopies(3, PlannedRoute.Mode.ROAD))
+                    .withAlternatives(List.of((PlannedRoute) initial.path()));
+            checkpoint.beginExpansion(new RawPathSearch.Draft(base, initial.deficit() + 40), 0);
+            assertTrue(checkpoint.expansionExpired());
+            selected.clear();
+            var improved = RawPathSearch.measure(compare);
+            assertEquals(1, selected.size(), "已完成入口的结果可留下，额度用尽后不再重复下一入口");
+            assertNotNull(improved.path());
+            assertEquals(selected.getFirst(), improved.path().getFirst());
+            assertTrue(improved.deficit() < initial.deficit() + 40);
+            assertTrue(PlannedRoute.alternativesOf(improved.path()).contains(base), "扩廊改善不能丢失首轮入口");
+            assertTrue(improved.path().equals(initial.path()) || PlannedRoute.alternativesOf(improved.path()).contains(initial.path()));
+            var handoff = new InitialBandSolveReuse.Trace();
+            memo.inPass(true, terrain, terrain.solveTerrain(), "step4", handoff, () ->
+                    InitialBandSolveReuse.wholeDraft(START, END, PROTECTION, 1, () -> fail("复用整稿应跳过首轮"),
+                            () -> null, new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> true), () -> true));
+            assertTrue(handoff.comparedClearLandings(), "整稿复核后仍应保留已比完各入口的证据");
+        } finally {
+            RouteProfileTendency.clear(EDGE);
         }
     }
 

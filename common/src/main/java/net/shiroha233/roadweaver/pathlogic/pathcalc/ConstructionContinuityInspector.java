@@ -56,6 +56,9 @@ final class ConstructionContinuityInspector {
         private int maxFill;
         private int maxCut;
         private int conflictSegment = -1;
+        private BlockPos conflictColumn;
+        private int conflictTerrainY;
+        private int conflictPavingY;
         private int largestExcess = Integer.MIN_VALUE;
         private int sideConflictStation = -1;
         private int reliefStation = -1;
@@ -85,7 +88,7 @@ final class ConstructionContinuityInspector {
             samples = accurate.samplePositions(uniqueColumns.values());
             prepareInterpolation();
             inspectStations();
-            recordSideConflict();
+            recordEarthworkConflict();
             boolean requiresRepair = sideConflict != null
                     || maxFill > RoadPathCalculator.MAX_CONSTRUCTION_FILL_BEFORE_REPAIR
                     || maxCut > RoadConstructionSafety.MAX_CUT_DEPTH;
@@ -142,12 +145,12 @@ final class ConstructionContinuityInspector {
             int fillDepth = Math.max(0, targetY - terrainY);
             if (fillDepth > maxFill) {
                 maxFill = fillDepth;
-                noteConflict(index, fillDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH);
+                noteConflict(index, center, terrainY, targetY, fillDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_FILL_DEPTH);
             }
             int cutDepth = Math.max(0, terrainY - targetY);
             if (cutDepth > maxCut) {
                 maxCut = cutDepth;
-                noteConflict(index, cutDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH);
+                noteConflict(index, center, terrainY, targetY, cutDepth - RoadPathCalculator.MAX_BUILDABLE_CENTER_CUT_DEPTH);
             }
             if (canInterpolate && segment.positions() != null && segment.positions().size() > 1
                     && segment.positions().stream().noneMatch(Objects::isNull)) {
@@ -156,8 +159,11 @@ final class ConstructionContinuityInspector {
         }
 
         /** 按超限量选绕行中心，避免可施工的十格路堑掩盖九格深填方。 */
-        private void noteConflict(int index, int excess) {
+        private void noteConflict(int index, BlockPos column, int terrainY, int pavingY, int excess) {
             if (excess > largestExcess) {
+                conflictColumn = column;
+                conflictTerrainY = terrainY;
+                conflictPavingY = pavingY;
                 largestExcess = excess;
                 conflictSegment = index;
             }
@@ -183,7 +189,7 @@ final class ConstructionContinuityInspector {
                 }
                 if (depth > maxCut) {
                     maxCut = depth;
-                    noteConflict(index, excess);
+                    noteConflict(index, column, heights[i] + depth, heights[i], excess);
                 }
             }
             var unsafe = OrdinaryFillPreflight.deepestConflict(segment.middlePos(), segment.positions(), heights, column -> {
@@ -206,15 +212,22 @@ final class ConstructionContinuityInspector {
             }
         }
 
-        private void recordSideConflict() {
-            if (sideConflict == null) return;
-            conflictSegment = sideConflictStation;
-            maxFill = Math.max(maxFill, sideConflict.depth());
-            if (recordConflict) {
-                RoadPathCalculator.LOGGER.info("【普通道路侧列超出填方预算】 station={} pos={} terrainY={} depth={} limit={}",
-                        sideConflictStation, sideConflict.pavingColumn(), sideConflict.terrainY(),
-                        sideConflict.depth(), sideConflict.limit());
+        private void recordEarthworkConflict() {
+            if (sideConflict != null) {
+                conflictSegment = sideConflictStation;
+                maxFill = Math.max(maxFill, sideConflict.depth());
+                conflictColumn = sideConflict.pavingColumn();
+                conflictTerrainY = sideConflict.terrainY();
+                conflictPavingY = conflictTerrainY + sideConflict.depth();
+                largestExcess = sideConflict.depth() - sideConflict.limit();
             }
+            if (!recordConflict || largestExcess <= 0) return;
+            var center = centers.get(conflictSegment);
+            boolean shoulder = center.getX() != conflictColumn.getX() || center.getZ() != conflictColumn.getZ();
+            int depth = Math.abs(conflictPavingY - conflictTerrainY);
+            RoadPathCalculator.LOGGER.info("【普通道路挖填超限】 [ROAD-EARTHWORK] kind={} side={} station={} pos={} terrainY={} pavingY={} depth={} limit={}",
+                    conflictPavingY > conflictTerrainY ? "fill" : "cut", shoulder ? "shoulder" : "center",
+                    conflictSegment, conflictColumn, conflictTerrainY, conflictPavingY, depth, depth - largestExcess);
         }
 
         private void recordConflictHint(boolean requiresRepair) {

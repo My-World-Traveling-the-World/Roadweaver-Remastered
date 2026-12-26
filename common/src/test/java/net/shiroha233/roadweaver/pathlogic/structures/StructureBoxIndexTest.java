@@ -36,6 +36,22 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class StructureBoxIndexTest {
     @Test
+    void nearbyQueryAvoidsTraversingUnrelatedChunkBuckets() {
+        var piece = new OwnedStructureBox(new StructureOwnerKey(1L, "test:house"),
+                new BoundingBox(-1, 62, 0, 2, 65, 1));
+        var buckets = new java.util.HashMap<Long, List<OwnedStructureBox>>() {
+            @Override public java.util.Collection<List<OwnedStructureBox>> values() {
+                throw new AssertionError("查询端点只应读取附近的桶");
+            }
+        };
+        buckets.put(ChunkPos.asLong(-1, 0), List.of(piece));
+        buckets.put(ChunkPos.asLong(0, 0), List.of(piece));
+        var local = StructureBoxIndex.fromChunkBuckets(buckets);
+        assertEquals(List.of(piece), local.query(-1, 0, 1, 1));
+        assertEquals(2, StructureBoxIndex.fromChunkBuckets(new java.util.HashMap<>(buckets)).size());
+    }
+
+    @Test
     void endpointVillageUsesActualWallsAndKeepsItsWalkableFloor() {
         var owner = new StructureOwnerKey(0L, "minecraft:village_plains");
         var floor = new BlockPos(15, 63, -1);

@@ -49,6 +49,21 @@ public final class InitialRouteTaskDiagnostics {
         ACTIVE.remove(taskId);
     }
 
+    static void reset() {
+        ACTIVE.clear();
+    }
+
+    /** 同时有多条进场时，显示耗时最长的具名连接，避免总被最新心跳覆盖。 */
+    static Snapshot longestRunning(long minMs) {
+        Entry longest = null;
+        long now = System.nanoTime();
+        for (Entry entry : ACTIVE.values()) {
+            if (entry.connection == null || (now - entry.startedNs) / 1_000_000L < minMs) continue;
+            if (longest == null || entry.startedNs < longest.startedNs) longest = entry;
+        }
+        return longest == null ? null : longest.snapshot();
+    }
+
     public static Snapshot snapshot(long taskId) {
         Entry e = ACTIVE.get(taskId);
         return e == null ? null : e.snapshot();

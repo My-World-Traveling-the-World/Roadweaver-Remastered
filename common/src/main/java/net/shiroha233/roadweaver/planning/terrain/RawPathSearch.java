@@ -7,7 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
-import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse.Decision;
+import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.solverbridge.PathfinderFactory;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -113,7 +113,7 @@ final class RawPathSearch {
         BlockPos end = searchEndpoint(junction == null ? connection.to() : junction,
                 localSplice || junction != null, step, terrain);
         if (start == null || end == null) {
-            InitialBandSolveReuse.bypass(Decision.NO_ENDPOINT);
+            InitialBandSolveReuse.bypass(InitialBandSolveReuse.Decision.NO_ENDPOINT);
             return null;
         }
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
@@ -125,7 +125,7 @@ final class RawPathSearch {
             if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (localSplice) {
-                InitialBandSolveReuse.bypass(Decision.LOCAL_SPLICE);
+                InitialBandSolveReuse.bypass(InitialBandSolveReuse.Decision.LOCAL_SPLICE);
                 // 短陡坡先试一条能容纳整幅路面的折返。逐格重搜保留另一条选线机会。
                 if (step > 1) {
                     var bend = MountainApproachBend.find(start, end, terrain, config, level, rivers);
@@ -137,13 +137,14 @@ final class RawPathSearch {
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
             if (ban != null && !ban.isEmpty()) {
-                InitialBandSolveReuse.bypass(Decision.CORRIDOR_BAN);
+                InitialBandSolveReuse.bypass(InitialBandSolveReuse.Decision.CORRIDOR_BAN);
                 return solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
             }
             var landings = new VillageLandingSearch(level, connection, config, cache, terrain, step, pathfinder, rivers);
             // 借道的主路标高来自本批定稿，不能按平面连接键套用旧粗稿。
             if (junction != null || attract != null && !attract.isEmpty()) {
-                InitialBandSolveReuse.bypass(junction != null ? Decision.PINNED_END : Decision.SHARED_CROSSING);
+                InitialBandSolveReuse.bypass(junction != null ? InitialBandSolveReuse.Decision.PINNED_END
+                        : InitialBandSolveReuse.Decision.SHARED_CROSSING);
                 return landings.find(start, end, checkpoint, junction != null);
             }
             long trees = HugeTreeReservation.routingRevision();
@@ -824,17 +825,24 @@ final class RawPathSearch {
                                                               PathfindingCostConfig config,
                                                               TerrainSamplingCache cache,
                                                               PathTerrainField terrain) {
+        long started = System.nanoTime();
+        var search = BandPathfinder.prepareRawSearch(pathfinder, start, end, level, cache, terrain, config);
         PathResult hard;
         try (StructureAvoidanceService.BuildingObstacleScope ignored =
                      ObstacleJudge.withBuildingObstacleMode(
                              StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
-            hard = pathfinder.findRawPath(start, end, level, cache, terrain, config);
+            hard = search.findRawPath();
         }
         TaskFailures.throwIfInterrupted();
-        if (hard != null && hard.success() && hard.hasRawPath()) return hard;
-        LOGGER.info("【无可用路径，按既有规则放松建筑硬障碍并继续求解】 " + "RoadWeaver relaxed building hard obstacles after no-route step={} start={} end={}",
-                config.effectivePathGridStep(), start, end);
-        return pathfinder.findRawPath(start, end, level, cache, terrain, config);
+        long afterHard = System.nanoTime();
+        boolean retry = hard == null || !hard.success() || !hard.hasRawPath();
+        var result = retry ? search.findRawPath() : hard;
+        String action = retry ? "RoadWeaver relaxed building hard obstacles after no-route" : "RoadWeaver hard obstacles";
+        LOGGER.info("【粗选建筑避让分项】 [ROAD-PLANAR-AVOIDANCE] {} step={} start={} end={} hardUs={} retry={} relaxedUs={} reachable={}",
+                action, config.effectivePathGridStep(), start, end, (afterHard - started) / 1_000L, retry,
+                retry ? (System.nanoTime() - afterHard) / 1_000L : 0L,
+                result != null && result.success() && result.hasRawPath());
+        return result;
     }
 
     /** 检查粗路径是否进入已确认结构的禁行范围。 */

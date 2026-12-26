@@ -107,11 +107,7 @@ public final class EndpointOwnerResolver {
             Collection<OwnedStructureBox> boxes) {
         if (connection == null) return Set.of();
         Set<StructureOwnerKey> result = new HashSet<>();
-        if (infos == null || infos.isEmpty()) {
-            resolveEndpointOwner(connection.from(), List.of(), boxes, result);
-            resolveEndpointOwner(connection.to(), List.of(), boxes, result);
-            return result.isEmpty() ? Set.of() : Set.copyOf(result);
-        }
+        if (infos == null) infos = List.of();
         resolveEndpointOwner(connection.from(), infos, boxes, result);
         resolveEndpointOwner(connection.to(), infos, boxes, result);
         return result.isEmpty() ? Set.of() : Set.copyOf(result);
@@ -152,17 +148,9 @@ public final class EndpointOwnerResolver {
             return;
         }
         for (OwnedStructureBox owned : boxes) {
-            if (owned != null && expected.equals(owned.owner())) {
-                result.add(expected);
-                return;
-            }
+            if (owned != null && expected.equals(owned.owner())) return;
         }
-
-        Map<StructureOwnerKey, BoundingBox> matching = new HashMap<>();
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null) continue;
-            matching.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
-        }
+        var matching = PlanningSnapshot.aggregateByOwner(boxes, owner -> true);
         StructureOwnerKey unique = null;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : matching.entrySet()) {
             if (!identity.structureId().equals(entry.getKey().structureId())) continue;
@@ -208,7 +196,7 @@ public final class EndpointOwnerResolver {
 
         // 结构模板被改名时，仅将紧邻端点且唯一已确认的建筑视为出口，保留远处和歧义候选的保护。
 
-        InferredEndpointOwner inferred = inferNearbyEndpointOwner(endpoint, boxes);
+        InferredEndpointOwner inferred = inferNearbyEndpointOwner(endpoint, boxes, matching);
         if (inferred != null) {
             result.add(inferred.owner());
             if (StructureAvoidanceService.ENDPOINT_OWNER_LOGGED.add(endpoint.toString())) {
@@ -245,16 +233,29 @@ public final class EndpointOwnerResolver {
     static InferredEndpointOwner inferNearbyEndpointOwner(
             BlockPos endpoint, Collection<OwnedStructureBox> boxes) {
         if (endpoint == null || boxes == null || boxes.isEmpty()) return null;
+        return inferNearbyEndpointOwner(endpoint, boxes, PlanningSnapshot.aggregateByOwner(boxes,
+                owner -> StructureAvoidanceService.isVillageStructure(owner.structureId())));
+    }
+
+    private static InferredEndpointOwner inferNearbyEndpointOwner(BlockPos endpoint,
+            Collection<OwnedStructureBox> boxes, Map<StructureOwnerKey, BoundingBox> outerBounds) {
+        long maximumDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
+                * StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
+        // 确认实物后的村庄范围只会缩小。先用整座村庄的外包盒排除远处归属，
+        // 不能逐片按距离排除，端点可能恰好在两座远房之间。
+        Set<StructureOwnerKey> nearby = new HashSet<>();
+        for (var entry : outerBounds.entrySet()) {
+            if (StructureAvoidanceService.isVillageStructure(entry.getKey().structureId())
+                    && StructureAvoidanceService.horizontalDistanceSquared(entry.getValue(), endpoint)
+                    <= maximumDistanceSquared) nearby.add(entry.getKey());
+        }
+        if (nearby.isEmpty()) return null;
         Map<StructureOwnerKey, BoundingBox> merged = new HashMap<>();
         for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.owner() == null || owned.box() == null) continue;
-            if (!StructureAvoidanceService.isVillageStructure(owned.owner().structureId())) continue;
-            // 距离要在合并同一村庄的盒子后判断；只把非村庄的类型筛选前移。
+            if (owned == null || owned.box() == null || !nearby.contains(owned.owner())) continue;
             if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
             merged.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
         }
-        long maximumDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
-                * StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         StructureOwnerKey nearest = null;
         long nearestDistance = Long.MAX_VALUE;
         boolean ambiguous = false;

@@ -1,5 +1,7 @@
 /* 文件职责：道路正式落盘后，在安全普通路段的两侧预计算待注入的小型村庄。 */
 package net.shiroha233.roadweaver.structures.precompute;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.world.level.ChunkPos;
@@ -17,7 +19,7 @@ import net.shiroha233.roadweaver.config.sub.RoadsideVillageConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.structures.data.BiomeCategory;
@@ -92,12 +94,11 @@ public final class RoadsideVillagePrecomputer {
             BlockPos center = segments.get(candidate.centerIndex()).middlePos();
             Holder<Biome> biome = cache.getBiome(level, center.getX(), center.getZ());
             ResourceLocation style = styleForBiome(BiomeCategory.fromBiome(biome));
-            int minClusterSlots = minClusterSlots(villageCfg);
             // 保留目标节点抽签的原有消耗，实际槽位沿两侧可用占地生成。
             randomNodeCount(villageCfg, random);
             SlotLayout layout = site.createSlots(candidate);
             List<PendingRoadsideVillageSlot> slots = layout.slots();
-            if (slots.size() < minClusterSlots) {
+            if (slots.isEmpty()) {
                 continue;
             }
 
@@ -183,6 +184,9 @@ public final class RoadsideVillagePrecomputer {
     /** 单次道路预计算共用最终站高、路幅、地形采样和村庄配置，负责窗口评分及槽位布局。 */
     private record VillageSite(ServerLevel level, List<RoadSegmentPlacement> segments, List<Integer> targetY,
             int width, TerrainSamplingCache cache, PathTerrainField terrain, RoadsideVillageConfig cfg) {
+        // 只限制同时保留的候选占地，长路线按原有顺序分批走完。
+        private static final int WINDOWS_PER_BATCH = 32;
+
         private List<WindowCandidate> chooseCandidateWindows(Set<Integer> excludedIndices) {
             int window = Math.min(cfg.windowSegments(), segments.size());
             if (window < 3) {
@@ -190,20 +194,26 @@ public final class RoadsideVillagePrecomputer {
             }
 
             List<WindowCandidate> candidates = new ArrayList<>();
+            List<WindowSurvey> batch = new ArrayList<>(WINDOWS_PER_BATCH);
+            int radius = Math.max(8, Math.min(16, cfg.roadBufferBlocks() + 2));
             int stride = Math.max(1, window / 8);
             for (int start = 0; start + window <= segments.size(); start += stride) {
                 if (Thread.currentThread().isInterrupted()) return List.of();
                 int end = start + window - 1;
-                WindowCandidate candidate = evaluateWindow(excludedIndices, start, end);
-                if (candidate != null) {
-                    candidates.add(candidate);
+                WindowSurvey survey = surveyWindow(excludedIndices, start, end, radius);
+                if (survey == null) continue;
+                batch.add(survey);
+                if (batch.size() == WINDOWS_PER_BATCH) {
+                    scoreWindows(batch, radius, candidates);
+                    batch.clear();
                 }
             }
+            if (!batch.isEmpty()) scoreWindows(batch, radius, candidates);
             candidates.sort((a, b) -> Double.compare(b.score(), a.score()));
             return candidates;
         }
 
-        private WindowCandidate evaluateWindow(Set<Integer> excludedIndices, int start, int end) {
+        private WindowSurvey surveyWindow(Set<Integer> excludedIndices, int start, int end, int radius) {
             int minY = Integer.MAX_VALUE;
             int maxY = Integer.MIN_VALUE;
             for (int i = start; i <= end; i++) {
@@ -226,48 +236,43 @@ public final class RoadsideVillagePrecomputer {
                 return null;
             }
 
-            WindowFootprintScore footprintScore = scoreWindowFootprints(start, end);
-            int minUsable = Math.max(1, Math.min(minClusterSlots(cfg), Math.max(1, footprintScore.totalCount() / 5)));
-            if (footprintScore.usableCount() < minUsable) {
-                return null;
-            }
-
             double roadFlatnessScore = 1.0 / (1.0 + roadHeightRange);
             double curveScore = 1.0 / (1.0 + Math.abs(curve - ((cfg.minCurveAngle() + cfg.maxCurveAngle()) * 0.5)));
-            double terrainScore = footprintScore.averageScore() + footprintScore.usableCount() * 0.35;
-            return new WindowCandidate(start, end, (start + end) / 2, roadFlatnessScore + curveScore + terrainScore);
-        }
-
-        private WindowFootprintScore scoreWindowFootprints(int start, int end) {
             int probeCount = Math.max(3, Math.min(8, cfg.targetNodeCountMin()));
             int windowLength = end - start + 1;
-            int radius = Math.max(8, Math.min(16, cfg.roadBufferBlocks() + 2));
             int offset = roadsideAnchorOffset(width, cfg);
-            int usableCount = 0;
-            int totalCount = 0;
-            double scoreSum = 0.0;
+            List<SlotProbe> probes = new ArrayList<>(probeCount * 2);
 
             for (int n = 0; n < probeCount; n++) {
                 int index = start + Math.min(windowLength - 1, (int) Math.floor((n + 0.5) * windowLength / probeCount));
                 for (PendingRoadsideVillageSlot.Side side : PendingRoadsideVillageSlot.Side.values()) {
                     SlotProbe probe = createSlotProbe(segments, index, side, offset, radius);
-                    if (probe == null) {
-                        continue;
-                    }
-
-                    VillageFootprintScore score = scoreFootprint(probe.footprintX(), probe.footprintZ(), targetY.get(index), radius);
-                    totalCount++;
-                    scoreSum += score.score();
-                    if (score.usable()) {
-                        usableCount++;
-                    }
+                    if (probe != null) probes.add(probe);
                 }
             }
+            return probes.isEmpty() ? null : new WindowSurvey(start, end, roadFlatnessScore + curveScore, probes);
+        }
 
-            if (totalCount == 0) {
-                return new WindowFootprintScore(0, 0, 0.0);
+        private void scoreWindows(List<WindowSurvey> batch, int radius, List<WindowCandidate> candidates) {
+            var columns = new FootprintColumns(radius);
+            for (WindowSurvey window : batch) {
+                for (SlotProbe probe : window.probes()) columns.request(probe);
             }
-            return new WindowFootprintScore(usableCount, totalCount, scoreSum / totalCount);
+            columns.load();
+            for (WindowSurvey window : batch) {
+                if (Thread.currentThread().isInterrupted()) return;
+                int usable = 0;
+                double scoreSum = 0.0;
+                for (SlotProbe probe : window.probes()) {
+                    VillageFootprintScore score = scoreFootprint(probe, columns);
+                    scoreSum += score.score();
+                    if (score.usable()) usable++;
+                }
+                if (usable == 0) continue;
+                double terrainScore = scoreSum / window.probes().size() + usable * 0.35;
+                candidates.add(new WindowCandidate(window.start(), window.end(), (window.start() + window.end()) / 2,
+                        window.geometryScore() + terrainScore));
+            }
         }
 
         private SlotLayout createSlots(WindowCandidate window) {
@@ -276,7 +281,9 @@ public final class RoadsideVillagePrecomputer {
 
         /** 单个窗口共用左右占地和间隔设置，先布局左侧，再布局右侧，最后分配槽位角色。 */
         private final class StreetLayout {
+            private static final int FOOTPRINT_RADIUS = 8;
             private final WindowCandidate window;
+            private final FootprintColumns columns = new FootprintColumns(FOOTPRINT_RADIUS);
             private final List<BoundingBox> occupied = new ArrayList<>();
             private final int offset;
             private final int gapInterval;
@@ -290,12 +297,12 @@ public final class RoadsideVillagePrecomputer {
             }
 
             private SlotLayout createSlots() {
+                var left = collectProbes(PendingRoadsideVillageSlot.Side.LEFT, 0);
+                var right = collectProbes(PendingRoadsideVillageSlot.Side.RIGHT, gapInterval / 2);
+                columns.load();
                 List<PendingRoadsideVillageSlot> result = new ArrayList<>();
-                List<PendingRoadsideVillageSlot> leftSlots = buildStreetSide(PendingRoadsideVillageSlot.Side.LEFT);
-                result.addAll(leftSlots);
-
-                List<PendingRoadsideVillageSlot> rightSlots = buildStreetSide(PendingRoadsideVillageSlot.Side.RIGHT);
-                result.addAll(rightSlots);
+                buildStreetSide(PendingRoadsideVillageSlot.Side.LEFT, left, result);
+                buildStreetSide(PendingRoadsideVillageSlot.Side.RIGHT, right, result);
 
                 for (int i = 0; i < result.size(); i++) {
                     PendingRoadsideVillageSlot slot = result.get(i);
@@ -313,55 +320,43 @@ public final class RoadsideVillagePrecomputer {
                 return new SlotLayout(result, footprints);
             }
 
-            private List<PendingRoadsideVillageSlot> buildStreetSide(PendingRoadsideVillageSlot.Side side) {
-                List<PendingRoadsideVillageSlot> slots = new ArrayList<>();
+            private List<SlotProbe> collectProbes(PendingRoadsideVillageSlot.Side side, int phaseOffset) {
+                var probes = new ArrayList<SlotProbe>();
+                for (int i = window.startIndex() + phaseOffset; i <= window.endIndex(); i++) {
+                    var probe = createSlotProbe(segments, i, side, offset, FOOTPRINT_RADIUS);
+                    probes.add(probe);
+                    if (probe != null) columns.request(probe);
+                }
+                return probes;
+            }
+
+            private void buildStreetSide(PendingRoadsideVillageSlot.Side side, List<SlotProbe> probes,
+                                         List<PendingRoadsideVillageSlot> slots) {
                 int lastHeight = Integer.MIN_VALUE;
                 int buildingsSinceGap = 0;
-                int idx = window.startIndex();
-
-                int phaseOffset = side == PendingRoadsideVillageSlot.Side.LEFT ? 0 : gapInterval / 2;
-                int footprintRadius = 8;
-                int buildingStride = 2;
-
-                while (idx <= window.endIndex()) {
-                    int adjustedIdx = idx + phaseOffset;
-                    if (adjustedIdx > window.endIndex()) break;
-
-                    SlotProbe probe = createSlotProbe(segments, adjustedIdx, side, offset, footprintRadius);
-                    if (probe == null) {
-                        idx++;
-                        continue;
-                    }
-
-                    VillageFootprintScore score = scoreFootprint(probe.footprintX(), probe.footprintZ(), targetY.get(adjustedIdx), footprintRadius);
-                    if (!score.usable()) {
-                        idx++;
-                        continue;
-                    }
+                for (int idx = 0; idx < probes.size(); idx++) {
+                    SlotProbe probe = probes.get(idx);
+                    if (probe == null) continue;
+                    VillageFootprintScore score = scoreFootprint(probe, columns);
+                    if (!score.usable()) continue;
 
                     int currentHeight = (int) Math.round(score.meanHeight());
-                    if (!isHeightStepAcceptable(lastHeight, currentHeight, maxStepHeight)) {
-                        idx++;
-                        continue;
-                    }
+                    if (!isHeightStepAcceptable(lastHeight, currentHeight, maxStepHeight)) continue;
 
                     BlockPos anchor = new BlockPos(probe.anchorX(), currentHeight, probe.anchorZ());
-                    BoundingBox footprint = slotBounds(anchor, footprintRadius);
-                    if (intersectsAny(footprint, occupied, 1)) {
-                        idx++;
-                        continue;
-                    }
+                    BoundingBox footprint = slotBounds(anchor, FOOTPRINT_RADIUS);
+                    if (intersectsAny(footprint, occupied, 1)) continue;
 
                     occupied.add(footprint);
                     PendingRoadsideVillageSlot slot = new PendingRoadsideVillageSlot(
-                        adjustedIdx, side, anchor, probe.outward(),
-                        PendingRoadsideVillageSlot.SlotKind.HOUSE, footprintRadius
+                        probe.index(), side, anchor, probe.outward(),
+                        PendingRoadsideVillageSlot.SlotKind.HOUSE, FOOTPRINT_RADIUS
                     );
                     slots.add(slot);
                     lastHeight = currentHeight;
                     buildingsSinceGap++;
 
-                    idx += buildingStride;
+                    idx++; // 一处入选后跳过紧邻的一站。
 
                     if (buildingsSinceGap >= gapInterval) {
                         buildingsSinceGap = 0;
@@ -369,12 +364,57 @@ public final class RoadsideVillagePrecomputer {
                     }
                 }
 
-                return slots;
             }
         }
 
-        private VillageFootprintScore scoreFootprint(int centerX, int centerZ, int roadY, int radius) {
-            int sampleStep = footprintSampleStep(terrain, radius);
+        /** 相邻窗口的圆形占地大量重叠。先复用已有走廊，越界列只精采一次，保留原来的水面判断。 */
+        private final class FootprintColumns {
+            private final List<BlockPos> offsets = new ArrayList<>();
+            private final Long2ObjectLinkedOpenHashMap<BlockPos> pending = new Long2ObjectLinkedOpenHashMap<>();
+            private final Long2ObjectOpenHashMap<TerrainSample> samples = new Long2ObjectOpenHashMap<>();
+
+            FootprintColumns(int radius) {
+                int step = footprintSampleStep(terrain, radius);
+                for (int dz = -radius; dz <= radius; dz += step) {
+                    for (int dx = -radius; dx <= radius; dx += step) {
+                        if (dx * dx + dz * dz <= radius * radius) offsets.add(new BlockPos(dx, 0, dz));
+                    }
+                }
+            }
+
+            void request(SlotProbe probe) {
+                for (BlockPos offset : offsets) {
+                    int x = probe.footprintX() + offset.getX();
+                    int z = probe.footprintZ() + offset.getZ();
+                    long key = AccurateHeightSample.key(x, z);
+                    if (samples.containsKey(key) || pending.containsKey(key)) continue;
+                    if (terrain != null && terrain.contains(x, z)) {
+                        samples.put(key, new TerrainSample(terrain.height(x, z), terrain.isColumnWater(x, z)));
+                    } else {
+                        pending.put(key, new BlockPos(x, 0, z));
+                    }
+                }
+            }
+
+            void load() {
+                if (pending.isEmpty()) return;
+                var accurate = cache.getAccurateSampler(level);
+                var heights = accurate.samplePositions(pending.values());
+                int sea = level.getSeaLevel();
+                for (var entry : pending.long2ObjectEntrySet()) {
+                    var column = heights.get(entry.getLongKey());
+                    int height = accurate.surfaceHeight(column);
+                    int floor = column.oceanFloorWg();
+                    BlockPos pos = entry.getValue();
+                    boolean shallow = height <= sea + 1 && floor < height - 1;
+                    boolean water = shallow || (floor < sea && cache.isWaterLike(level, pos.getX(), pos.getZ()));
+                    samples.put(entry.getLongKey(), new TerrainSample(height, water));
+                }
+            }
+        }
+
+        private VillageFootprintScore scoreFootprint(SlotProbe probe, FootprintColumns columns) {
+            int roadY = targetY.get(probe.index());
             int sampleCount = 0;
             int waterCount = 0;
             int minHeight = Integer.MAX_VALUE;
@@ -383,23 +423,18 @@ public final class RoadsideVillagePrecomputer {
             double heightSquareSum = 0.0;
             List<Integer> heights = new ArrayList<>();
 
-            for (int dz = -radius; dz <= radius; dz += sampleStep) {
-                for (int dx = -radius; dx <= radius; dx += sampleStep) {
-                    if (dx * dx + dz * dz > radius * radius) {
-                        continue;
-                    }
-                    TerrainSample sample = sampleTerrain(centerX + dx, centerZ + dz);
-                    sampleCount++;
-                    if (sample.water()) {
-                        waterCount++;
-                    }
-                    int height = sample.height();
-                    heights.add(height);
-                    minHeight = Math.min(minHeight, height);
-                    maxHeight = Math.max(maxHeight, height);
-                    heightSum += height;
-                    heightSquareSum += (double) height * height;
-                }
+            for (BlockPos offset : columns.offsets) {
+                int x = probe.footprintX() + offset.getX();
+                int z = probe.footprintZ() + offset.getZ();
+                TerrainSample sample = columns.samples.get(AccurateHeightSample.key(x, z));
+                sampleCount++;
+                if (sample.water()) waterCount++;
+                int height = sample.height();
+                heights.add(height);
+                minHeight = Math.min(minHeight, height);
+                maxHeight = Math.max(maxHeight, height);
+                heightSum += height;
+                heightSquareSum += (double) height * height;
             }
 
             if (sampleCount == 0) {
@@ -435,19 +470,6 @@ public final class RoadsideVillagePrecomputer {
             return new VillageFootprintScore(sampleCount, waterCount, minHeight, maxHeight, mean, variance, score, usable);
         }
 
-        private TerrainSample sampleTerrain(int x, int z) {
-            if (terrain != null && terrain.contains(x, z)) {
-                return new TerrainSample(terrain.height(x, z), terrain.isColumnWater(x, z));
-            }
-
-            AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-            int height = accurate.surfaceHeight(x, z);
-            int oceanFloor = accurate.oceanFloorWg(x, z);
-            int sea = level.getSeaLevel();
-            boolean water = cache.isWaterLike(level, x, z) && oceanFloor < sea;
-            boolean shallowWaterSurface = height <= sea + 1 && oceanFloor < height - 1;
-            return new TerrainSample(height, water || shallowWaterSurface);
-        }
     }
 
     private static double curveAngle(BlockPos start, BlockPos center, BlockPos end) {
@@ -469,10 +491,6 @@ public final class RoadsideVillagePrecomputer {
         int min = cfg.targetNodeCountMin();
         int max = Math.max(min, cfg.targetNodeCountMax());
         return min + random.nextInt(max - min + 1);
-    }
-
-    private static int minClusterSlots(RoadsideVillageConfig cfg) {
-        return 1;
     }
 
     private static boolean isHeightStepAcceptable(int lastHeight, int currentHeight, int maxStepHeight) {
@@ -528,7 +546,7 @@ public final class RoadsideVillagePrecomputer {
         int footprintOffset = anchorOffset + Math.max(2, footprintRadius / 2);
         int footprintX = middle.getX() + (int) Math.round(perpX * footprintOffset);
         int footprintZ = middle.getZ() + (int) Math.round(perpZ * footprintOffset);
-        return new SlotProbe(anchorX, anchorZ, footprintX, footprintZ, directionFromVector(perpX, perpZ));
+        return new SlotProbe(index, anchorX, anchorZ, footprintX, footprintZ, directionFromVector(perpX, perpZ));
     }
 
     private static int footprintSampleStep(PathTerrainField terrain, int radius) {
@@ -602,7 +620,7 @@ public final class RoadsideVillagePrecomputer {
         List<BoundingBox> footprintBounds
     ) {}
 
-    private record SlotProbe(int anchorX, int anchorZ, int footprintX, int footprintZ, Direction outward) {}
+    private record SlotProbe(int index, int anchorX, int anchorZ, int footprintX, int footprintZ, Direction outward) {}
 
     private record TerrainSample(int height, boolean water) {}
 
@@ -617,7 +635,7 @@ public final class RoadsideVillagePrecomputer {
         boolean usable
     ) {}
 
-    private record WindowFootprintScore(int usableCount, int totalCount, double averageScore) {}
+    private record WindowSurvey(int start, int end, double geometryScore, List<SlotProbe> probes) {}
 
     private record WindowCandidate(int startIndex, int endIndex, int centerIndex, double score) {}
 

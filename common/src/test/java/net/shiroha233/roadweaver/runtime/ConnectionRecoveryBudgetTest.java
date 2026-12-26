@@ -53,6 +53,34 @@ class ConnectionRecoveryBudgetTest {
         }
     }
 
+    @Test void coarseTimeoutDoesNotSpendTheFirstFineRepairOrGiveRetriesNewTime() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);
+        var reverse = new StructureConnection(EDGE.to(), EDGE.from());
+        try (var first = ledger.openCoarse(EDGE)) {
+            assertEquals(Long.MAX_VALUE, ConnectionRecoveryBudget.tileWaitNanos());
+            now.addAndGet(500);
+            assertEquals(100, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(130);
+            assertEquals(0, ConnectionRecoveryBudget.tileWaitNanos());
+        }
+        assertFalse(ledger.exhausted(EDGE));
+        try (var coarseRetry = ledger.openCoarse(reverse)) {
+            assertEquals(0, ConnectionRecoveryBudget.tileWaitNanos());
+            assertFalse(ConnectionRecoveryBudget.hasTime());
+        }
+        try (var firstFine = ledger.open(reverse)) {
+            assertEquals(100, ConnectionRecoveryBudget.remainingNanos());
+            assertNull(ledger.openCoarse(EDGE));
+            now.addAndGet(70);
+        }
+        try (var fineRetry = ledger.open(EDGE)) {
+            assertEquals(30, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(30);
+        }
+        assertTrue(ledger.exhausted(reverse));
+    }
+
     @Test void retryUsesTheBalanceAndQueueWaitDoesNotConsumeIt() {
         var now = new AtomicLong(1_000);
         var ledger = new ConnectionRecoveryBudget.Ledger(100, now::get);

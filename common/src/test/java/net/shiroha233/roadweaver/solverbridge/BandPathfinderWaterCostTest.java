@@ -28,6 +28,25 @@ class BandPathfinderWaterCostTest {
     }
 
     @Test
+    void buildingRetrySharesOnlyTheSurveyOfThisPair() {
+        var terrain = new Terrain(32, false, (x, z) -> Math.abs(x) <= 40 && Math.abs(z) <= 8);
+        var finder = new BandPathfinder();
+        var config = config(2, 36, 0);
+        var search = BandPathfinder.prepareRawSearch(finder, START, END, null, null, terrain, config);
+        assertEquals(0, terrain.reads, "只准备入口不应采样");
+        List<BlockPos> hard;
+        try (var ignored = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.withBuildingObstacleMode(
+                net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
+            hard = search.findRawPath().rawPath();
+        }
+        assertFalse(hard.isEmpty());
+        assertEquals(hard, search.findRawPath().rawPath());
+        assertEquals(189, terrain.reads, "同一地形的两趟搜索只采一次网格");
+        assertEquals(hard, finder.findRawPath(START, END, null, null, terrain, config).rawPath());
+        assertEquals(378, terrain.reads, "下一轮精采补列后须重建网格");
+    }
+
+    @Test
     void actualRouteUsesWaterColumnAndBiomeFlagsToLimitLakeExposure() {
         for (boolean biomeOnly : new boolean[]{false, true}) {
             var terrain = new Terrain(32, biomeOnly, (x, z) -> Math.abs(x) <= 40 && Math.abs(z) <= 8);

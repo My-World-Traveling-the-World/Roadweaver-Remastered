@@ -123,6 +123,41 @@ public final class CoarseTerrainTileCache {
         return state == request;
     }
 
+    /**
+     * 首路从联合批次拆出后，允许重新拼出首轮的同一份稀疏地形，避免少了邻路瓦片就重搜全部村口。
+     * 要求当前走廊完整且版本相同，外围片也必须仍在本代内存。任何一片失效就退回本轮视图。
+     */
+    public static CoarseTerrainRegion restoreCoveringView(CoarseTerrainRegion current,
+            CoarseTerrainRegion.SolveTerrain captured, List<CoarseTerrainRegionSampler.Corridor> corridors, int radius) {
+        var outer = captured.bounds();
+        var inner = current.bounds();
+        if (captured.seaLevel() != current.seaLevel() || outer.step() != inner.step()
+                || !outer.dimensionId().equals(inner.dimensionId())
+                || !outer.contains(inner.minX(), inner.minZ()) || !outer.contains(inner.maxX(), inner.maxZ())) {
+            return current;
+        }
+        var revisions = captured.tileRevisions();
+        var requested = current.solveTerrain().tileRevisions();
+        if (revisions.size() < requested.size() || revisions.size() == requested.size() && outer.equals(inner)) {
+            return current;
+        }
+        int size = CoarseTerrainRegionSampler.resolveTileSizeChunks(inner.step(), true);
+        var required = CoarseTerrainRegionSampler.roadDiskTileKeys(inner, size, corridors, radius);
+        if (!requested.keySet().containsAll(required) || !revisions.entrySet().containsAll(requested.entrySet())) {
+            return current;
+        }
+        var request = state;
+        var tiles = new LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>();
+        for (var entry : revisions.entrySet()) {
+            ensureCurrentGeneration(request);
+            var tile = getMemory(request, entry.getKey());
+            if (tile == null || tile.solveId() != entry.getValue()) return current;
+            tiles.put(entry.getKey(), tile);
+        }
+        ensureCurrentGeneration(request);
+        return new CoarseTerrainRegion(outer, captured.seaLevel(), tiles, current.verticalSampleStep());
+    }
+
     /** 同键请求共享结果，轮询检查取消和世界换代，只有失去执行线程的认领才允许接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
@@ -190,7 +225,7 @@ public final class CoarseTerrainTileCache {
         while (true) {
             ensureCurrentGeneration(request);
             long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(timeoutMs),
-                    ConnectionRecoveryBudget.remainingNanos());
+                    ConnectionRecoveryBudget.tileWaitNanos());
             try {
                 CoarseTerrainTile tile = existing.result().get(waitNanos, TimeUnit.NANOSECONDS);
                 ensureCurrentGeneration(request);
@@ -198,7 +233,7 @@ public final class CoarseTerrainTileCache {
             } catch (TimeoutException timedOut) {
                 TIMING_IN_FLIGHT_TIMEOUTS.incrementAndGet();
                 // 只结束当前连接的等待，其他连接仍共享原加载者及其结果。
-                if (ConnectionRecoveryBudget.remainingNanos() <= 0L) {
+                if (ConnectionRecoveryBudget.tileWaitNanos() <= 0L) {
                     RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
                     return new AwaitResult(AwaitOutcome.FAILED, null);
                 }

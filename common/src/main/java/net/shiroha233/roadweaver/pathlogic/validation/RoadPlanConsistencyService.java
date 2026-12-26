@@ -16,6 +16,8 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
@@ -92,8 +94,111 @@ public final class RoadPlanConsistencyService {
                 && (structureSafe == null || structureSafe.test(crossings))) {
             selected = crossings;
         }
+        if (structureSafe != null && cache != null) {
+            Predicate<RoadData> verify = candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
+                    && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
+                    && structureSafe.test(candidate);
+            selected = restoreSupportedHeights(selected, candidate -> RoadDataValidator.validateForPublication(candidate).valid()
+                    && verify.test(candidate));
+            selected = restoreConnectedProfiles(selected, candidate -> FillBridgeExtender.refineFinalFillBridgeSpans(
+                    candidate.spans(), candidate.roadSegmentList(), candidate.targetY(), level, cache), verify);
+        }
         prepareTunnelRoles(level, selected, cache);
         return selected;
+    }
+
+    /** 早期投影留下的断点可能已由定稿接平。先排除陡坎和路幅自撞，再统一验一次挖填、水域与保护。 */
+    static RoadData restoreConnectedProfiles(RoadData road, Function<RoadData, List<RoadSpan>> supports,
+                                             Predicate<RoadData> verify) {
+        if (road.spans().stream().noneMatch(RoadPlanConsistencyService::profileGap)) return road;
+        try {
+            var index = RoadSpanStationIndex.firstMatch(centersOf(road.roadSegmentList()));
+            var retained = new ArrayList<RoadSpan>();
+            var withWindows = new ArrayList<RoadSpan>();
+            for (var span : road.spans()) {
+                if (profileGap(span)) {
+                    Integer a = index.findExact(span.start()), b = index.findExact(span.end());
+                    if (a != null && b != null && continuousGrade(road.targetY(), Math.min(a, b), Math.max(a, b))) {
+                        if (!a.equals(b)) withWindows.add(span);
+                        continue;
+                    }
+                }
+                retained.add(span);
+                withWindows.add(span);
+            }
+            if (retained.size() == road.spans().size()) return road;
+            var candidate = reconnect(road, retained, supports);
+            // 整幅冲突会留下多站窗口。窗口仍相撞时仅重试独立断点，避免每个断点各扫一次整路。
+            if (candidate == null && retained.size() < withWindows.size() && withWindows.size() < road.spans().size()) {
+                retained = withWindows;
+                candidate = reconnect(road, retained, supports);
+            }
+            if (candidate == null || !verify.test(candidate)) return road;
+            LOGGER.info("【定稿接平原纵坡缺口】 [ROAD-PROFILE-GAP] owners={}->{} restored={}",
+                    road.ownerA2dKey(), road.ownerB2dKey(), road.spans().size() - retained.size());
+            return candidate;
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【接坡复验异常，保留原纵坡缺口】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey(), failure);
+            return road;
+        }
+    }
+
+    private static RoadData reconnect(RoadData road, List<RoadSpan> spans, Function<RoadData, List<RoadSpan>> supports) {
+        var open = withSpans(road, spans);
+        var candidate = withSpans(open, supports.apply(open));
+        return RoadDataValidator.validateForPublication(candidate).valid() ? candidate : null;
+    }
+
+    private static boolean profileGap(RoadSpan span) {
+        return span.type() == SpanType.PROTECTED_GAP && "profile-conflict".equals(span.reason());
+    }
+
+    private static boolean continuousGrade(List<Integer> heights, int first, int last) {
+        for (int i = Math.max(1, first); i <= Math.min(last + 1, heights.size() - 1); i++) {
+            if (Math.abs(heights.get(i) - heights.get(i - 1)) > 1) return false;
+        }
+        for (int i = Math.max(2, first); i <= Math.min(last + 2, heights.size() - 1); i++) {
+            if (Math.abs(heights.get(i) - heights.get(i - 2)) > 1) return false;
+        }
+        return true;
+    }
+
+    /** 合路补跨后只复核被物理跨度完整接管的施工高度缺口。 */
+    static RoadData restoreSupportedHeights(RoadData road, Predicate<RoadData> verify) {
+        if (road.spans().stream().noneMatch(RoadPlanConsistencyService::heightGap)) return road;
+        var indices = RoadSpanStationIndex.firstMatch(centersOf(road.roadSegmentList()));
+        var supported = new java.util.BitSet(road.roadSegmentList().size());
+        for (var span : road.spans()) {
+            if (span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.BRIDGE
+                    && span.type() != SpanType.TUNNEL) continue;
+            Integer a = indices.findExact(span.start()), b = indices.findExact(span.end());
+            if (a != null && b != null) supported.set(Math.min(a, b), Math.max(a, b) + 1);
+        }
+        var retained = new ArrayList<RoadSpan>();
+        for (var span : road.spans()) {
+            if (heightGap(span)) {
+                Integer a = indices.findExact(span.start()), b = indices.findExact(span.end());
+                if (a != null && b != null && supported.nextClearBit(Math.min(a, b)) > Math.max(a, b)) continue;
+            }
+            retained.add(span);
+        }
+        if (retained.size() == road.spans().size()) return road;
+        var candidate = withSpans(road, retained);
+        try {
+            if (!verify.test(candidate)) return road;
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【补跨复核异常，保留原施工缺口】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey(), failure);
+            return road;
+        }
+        LOGGER.info("【定稿跨度已接管施工高度缺口】 [ROAD-CONSTRUCTION-GAP] owners={}->{} restored={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), road.spans().size() - retained.size());
+        return candidate;
+    }
+
+    private static boolean heightGap(RoadSpan span) {
+        return span.type() == SpanType.PROTECTED_GAP && "construction-height-limit".equals(span.reason());
     }
 
     /** 几何、接驳或缺口重建后，把角色缓存绑定到最终发布的同一份道路实例。 */

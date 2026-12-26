@@ -24,6 +24,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 对象，调用方可以据此判断「什么都没改」。
  */
 final class CulvertPlannerTest {
+    @Test void oneWaterProbePerColumnIncludesTheDryBankAfterEachCrossing() {
+        var road = straightRoad(151, GROUND);
+        var calls = new int[151];
+        var result = CulvertPlanner.cross(road, 6, 2, (x, z) -> {
+            calls[x]++;
+            return (x >= 48 && x <= 52) || (x >= 98 && x <= 102)
+                    ? CulvertPlanner.Water.wet(WATER_SURFACE, BED)
+                    : CulvertPlanner.Water.dry();
+        });
+        assertEquals(2, result.runs());
+        assertEquals(10, result.stations());
+        for (int x = 0; x < calls.length; x++) assertEquals(1, calls[x], "重复探测第 " + x + " 列");
+    }
+
     @Test void sparseStationsCannotTurnAWideRiverIntoACulvert() {
         var base = straightRoad(101, GROUND);
         var sparse = base.roadSegmentList().stream().map(station -> {
@@ -94,6 +108,26 @@ final class CulvertPlannerTest {
         var result = CulvertPlanner.crossObserved(road, 12, 1, 8, 4, waterBetween(38, 40, 64, 60));
         assertTrue(result.changed());
         assertEquals(68, result.road().targetY().get(39));
+        var limits = new CulvertPlanner.CrossingLimits(12, 0, 4);
+        assertSame(road, CulvertPlanner.crossSampled(road, limits, 1, 8, waterBetween(38, 40, 64, 60)).road(),
+                "精采只能补缺失的跨度，不能用预测水面改写已有桥面");
+    }
+
+    @Test void sampledWaterCompletesAWideCrossingBesideACulvertWithinTheLengthLimit() {
+        var base = straightRoad(201, 64);
+        CulvertPlanner.Probe water = (x, z) -> (x >= 38 && x <= 42) || (x >= 100 && x <= 120)
+                ? CulvertPlanner.Water.wet(64, 63) : CulvertPlanner.Water.dry();
+        var culvert = CulvertPlanner.cross(base, 6, 2, water);
+        assertEquals(1, culvert.runs());
+        var limited = new CulvertPlanner.CrossingLimits(12, 19, 2);
+        assertSame(culvert.road(), CulvertPlanner.crossSampled(culvert.road(), limited, 1, 8, water).road());
+        var limits = new CulvertPlanner.CrossingLimits(12, 20, 2);
+        var result = CulvertPlanner.crossSampled(culvert.road(), limits, 1, 8, water);
+        assertEquals(1, result.runs());
+        assertEquals(SpanType.BRIDGE, result.road().spans().getLast().type());
+        assertEquals(66, result.road().targetY().get(110));
+        assertEquals(culvert.road().targetY().subList(0, 60), result.road().targetY().subList(0, 60));
+        assertTrue(result.road().spans().containsAll(culvert.road().spans()));
     }
 
     @Test

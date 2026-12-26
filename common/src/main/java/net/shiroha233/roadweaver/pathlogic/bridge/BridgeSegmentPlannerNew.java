@@ -578,8 +578,8 @@ public final class BridgeSegmentPlannerNew {
     }
 
     /** 模板外伸范围保留十格余量，施工再与当前区块求交。空交集由遍历边界自然跳过。 */
-    private record ProjectionBounds(int minX, int maxX, int minZ, int maxZ) {
-        static ProjectionBounds around(BlockPos previous, BlockPos middle) {
+    public record ProjectionBounds(int minX, int maxX, int minZ, int maxZ) {
+        public static ProjectionBounds around(BlockPos previous, BlockPos middle) {
             return new ProjectionBounds(Math.min(previous.getX(), middle.getX()) - 10,
                     Math.max(previous.getX(), middle.getX()) + 10, Math.min(previous.getZ(), middle.getZ()) - 10,
                     Math.max(previous.getZ(), middle.getZ()) + 10);

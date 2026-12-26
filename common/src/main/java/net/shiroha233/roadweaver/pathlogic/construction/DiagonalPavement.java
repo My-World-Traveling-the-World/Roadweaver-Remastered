@@ -19,6 +19,7 @@ final class DiagonalPavement {
         // 宽路幅共列可能落在前后两站外的投影边，重铺时也要保留那条边的半格落脚。
         IntPredicate eligibleEdge = edge -> eligibleLongEdge(edge, centers, profile, masks, tunnel)
                 || (portal && unitPortalEdge(edge, centers, profile, masks));
+        if (!RoadHeightInterpolator.hasTransitionEdge(station, centers.size(), eligibleEdge)) return null;
         int[] heights = new int[columns.size()];
         for (int i = 0; i < heights.length; i++) {
             heights[i] = RoadHeightInterpolator.getDiagonalTransitionHalfY(columns.get(i), station,

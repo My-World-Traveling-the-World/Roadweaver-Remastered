@@ -25,6 +25,33 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 施工时用已解码的模板验证村口占地，区块查询和挖填快照必须认出同一处建筑。 */
 class WorldgenVillageProtectionTest {
     @Test
+    void constructionBatchKeepsBothSidesOfSharedPiecesAndPreviousEvidence() {
+        long west = ChunkPos.asLong(-1, 12);
+        long east = ChunkPos.asLong(0, 12);
+        var owner = new StructureOwnerKey(west, "test:village");
+        var left = new OwnedStructureBox(owner, new BoundingBox(-3, 62, 192, -2, 64, 194));
+        var across = new OwnedStructureBox(owner, new BoundingBox(-1, 62, 192, 1, 64, 194));
+        var right = new OwnedStructureBox(owner, new BoundingBox(2, 62, 192, 4, 64, 194));
+        var cache = StructureAvoidanceCache.CHUNK_BBOX_CACHE;
+        var previousWest = cache.remove(west);
+        var previousEast = cache.remove(east);
+        try {
+            StructureAvoidanceService.mergeConstructionBoxes(west, List.of(left));
+            StructureAvoidanceService.indexConstructionBoxes(List.of(across, right, across));
+            var restored = cache.get(east);
+            assertEquals(Set.of(left, across), cache.get(west).boxes);
+            assertEquals(Set.of(right, across), restored.boxes);
+            StructureAvoidanceService.indexConstructionBoxes(List.of(right, across));
+            assertSame(restored, cache.get(east), "重复发布同一批结构片应复用已确认的区块集合");
+        } finally {
+            if (previousWest == null) cache.remove(west);
+            else cache.put(west, previousWest);
+            if (previousEast == null) cache.remove(east);
+            else cache.put(east, previousEast);
+        }
+    }
+
+    @Test
     void constructionChecksTheActualSanctuaryColumnInsteadOfItsChunkCenter() {
         var sanctuary = net.minecraft.core.Holder.Reference.createStandAlone(
                 new net.minecraft.core.HolderOwner<net.minecraft.world.level.biome.Biome>() {},
