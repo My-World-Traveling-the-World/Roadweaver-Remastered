@@ -310,6 +310,7 @@ final class RawPathSearch {
         private boolean planarReady;
         private boolean planarIncomplete;
         private Runnable planarFrontier;
+        private Draft preparedDraft;
 
         CandidateSearch(ServerLevel level, StructureConnection connection,
                 PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
@@ -381,7 +382,12 @@ final class RawPathSearch {
                 phase = 2;
                 if (!allowRecovery || readySurface()) {
                     RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
-                    return exportSketch(routeProfile);
+                    if (preparedDraft == null) {
+                        preparedDraft = new Draft(exportSketch(routeProfile), routeProfile.sketch().gradeDeficit());
+                    }
+                    var deficit = DRAFT_DEFICIT.get();
+                    if (deficit != null) deficit[0] = preparedDraft.deficit();
+                    return preparedDraft.path();
                 }
                 if (!SearchBudgetPolicy.hasRecoveryTime()) {
                     RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
@@ -428,6 +434,7 @@ final class RawPathSearch {
         }
 
         private void prepareProfile(List<BlockPos> route) {
+            preparedDraft = null;
             // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。
             routeProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config, streams);
             initialNodes = route.size();
@@ -459,7 +466,7 @@ final class RawPathSearch {
                     String.format("%.2f", waterFraction),
                     profileMode, tendency, step);
             initialDeficit = routeProfile.sketch().gradeDeficit();
-            structureProblem = hasCoarseStructureConflict(routeProfile.stations(), terrain, step);
+            structureProblem = hasCoarseStructureConflict(routeProfile.stations(), step);
         }
 
         private boolean selectSurfaceProfile() {
@@ -472,7 +479,7 @@ final class RawPathSearch {
             if (surfaceProfile != null) {
                 routeProfile = surfaceProfile;
                 routeChoices.offer(surfaceProfile);
-                structureProblem = hasCoarseStructureConflict(routeProfile.stations(), terrain, step);
+                structureProblem = hasCoarseStructureConflict(routeProfile.stations(), step);
                 // 地表绕坡能减少隧道，未解的接坡与障碍继续和三维走廊比较。
                 if (surfaceProfile.sketch().gradeDeficit() == 0.0D && !structureProblem) {
                     return true;
@@ -527,7 +534,7 @@ final class RawPathSearch {
                     boolean currentBuildable = currentDeficit == 0.0D;
                     boolean candidateBuildable = candidateDeficit == 0.0D;
                     boolean currentClear = !structureProblem;
-                    boolean candidateClear = !hasCoarseStructureConflict(heightAware, terrain, step);
+                    boolean candidateClear = !hasCoarseStructureConflict(heightAware, step);
                     if (candidateClear) routeChoices.offer(candidateProfile);
                     // 直廊撞建筑而高程改线能避开时，采用改线以保持道路连续。
                     boolean preferSafer = (!currentBuildable && candidateBuildable)
@@ -568,7 +575,7 @@ final class RawPathSearch {
                         var candidate = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(rerouted, terrain, config, streams);
                         if (improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
                                     candidate.sketch().gradeDeficit())
-                                && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+                                && !hasCoarseStructureConflict(candidate.stations(), step)) {
                             LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
                                     initialNodes, rerouted.size(), step);
                             routeProfile = candidate;
@@ -633,7 +640,7 @@ final class RawPathSearch {
                         double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
                         String decision = wet ? "new_crossing" : detour == null ? "splice_overlap_or_endpoint"
                                 : !inCorridor ? "outside_corridor" : !improvesCoarseGrade(baseDeficit, deficit)
-                                ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations(), terrain, step)
+                                ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations(), step)
                                 ? "structure_conflict" : "selected";
                         LOGGER.info("【粗规划接坡候选验收】 [ROAD-CLIMB-CANDIDATE] from={} to={} candidateMissingY={} result={}",
                                 connection.from(), connection.to(), deficit, decision);
@@ -683,7 +690,7 @@ final class RawPathSearch {
                 step, ConfigService.routeSettings().roadAppearance().roadWidth() / 2, fillLimit);
         if (shelf != null && allowedByCorridor(config, shelf)) {
             var candidate = CoarseTerrainProfilePlanner.applyHeightAwareModes(shelf, terrain, config, streams);
-            if (!hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+            if (!hasCoarseStructureConflict(candidate.stations(), step)) {
                 choices.offer(candidate);
             }
         }
@@ -833,9 +840,7 @@ final class RawPathSearch {
     }
 
     /** 检查粗路径是否进入已确认结构的禁行范围。 */
-    private static boolean hasCoarseStructureConflict(List<BlockPos> path,
-                                                       PathTerrainField terrain,
-                                                       int step) {
+    static boolean hasCoarseStructureConflict(List<BlockPos> path, int step) {
         if (path == null || path.size() < 2) return false;
         int radius = ObstacleJudge.planningRoadRadius();
         for (int i = 1; i < path.size(); i++) {

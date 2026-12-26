@@ -38,6 +38,46 @@ final class CoarseRouteHandoffTest {
         else System.setProperty("roadweaver.profileSolver", previousProfileMode);
     }
 
+    @Test void frontierRetryKeepsTheUnchangedLegAndItsCrossing() {
+        var points = IntStream.rangeClosed(0, 20).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
+        var modes = new java.util.ArrayList<>(java.util.Collections.nCopies(points.size(), PlannedRoute.Mode.ROAD));
+        modes.set(8, PlannedRoute.Mode.BRIDGE);
+        modes.set(9, PlannedRoute.Mode.BRIDGE);
+        var draft = new PlannedRoute(points, modes);
+        var dimension = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var nearby = net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey
+                .forBlock(dimension, 32, 16, 4, 1);
+        var remote = net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey
+                .forBlock(dimension, 128, -128, 4, 1);
+        assertFalse(CoarseFrontierRetry.touchesDraft(draft, List.of(remote), 16));
+        assertTrue(CoarseFrontierRetry.touchesDraft(draft, List.of(nearby), 16));
+        var window = CoarseFrontierRetry.Window.near(draft, List.of(nearby), 0);
+        assertNull(window, "补片投影不应凭空切到另一侧走廊");
+        var adjacent = net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey
+                .forBlock(dimension, 32, 0, 4, 1);
+        window = CoarseFrontierRetry.Window.near(draft, List.of(adjacent), 0);
+        assertEquals(new CoarseFrontierRetry.Window(7, 12), window);
+        assertSame(PlannedRoute.Mode.ROAD, draft.modeAt(window.first()));
+        assertSame(PlannedRoute.Mode.ROAD, draft.modeAt(window.last()));
+    }
+
+    @Test void frontierSpliceKeepsBothRetainedLegsAndHandsOffTheFirstDraftAsFallback() {
+        var points = IntStream.rangeClosed(0, 20).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
+        var route = new PlannedRoute(points, java.util.Collections.nCopies(points.size(), PlannedRoute.Mode.ROAD));
+        var window = new CoarseFrontierRetry.Window(6, 10);
+        var section = List.of(points.get(6), new BlockPos(28, 80, 4), new BlockPos(32, 80, 4),
+                new BlockPos(36, 80, 4), points.get(10));
+        var replacement = new PlannedRoute(section, java.util.Collections.nCopies(section.size(), PlannedRoute.Mode.ROAD));
+        var first = new RawPathSearch.Draft(route, 12);
+        var improved = CoarseFrontierRetry.merge(first, route, new RawPathSearch.Draft(replacement, 0), window,
+                new Field((x, z) -> 80, false), config(), null);
+        assertEquals(0, improved.deficit());
+        assertEquals(points.subList(0, 6), improved.path().subList(0, 6));
+        assertEquals(section, improved.path().subList(6, 11));
+        assertEquals(points.subList(11, points.size()), improved.path().subList(11, points.size()));
+        assertSame(route, PlannedRoute.alternativesOf(improved.path()).getFirst());
+    }
+
     @Test void shelfChecksInteriorColumnsAndKeepsTheOpenCutLimit() {
         var path = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
         var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);

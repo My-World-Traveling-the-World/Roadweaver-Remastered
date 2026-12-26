@@ -124,6 +124,7 @@ final class VillageLandingSearch {
             selected.add(approach);
         }
         var previews = new ArrayList<LandingDraft>();
+        long started = System.nanoTime();
         for (var approach : selected) {
             TaskFailures.throwIfInterrupted();
             var preview = searchLanding(first, last, approach, fixedEnd,
@@ -131,8 +132,10 @@ final class VillageLandingSearch {
             previews.add(preview);
             if (checkpoint != null) checkpoint.offer(preview.draft(), preview.tendency());
         }
+        long previewNanos = System.nanoTime() - started;
         previews.sort(LANDING_ORDER);
         var best = previews.getFirst();
+        int recoveryAttempts = 0;
         if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
         // 能完整接坡的候选直接交给精采。否则只对首选走廊做整路恢复。
@@ -141,6 +144,7 @@ final class VillageLandingSearch {
             TaskFailures.throwIfInterrupted();
             if (!SearchBudgetPolicy.hasRecoveryTime()) break;
             var approach = preview.approach();
+            recoveryAttempts++;
             var candidate = searchLanding(first, last, approach, fixedEnd,
                     entries.isWet(approach.entry()), exits.isWet(approach.exit()), false);
             if (LANDING_ORDER.compare(candidate, best) <= 0) best = candidate;
@@ -158,12 +162,20 @@ final class VillageLandingSearch {
                         }
                     }
                 }
-                best = withOtherLandings(best, previews);
-                if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
                 break;
             }
             if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         }
+        // 恢复阶段超时也要交接其他已确认的入口，精修失败后可以换口。
+        if (best.draft().path() instanceof PlannedRoute && !best.blocked() && Double.isFinite(best.deficit())) {
+            best = withOtherLandings(best, previews);
+            if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+        }
+        long totalNanos = System.nanoTime() - started;
+        LOGGER.info("【村口整组选线耗时】 [ROAD-LANDING-TIMING] from={} to={} step={} previews={} recoveryAttempts={} "
+                        + "previewMs={} recoveryAndHandoffMs={} selectedEntry={} selectedExit={} deficit={}",
+                connection.from(), connection.to(), step, previews.size(), recoveryAttempts, previewNanos / 1_000_000L,
+                (totalNanos - previewNanos) / 1_000_000L, best.approach().entry(), best.approach().exit(), best.deficit());
         return publishLanding(original, best);
     }
 
@@ -242,23 +254,23 @@ final class VillageLandingSearch {
             return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency, true, PathQuality.of(null));
 
         var villageBan = CorridorBan.villageBoxes(first, last);
-        var routeConfig = config;
-        var routeTerrain = terrain;
-        if (first != null || last != null) {
-            // 精采只覆盖入口列。即使借道跳过终点换口，支路也不得穿入附近的村盒。
-            routeConfig = config.snapshot();
-            routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
-            routeConfig.setCorridorBan(villageBan);
-            routeTerrain = new ConfirmedLandingTerrain(terrain, first != null && !wetEntry ? entry : null,
-                    fixedEnd || last != null && !wetExit ? exit : null);
-        }
-        var candidateConfig = routeConfig;
-        var candidateTerrain = routeTerrain;
         long started = System.nanoTime();
         try {
             var key = new InitialBandSolveReuse.Landing(entry, exit, wetEntry, wetExit);
-            var candidate = candidates.computeIfAbsent(approach, ignored -> new RawPathSearch.CandidateSearch(
-                    level, connection, candidateConfig, cache, candidateTerrain, entry, exit, step, pathfinder, rivers));
+            var candidate = candidates.computeIfAbsent(approach, ignored -> {
+                var routeConfig = config;
+                var routeTerrain = terrain;
+                if (first != null || last != null) {
+                    // 精采只覆盖入口列。借道支路也不得穿入附近的村盒。
+                    routeConfig = config.snapshot();
+                    routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
+                    routeConfig.setCorridorBan(villageBan);
+                    routeTerrain = new ConfirmedLandingTerrain(terrain, first != null && !wetEntry ? entry : null,
+                            fixedEnd || last != null && !wetExit ? exit : null);
+                }
+                return new RawPathSearch.CandidateSearch(level, connection, routeConfig, cache, routeTerrain,
+                        entry, exit, step, pathfinder, rivers);
+            });
             var draft = preview ? RawPathSearch.measurePlanarLanding(candidate::searchPlanarCandidate)
                     : RawPathSearch.measureLanding(connection, key, candidate::searchCandidate);
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new RawPathSearch.Draft(null, 0);

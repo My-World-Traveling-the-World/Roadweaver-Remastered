@@ -45,6 +45,13 @@ public final class CoarseTerrainRegion implements PathTerrainField {
         return bounds;
     }
 
+    /** 切片与原视图共享不可变瓦片，仅收窄本次搜索可用的坐标。 */
+    public CoarseTerrainRegion slice(int minX, int minZ, int maxX, int maxZ) {
+        var clipped = CoarseRegionBounds.aligned(bounds.dimensionId(), Math.max(bounds.minX(), minX),
+                Math.max(bounds.minZ(), minZ), Math.min(bounds.maxX(), maxX), Math.min(bounds.maxZ(), maxZ), step());
+        return new CoarseTerrainRegion(clipped, seaLevel, tiles, verticalSampleStep);
+    }
+
     /** 每条路只保留优先队列首先碰到的几个缺地瓦片。 */
     public final class MissingTiles {
         private final int limit;

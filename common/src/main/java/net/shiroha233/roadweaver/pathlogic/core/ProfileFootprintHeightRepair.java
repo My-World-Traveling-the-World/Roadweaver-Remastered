@@ -33,6 +33,10 @@ final class ProfileFootprintHeightRepair {
 
         Budget(int limit) { remaining = limit; }
 
+        boolean canTryCombinedWindow() {
+            return remaining - reservedGeometry.size() > 1;
+        }
+
         boolean take() {
             if (!ProfileCandidateScope.hasRecoveryTime()) return false;
             if (remaining <= 0) RouteFailureScope.note(RouteFailureScope.Reason.TRIAL_LIMIT);
@@ -121,6 +125,7 @@ final class ProfileFootprintHeightRepair {
         private final boolean continueIndependentClashes;
         private final int context;
         private boolean platformBlockedByPin;
+        private boolean combinedWindowTried;
 
         PlatformRecovery(RoadProfileRecovery.Profile before, int width, ProfileConflict conflict,
                 Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> profiles,
@@ -183,7 +188,15 @@ final class ProfileFootprintHeightRepair {
             int count = before.segments().size();
             var window = new PlatformWindow(first, last, Math.max(0, first - context),
                     Math.min(count - 1, last + context));
+            PlatformWindow incremental = null;
+            int incrementalHeight = height;
+            var combinedHeights = new HashSet<Integer>();
             while (true) {
+                if (incremental != null && !budget.canTryCombinedWindow()) {
+                    window = incremental;
+                    height = incrementalHeight;
+                    incremental = null;
+                }
                 // 平台试案、扩核心和后续恢复共用本路额度。
                 if (!budget.take()) {
                     Road.LOGGER.info("【同走廊平台候选已达本路总额度】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=trial_limit platform={}..{} repairWindow={}..{}",
@@ -197,7 +210,15 @@ final class ProfileFootprintHeightRepair {
                         budget.remaining, b, a, before.heights().get(b), before.heights().get(a));
                 try {
                     var trial = solvePlatformTrial(attempt, window, height, started, continuing);
-                    if (trial.completed()) return new AttemptResult(AttemptStatus.ACCEPTED, trial.accepted());
+                    if (trial.completed()) {
+                        if (trial.accepted() != null || incremental == null) {
+                            return new AttemptResult(AttemptStatus.ACCEPTED, trial.accepted());
+                        }
+                        window = incremental;
+                        height = incrementalHeight;
+                        incremental = null;
+                        continue;
+                    }
                     var result = trial.failure().profile();
                     var clash = trial.failure().clash();
                     Road.LOGGER.info("【同走廊平台调坡仍有完整路幅冲突】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint attempt={} platform={}..{} repairWindow={}..{} platformY={} result=footprint_rejected pos={} stations={}/{} profileY={}/{} elapsedMs={}",
@@ -205,16 +226,39 @@ final class ProfileFootprintHeightRepair {
                             clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
                             result.heights().get(clash.later()), elapsedMillis(started));
                     var expanded = expandWindow(window, height, result, clash, count);
-                    if (expanded == null) break;
+                    if (expanded == null) {
+                        if (incremental == null) break;
+                        window = incremental;
+                        height = incrementalHeight;
+                        incremental = null;
+                        continue;
+                    }
                     window = expanded;
+                    if (!combinedWindowTried && budget.canTryCombinedWindow()) {
+                        combinedWindowTried = true;
+                        var combined = combineWindow(window, result, width, conflict.repairCenter(), context);
+                        if (combined != null) {
+                            incremental = window;
+                            incrementalHeight = height;
+                            combinedHeights.add(height);
+                            window = combined;
+                            Road.LOGGER.info("【合并连续路幅冲突的调坡窗口】 [ROAD-FIXED-CORRIDOR] result=combined_window platform={}..{} nextPlatform={}..{}",
+                                    incremental.first(), incremental.last(), window.first(), window.last());
+                        }
+                    }
                     continue;
                 } catch (ProfileConflict.Rejected rejected) {
                     Road.LOGGER.info("【同走廊平台候选未通过验收】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint attempt={} platform={}..{} repairWindow={}..{} platformY={} result={} conflict={} elapsedMs={}",
                             attempt, window.first(), window.last(), window.repairFirst(), window.repairLast(), height,
                             continuing[0] ? "continuation_rejected" : "profile_rejected",
                             rejected.conflict(), elapsedMillis(started));
-                    Integer nextHeight = guidedHeight(height, window, continuing[0], rejected.conflict());
-                    if (nextHeight != null && triedHeights.add(nextHeight)) {
+                    // 两种窗口各自按锚点补试高度，合并失败时不能跳过原窗口的同一高度。
+                    boolean speculative = incremental != null;
+                    boolean previouslyBlocked = platformBlockedByPin;
+                    Integer nextHeight = speculative && !budget.canTryCombinedWindow()
+                            ? null : guidedHeight(height, window, continuing[0], rejected.conflict());
+                    if (speculative) platformBlockedByPin = previouslyBlocked;
+                    if (nextHeight != null && (speculative ? combinedHeights : triedHeights).add(nextHeight)) {
                         Road.LOGGER.info("【按真实锁高见证补试平台高度】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=bound_guided_height oldPlatformY={} nextPlatformY={} platform={}..{} repairWindow={}..{} conflict={} remainingTrials={}",
                                 height, nextHeight, window.first(), window.last(), window.repairFirst(),
                                 window.repairLast(), rejected.conflict(), budget.remaining);
@@ -227,6 +271,13 @@ final class ProfileFootprintHeightRepair {
                     Road.LOGGER.info("【同走廊平台调坡重算失败】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint attempt={} platform={}..{} repairWindow={}..{} platformY={} result=evaluation_rejected cause={} elapsedMs={}",
                             attempt, window.first(), window.last(), window.repairFirst(), window.repairLast(),
                             height, rejected.toString(), elapsedMillis(started));
+                }
+                if (incremental != null) {
+                    // 合并是候选顺序优化。窗口受硬锚限制时，恢复逐步扩张的接坡机会。
+                    window = incremental;
+                    height = incrementalHeight;
+                    incremental = null;
+                    continue;
                 }
                 break;
             }
@@ -381,9 +432,15 @@ final class ProfileFootprintHeightRepair {
     private static boolean sameSpatialCluster(RoadProfileRecovery.Profile profile, int width,
             int first, int last, int expandedFirst, int expandedLast, BlockPos witness, int context) {
         if (witness == null) return false;
-        var contested = contestedColumns(profile, width, expandedFirst, expandedLast);
+        var contested = contestedColumns(profile, width, expandedFirst, expandedLast).keySet();
+        var cluster = spatialCluster(contested, witness);
+        if (cluster.isEmpty()) return false;
+        return staysNearCluster(profile, first, last, expandedFirst, expandedLast, cluster, context);
+    }
+
+    private static Set<BlockPos> spatialCluster(Set<BlockPos> contested, BlockPos witness) {
         var origin = witness.atY(0);
-        if (!contested.contains(origin)) return false;
+        if (!contested.contains(origin)) return Set.of();
         var cluster = new HashSet<BlockPos>();
         var pending = new ArrayDeque<BlockPos>();
         cluster.add(origin);
@@ -398,6 +455,11 @@ final class ProfileFootprintHeightRepair {
                 }
             }
         }
+        return cluster;
+    }
+
+    private static boolean staysNearCluster(RoadProfileRecovery.Profile profile,
+            int first, int last, int expandedFirst, int expandedLast, Set<BlockPos> cluster, int context) {
         for (int station = expandedFirst; station <= expandedLast; station++) {
             if (station >= first && station <= last) continue;
             TaskFailures.throwIfInterrupted();
@@ -407,8 +469,37 @@ final class ProfileFootprintHeightRepair {
         return true;
     }
 
+    /** 一次收集同一空间簇的站序边界，避免每遇到下一列就重新求整条路的高程。 */
+    private static PlatformWindow combineWindow(PlatformWindow current, RoadProfileRecovery.Profile profile,
+            int width, BlockPos witness, int context) {
+        if (witness == null) return null;
+        int count = profile.segments().size();
+        var contested = contestedColumns(profile, width, 0, count - 1);
+        var cluster = spatialCluster(contested.keySet(), witness);
+        int first = current.first(), last = current.last();
+        for (var column : cluster) {
+            var range = contested.get(column);
+            first = Math.min(first, range.first);
+            last = Math.max(last, range.last);
+        }
+        if ((long) last - first - (current.last() - current.first()) <= 2L * context
+                || !staysNearCluster(profile, current.first(), current.last(), first, last, cluster, context)) return null;
+        return new PlatformWindow(first, last, Math.max(0, first - context), Math.min(count - 1, last + context));
+    }
+
+    private static final class ContestedRun {
+        private int first = Integer.MAX_VALUE;
+        private int last;
+
+        void add(int earlier, int later) {
+            first = Math.min(first, earlier);
+            last = later;
+        }
+    }
+
     /** 连续接坡沿用终验的同路腿判据，普通路幅与已选洞壳采用同一套横断面。 */
-    private static Set<BlockPos> contestedColumns(RoadProfileRecovery.Profile profile, int width, int first, int last) {
+    private static HashMap<BlockPos, ContestedRun> contestedColumns(
+            RoadProfileRecovery.Profile profile, int width, int first, int last) {
         var centers = profile.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] heights = profile.heights().stream().mapToInt(Integer::intValue).toArray();
         boolean[] excavation = RoadSpanProfileOps.excavationMask(centers, profile.spans());
@@ -417,7 +508,7 @@ final class ProfileFootprintHeightRepair {
             distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(centers.get(i - 1), centers.get(i));
         }
         var visits = new HashMap<BlockPos, List<Integer>>();
-        var contested = new HashSet<BlockPos>();
+        var contested = new HashMap<BlockPos, ContestedRun>();
         for (int i = first; i <= last; i++) {
             TaskFailures.throwIfInterrupted();
             var station = profile.segments().get(i);
@@ -429,13 +520,11 @@ final class ProfileFootprintHeightRepair {
                 // 斜坡洞壳可在同列保留不同Y，一站只能占一次，不能把本身识别成另一条路腿。
                 if (!stationColumns.add(column)) continue;
                 var previous = visits.computeIfAbsent(column, ignored -> new ArrayList<>());
-                if (!contested.contains(column)) {
-                    for (int earlier : previous) {
-                        int sectionWidth = excavation[earlier] || excavation[i] ? width + 4 : width;
-                        if (!RoadDataValidator.sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
-                            contested.add(column);
-                            break;
-                        }
+                for (int earlier : previous) {
+                    int sectionWidth = excavation[earlier] || excavation[i] ? width + 4 : width;
+                    if (!RoadDataValidator.sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
+                        contested.computeIfAbsent(column, unused -> new ContestedRun()).add(earlier, i);
+                        break;
                     }
                 }
                 previous.add(i);

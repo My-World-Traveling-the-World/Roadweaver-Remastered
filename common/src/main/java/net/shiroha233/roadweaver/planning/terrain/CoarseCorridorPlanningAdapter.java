@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
@@ -379,11 +380,25 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
             // 已有可精修草稿时，恢复预算耗尽就停止补采和重搜，精修仍可接手。
             if (first.path() != null && !ConnectionRecoveryBudget.hasTime()) return first;
+            var frontier = missing.keys();
+            boolean retainClimbDraft = first.path() instanceof PlannedRoute
+                    && Double.isFinite(first.deficit())
+                    && first.deficit() >= CoarseHeightAwarePlanner.MIN_CLIMB_RESERVE_DEFICIT;
+            if (retainClimbDraft && !CoarseFrontierRetry.touchesDraft(
+                    (PlannedRoute) first.path(), frontier, FIRST_RADIUS)) {
+                // 只有缺片能覆盖局部接坡走廊时才补采，原有整路草稿仍交给精修。
+                LOGGER.info("【补片没有可拼接的局部走廊】 [ROAD-COARSE-FRONTIER] from={} to={} deficit={} tiles={}",
+                        edge.from(), edge.to(), first.deficit(), frontier);
+                return first;
+            }
             long started = System.nanoTime();
             var targeted = CoarseTerrainRegionSampler.sampleMissing(request.level(), missing);
             if (targeted != null) {
                 try {
                     if (checkpoint != null) checkpoint.supplementedTiles = missing.resolvedIn(targeted);
+                    var splice = CoarseFrontierRetry.trySplice(request.level(), edge, request.pathfinding(),
+                            cache, first, targeted, frontier, FIRST_RADIUS);
+                    if (splice != first || retainClimbDraft) return splice;
                     var result = retryOnTerrain(first, targeted, missing.size(), targeted.step(),
                             Math.min(RETRY_RADIUS, 128 * targeted.step()), "searched_frontier", started);
                     if (result != first) return result;
@@ -391,8 +406,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     targeted.dispose();
                 }
             }
-            // 高山草稿先补确实缺失的瓦片，剩余坡长缺口交给接坡阶段处理。
-            if (first.path() != null && first.deficit() >= CoarseHeightAwarePlanner.MIN_CLIMB_RESERVE_DEFICIT) {
+            // 已知坡长不足交给精修。未知坡度仍可走原有整路补搜。
+            if (retainClimbDraft) {
                 LOGGER.info("【粗规划沿用现有采样走廊】 from={} to={} remainingDeficit={} frontierTiles={}",
                         edge.from(), edge.to(), first.deficit(), missing.size());
                 return first;

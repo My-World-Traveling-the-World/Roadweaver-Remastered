@@ -42,7 +42,7 @@ final class CoarseClimbSplice {
         }
     }
 
-    private static boolean overlapsRetainedRoad(List<BlockPos> road, int first, int last, int width, int clearance) {
+    static boolean overlapsRetainedRoad(List<BlockPos> road, int first, int last, int width, int clearance) {
         double[] distance = new double[road.size()];
         for (int i = 1; i < road.size(); i++) {
             distance[i] = distance[i - 1] + CoarseRouteSketch.gradeDistance(road.get(i - 1), road.get(i), true);

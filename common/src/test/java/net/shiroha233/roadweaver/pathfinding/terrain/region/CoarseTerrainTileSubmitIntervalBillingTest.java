@@ -114,6 +114,22 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
         assertEquals(base.solveTerrain().tileRevisions().get(original), expanded.solveTerrain().tileRevisions().get(original));
     }
 
+    @Test
+    void clippedViewHidesOutsideTilesAndKeepsSparseHoles() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var west = CoarseTerrainTileKey.forBlock(id, -4, 0, 4, 8);
+        var east = CoarseTerrainTileKey.forBlock(id, 128, 0, 4, 8);
+        var bounds = CoarseRegionBounds.aligned(id, -128, 0, 252, 124, 4);
+        var terrain = new CoarseTerrainRegion(bounds, 63,
+                java.util.Map.of(west, flatTile(west, 80), east, flatTile(east, 90)));
+        var clipped = terrain.slice(0, 0, 156, 32);
+        assertFalse(clipped.contains(-4, 0), "裁剪范围外即使存在瓦片也不能参与搜索");
+        assertFalse(clipped.contains(4, 0), "裁剪范围内缺失的瓦片不能参与搜索");
+        assertEquals(90, clipped.height(128, 0));
+        clipped.dispose();
+        assertEquals(90, terrain.height(128, 0));
+    }
+
     private static CoarseTerrainTile flatTile(CoarseTerrainTileKey key, int height) {
         int samples = key.sampleWidth() * key.sampleHeight();
         var heights = new short[samples];

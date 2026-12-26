@@ -231,7 +231,7 @@ final class ProfileFootprintPropagationTest {
         var method = ProfileFootprintHeightRepair.class.getDeclaredMethod("contestedColumns",
                 RoadProfileRecovery.Profile.class, int.class, int.class, int.class);
         method.setAccessible(true);
-        var contested = (java.util.Set<?>) method.invoke(null, profile, 5, 0, line.size() - 1);
+        var contested = (java.util.Map<?, ?>) method.invoke(null, profile, 5, 0, line.size() - 1);
         assertTrue(contested.isEmpty(), "一条前行洞腿内的正常接坡和本身重复列都不能制造空间争用簇");
     }
 
