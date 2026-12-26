@@ -473,7 +473,8 @@ class TunnelPipelineIntegrationTest {
         var profile = centers.stream().map(BlockPos::getY).toList();
         var sampled = new HashSet<Long>();
         for (var position : TunnelFootprintSampler.footprintSamplePositions(stations, centers, profile)) {
-            sampled.add(AccurateHeightSample.key(position.getX(), position.getZ()));
+            assertTrue(sampled.add(AccurateHeightSample.key(position.getX(), position.getZ())),
+                    "相邻横断面的共享地形列只申请一次 " + position);
         }
 
         var section = PlannedSectionBuilder.plannedSection(middle, 1, centers,

@@ -18,6 +18,21 @@ final class MountainSwitchbackSymmetryTest {
     }
 
     @Test
+    void shortOffGridApproachCanPassInBothDirections() {
+        var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
+        var config = CoarseSurfacePreferenceTest.config();
+        var start = new BlockPos(5, 64, -3);
+        var end = new BlockPos(28, 64, 2);
+        for (var endpoints : java.util.List.of(java.util.List.of(start, end), java.util.List.of(end, start))) {
+            var route = MountainSwitchbackPlanner.findContourRoute(endpoints.getFirst(), endpoints.getLast(),
+                    terrain, config, 4_000, 10_000_000_000L);
+            assertNotNull(route.path(), route.reason());
+            assertEquals(endpoints.getFirst(), route.path().getFirst());
+            assertEquals(endpoints.getLast(), route.path().getLast());
+        }
+    }
+
+    @Test
     void sameTerrainWorksInBothDirections() {
         // 同一张山口地形分别从两端搜索，不能因为搜索方向改变而丢掉可行的缓坡通道。
         var terrain = new CoarseSurfacePreferenceTest.Field(

@@ -102,6 +102,12 @@ public record InitialGenerationProgressSnapshot(
         public static NetworkProgress zero() { return new NetworkProgress(0, 0, 0, 0, 0); }
         public int processed() { return completed + protectedGaps + failed + filtered; }
         public int pending() { return Math.max(0, total - processed()); }
+
+        /** 同一连接重新发布时，应用新旧结果的计数差额。 */
+        NetworkProgress withOutcomeChanges(int completedDelta, int gapDelta, int failedDelta, int filteredDelta) {
+            return new NetworkProgress(total, completed + completedDelta, protectedGaps + gapDelta,
+                    failed + failedDelta, filtered + filteredDelta);
+        }
     }
 
     public record RoutePhaseProgress(int total, int generating, int done, int failed, int retained, int handedOff,

@@ -1,11 +1,13 @@
 /* 文件职责：在受限走廊内搜索山地折返路线，按坡度改善和绕行长度决定是否采用。 */
 package net.shiroha233.roadweaver.planning.terrain;
-import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -15,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -88,7 +89,8 @@ final class MountainSwitchbackPlanner {
                 ? Math.max(1_500_000_000L, stateLimit * 6_000L) : MAX_SEARCH_NANOS);
         SearchResult result = findContourRoute(start, goal, terrain, config, stateLimit, timeLimit);
         if (result.path() == null || result.path().size() < 2) {
-            LOGGER.debug("【盘山折返重试未替换主路线】 " + "RoadWeaver switchback retry kept the primary route: {}", result.reason());
+            LOGGER.debug("【盘山折返重试保留原路线】 [ROAD-CONTOUR] from={} to={} expanded={} reason={}",
+                    start, goal, result.expanded(), result.reason());
             return workingPath;
         }
         GradeStats candidate = measureGrade(result.path(), terrain);
@@ -183,15 +185,17 @@ final class MountainSwitchbackPlanner {
         if (!SearchBudgetPolicy.hasRecoveryTime()) return SearchResult.empty("connection budget exhausted");
         int step = Math.max(1, config.effectivePathGridStep());
         double direct = horizontalDistance(start.getX(), start.getZ(), goal.getX(), goal.getZ());
-        double requiredRun = requiredGradeRun(start, goal);
-        boolean highDifference = requiredRun > direct * 1.25D;
-        if ((direct < step * 8.0D && !highDifference) || !terrain.contains(start.getX(), start.getZ())
+        // 短距离也可能要绕开窄障碍。相同水平端点由三维候选处理，此处无法按连线投影。
+        if (direct == 0.0D || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
-            return SearchResult.empty("route too short or outside terrain");
+            return SearchResult.empty("coincident endpoints or outside terrain");
         }
         Corridor corridor = Corridor.forRoute(start, goal, step, direct);
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
-        Map<StateKey, Double> best = new HashMap<>();
+        var best = new Long2DoubleOpenHashMap();
+        best.defaultReturnValue(Double.POSITIVE_INFINITY);
+        var columns = new ContourColumns(terrain, config, corridor, step);
+        int roadRadius = ObstacleJudge.planningRoadRadius();
         Node first = new Node(start.getX(), start.getZ(), -1, 0.0D,
                 heuristic(start.getX(), start.getZ(), goal.getX(), goal.getZ(), config), null);
         open.add(first);
@@ -199,26 +203,24 @@ final class MountainSwitchbackPlanner {
         boolean goalOffGrid = Math.floorMod(goal.getX() - start.getX(), step) != 0
                 || Math.floorMod(goal.getZ() - start.getZ(), step) != 0;
         long started = System.nanoTime();
-        int expanded = 0;
+        int expanded = 0, polled = 0;
         while (!open.isEmpty() && expanded < maxExpandedStates) {
-            if ((expanded & 255) == 0) {
+            if ((polled++ & 255) == 0) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 if (!SearchBudgetPolicy.hasRecoveryTime() || System.nanoTime() - started >= maxSearchNanos) {
                     // 此次可选盘山按预算结束，不撤销已经完成的主走廊及其输入证据。
-                    return SearchResult.empty("time limit");
+                    return new SearchResult(null, expanded, "time limit");
                 }
             }
             Node current = open.poll();
-            Double known = best.get(current.key());
-            if (known == null || current.cost() > known + 0.0001D) continue;
+            if (current.cost() > best.get(current.key()) + 0.0001D) continue;
             if (current.x() == goal.getX() && current.z() == goal.getZ()) {
                 return new SearchResult(reconstruct(current, terrain), expanded, "accepted");
             }
             expanded++;
-            var currentPos = new BlockPos(current.x(), terrain.height(current.x(), current.z()), current.z());
-            double currentStability = PathfindingHelper.calculateTerrainStability(
-                    terrain, currentPos, currentPos.getY(), step) * (double) config.stabilityWeight();
-            double diagonalStepLength = Math.hypot(step, step);
+            var column = columns.at(current.x(), current.z());
+            var currentPos = column.position;
+            double currentStability = column.stability(columns);
             // 非对齐目标只增加一条末段；正常网格与避障检查原样保留，不在终点附近细化整个搜索网格。
             boolean attachGoal = goalOffGrid
                     && Math.abs(goal.getX() - current.x()) <= step
@@ -229,24 +231,20 @@ final class MountainSwitchbackPlanner {
                 int direction = terminal ? directionToGoal(current, goal) : neighbor;
                 int nextX = terminal ? goal.getX() : current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = terminal ? goal.getZ() : current.z() + DIRECTIONS[direction][1] * step;
-                if (!corridor.contains(nextX, nextZ) || !terrain.contains(nextX, nextZ)) continue;
-                int nextHeight = terrain.height(nextX, nextZ);
-                BlockPos nextPos = new BlockPos(nextX, nextHeight, nextZ);
-                if (StructureAvoidanceService.shouldAvoidPlanning(nextPos)
-                        || PathfindingHelper.edgeIntersectsPlanningObstacle(
-                        currentPos, nextPos, ObstacleJudge.planningRoadRadius(), step)) continue;
-                double nextCost = current.cost() + movementCost(current, currentPos, nextPos,
-                        direction, corridor, terrain, config, step, diagonalStepLength, currentStability);
-                StateKey key = new StateKey(nextX, nextZ, direction);
-                Double previous = best.get(key);
-                if (previous != null && previous <= nextCost) continue;
+                var nextColumn = columns.neighbor(nextX, nextZ);
+                if (nextColumn == null || column.blocksEdge(nextColumn, neighbor, roadRadius, step)) continue;
+                double nextCost = current.cost() + movementCost(current, currentPos, nextColumn.position,
+                        direction, corridor, config, step, columns.diagonalStepLength, currentStability,
+                        nextColumn.waterPenalty, nextColumn.deviation);
+                long key = stateKey(nextX, nextZ, direction);
+                if (best.get(key) <= nextCost) continue;
                 Node next = new Node(nextX, nextZ, direction, nextCost,
                         nextCost + heuristic(nextX, nextZ, goal.getX(), goal.getZ(), config), current);
                 best.put(key, nextCost);
                 open.add(next);
             }
         }
-        return SearchResult.empty(expanded >= maxExpandedStates ? "state limit" : "no route");
+        return new SearchResult(null, expanded, expanded >= maxExpandedStates ? "state limit" : "no route");
     }
 
     private static long boundedByConnection(long requestedNanos) {
@@ -263,9 +261,8 @@ final class MountainSwitchbackPlanner {
     }
 
     private static double movementCost(Node current, BlockPos from, BlockPos to, int direction,
-                                       Corridor corridor, PathTerrainField terrain,
-                                       PathfindingCostConfig config, int step,
-                                       double diagonalStepLength, double stability) {
+                                       Corridor corridor, PathfindingCostConfig config, int step,
+                                       double diagonalStepLength, double stability, double water, double deviation) {
         int nextX = to.getX(), nextZ = to.getZ();
         int dx = nextX - from.getX(), dz = nextZ - from.getZ();
         double horizontal = Math.max(1.0D, Math.hypot(dx, dz));
@@ -278,11 +275,6 @@ final class MountainSwitchbackPlanner {
             // 不用一个完整网格步的价格惩罚较短的合法进站边。
             movement *= horizontal / (diagonal ? diagonalStepLength : step);
         }
-        double water = terrain.isColumnWater(nextX, nextZ)
-                ? 2_400.0D + terrain.waterDepth(nextX, nextZ) * Math.max(1.0D, config.waterDepthWeight())
-                : (terrain.isNearWater(nextX, nextZ, step) ? 160.0D + config.nearWaterCost() : 0.0D);
-        double deviation = corridor.distanceFromLine(nextX, nextZ)
-                * config.deviationWeight() / Math.max(1, step);
         double turn = headingCost(current, direction, dx, dz, step, config)
                 + foldCost(current, nextX, nextZ, corridor, step);
         double gradePenalty = grade <= 0.16D ? 0.0D : Math.pow((grade - 0.16D) * 10.0D, 2.0D) * 70.0D;
@@ -433,9 +425,89 @@ final class MountainSwitchbackPlanner {
         return String.format(java.util.Locale.ROOT, "%.2f", value);
     }
 
-    private record StateKey(int x, int z, int direction) {}
+    private static long stateKey(int x, int z, int direction) {
+        return BlockPos.asLong(x, direction + 1, z);
+    }
+
     private record Node(int x, int z, int direction, double cost, double score, Node parent) {
-        StateKey key() { return new StateKey(x, z, direction); }
+        long key() { return stateKey(x, z, direction); }
+    }
+
+    /** 同一次搜索的地形与保护快照固定，来向不同只重算转弯及折返代价。 */
+    private static final class ContourColumns {
+        private final Long2ObjectOpenHashMap<ContourColumn> visited = new Long2ObjectOpenHashMap<>();
+        private final PathTerrainField terrain;
+        private final PathfindingCostConfig config;
+        private final Corridor corridor;
+        private final int step;
+        private final double diagonalStepLength;
+
+        private ContourColumns(PathTerrainField terrain, PathfindingCostConfig config, Corridor corridor, int step) {
+            this.terrain = terrain;
+            this.config = config;
+            this.corridor = corridor;
+            this.step = step;
+            this.diagonalStepLength = Math.hypot(step, step);
+        }
+
+        private ContourColumn neighbor(int x, int z) {
+            if (!corridor.contains(x, z)) return null;
+            return at(x, z);
+        }
+
+        private ContourColumn at(int x, int z) {
+            long key = BlockPos.asLong(x, 0, z);
+            var cached = visited.get(key);
+            if (cached != null) return cached;
+            // 缺列继续交还给采样前沿，不能把不同窗口之间的未知地形记成永久障碍。
+            if (!terrain.contains(x, z)) return null;
+            var position = new BlockPos(x, terrain.height(x, z), z);
+            double water = terrain.isColumnWater(x, z)
+                    ? 2_400.0D + terrain.waterDepth(x, z) * Math.max(1.0D, config.waterDepthWeight())
+                    : terrain.isNearWater(x, z, step) ? 160.0D + config.nearWaterCost() : 0.0D;
+            var column = new ContourColumn(position, water,
+                    corridor.distanceFromLine(x, z) * config.deviationWeight() / step);
+            visited.put(key, column);
+            return column;
+        }
+    }
+
+    private static final class ContourColumn {
+        private final BlockPos position;
+        private final double waterPenalty;
+        private final double deviation;
+        private final boolean blocked;
+        private double stability = Double.NaN;
+        private int checkedEdges;
+        private int blockedEdges;
+
+        private ContourColumn(BlockPos position, double waterPenalty, double deviation) {
+            this.position = position;
+            this.waterPenalty = waterPenalty;
+            this.deviation = deviation;
+            this.blocked = StructureAvoidanceService.shouldAvoidPlanning(position);
+        }
+
+        private double stability(ContourColumns columns) {
+            if (Double.isNaN(stability)) {
+                stability = PathfindingHelper.calculateTerrainStability(columns.terrain, position,
+                        position.getY(), columns.step) * (double) columns.config.stabilityWeight();
+            }
+            return stability;
+        }
+
+        private boolean blocksEdge(ContourColumn destination, int neighbor, int radius, int step) {
+            if (destination.blocked) return true;
+            int bit = 1 << neighbor;
+            if ((checkedEdges & bit) == 0) {
+                // 同一出发列的八个方向和离网终点分别保留检查结果。
+                if (PathfindingHelper.edgeIntersectsPlanningObstacle(position, destination.position, radius, step)) {
+                    blockedEdges |= bit;
+                }
+                checkedEdges |= bit;
+            }
+            return (blockedEdges & bit) != 0;
+        }
     }
     record SearchResult(List<BlockPos> path, int expanded, String reason) {
         static SearchResult empty(String reason) { return new SearchResult(null, 0, reason); }

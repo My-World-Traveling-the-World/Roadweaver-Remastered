@@ -13,7 +13,9 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,7 +39,7 @@ public final class SamplingTelemetry {
     private static final AtomicInteger CONNECTIONS_FAILED = new AtomicInteger();
     private static final AtomicInteger CONNECTIONS_LOCAL_SAMPLING = new AtomicInteger();
     private static final AtomicInteger CONNECTIONS_FALLBACK_CANDIDATES = new AtomicInteger();
-    private static final ConcurrentHashMap<PlannedPathKey, ConnectionStatus> NETWORK_ROUTES = new ConcurrentHashMap<>();
+    private static final HashMap<PlannedPathKey, ConnectionStatus> NETWORK_ROUTES = new HashMap<>();
     private static final AtomicReference<NetworkProgress> NETWORK_PROGRESS = new AtomicReference<>(NetworkProgress.zero());
     private static final AtomicReference<RoutePhase> ROUTE_PHASE = new AtomicReference<>(RoutePhase.ORIGINAL);
     private static final AtomicInteger[] PHASE_TOTAL = phaseCounters();
@@ -180,8 +182,7 @@ public final class SamplingTelemetry {
         CONNECTIONS_FAILED.set(0);
         CONNECTIONS_LOCAL_SAMPLING.set(0);
         CONNECTIONS_FALLBACK_CANDIDATES.set(0);
-        NETWORK_ROUTES.clear();
-        NETWORK_PROGRESS.set(NetworkProgress.zero());
+        beginNetworkPlan(java.util.List.of());
         ROUTE_PHASE.set(RoutePhase.ORIGINAL);
         resetPhaseCounters();
         for (AtomicBoolean started : PHASE_STARTED) started.set(false);
@@ -277,16 +278,30 @@ public final class SamplingTelemetry {
 
     /** 整轮路网与当前生成批次分别计数，避免首村单路批次覆盖全网总数。 */
     public static void beginNetworkPlan(java.util.List<StructureConnection> connections) {
-        NETWORK_ROUTES.clear();
-        for (var connection : connections) NETWORK_ROUTES.put(PlannedPathKey.of(connection), ConnectionStatus.PLANNED);
-        NETWORK_PROGRESS.set(new NetworkProgress(NETWORK_ROUTES.size(), 0, 0, 0, 0));
+        synchronized (NETWORK_ROUTES) {
+            NETWORK_ROUTES.clear();
+            for (var connection : connections) NETWORK_ROUTES.put(PlannedPathKey.of(connection), ConnectionStatus.PLANNED);
+            NETWORK_PROGRESS.set(new NetworkProgress(NETWORK_ROUTES.size(), 0, 0, 0, 0));
+        }
     }
 
     /** 连接表成功发布后才更新整轮结果，同一原连接再次发布直接替换其状态。 */
     public static void recordNetworkResult(StructureConnection original, ConnectionStatus status) {
         if (original == null) return;
-        var previous = NETWORK_ROUTES.replace(PlannedPathKey.of(original), status);
-        if (previous != null && previous != status) NETWORK_PROGRESS.set(countNetworkProgress());
+        synchronized (NETWORK_ROUTES) {
+            var previous = NETWORK_ROUTES.replace(PlannedPathKey.of(original), Objects.requireNonNull(status));
+            if (previous != null && previous != status) {
+                NETWORK_PROGRESS.set(NETWORK_PROGRESS.get().withOutcomeChanges(
+                        difference(previous, status, ConnectionStatus.COMPLETED),
+                        difference(previous, status, ConnectionStatus.PROTECTED_GAP),
+                        difference(previous, status, ConnectionStatus.FAILED),
+                        difference(previous, status, ConnectionStatus.FILTERED)));
+            }
+        }
+    }
+
+    private static int difference(ConnectionStatus previous, ConnectionStatus current, ConnectionStatus target) {
+        return (current == target ? 1 : 0) - (previous == target ? 1 : 0);
     }
 
     /** 新批次清空阶段结果；同批次内部的精度重试继续沿用 beginRoutePhase 的累计规则。 */
@@ -747,21 +762,6 @@ public final class SamplingTelemetry {
                 java.util.List.copyOf(VISITED_STAGES),
                 NETWORK_PROGRESS.get()
         );
-    }
-
-    /** 发布时重新汇总，渲染每帧只读缓存快照，不扫描整个连接表。 */
-    private static NetworkProgress countNetworkProgress() {
-        int completed = 0, protectedGaps = 0, failed = 0, filtered = 0;
-        for (var status : NETWORK_ROUTES.values()) {
-            switch (status) {
-                case COMPLETED -> completed++;
-                case PROTECTED_GAP -> protectedGaps++;
-                case FAILED -> failed++;
-                case FILTERED -> filtered++;
-                default -> { }
-            }
-        }
-        return new NetworkProgress(NETWORK_ROUTES.size(), completed, protectedGaps, failed, filtered);
     }
 
     private static RoutePhaseProgress phaseProgress(RoutePhase phase) {

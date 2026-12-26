@@ -1,11 +1,11 @@
 /* 文件职责：在服务端线程截取规划走廊已加载的有害流体，供后台终验读取。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -72,7 +72,7 @@ public final class LoadedRoadFluids {
         // 洞身还会写入净空上方一格的顶板。净空达十六格时顶板可落在下一节，不能漏采该节岩浆。
         int topOffset = portalGround ? clearance + 1 : clearance;
         int maxY = Math.min(level.getMaxBuildHeight() - 1, java.util.Collections.max(profile) + topOffset);
-        var requested = new LinkedHashMap<Long, BitSet>();
+        var requested = new Long2ObjectLinkedOpenHashMap<BitSet>();
         var waterProbes = new HashMap<Long, Set<BlockPos>>();
         for (var column : roadColumns) {
             int x = column.getX(), z = column.getZ();
@@ -167,7 +167,7 @@ public final class LoadedRoadFluids {
         return new LoadedRoadFluids(found, waterClearance);
     }
 
-    private static void addColumn(Map<Long, BitSet> requests, int x, int z) {
+    private static void addColumn(Long2ObjectLinkedOpenHashMap<BitSet> requests, int x, int z) {
         requests.computeIfAbsent(ChunkPos.asLong(x >> 4, z >> 4), ignored -> new BitSet(256))
                 .set(localIndex(x, z));
     }

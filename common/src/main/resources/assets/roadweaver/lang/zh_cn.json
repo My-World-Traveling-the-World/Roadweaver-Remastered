@@ -383,6 +383,8 @@
   "gui.roadweaver.initgen.route_candidate": "候补路线  总数: %s  生成中: %s  已完成: %s  最终失败: %s  已保留: %s  已转交: %s  待处理: %s  状态: %s  采样等级: %s",
   "gui.roadweaver.initgen.route_local": "本批局修  总数: %s  生成中: %s  已完成: %s  未通过: %s  已保留: %s  已转交: %s  待处理: %s  状态: %s  采样步长: %s",
   "gui.roadweaver.initgen.route_original": "本批首轮  总数: %s  生成中: %s  已完成: %s  未通过: %s  已保留: %s  已转交: %s  待处理: %s  状态: %s  采样步长: %s",
+  "gui.roadweaver.initgen.network_progress": "规划路线 %s 条   已完成 %s 条   待处理 %s 条",
+  "gui.roadweaver.initgen.network_outcomes": "保留缺口 %s 条   失败 %s 条   已过滤 %s 条",
   "gui.roadweaver.initgen.route_stage_operation": "当前路线阶段: %s",
   "gui.roadweaver.initgen.route_status": "总数: %s  生成中: %s  已完成: %s  失败: %s  已失败局部采样: %s  已失败候补中: %s",
   "gui.roadweaver.initgen.sampling_modes": "采样：配置 %s，生效 %s",

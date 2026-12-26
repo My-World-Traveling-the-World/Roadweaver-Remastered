@@ -2,6 +2,10 @@ package net.shiroha233.roadweaver.client.loading;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.runtime.progress.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +59,33 @@ class StartupProgressUiTest {
         SamplingTelemetry.beginPlanningRound(2);
         assertEquals(0, SamplingTelemetry.snapshot(true).planningStartsTotal());
         assertEquals(0, SamplingTelemetry.snapshot(true).stagePercent());
+    }
+
+    @Test void mainCounterUsesPublishedRoutesAcrossBatchesAndFinalization() {
+        SamplingTelemetry.reset();
+        var roads = java.util.stream.IntStream.rangeClosed(1, 4).mapToObj(i ->
+                new StructureConnection(BlockPos.ZERO, new BlockPos(i * 32, 0, 0), ConnectionStatus.PLANNED)).toList();
+        SamplingTelemetry.beginNetworkPlan(roads);
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
+        SamplingTelemetry.recordNetworkResult(roads.get(0), ConnectionStatus.COMPLETED);
+        SamplingTelemetry.recordNetworkResult(roads.get(1), ConnectionStatus.PROTECTED_GAP);
+        SamplingTelemetry.recordNetworkResult(roads.get(2), ConnectionStatus.FAILED);
+        SamplingTelemetry.recordNetworkResult(roads.get(0), ConnectionStatus.COMPLETED);
+        SamplingTelemetry.beginRouteBatch();
+        SamplingTelemetry.updateConnections(1, 0, 1, 0);
+        var line = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(SamplingTelemetry.snapshot(true)).getContents();
+        assertEquals("gui.roadweaver.initgen.network_progress", line.getKey());
+        assertArrayEquals(new Object[]{4, 1, 1}, line.getArgs());
+
+        SamplingTelemetry.recordNetworkResult(roads.get(1), ConnectionStatus.COMPLETED);
+        SamplingTelemetry.recordNetworkResult(roads.get(3), ConnectionStatus.FILTERED);
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
+        var snapshot = SamplingTelemetry.snapshot(true);
+        line = (TranslatableContents) LoadingGenerationOverlayRenderer.progressLine(snapshot).getContents();
+        assertArrayEquals(new Object[]{4, 2, 0}, line.getArgs());
+        assertEquals(0, snapshot.networkRoutes().protectedGaps());
+        assertEquals(1, snapshot.networkRoutes().failed());
+        assertEquals(1, snapshot.networkRoutes().filtered());
     }
 
     @Test void unexecutedExactBranchIsNeverCheckedByCoarsePathing() {

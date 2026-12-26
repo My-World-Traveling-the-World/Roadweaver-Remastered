@@ -111,11 +111,7 @@ public final class LoadingGenerationOverlayRenderer {
         drawStepper(graphics, x, y, innerWidth, snapshot);
 
         y += LINE + 4;
-        String sub = snapshot.subProgressLabel();
-        Component status = sub.isBlank()
-                ? Component.translatable(snapshot.stageLabel())
-                : Component.translatable(snapshot.stageLabel()).append("  " + sub);
-        drawFitted(graphics, font, status, x, y, innerWidth, TEXT_SECONDARY);
+        drawFitted(graphics, font, progressLine(snapshot), x, y, innerWidth, TEXT_SECONDARY);
 
         y += LINE;
         drawFitted(graphics, font, etaLine(snapshot), x, y, innerWidth, TEXT_MUTED);
@@ -292,7 +288,24 @@ public final class LoadingGenerationOverlayRenderer {
         };
     }
 
+    /** 路网登记后始终按原连接显示主进度，候补和重试仍在批次详情中显示。 */
+    static Component progressLine(InitialGenerationProgressSnapshot snapshot) {
+        var network = snapshot.networkRoutes();
+        if (network.total() > 0) {
+            return Component.translatable("gui.roadweaver.initgen.network_progress",
+                    network.total(), network.completed(), network.pending());
+        }
+        String sub = snapshot.subProgressLabel();
+        var label = Component.translatable(snapshot.stageLabel());
+        return sub.isBlank() ? label : label.append("  " + sub);
+    }
+
     private static Component stageDetail(InitialGenerationProgressSnapshot snapshot) {
+        var network = snapshot.networkRoutes();
+        if (network.protectedGaps() + network.failed() + network.filtered() > 0) {
+            return Component.translatable("gui.roadweaver.initgen.network_outcomes",
+                    network.protectedGaps(), network.failed(), network.filtered());
+        }
         return switch (snapshot.stage()) {
             case PLANNING -> Component.translatable(
                     "gui.roadweaver.initgen.planning_detail",

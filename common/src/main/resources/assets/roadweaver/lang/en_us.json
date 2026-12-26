@@ -381,6 +381,8 @@
   "gui.roadweaver.initgen.route_candidate": "Candidate  Total: %s  Generating: %s  Done: %s  Final failures: %s  Retained: %s  Handed off: %s  Pending: %s  Status: %s  Sampling step: %s",
   "gui.roadweaver.initgen.route_local": "Batch repair  Total: %s  Generating: %s  Done: %s  Unsuccessful: %s  Retained: %s  Handed off: %s  Pending: %s  Status: %s  Sampling step: %s",
   "gui.roadweaver.initgen.route_original": "Batch first pass  Total: %s  Generating: %s  Done: %s  Unsuccessful: %s  Retained: %s  Handed off: %s  Pending: %s  Status: %s  Sampling step: %s",
+  "gui.roadweaver.initgen.network_progress": "Routes %s   Completed %s   Pending %s",
+  "gui.roadweaver.initgen.network_outcomes": "With gaps %s   Failed %s   Filtered %s",
   "gui.roadweaver.initgen.route_stage_operation": "Route phase: %s",
   "gui.roadweaver.initgen.route_status": "Total: %s  Generating: %s  Done: %s  Failed: %s  Failed/local: %s  Failed/candidate: %s",
   "gui.roadweaver.initgen.sampling_modes": "Sampling: configured %s, effective %s",

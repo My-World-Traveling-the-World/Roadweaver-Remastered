@@ -1,9 +1,8 @@
 /* 文件职责：粗搜复查时只替换有覆土提示的列，让原有水文与采样边界继续生效。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-import java.util.HashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
@@ -11,7 +10,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 final class TunnelHintTerrainField implements PathTerrainField {
     private final PathTerrainField delegate;
-    private final Map<Long, Integer> hints = new HashMap<>();
+    private final Long2IntOpenHashMap hints = new Long2IntOpenHashMap();
     private final int step;
 
     TunnelHintTerrainField(PathTerrainField delegate,
@@ -19,6 +18,7 @@ final class TunnelHintTerrainField implements PathTerrainField {
                                    List<BlockPos> hinted,
                                    int step) {
         this.delegate = delegate;
+        hints.defaultReturnValue(Integer.MIN_VALUE);
         this.step = Math.max(1, step);
         for (int i = 0; i < original.size(); i++) {
             BlockPos source = original.get(i);
@@ -34,8 +34,8 @@ final class TunnelHintTerrainField implements PathTerrainField {
     @Override public int seaLevel() { return delegate.seaLevel(); }
 
     @Override public int height(int x, int z) {
-        Integer exact = hints.get(key(x, z));
-        return exact != null ? exact : delegate.height(x, z);
+        int exact = hints.get(key(x, z));
+        return exact != Integer.MIN_VALUE ? exact : delegate.height(x, z);
     }
 
     @Override public int oceanFloor(int x, int z) { return delegate.oceanFloor(x, z); }
@@ -51,9 +51,9 @@ final class TunnelHintTerrainField implements PathTerrainField {
 
     @Override public SampleBundle sampleBundle(int x, int z) {
         SampleBundle base = delegate.sampleBundle(x, z);
-        int plannedHeight = height(x, z);
-        return new SampleBundle(plannedHeight, base.oceanFloor(), base.columnWater(),
-                base.waterBiome(), base.waterDepth());
+        int plannedHeight = hints.get(key(x, z));
+        return plannedHeight == Integer.MIN_VALUE ? base : new SampleBundle(plannedHeight,
+                base.oceanFloor(), base.columnWater(), base.waterBiome(), base.waterDepth());
     }
 
     @Override public void dispose() { }

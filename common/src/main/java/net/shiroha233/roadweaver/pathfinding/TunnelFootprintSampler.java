@@ -14,6 +14,8 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +60,7 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
         var samples = cache.getAccurateSampler(level).samplePositions(positions);
         var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids
                 .captureGround(level, positions, targetY);
-        var result = new java.util.HashMap<>(samples);
+        var result = new Long2ObjectOpenHashMap<AccurateHeightSample>(samples);
         for (var position : positions) {
             long key = AccurateHeightSample.key(position.getX(), position.getZ());
             var sample = result.get(key);
@@ -77,19 +79,23 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
     static List<BlockPos> footprintSamplePositions(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
                                                    List<Integer> targetY) {
         if (segments == null || centers == null || targetY == null) return List.of();
-        List<BlockPos> positions = new ArrayList<>();
+        var columns = new Long2ObjectLinkedOpenHashMap<BlockPos>();
         int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
         for (int i = 0; i < segments.size(); i++) {
             var segment = segments.get(i);
             if (segment == null) continue;
-            if (segment.middlePos() != null) positions.add(segment.middlePos());
-            if (segment.positions() != null) positions.addAll(segment.positions());
+            if (segment.middlePos() != null) addColumn(columns, segment.middlePos());
+            if (segment.positions() != null) for (var column : segment.positions()) addColumn(columns, column);
             var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
             if (section == null) continue;
-            positions.addAll(section.road());
-            positions.addAll(section.shell());
+            for (var column : section.road()) addColumn(columns, column);
+            for (var column : section.shell()) addColumn(columns, column);
         }
-        return positions;
+        return new ArrayList<>(columns.values());
+    }
+
+    private static void addColumn(Long2ObjectLinkedOpenHashMap<BlockPos> columns, BlockPos position) {
+        columns.putIfAbsent(AccurateHeightSample.key(position.getX(), position.getZ()), position);
     }
 
     /** 有采样时读取中心地表，缺列时沿用中心高程估计山体包络。 */
