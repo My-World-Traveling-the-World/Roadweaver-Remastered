@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
@@ -41,7 +42,7 @@ class InitialMergedRoadValidationTest {
                 if (missing) RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
                 return new FinalRoadWaterValidator.ValidationResult(false, missing ? "sample_unavailable" : "blocked", null);
             }, road -> FinalRoadStructureValidator.ValidationResult.success(),
-                    RoadDataValidator::validateForPublication, road -> null);
+                    RoadDataValidator::validateForPublication, road -> null, road -> null);
             var result = InitialRoutePersistOps.processFinalRoad(null, candidate, Map.of(), null, Set.of(),
                     new TerrainSamplingCache(), checks, true);
             assertNull(result.road());
@@ -179,6 +180,28 @@ class InitialMergedRoadValidationTest {
     }
 
     @Test
+    void mergeRetainsStructureAndWaterGapsInTheSameRoad() {
+        var merged = road(0);
+        Function<RoadData, FinalRoadWaterValidator.ValidationResult> water = road -> {
+            if (road.spans().size() != 1) return FinalRoadWaterValidator.ValidationResult.success();
+            var hit = new FinalRoadWaterValidator.Collision(3, road.roadSegmentList().get(3).middlePos(),
+                    64, 65, 60, null, "fixture");
+            return new FinalRoadWaterValidator.ValidationResult(false, "ordinary_construction_in_water", hit);
+        };
+        var checks = new InitialRoutePersistOps.FinalChecks(road -> road, road -> road, water,
+                road -> road.spans().size() == 2 ? FinalRoadStructureValidator.ValidationResult.success()
+                        : new FinalRoadStructureValidator.ValidationResult(false, "protected-structure-intersection", null),
+                RoadDataValidator::validateForPublication,
+                road -> FinalRoadWaterValidator.retainProtectedGaps(road, water::apply),
+                road -> FinalRoadWaterValidator.retainProtectedGapAt(road, 1));
+        var processor = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(), checks, true);
+        var retained = processor.process(merged, Map.of(), Set.of()).road();
+        assertNotNull(retained);
+        assertEquals(2, retained.spans().size());
+        assertEquals(merged.targetY(), retained.targetY());
+    }
+
+    @Test
     void mergedFullWidthClashKeepsThePreviouslyValidatedOriginal() {
         var original = tightReturn(true);
         var merged = tightReturn(false);
@@ -192,6 +215,44 @@ class InitialMergedRoadValidationTest {
                         road -> { visited.add("structure"); return FinalRoadStructureValidator.ValidationResult.success(); }), true);
         assertSame(original, result.road(), "合并后必须复验完整路幅，冲突时沿用原定稿");
         assertEquals(List.of("repair", "spans"), visited);
+    }
+
+    @Test
+    void optionalMergeExceptionKeepsTheOriginalButCancellationStillPropagates() {
+        var original = road(0);
+        var merged = road(1);
+        var originals = Map.of(InitialPlanLifecycleOps.ownerKey(original), original);
+        for (var failure : List.of(
+                new net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException("等待改线路肩"),
+                new CancellationException("世界停止"))) {
+            var checks = new InitialRoutePersistOps.FinalChecks(candidate -> { throw failure; },
+                    candidate -> fail("施工修复异常后不应处理跨度"),
+                    candidate -> fail("已验收原路无需再次扫描水体"),
+                    candidate -> fail("已验收原路无需再次扫描建筑"));
+            var processor = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(), checks, true);
+            if (failure instanceof CancellationException) {
+                assertSame(failure, assertThrows(CancellationException.class,
+                        () -> processor.process(merged, originals, Set.of())));
+            } else {
+                assertSame(original, processor.process(merged, originals, Set.of()).road());
+                assertSame(failure, assertThrows(RuntimeException.class,
+                        () -> processor.process(merged, Map.of(), Set.of())));
+            }
+        }
+    }
+
+    @Test
+    void aHeightGapFromMergingDoesNotReplaceAnIntactOriginal() {
+        var original = road(0);
+        var merged = road(1);
+        var gapped = FinalRoadWaterValidator.retainProtectedGapAt(merged, 2);
+        var checks = new InitialRoutePersistOps.FinalChecks(candidate -> gapped, candidate -> candidate,
+                candidate -> FinalRoadWaterValidator.ValidationResult.success(),
+                candidate -> FinalRoadStructureValidator.ValidationResult.success());
+        var processor = new InitialFinalRoadProcessor(null, null, new TerrainSamplingCache(), checks, true);
+        assertSame(original, processor.process(merged,
+                Map.of(InitialPlanLifecycleOps.ownerKey(original), original), Set.of()).road());
+        assertSame(gapped, processor.process(merged, Map.of(), Set.of()).road());
     }
 
     private static RoadData tightReturn(boolean flat) {

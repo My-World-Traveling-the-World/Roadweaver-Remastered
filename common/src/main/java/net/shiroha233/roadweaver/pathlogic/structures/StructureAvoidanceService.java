@@ -195,23 +195,6 @@ public final class StructureAvoidanceService {
         return changed[0];
     }
 
-    /** 最终施工体积含侧列与壳层；只有已确认非端点建筑冲突才可转换内部保护缺口。 */
-    public static boolean isVerifiedBuildingCollision(ServerLevel level,
-                                                      StructureConnection connection,
-                                                      StructureOwnerKey owner,
-                                                      BlockPos position,
-                                                      int minY,
-                                                      int maxY) {
-        if (level == null || connection == null || owner == null || position == null) return false;
-        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection));
-        if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return false;
-        OwnedStructureBox owned = snapshot.findCollision(position.getX(), position.getZ(), minY, maxY);
-        return owned != null
-                && owner.equals(owned.owner())
-                && WorldgenAvoidance.isVerifiedBuilding(owned)
-                && !snapshot.ownsEndpoint(owner);
-    }
-
     static Throwable unwrapCompletionFailure(Throwable failure) {
         Throwable current = failure;
         while (current instanceof CompletionException && current.getCause() != null) {

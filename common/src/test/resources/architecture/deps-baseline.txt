@@ -62,12 +62,12 @@ features -> core 1
 generation -> api 1
 generation -> compat 5
 generation -> config 29
-generation -> core 93
+generation -> core 91
 generation -> map 5
 generation -> pathfinding 7
-generation -> pathlogic 33
+generation -> pathlogic 34
 generation -> persistence 49
-generation -> planning 45
+generation -> planning 44
 generation -> route 7
 generation -> runtime 47
 generation -> structures 3
@@ -107,7 +107,7 @@ pathfinding -> runtime 15
 pathfinding -> util 5
 pathlogic -> compat 26
 pathlogic -> config 92
-pathlogic -> core 381
+pathlogic -> core 380
 pathlogic -> decoration 31
 pathlogic -> generation 19
 pathlogic -> pathfinding 95
@@ -117,7 +117,7 @@ pathlogic -> runtime 27
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 51
+pathlogic -> util 54
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 41

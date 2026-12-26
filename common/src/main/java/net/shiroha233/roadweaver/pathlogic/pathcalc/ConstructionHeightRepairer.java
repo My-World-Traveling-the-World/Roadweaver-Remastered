@@ -4,6 +4,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.Construct
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.FillConflictWidth;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
@@ -17,7 +18,6 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
@@ -95,21 +95,28 @@ final class ConstructionHeightRepairer {
     /** 仅从当前施工扫描中提取超限站，桥隧、接点和既有缺口沿用原跨度。 */
     private static RoadData addConstructionGaps(RoadData road, ConstructionContinuity continuity) {
         int size = road.roadSegmentList().size();
-        if (size <= RoadConstants.MIN_ROAD_STATIONS || RoadPathCalculator.isBuildableContinuity(continuity)) return null;
+        if (RoadPathCalculator.isBuildableContinuity(continuity)) return null;
         var masks = ConstructionSpanMasks.of(road, 0);
         if (masks.unmatchedCount() > 0) return null;
         boolean[] bypass = RoadPathCalculator.physicalBypassMask(road);
-        var gaps = new java.util.BitSet(size);
+        var gaps = new BitSet(size);
+        boolean adjacentPavement = false;
+        boolean previousPaved = false;
         for (int i = 0; i < size; i++) {
-            if (bypass[i] || continuity.minimumTerrainBySegment()[i] == Integer.MAX_VALUE) continue;
-            int target = road.targetY().get(i);
-            if (target >= continuity.lowestBuildableY(i) && target <= continuity.highestBuildableY(i, target)) continue;
-            // 不能把接点或端点改成缺口，也不能只遮住其它冲突而留下超限接点。
-            if (i == 0 || i == size - 1 || masks.fixedGradeAt(i)) return null;
-            gaps.set(i);
+            if (!bypass[i] && continuity.minimumTerrainBySegment()[i] != Integer.MAX_VALUE) {
+                int target = road.targetY().get(i);
+                if (target < continuity.lowestBuildableY(i) || target > continuity.highestBuildableY(i, target)) {
+                    // 保留实际路口的工程锚点。普通端点可局部停铺，锁高和站位仍留给后续补路。
+                    if (masks.fixedGradeAt(i)) return null;
+                    gaps.set(i);
+                }
+            }
+            boolean paved = !gaps.get(i) && !masks.protectedGapAt(i) && !masks.networkReuseAt(i);
+            adjacentPavement |= previousPaved && paved;
+            previousPaved = paved;
         }
-        int retained = size - masks.protectedGapCount() - gaps.cardinality();
-        if (gaps.isEmpty() || retained < RoadConstants.MIN_ROAD_STATIONS) return null;
+        // 以剩余可铺的连续路段为准。孤立站点没有可交付的路段。
+        if (gaps.isEmpty() || !adjacentPavement) return null;
 
         var spans = new ArrayList<>(road.spans());
         for (int start = gaps.nextSetBit(0); start >= 0; ) {

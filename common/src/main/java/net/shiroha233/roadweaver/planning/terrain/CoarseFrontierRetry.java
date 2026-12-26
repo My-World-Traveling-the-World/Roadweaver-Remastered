@@ -104,7 +104,7 @@ final class CoarseFrontierRetry {
         int end = window.first() + local.size() - 1;
         if (CoarseClimbSplice.overlapsRetainedRoad(path, window.first(), end,
                 ObstacleJudge.planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance())
-                || RawPathSearch.hasCoarseStructureConflict(path, config.effectivePathGridStep())) {
+                || RawPathSearch.hasCoarseStructureConflict(path)) {
             return rejected(draft, "collision");
         }
         var alternatives = new ArrayList<>(PlannedRoute.alternativesOf(road));

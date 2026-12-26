@@ -304,7 +304,7 @@ final class FinalConstructionFootprintTest {
         var road = footprint(null);
         var snapshot = FootprintStructureFixture.snapshot(OUTER_COLUMN);
         assertFalse(FinalRoadStructureValidator.validate(snapshot, road, FLAT).safe());
-        var repaired = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, FLAT);
+        var repaired = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT);
         assertNotNull(repaired, "确有占地碰撞，不应丢掉两侧的合法路面");
         var center = road.roadSegmentList().get(2).middlePos();
         assertEquals(List.of(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "building-protection")), repaired.spans());
@@ -316,10 +316,10 @@ final class FinalConstructionFootprintTest {
         }));
         assertEquals(java.util.Set.of(0, 1, 3, 4), writtenStations);
         assertTrue(FinalRoadStructureValidator.validate(snapshot, repaired, FLAT).safe());
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(FootprintStructureFixture.snapshot(null), road, FLAT));
+        assertSame(road, FinalRoadStructureValidator.retainConstructionGaps(FootprintStructureFixture.snapshot(null), road, FLAT));
         var end = road.roadSegmentList().getFirst().middlePos();
         assertFalse(FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(end), road, FLAT).safe());
-        var endpointGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
+        var endpointGap = FinalRoadStructureValidator.retainConstructionGaps(
                 FootprintStructureFixture.snapshot(end), road, FLAT);
         assertNotNull(endpointGap, "入口碰撞可以停铺该站，其余合法路面仍应保留");
         assertTrue(FinalRoadStructureValidator.validate(
@@ -327,34 +327,25 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
-    void verifiedBuildingsLeaveAllInternalCollisionStationsAndKeepTheRest() {
+    void adjacentBuildingCollisionsLeaveOneGap() {
         var road = footprint(null);
         var second = road.roadSegmentList().get(3).middlePos();
         var snapshot = FootprintStructureFixture.buildings(List.of(OUTER_COLUMN, second));
-        var witnessed = new java.util.TreeSet<Integer>();
-        var candidate = FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT, hit -> {
-            witnessed.add(hit.segmentIndex());
-            return true;
-        });
+        var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT);
         assertNotNull(candidate);
-        assertEquals(java.util.Set.of(2, 3), witnessed);
         var first = road.roadSegmentList().get(2).middlePos();
         assertEquals(List.of(new RoadSpan(first, second, SpanType.PROTECTED_GAP, "building-protection")), candidate.spans());
         assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, FLAT).safe());
-        assertNull(FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT,
-                hit -> hit.segmentIndex() == 2), "只确认一处真实碰撞时不能忽略剩下的一处");
     }
 
     @Test
-    void ordinaryEndpointAndVerifiedBridgeCollisionsCanBeRetainedInOneRoad() {
+    void ordinaryEndpointAndBridgeCollisionsCanBeRetainedInOneRoad() {
         var centers = java.util.stream.IntStream.range(0, 100).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
         var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
         var bridge = new RoadSpan(centers.get(20), centers.get(30), SpanType.BRIDGE);
         var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(bridge),
                 java.util.Collections.nCopies(100, 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
         var snapshot = FootprintStructureFixture.buildings(List.of(centers.getFirst(), centers.get(25).below()));
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, FLAT));
-        assertNull(FinalRoadStructureValidator.retainVerifiedBuildingGaps(snapshot, road, FLAT, hit -> true));
         var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, FLAT);
         assertNotNull(candidate, "两类可局部停铺的碰撞不应互相阻止整稿恢复");
         var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(candidate, 0);

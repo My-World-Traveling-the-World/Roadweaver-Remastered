@@ -167,16 +167,46 @@ class ConstructionHeightGapFallbackTest {
     }
 
     @Test
-    void safeFillIsNotGappedAndAnUnresolvedEndpointCannotHideBehindAnotherGap() throws Exception {
+    void safeFillIsKeptAndOrdinaryEndpointEarthworkCanLeaveALocalGap() throws Exception {
         var road = flatRoad(9);
         var level = emptyLevel();
         for (int endpoint : List.of(64, 50)) {
             var cache = cacheWith(p -> p.getX() == 0 ? endpoint : p.getX() == 4 ? endpoint - 3 : 64);
             var scan = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
             assertTrue(scan.requiresRepair());
-            assertNull(ConstructionHeightRepairer.retainConstructionGaps(road, scan,
-                    candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false)));
+            var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan,
+                    candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
+            if (endpoint == 64) {
+                assertNull(gapped, "施工硬限内的填方无需留缺口");
+            } else {
+                assertNotNull(gapped);
+                var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(gapped, 0);
+                assertTrue(masks.protectedGapAt(0));
+                assertTrue(masks.protectedGapAt(4));
+                assertTrue(RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache));
+            }
         }
+    }
+
+    @Test
+    void fourConsecutiveBuildableStationsAreKeptButTheActualJunctionIsNotErased() throws Exception {
+        var road = flatRoad(5);
+        var level = emptyLevel();
+        var cache = cacheWith(p -> p.getX() == 0 ? 50 : 64);
+        var scan = RoadPathCalculator.inspectConstructionContinuity(road, level, cache, false);
+        var gapped = ConstructionHeightRepairer.retainConstructionGaps(road, scan,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false));
+        assertNotNull(gapped);
+        assertEquals(List.of(new RoadSpan(road.roadSegmentList().getFirst().middlePos(),
+                road.roadSegmentList().getFirst().middlePos(), SpanType.PROTECTED_GAP,
+                "construction-height-limit")), gapped.spans());
+        var endpoint = road.roadSegmentList().getFirst().middlePos();
+        var junction = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), List.of(new RoadSpan(endpoint, endpoint, SpanType.JUNCTION_ANCHOR)),
+                road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var junctionScan = RoadPathCalculator.inspectConstructionContinuity(junction, level, cache, false);
+        assertNull(ConstructionHeightRepairer.retainConstructionGaps(junction, junctionScan,
+                candidate -> RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache, false)));
     }
 
     private static RoadData flatRoad(int stations) {

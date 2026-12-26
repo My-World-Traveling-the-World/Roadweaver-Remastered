@@ -59,6 +59,7 @@ import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.util.RoadFlowDiagnostics;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -201,48 +202,59 @@ public final class Road {
         }
         var choices = candidates(primary, preferred);
         RoadTerrainCapture.recordChoices(choices);
-        if (RoadFlowDiagnostics.enabled()) {
-            RoadFlowDiagnostics.log("route.candidates", connection.from() + "->" + connection.to(),
-                    "count=" + choices.size() + " primary_stations=" + primary.size()
-                            + " preferred_stations=" + preferred.size());
-        }
-        ProfileConflict.Rejected lastConflict = null;
+        return tryRoadCandidates(choices, preferred, persistImmediately, candidateStarted, accept);
+    }
+
+    /** 每个备选独立记录停止原因，只有全部备选都有确定冲突时才提交剖面拒绝。 */
+    private RoadData tryRoadCandidates(List<List<BlockPos>> choices, List<BlockPos> preferred,
+            boolean persistImmediately, long candidateStarted, java.util.function.Predicate<RoadData> accept) {
+        String route = connection.from() + "->" + connection.to();
+        boolean trace = RoadFlowDiagnostics.enabled();
+        if (trace) RoadFlowDiagnostics.log("route.candidates", route,
+                "count=" + choices.size() + " preferred_stations=" + preferred.size());
+        var failures = new RoadCandidateFailures();
         int candidateIndex = 0;
         for (var choice : choices) {
             candidateIndex++;
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (RoadFlowDiagnostics.enabled()) {
-                RoadFlowDiagnostics.log("candidate.begin", connection.from() + "->" + connection.to(),
+            if (trace) {
+                RoadFlowDiagnostics.log("candidate.begin", route,
                         "index=" + candidateIndex + " total=" + choices.size()
                                 + " source=" + (choice == preferred ? "preferred" : "retained_alternative")
                                 + " stations=" + choice.size());
             }
-            if (choice != preferred) {
-                candidateStarted = System.nanoTime();
-                PathFinalizeOps.refreshPlanningSnapshot(level, connection, choice);
-                LOGGER.info("【精修预先保留的粗规划备选】 connection={}->{} 草稿站数={}",
-                        connection.from(), connection.to(), choice.size());
-            }
-            try {
-                RoadData result = generateRoadCandidate(persistImmediately, choice, candidateStarted, accept);
-                if (RoadFlowDiagnostics.enabled()) {
-                    RoadFlowDiagnostics.log("candidate.end", connection.from() + "->" + connection.to(),
-                            "index=" + candidateIndex + " outcome=" + (result == null ? "no_result" : "accepted")
-                                    + " duration_us=" + (System.nanoTime() - candidateStarted) / 1_000L);
+            long started = choice == preferred ? candidateStarted : System.nanoTime();
+            try (var scope = RouteFailureScope.open()) {
+                ProfileConflict.Rejected rejected = null;
+                try {
+                    if (choice != preferred) PathFinalizeOps.refreshPlanningSnapshot(level, connection, choice);
+                    RoadData result = generateRoadCandidate(persistImmediately, choice, started, accept);
+                    if (result != null) {
+                        if (trace) RoadFlowDiagnostics.log("candidate.end", route,
+                                "index=" + candidateIndex + " outcome=accepted"
+                                        + " duration_us=" + (System.nanoTime() - started) / 1_000L);
+                        return result;
+                    }
+                } catch (ProfileConflict.Rejected failure) {
+                    rejected = failure;
+                } catch (RuntimeException failure) {
+                    var reason = RouteFailureScope.classify(failure);
+                    if (reason != RouteFailureScope.Reason.MISSING_INPUT
+                            && reason != RouteFailureScope.Reason.DEADLINE) throw failure;
+                    RouteFailureScope.note(reason);
+                    LOGGER.warn("【道路备选暂未完成，继续检查剩余入口】 connection={} candidate={} reason={}",
+                            route, candidateIndex, reason, failure);
                 }
-                if (result != null) return result;
-            } catch (ProfileConflict.Rejected failure) {
-                lastConflict = failure;
-                var conflict = failure.conflict();
-                if (RoadFlowDiagnostics.enabled()) {
-                    RoadFlowDiagnostics.log("candidate.end", connection.from() + "->" + connection.to(),
-                            "index=" + candidateIndex + " outcome=profile_rejected reason=" + conflict.reason()
-                                    + " station=" + conflict.station() + " limiting_station=" + conflict.limitingStation()
-                                    + " duration_us=" + (System.nanoTime() - candidateStarted) / 1_000L);
-                }
+                var conflict = rejected == null ? null : rejected.conflict();
+                var reason = RouteFailureScope.reason(conflict);
+                failures.record(reason, rejected);
+                if (trace) RoadFlowDiagnostics.log("candidate.end", route,
+                        "index=" + candidateIndex + " outcome=" + (rejected == null ? "no_result" : "profile_rejected")
+                                + " reason=" + reason + " conflict=" + conflict
+                                + " duration_us=" + (System.nanoTime() - started) / 1_000L);
             }
         }
-        if (lastConflict != null) throw lastConflict;
+        failures.finish();
         return null;
     }
 

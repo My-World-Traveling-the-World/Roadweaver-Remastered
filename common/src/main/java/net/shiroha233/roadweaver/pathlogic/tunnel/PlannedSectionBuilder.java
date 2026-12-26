@@ -124,6 +124,11 @@ public final class PlannedSectionBuilder {
         return road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
     }
 
+    /** 施工和湿挂壁修复共用隧道路口角色，普通接点只负责锁高程。 */
+    static boolean isTunnelJunction(List<RoadSpan> spans, List<BlockPos> centers, int index) {
+        return isInSpan(spans, centers, index, SpanType.TUNNEL_JUNCTION);
+    }
+
     public static boolean isInSpan(List<RoadSpan> spans, List<BlockPos> centers, int index, SpanType type) {
         if (spans == null || type == null) return false;
         for (RoadSpan candidate : spans) {

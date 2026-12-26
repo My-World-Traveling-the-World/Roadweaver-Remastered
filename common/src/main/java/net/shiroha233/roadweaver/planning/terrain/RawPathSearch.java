@@ -466,7 +466,7 @@ final class RawPathSearch {
                     String.format("%.2f", waterFraction),
                     profileMode, tendency, step);
             initialDeficit = routeProfile.sketch().gradeDeficit();
-            structureProblem = hasCoarseStructureConflict(routeProfile.stations(), step);
+            structureProblem = hasCoarseStructureConflict(routeProfile.stations());
         }
 
         private boolean selectSurfaceProfile() {
@@ -479,7 +479,7 @@ final class RawPathSearch {
             if (surfaceProfile != null) {
                 routeProfile = surfaceProfile;
                 routeChoices.offer(surfaceProfile);
-                structureProblem = hasCoarseStructureConflict(routeProfile.stations(), step);
+                structureProblem = hasCoarseStructureConflict(routeProfile.stations());
                 // 地表绕坡能减少隧道，未解的接坡与障碍继续和三维走廊比较。
                 if (surfaceProfile.sketch().gradeDeficit() == 0.0D && !structureProblem) {
                     return true;
@@ -534,7 +534,7 @@ final class RawPathSearch {
                     boolean currentBuildable = currentDeficit == 0.0D;
                     boolean candidateBuildable = candidateDeficit == 0.0D;
                     boolean currentClear = !structureProblem;
-                    boolean candidateClear = !hasCoarseStructureConflict(heightAware, step);
+                    boolean candidateClear = !hasCoarseStructureConflict(heightAware);
                     if (candidateClear) routeChoices.offer(candidateProfile);
                     // 直廊撞建筑而高程改线能避开时，采用改线以保持道路连续。
                     boolean preferSafer = (!currentBuildable && candidateBuildable)
@@ -545,7 +545,7 @@ final class RawPathSearch {
                     boolean fewerConflicts = candidateDeficit < currentDeficit;
                     if ((!currentBuildable || candidateBuildable) && (preferSafer || preferSurface
                             || fewerConflicts || candidateDeficit == currentDeficit
-                            && betterCoarseCandidate(heightAware, routeProfile.stations(), terrain, step))) {
+                            && betterCoarseCandidate(heightAware, routeProfile.stations(), terrain))) {
                         LOGGER.info("【高度感知的粗规划绕行已接受】 " + "RoadWeaver accepted height-aware coarse reroute: originalNodes={} reroutedNodes={} forced={} step={}",
                                 routeProfile.stations().size(), heightAware.size(), preferSafer, step);
                         routeProfile = candidateProfile;
@@ -575,7 +575,7 @@ final class RawPathSearch {
                         var candidate = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(rerouted, terrain, config, streams);
                         if (improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
                                     candidate.sketch().gradeDeficit())
-                                && !hasCoarseStructureConflict(candidate.stations(), step)) {
+                                && !hasCoarseStructureConflict(candidate.stations())) {
                             LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
                                     initialNodes, rerouted.size(), step);
                             routeProfile = candidate;
@@ -640,7 +640,7 @@ final class RawPathSearch {
                         double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
                         String decision = wet ? "new_crossing" : detour == null ? "splice_overlap_or_endpoint"
                                 : !inCorridor ? "outside_corridor" : !improvesCoarseGrade(baseDeficit, deficit)
-                                ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations(), step)
+                                ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations())
                                 ? "structure_conflict" : "selected";
                         LOGGER.info("【粗规划接坡候选验收】 [ROAD-CLIMB-CANDIDATE] from={} to={} candidateMissingY={} result={}",
                                 connection.from(), connection.to(), deficit, decision);
@@ -669,7 +669,7 @@ final class RawPathSearch {
             if (path == null || path.size() < 2 || !allowedByCorridor(config, path)) return null;
             var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(path, terrain, config, streams);
             if (profile.sketch().gradeDeficit() != 0.0D
-                    || !CoarseHeightAwarePlanner.clearsBuildings(profile.sketch().seedCrossings(profile.stations()), step)) {
+                    || !CoarseHeightAwarePlanner.clearsBuildings(profile.sketch().seedCrossings(profile.stations()))) {
                 return null;
             }
             var counts = RoadTerrainClassifier.classifyRoute(profile.stations(), terrain, streams);
@@ -690,7 +690,7 @@ final class RawPathSearch {
                 step, ConfigService.routeSettings().roadAppearance().roadWidth() / 2, fillLimit);
         if (shelf != null && allowedByCorridor(config, shelf)) {
             var candidate = CoarseTerrainProfilePlanner.applyHeightAwareModes(shelf, terrain, config, streams);
-            if (!hasCoarseStructureConflict(candidate.stations(), step)) {
+            if (!hasCoarseStructureConflict(candidate.stations())) {
                 choices.offer(candidate);
             }
         }
@@ -783,18 +783,16 @@ final class RawPathSearch {
 
     private static boolean betterCoarseCandidate(List<BlockPos> candidate,
                                                  List<BlockPos> current,
-                                                 PathTerrainField terrain,
-                                                 int step) {
+                                                 PathTerrainField terrain) {
         if (candidate == null || candidate.size() < 2 || current == null || current.size() < 2) {
             return false;
         }
-        return coarseCandidateScore(candidate, terrain, step)
-                < coarseCandidateScore(current, terrain, step) - 1.0D;
+        return coarseCandidateScore(candidate, terrain)
+                < coarseCandidateScore(current, terrain) - 1.0D;
     }
 
     private static double coarseCandidateScore(List<BlockPos> path,
-                                               PathTerrainField terrain,
-                                               int step) {
+                                               PathTerrainField terrain) {
         if (path == null || path.size() < 2) return Double.POSITIVE_INFINITY;
         double length = 0.0D;
         double maxGrade = 0.0D;
@@ -811,7 +809,7 @@ final class RawPathSearch {
                     - terrain.height(previous.getX(), previous.getZ()));
             maxGrade = Math.max(maxGrade, rise / horizontal);
             if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    previous, current, ObstacleJudge.planningRoadRadius(), step)) {
+                    previous, current, ObstacleJudge.planningRoadRadius())) {
                 conflicts++;
             }
         }
@@ -840,7 +838,7 @@ final class RawPathSearch {
     }
 
     /** 检查粗路径是否进入已确认结构的禁行范围。 */
-    static boolean hasCoarseStructureConflict(List<BlockPos> path, int step) {
+    static boolean hasCoarseStructureConflict(List<BlockPos> path) {
         if (path == null || path.size() < 2) return false;
         int radius = ObstacleJudge.planningRoadRadius();
         for (int i = 1; i < path.size(); i++) {
@@ -848,7 +846,7 @@ final class RawPathSearch {
             BlockPos current = path.get(i);
             if (previous == null || current == null) continue;
             if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    previous, current, radius, step)) {
+                    previous, current, radius)) {
                 return true;
             }
         }

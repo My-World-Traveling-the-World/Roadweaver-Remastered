@@ -27,7 +27,7 @@ final class MountainApproachBend {
         int width = settings.roadAppearance().roadWidth();
         var line = proposal(start, goal, width, GradeCap.riseStations(GradeCap.current()), terrain);
         if (line.isEmpty() || !RawPathSearch.allowedByCorridor(config, line)
-                || !CoarseHeightAwarePlanner.clearsBuildings(line, 1)) return null;
+                || !CoarseHeightAwarePlanner.clearsBuildings(line)) return null;
         var box = Bounds.around(line, 0, 1);
         var trees = ObstacleJudge.planningTreeMask(level, box.minX(), box.minZ(), box.maxX(), box.maxZ(),
                 ObstacleJudge.planningRoadRadius());

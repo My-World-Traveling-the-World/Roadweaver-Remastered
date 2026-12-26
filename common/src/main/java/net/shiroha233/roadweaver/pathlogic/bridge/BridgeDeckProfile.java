@@ -51,17 +51,17 @@ public final class BridgeDeckProfile {
                 Math.max(configuredRamps, leftDifference));
         int rightRamps = Math.min(MAX_ADAPTIVE_RAMP_SEGMENTS,
                 Math.max(configuredRamps, rightDifference));
-        int left = Math.max(0, safeStart - leftRamps);
-        int right = Math.min(profile.length - 1, safeEnd + rightRamps);
-        for (int i = left; i < safeStart; i++) {
-            double progress = (i - left + 1D) / (safeStart - left + 1D);
-            profile[i] = (int) Math.round(original[left]
-                    + (profile[safeStart] - original[left]) * progress);
-        }
-        for (int i = safeEnd + 1; i <= right; i++) {
-            double progress = (right - i + 1D) / (right - safeEnd + 1D);
-            profile[i] = (int) Math.round(original[right]
-                    + (profile[safeEnd] - original[right]) * progress);
+        // 从引道外最后一个原高程站开始插值，窗口贴到路线端点时保留端高。
+        rampFromBank(profile, Math.max(0, safeStart - leftRamps - 1), safeStart);
+        rampFromBank(profile, Math.min(profile.length - 1, safeEnd + rightRamps + 1), safeEnd);
+    }
+
+    private static void rampFromBank(int[] profile, int bank, int deck) {
+        int direction = Integer.compare(deck, bank);
+        int length = Math.abs(deck - bank);
+        int rise = profile[deck] - profile[bank];
+        for (int distance = 1; distance < length; distance++) {
+            profile[bank + direction * distance] = profile[bank] + (int) Math.round(rise * (distance / (double) length));
         }
     }
 

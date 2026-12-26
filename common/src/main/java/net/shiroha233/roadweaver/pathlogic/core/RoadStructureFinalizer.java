@@ -138,13 +138,6 @@ final class RoadStructureFinalizer {
             rd = recovered.get() == null ? closed : recovered.get();
         }
 
-        /** 闭洞与建筑停铺共用完整稿复验，允许二者在同一条路上组合。 */
-        private boolean buildableWater(RoadData candidate) {
-            return !ConnectionDeletionService.shouldAbort(level, connection)
-                    && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
-                    && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe();
-        }
-
         private void logCollision(int attempt, FinalRoadStructureValidator.Collision collision) {
             LOGGER.error("【最终施工体积与保护区域相交，拒绝当前产物】 " + "RoadWeaver rejected finalized construction volume {} -> {} reason={} "
                             + "attempt={} segment={} kind={} pos={} y={}..{} owner={} box={}",
@@ -284,7 +277,16 @@ final class RoadStructureFinalizer {
             refreshPlanningSnapshot(candidate);
             RoadData gapped = FinalRoadStructureValidator.retainConstructionGaps(
                     level, connection, candidate, cache, streams);
-            return gapped != null && buildableWater(gapped) ? gapped : null;
+            if (gapped == null || ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            var water = FinalRoadWaterValidator.validate(level, gapped, cache, streams);
+            if (!water.safe()) {
+                if (!FinalRoadWaterValidator.canRetainProtectedGap(water)) return null;
+                gapped = FinalRoadWaterValidator.retainProtectedGaps(level, gapped, cache, streams);
+                // 新增水域缺口会改变邻站对角铺面，结构占地也按同一候选复验。
+                if (gapped == null || !FinalRoadStructureValidator.validate(level, connection, gapped, cache, streams).safe())
+                    return null;
+            }
+            return RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache) ? gapped : null;
         }
 
         private void refreshPlanningSnapshotIfNeeded() {

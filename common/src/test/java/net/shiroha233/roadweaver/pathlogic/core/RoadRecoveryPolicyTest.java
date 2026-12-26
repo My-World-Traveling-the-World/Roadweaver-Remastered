@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import net.shiroha233.roadweaver.util.RouteFailureScope;
+import net.shiroha233.roadweaver.util.RouteFailureScope.Reason;
 
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
@@ -25,6 +26,24 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RoadRecoveryPolicyTest {
+    @Test
+    void candidateFailureKeepsMissingInputEvenAfterAnotherEntranceTimesOutOrConflicts() {
+        var conflict = new ProfileConflict.Rejected(new ProfileConflict(
+                ProfileConflict.Reason.LOCKED_HEIGHT, 4, 2, 68, 65));
+        try (var scope = RouteFailureScope.open()) {
+            var failures = new RoadCandidateFailures();
+            failures.record(Reason.NO_FEASIBLE, conflict);
+            failures.record(Reason.MISSING_INPUT, null);
+            failures.record(Reason.DEADLINE, conflict);
+            failures.finish();
+            assertEquals(Reason.MISSING_INPUT, RouteFailureScope.reason(null));
+        }
+        var failures = new RoadCandidateFailures();
+        failures.record(Reason.NO_FEASIBLE, conflict);
+        failures.record(Reason.NO_FEASIBLE, conflict);
+        assertSame(conflict, assertThrows(ProfileConflict.Rejected.class, failures::finish));
+    }
+
     @Test
     void firstProfileFailureRetainsBuildableSectionsAndTheirSpansInBothDirections() {
         for (boolean reverse : new boolean[]{false, true}) {

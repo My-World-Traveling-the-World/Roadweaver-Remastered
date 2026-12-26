@@ -16,9 +16,9 @@ config -> pathfinding 8
 decoration -> compat 16
 decoration -> core 1
 decoration -> util 5
-generation -> core 2
+generation -> core 1
 generation -> pathfinding 2
-generation -> pathlogic 7
+generation -> pathlogic 3
 generation -> planning 2
 generation -> route 8
 generation -> runtime 1

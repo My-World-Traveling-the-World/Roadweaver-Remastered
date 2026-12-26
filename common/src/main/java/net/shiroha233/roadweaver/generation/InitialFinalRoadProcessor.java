@@ -8,21 +8,19 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
 import net.shiroha233.roadweaver.generation.InitialRoutePersistOps.FinalChecks;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 一次单路终验持有自己的采样缓存和检查入口，批次存储及结果回写由调用方处理。 */
@@ -43,32 +41,54 @@ final class InitialFinalRoadProcessor {
         this.automatic = automatic;
     }
 
-    /** 各阶段顺序交接同一候选，普通拒绝返回空道路，异常沿原调用传播并清理本路缓存。 */
+    /** 改写失败时优先保留已验收原路，定稿结束后清理单路缓存。 */
     FinalRoadWork process(RoadData connectedRoad, Map<PlannedPathKey, RoadData> originalsByEdge,
             Set<Long> refinedRoadFingerprints) {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
         try (var failure = RouteFailureScope.open();
                 var scope = ConfigService.useRouteSettings(settings);
                 var columns = level == null ? null : OriginalColumnReadScope.open(level)) {
-            RoadData road = connectedRoad;
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
-            road = repairMergedRoad(road, original, connectedRoad, refinedRoadFingerprints);
             var publication = new PublicationChecks(original);
-            road = publicationCandidate(road, publication);
-            if (road != null) road = acceptWater(road, publication);
-            if (road != null) road = acceptStructures(road, publication);
-            if (road != null) road = finalizeRoles(road, publication, connectedRoad);
-            return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road == null ? connectedRoad : road), road);
+            RoadData road = finishCandidate(connectedRoad, publication, refinedRoadFingerprints);
+            return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), road);
         } finally {
             roadsideCache.clear();
             DetailedRoadGenerationStats.logRouteTiming();
         }
     }
 
-    /** 合并改写先完成施工修复，再按实际剖面重整跨度，已精修实例沿用既有结果。 */
-    private RoadData repairMergedRoad(RoadData road, RoadData original, RoadData connectedRoad,
+    private RoadData finishCandidate(RoadData connectedRoad, PublicationChecks publication,
             Set<Long> refinedRoadFingerprints) {
-        road = ProtectedGapEvaluator.retainWallBiomeGaps(road);
+        try {
+            RoadData road = repairMergedRoad(connectedRoad, publication.original, refinedRoadFingerprints);
+            road = publicationCandidate(road, publication);
+            if (road == null) return null;
+            road = acceptWater(road, publication);
+            if (road == null) return null;
+            road = acceptStructures(road, publication);
+            if (road == null) return null;
+            if (road.hasProtectedGap() && publication.canFallback(road)
+                    && InitialRoutePersistOps.leavesFewerGaps(publication.original, road)) {
+                InitialGenManager.LOGGER.info("【合路新增施工缺口，保留更连通的原路】 owners={}->{}",
+                        road.ownerA2dKey(), road.ownerB2dKey());
+                road = publication.original;
+            }
+            return finalizeRoles(road, publication, connectedRoad);
+        } catch (RuntimeException failure) {
+            var reason = RouteFailureScope.classify(failure);
+            if (!publication.canFallback(connectedRoad)) throw failure;
+            InitialGenManager.LOGGER.warn("【合路定稿异常，恢复已验收原路】 owners={}->{} reason={}",
+                    connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey(), reason, failure);
+            RoadPlanConsistencyService.prepareTunnelRoles(level, publication.original, roadsideCache);
+            return publication.original;
+        }
+    }
+
+    /** 合并改写先完成施工修复，再按实际剖面重整跨度，已精修实例沿用既有结果。 */
+    private RoadData repairMergedRoad(RoadData connectedRoad, RoadData original,
+            Set<Long> refinedRoadFingerprints) {
+        RoadData road = ProtectedGapEvaluator.retainWallBiomeGaps(connectedRoad);
         // 原路已经通过正式验收。合并结果与自身相同只证明去重没有修改，不能免掉复验。
         boolean alreadyRefined = road == connectedRoad && refinedRoadFingerprints.contains(
                 RoadShardStorage.computeFingerprint(connectedRoad));
@@ -117,8 +137,7 @@ final class InitialFinalRoadProcessor {
         if (!validation.valid() && RoadDataValidator.isRepairableHeightStep(validation)) {
             int repairedIndex = validation.index();
             RoadData smoothed = RoadDataValidator.repairFinalHeightSteps(road, level, roadsideCache);
-            if (smoothed != road && net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator
-                    .hasBuildableConstructionHeight(smoothed, level, roadsideCache)) {
+            if (smoothed != road && RoadPathCalculator.hasBuildableConstructionHeight(smoothed, level, roadsideCache)) {
                 road = smoothed;
                 validation = publication.validate(road);
                 InitialGenManager.LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
@@ -209,24 +228,18 @@ final class InitialFinalRoadProcessor {
             structureValidation = FinalRoadStructureValidator.ValidationResult.success();
         }
         if (!structureValidation.safe()) {
-            var connection = new StructureConnection(
-                    PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
-                    PlanningUtils.posFrom2dKey(road.ownerB2dKey()), ConnectionStatus.GENERATING);
-            // 合路后也按实际碰撞停铺普通站，不能重新套用仅限内部非端点建筑的旧兜底。
-            RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
-                    level, connection, road, roadsideCache, streams);
-            if (gapped == null) {
-                gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                        level, connection, road, roadsideCache, streams);
-            }
+            // 合并后的普通路和桥隧共用碰撞收集。接坡可能改变涉水列，重新检查实际铺面。
+            RoadData gapped = checks.structureRecovery().apply(road);
             if (gapped != null) {
-                FinalRoadStructureValidator.ValidationResult gapValidation = checks.structure().apply(gapped);
-                // 留缺口会降低接坡；结构安全不能代替水域安全。
-                if (gapValidation.safe() && checks.water().apply(gapped).safe()) {
-                    InitialGenManager.LOGGER.warn("【初始路网校验后保留已确认建筑的保护缺口】 " + "RoadWeaver retained verified-building protection gaps after initial network junction validation owners={} -> {}",
-                            road.ownerA2dKey(), road.ownerB2dKey());
-                    road = gapped;
-                    structureValidation = gapValidation;
+                RoadData accepted = acceptWater(gapped, publication);
+                if (accepted != null) {
+                    var gapValidation = checks.structure().apply(accepted);
+                    if (gapValidation.safe()) {
+                        road = accepted;
+                        structureValidation = gapValidation;
+                        InitialGenManager.LOGGER.warn("【开局合路保留碰撞外的可施工路段】 owners={}->{}",
+                                road.ownerA2dKey(), road.ownerB2dKey());
+                    }
                 }
             }
         }
@@ -250,7 +263,8 @@ final class InitialFinalRoadProcessor {
                 level, road, roadsideCache, streams,
                 automatic ? candidate -> checks.structure().apply(candidate).safe() : null,
                 appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
-        var finalValidation = publication.validate(road);
+        var finalized = road;
+        var finalValidation = publication.validate(finalized);
         if (!finalValidation.valid()) {
             InitialGenManager.LOGGER.warn("【桥隧断面调整未通过最终发布检查，沿用已终验方案】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), finalValidation.reason(), finalValidation.index(),
@@ -265,13 +279,9 @@ final class InitialFinalRoadProcessor {
                 road = publication.original;
             }
         }
-        if (road.spans().stream().noneMatch(span -> span.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL)) {
-            return road;
+        if (road != finalized) {
+            RoadPlanConsistencyService.prepareTunnelRoles(level, road, roadsideCache);
         }
-        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, road,
-                net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.withCachedSurface(
-                        roadsideCache.getAccurateSampler(level)::cachedWorldSurfaceWg,
-                        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.originalGround(level)));
         return road;
     }
 }

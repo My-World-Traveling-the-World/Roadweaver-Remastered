@@ -232,7 +232,7 @@ final class MountainSwitchbackPlanner {
                 int nextX = terminal ? goal.getX() : current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = terminal ? goal.getZ() : current.z() + DIRECTIONS[direction][1] * step;
                 var nextColumn = columns.neighbor(nextX, nextZ);
-                if (nextColumn == null || column.blocksEdge(nextColumn, neighbor, roadRadius, step)) continue;
+                if (nextColumn == null || column.blocksEdge(nextColumn, neighbor, roadRadius)) continue;
                 double nextCost = current.cost() + movementCost(current, currentPos, nextColumn.position,
                         direction, corridor, config, step, columns.diagonalStepLength, currentStability,
                         nextColumn.waterPenalty, nextColumn.deviation);
@@ -496,12 +496,12 @@ final class MountainSwitchbackPlanner {
             return stability;
         }
 
-        private boolean blocksEdge(ContourColumn destination, int neighbor, int radius, int step) {
-            if (destination.blocked) return true;
+        private boolean blocksEdge(ContourColumn destination, int neighbor, int radius) {
+            if (blocked || destination.blocked) return true;
             int bit = 1 << neighbor;
             if ((checkedEdges & bit) == 0) {
                 // 同一出发列的八个方向和离网终点分别保留检查结果。
-                if (PathfindingHelper.edgeIntersectsPlanningObstacle(position, destination.position, radius, step)) {
+                if (PathfindingHelper.edgeIntersectsPlanningObstacle(position, destination.position, radius)) {
                     blockedEdges |= bit;
                 }
                 checkedEdges |= bit;

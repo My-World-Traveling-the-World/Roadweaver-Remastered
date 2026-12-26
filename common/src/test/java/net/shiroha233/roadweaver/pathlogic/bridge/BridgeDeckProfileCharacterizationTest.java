@@ -20,6 +20,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BridgeDeckProfileCharacterizationTest {
 
     @Test
+    void fixedBridgeRampJoinsTheUntouchedSlopeOnBothBanks() {
+        int[] profile = {64, 65, 66, 67, 68, 69, 69, 68, 67, 66, 65, 64};
+        int[] original = profile.clone();
+        BridgeDeckProfile.applyFixedRange(profile, 5, 6, 69, 2);
+        assertArrayEquals(original, profile, "已有可走的岸坡不能因重算产生两格台阶");
+        BridgeDeckProfile.applyFixedRange(profile, 5, 6, 70, 2);
+        assertEquals(70, profile[5]);
+        assertEquals(70, profile[6]);
+        assertEquals(64, profile[0]);
+        assertEquals(64, profile[11]);
+        // 高水位时配置窗口较短，但窗口外的岸高仍是插值锚点。
+        assertEquals(67, profile[3]);
+        assertEquals(67, profile[8]);
+    }
+
+    @Test
     void minimumDeckUsesWaterHeightWhenWaterIsKnown() {
         assertEquals(72, BridgeDeckProfile.minimumDeckY(70, 60, 61, 2));
     }

@@ -43,33 +43,27 @@ public final class PathfindingHelper {
         return Math.floorDiv(v, gridSize) * gridSize;
     }
 
-    /** 边采样共用相同几何，不同候选在调用端决定所需的保护判据。 */
-    public static boolean edgeIntersectsPlanningObstacle(BlockPos from, BlockPos to,
-                                                         int horizontalClearance,
-                                                         int step) {
-        return edgeIntersectsPlanningObstacle(from, to, step,
+    /** 逐列检查整条边，包括接点与没有内点的短边。 */
+    public static boolean edgeIntersectsPlanningObstacle(BlockPos from, BlockPos to, int horizontalClearance) {
+        return edgeIntersectsPlanningObstacle(from, to,
                 probe -> StructureAvoidanceService.shouldAvoidPlanning(probe, horizontalClearance));
     }
 
-    /** 边采样共用相同几何，不同候选在调用端决定所需的保护判据。 */
     public static boolean edgeIntersectsPlanningObstacle(BlockPos from, BlockPos to,
-            int step, java.util.function.Predicate<BlockPos> blocked) {
-        if (from == null || to == null) return false;
-        double horizontal = Math.hypot(to.getX() - from.getX(), to.getZ() - from.getZ());
-        if (horizontal < 0.001D) return false;
-        int safeStep = Math.max(1, Math.min(step, 2));
-        int samples = Math.max(1, (int) Math.ceil(horizontal / safeStep));
+            java.util.function.Predicate<BlockPos> blocked) {
+        if (blocked.test(from)) return true;
+        int dx = to.getX() - from.getX();
+        int dy = to.getY() - from.getY();
+        int dz = to.getZ() - from.getZ();
+        int samples = Math.max(Math.abs(dx), Math.abs(dz));
+        // 同列的不同高度交给竖向体积规则；此处只检查它的两个接点。
         for (int sample = 1; sample < samples; sample++) {
             double t = sample / (double) samples;
-            BlockPos probe = new BlockPos(
-                    (int) Math.round(from.getX() + (to.getX() - from.getX()) * t),
-                    (int) Math.round(from.getY() + (to.getY() - from.getY()) * t),
-                    (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * t));
-            if (blocked.test(probe)) {
-                return true;
-            }
+            var probe = new BlockPos(from.getX() + (int) Math.round(dx * t),
+                    from.getY() + (int) Math.round(dy * t), from.getZ() + (int) Math.round(dz * t));
+            if (blocked.test(probe)) return true;
         }
-        return false;
+        return !from.equals(to) && blocked.test(to);
     }
 
     public static int calculateTerrainStability(PathTerrainField terrain, BlockPos pos, int y, int step) {

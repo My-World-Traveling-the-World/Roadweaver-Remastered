@@ -8,8 +8,8 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 
 /** 线程局部状态随尝试关闭，成功候选不携带此前试算的拒绝原因。 */
 public final class RouteFailureScope implements AutoCloseable {
-    /** 后列原因优先保留，缺输入或预算停止不能被旧的剖面见证覆盖成确定无解。 */
-    public enum Reason { NONE, NO_FEASIBLE, SEARCH_EXHAUSTED, TRIAL_LIMIT, SEARCH_LIMIT, MISSING_INPUT, DEADLINE, ERROR }
+    /** 后列原因优先保留。有候选等地形补齐时，批次应保留补采后的重试资格。 */
+    public enum Reason { NONE, NO_FEASIBLE, SEARCH_EXHAUSTED, TRIAL_LIMIT, SEARCH_LIMIT, DEADLINE, MISSING_INPUT, ERROR }
 
     private static final ThreadLocal<RouteFailureScope> ACTIVE = new ThreadLocal<>();
     private final RouteFailureScope previous;

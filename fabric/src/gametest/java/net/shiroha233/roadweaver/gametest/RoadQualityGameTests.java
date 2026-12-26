@@ -277,8 +277,13 @@ public final class RoadQualityGameTests implements FabricGameTest {
                 || !level.isEmptyBlock(natural) || !level.getBlockState(natural.above(4)).is(Blocks.STONE)) {
             helper.fail("必需净空应清除，净空之外的土方应保留");
         }
-        // 削平开关独立于保护块开关，开启后可以清理安全的自然凸起。
+        // 额外清障关闭时仍可通行，削平选项只在开启额外清障后处理净空以上的自然凸起。
         config.roadAppearance().setBumpCutEnabled(true);
+        if (!AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(natural), null, config)
+                || !level.getBlockState(natural.above(4)).is(Blocks.STONE)) {
+            helper.fail("关闭额外清障时只能清理必需净空");
+        }
+        config.roadAppearance().setForcedClearProtected(true);
         if (!AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(natural), null, config)
                 || !level.isEmptyBlock(natural.above(4))
                 || !level.getBlockState(protectedColumn.above(2)).is(Blocks.BEDROCK)) {

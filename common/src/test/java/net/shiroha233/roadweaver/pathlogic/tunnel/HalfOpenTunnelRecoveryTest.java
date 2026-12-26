@@ -60,6 +60,24 @@ final class HalfOpenTunnelRecoveryTest {
     }
 
     @Test
+    void aWetTunnelAtAnOrdinaryAnchorClosesWithoutChangingItsGrade() {
+        var original = shelf();
+        var center = original.roadSegmentList().get(30).middlePos();
+        var spans = new java.util.ArrayList<>(original.spans());
+        spans.add(new RoadSpan(center, center, SpanType.JUNCTION_ANCHOR));
+        var road = new RoadData(original.width(), original.roadType(), original.materials(), original.slabMaterials(),
+                original.roadSegmentList(), spans, original.targetY(), original.ownerA2dKey(), original.ownerB2dKey());
+        var context = context(hiddenWater(road), Blocks.WATER.defaultBlockState());
+        assertFalse(RoadConstructionVolumePlanner.visit(road, context, volume -> true));
+        var closed = HalfOpenTunnelRecovery.recover(road, context,
+                candidate -> RoadConstructionVolumePlanner.visit(candidate, context, volume -> true));
+        assertNotSame(road, closed);
+        assertEquals(0, closed.roadSegmentList().get(30).openTunnelSide());
+        assertEquals(road.targetY(), closed.targetY());
+        assertEquals(road.spans(), closed.spans());
+    }
+
+    @Test
     void aDryShelfOrOldGlassDoesNotCreateARecoveryCandidate() {
         var road = shelf();
         for (var state : List.of(Blocks.STONE.defaultBlockState(), Blocks.BLUE_STAINED_GLASS.defaultBlockState())) {

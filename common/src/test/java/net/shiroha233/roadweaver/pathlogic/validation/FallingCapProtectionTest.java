@@ -33,14 +33,14 @@ final class FallingCapProtectionTest {
                 GRAVEL, Blocks.GRAVEL.defaultBlockState()));
         assertTrue(FinalRoadStructureValidator.validate(snapshot, ROAD, rock).safe(),
                 "未挖除的天然岩盖托住沙砾，终验不应制造缺口或触发局修");
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, ROAD, rock));
+        assertSame(ROAD, FinalRoadStructureValidator.retainConstructionGaps(snapshot, ROAD, rock));
 
         var open = context(Map.of(GRAVEL, Blocks.GRAVEL.defaultBlockState()));
         assertFalse(FinalRoadStructureValidator.validate(snapshot, ROAD, open).safe(),
                 "移除岩盖后仍须保护会随清顶移除的结构沙砾");
         assertFalse(FinalRoadStructureValidator.validate(snapshot, ROAD, context(Map.of())).safe(),
                 "尚未落地的模板沙砾不能因噪声列为空而失去保护");
-        var gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, ROAD, open);
+        var gapped = FinalRoadStructureValidator.retainConstructionGaps(snapshot, ROAD, open);
         assertNotNull(gapped, "可隔离的落块冲突只影响当前普通站");
         assertTrue(gapped.spans().stream().anyMatch(span -> span.type() == SpanType.PROTECTED_GAP));
         assertTrue(FinalRoadStructureValidator.validate(snapshot, gapped, open).safe());
@@ -76,7 +76,7 @@ final class FallingCapProtectionTest {
         var blocked = ROAD.roadSegmentList().get(1).middlePos();
         var snapshot = FootprintStructureFixture.snapshot(blocked);
         assertFalse(FinalRoadStructureValidator.validate(snapshot, ROAD, context(Map.of())).safe());
-        var gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, ROAD, context(Map.of()));
+        var gapped = FinalRoadStructureValidator.retainConstructionGaps(snapshot, ROAD, context(Map.of()));
         assertNotNull(gapped, "第一个内部站仍可隔离，不能因两站缓冲规则丢掉整路");
         assertEquals(blocked, gapped.spans().getFirst().start());
         assertEquals(blocked, gapped.spans().getFirst().end());
@@ -94,7 +94,7 @@ final class FallingCapProtectionTest {
         var conflict = FinalRoadStructureValidator.validate(snapshot, road, terrain);
         assertFalse(conflict.safe());
         assertEquals(1, conflict.collision().segmentIndex());
-        var gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, terrain);
+        var gapped = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, terrain);
         assertNotNull(gapped, "村口实墙仍受保护，第一内部站应能单独停铺");
         assertEquals(centers.get(1), gapped.spans().getFirst().start());
         assertEquals(centers.get(1), gapped.spans().getFirst().end());
@@ -104,12 +104,12 @@ final class FallingCapProtectionTest {
     @Test
     void endpointAndLongBuildingGapsKeepTheUnblockedPavement() {
         var endpoint = FootprintStructureFixture.snapshot(ROAD.roadSegmentList().getFirst().middlePos());
-        var endpointGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(endpoint, ROAD, context(Map.of()));
+        var endpointGap = FinalRoadStructureValidator.retainConstructionGaps(endpoint, ROAD, context(Map.of()));
         assertNotNull(endpointGap, "普通路入口停铺不能升级为整路拒收");
         assertTrue(FinalRoadStructureValidator.validate(endpoint, endpointGap, context(Map.of())).safe());
         var many = FootprintStructureFixture.buildings(
                 ROAD.roadSegmentList().subList(2, 10).stream().map(RoadSegmentPlacement::middlePos).toList());
-        var longerGap = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(many, ROAD, context(Map.of()));
+        var longerGap = FinalRoadStructureValidator.retainConstructionGaps(many, ROAD, context(Map.of()));
         assertNotNull(longerGap, "碰撞超过四分之一路长时，仍须保留剩下可施工的部分");
         assertTrue(FinalRoadStructureValidator.validate(many, longerGap, context(Map.of())).safe());
     }
@@ -127,7 +127,7 @@ final class FallingCapProtectionTest {
             var conflict = FinalRoadStructureValidator.validate(snapshot, road, terrain);
             assertFalse(conflict.safe(), "终验须先确认村庄墙脚的真实碰撞");
             assertEquals(reverse ? centers.size() - 1 : 0, conflict.collision().segmentIndex());
-            var candidate = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, terrain);
+            var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, terrain);
             assertNotNull(candidate, "端点所属村庄的墙脚不能让整条普通路消失");
             assertTrue(FinalRoadStructureValidator.validate(snapshot, candidate, terrain).safe());
             var written = new java.util.HashSet<Integer>();
@@ -147,7 +147,7 @@ final class FallingCapProtectionTest {
                 centers.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList(),
                 List.of(), centers.stream().map(BlockPos::getY).toList(), 1L, 2L);
         var snapshot = FootprintStructureFixture.buildings(centers.subList(20, 61));
-        var candidate = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, road, context(Map.of()));
+        var candidate = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, context(Map.of()));
         assertNotNull(candidate, "停铺按真实碰撞决定，24站数量门槛不能丢掉其余60站");
         assertEquals(centers.get(20), candidate.spans().getFirst().start());
         assertEquals(centers.get(60), candidate.spans().getFirst().end());
@@ -158,7 +158,7 @@ final class FallingCapProtectionTest {
     void aFullyBlockedRouteHasNoPavementToRetain() {
         var centers = ROAD.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var snapshot = FootprintStructureFixture.buildings(centers);
-        assertNull(FinalRoadStructureValidator.retainLocalizedSurfaceGaps(snapshot, ROAD, context(Map.of())));
+        assertNull(FinalRoadStructureValidator.retainConstructionGaps(snapshot, ROAD, context(Map.of())));
     }
 
     @Test

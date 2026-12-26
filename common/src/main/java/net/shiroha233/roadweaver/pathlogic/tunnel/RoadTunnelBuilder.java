@@ -16,7 +16,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import org.slf4j.Logger;
@@ -102,8 +101,8 @@ public final class RoadTunnelBuilder {
         var profile = request.profile();
         boolean externalJunction = request.externalJunction();
         Span span = PlannedSectionBuilder.findSpan(road == null ? null : road.spans(), centers, segmentIndex);
-        boolean junction = externalJunction || PlannedSectionBuilder.isInSpan(road == null ? null : road.spans(), centers,
-                segmentIndex, SpanType.TUNNEL_JUNCTION);
+        boolean junction = externalJunction || PlannedSectionBuilder.isTunnelJunction(road == null ? null : road.spans(), centers,
+                segmentIndex);
         if (span == null && junction) {
             span = new Span(Math.max(0, segmentIndex - 1), Math.min(centers.size() - 1, segmentIndex + 1));
         }

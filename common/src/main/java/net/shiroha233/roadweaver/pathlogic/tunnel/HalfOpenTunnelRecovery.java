@@ -71,7 +71,9 @@ public final class HalfOpenTunnelRecovery {
         for (int i = 0; i < stations.size(); i++) {
             var station = stations.get(i);
             if (station.openTunnelSide() == 0 || !masks.tunnelAt(i)
-                    || masks.protectedGapAt(i) || masks.networkReuseAt(i) || masks.junctionAt(i)) continue;
+                    || masks.protectedGapAt(i) || masks.networkReuseAt(i)) continue;
+            // 普通接点只锁高程。只有实际按隧道路口施工的站不需要闭合挂壁断面。
+            if (PlannedSectionBuilder.isTunnelJunction(road.spans(), centers, i)) continue;
             var section = PlannedSectionBuilder.plannedSection(station, i, centers, profile, i);
             if (section == null || !TunnelConstructionVolumes.scenic(section, context.blockAt(), false, roof)) continue;
             revised.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), station.steepGrade()));

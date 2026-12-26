@@ -81,9 +81,9 @@ final class CoarseHeightAwarePlanner {
     }
 
     /** 有了桥面草图后仍要复查，接水时抬高的站也可能进入保护带。 */
-    static boolean clearsBuildings(List<BlockPos> path, int step) {
+    static boolean clearsBuildings(List<BlockPos> path) {
         int radius = ObstacleJudge.planningRoadRadius();
-        return reconstructedIsClear(path, pos -> blocksBuilding(pos, radius), step);
+        return reconstructedIsClear(path, pos -> blocksBuilding(pos, radius));
     }
 
     /** 复用圆内粗地形补足接坡长度，先从低处展开，防止先贴住高位村口再倒推不够长的坡。 */
@@ -379,7 +379,7 @@ final class CoarseHeightAwarePlanner {
         private List<BlockPos> acceptCandidate(Node current) {
             var path = reconstruct(current, goalX, goalY, goalZ);
             // 回推的高度可能比粗格点高，发布候选前按真实草图高程重验同一保护。
-            if (quantization != 0 && !reconstructedIsClear(path, blocks, step)) return null;
+            if (quantization != 0 && !reconstructedIsClear(path, blocks)) return null;
             if (tried == null) return path;
             // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
             if (tried.contains(path)) return null;
@@ -499,8 +499,7 @@ final class CoarseHeightAwarePlanner {
 
                 BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
                 // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
-                boolean obstacle = (avoidBuildings && blocks.test(nextPos))
-                        || PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, step, blocks);
+                boolean obstacle = PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, blocks);
                 if (avoidBuildings && obstacle) continue;
                 double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
 
@@ -538,10 +537,10 @@ final class CoarseHeightAwarePlanner {
     }
 
     private static boolean reconstructedIsClear(List<BlockPos> path,
-            java.util.function.Predicate<BlockPos> blocks, int step) {
+            java.util.function.Predicate<BlockPos> blocks) {
         for (int i = 1; i < path.size(); i++) {
-            if (blocks.test(path.get(i)) || PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    path.get(i - 1), path.get(i), step, blocks)) return false;
+            if (PathfindingHelper.edgeIntersectsPlanningObstacle(
+                    path.get(i - 1), path.get(i), blocks)) return false;
         }
         return true;
     }
