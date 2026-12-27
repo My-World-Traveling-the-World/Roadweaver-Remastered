@@ -17,35 +17,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class InitialTaskSubmissionsTest {
     @Test
-    void backgroundWaitsBeforeSubmittingTheNextSharedBridge() {
-        var events = new ArrayList<Integer>();
-        var results = InitialTaskSubmissions.submit(3, true, index -> {
-            events.add(index + 1);
-            var task = new CompletableFuture<Integer>() {
-                @Override public Integer get() throws InterruptedException, ExecutionException {
-                    events.add(-index - 1);
-                    return super.get();
+    void entireWaveRunsWhileTheFirstRouteIsStillWaiting() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(4);
+        var releaseFirst = new java.util.concurrent.CountDownLatch(1);
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            try {
+                var results = InitialTaskSubmissions.submit(4, index -> workers.submit(() -> {
+                    started.countDown();
+                    if (index == 0) releaseFirst.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return index;
+                }));
+                assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                for (int i = 1; i < results.size(); i++) {
+                    assertEquals(i, results.get(i).get(5, java.util.concurrent.TimeUnit.SECONDS));
                 }
-            };
-            if (index == 1) task.completeExceptionally(new IllegalArgumentException("单路失败"));
-            else task.complete(index);
-            return task;
-        });
-        assertEquals(List.of(1, -1, 2, -2, 3), events);
-        assertTrue(results.get(1).isCompletedExceptionally());
-        assertEquals(2, results.getLast().join());
+                assertFalse(results.getFirst().isDone());
+                releaseFirst.countDown();
+                assertEquals(0, results.getFirst().get());
+            } finally {
+                releaseFirst.countDown();
+            }
+        }
     }
 
     @Test
-    void cancellationStopsFurtherBackgroundSubmissions() {
-        var submitted = new ArrayList<Integer>();
-        assertThrows(java.util.concurrent.CancellationException.class, () -> InitialTaskSubmissions.submit(3, true, index -> {
-            submitted.add(index);
-            var task = new CompletableFuture<Void>();
-            task.cancel(true);
-            return task;
-        }));
-        assertEquals(List.of(0), submitted);
+    void failedRouteStillAllowsIndependentWorkInTheSameWave() {
+        var results = InitialTaskSubmissions.submit(3, index -> index == 1
+                ? CompletableFuture.<Integer>failedFuture(new IllegalArgumentException("单路失败"))
+                : CompletableFuture.completedFuture(index));
+        assertEquals(0, results.getFirst().join());
+        assertTrue(results.get(1).isCompletedExceptionally());
+        assertEquals(2, results.getLast().join());
     }
 
     @ParameterizedTest
@@ -71,7 +73,7 @@ class InitialTaskSubmissionsTest {
         var completed = CompletableFuture.completedFuture("已完成");
         var pending = new CompletableFuture<String>();
         Throwable failure = fatal ? new AssertionError("提交失败") : new RejectedExecutionException("线程池拒绝");
-        Throwable thrown = assertThrows(failure.getClass(), () -> InitialTaskSubmissions.submit(3, false, index -> {
+        Throwable thrown = assertThrows(failure.getClass(), () -> InitialTaskSubmissions.submit(3, index -> {
             if (index == 0) return completed;
             if (index == 1) return pending;
             if (failure instanceof Error error) throw error;
@@ -86,7 +88,7 @@ class InitialTaskSubmissionsTest {
     void successfulSubmissionKeepsOrderAndLeavesPendingTasksForTheCollector() {
         var first = new CompletableFuture<String>();
         var second = new CompletableFuture<String>();
-        var result = InitialTaskSubmissions.submit(2, false, index -> index == 0 ? first : second);
+        var result = InitialTaskSubmissions.submit(2, index -> index == 0 ? first : second);
         assertEquals(List.of(first, second), result);
         assertFalse(first.isCancelled());
         assertFalse(second.isCancelled());

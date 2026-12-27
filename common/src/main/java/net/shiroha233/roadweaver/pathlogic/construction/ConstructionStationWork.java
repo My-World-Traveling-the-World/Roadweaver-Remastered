@@ -107,9 +107,10 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         var middlePositions = inputs.middlePositions();
         BlockPos middle = middlePositions.get(i);
         boolean centerOwned = contains(inputs.currentChunk(), middle);
+        boolean localPavement = centerOwned;
         boolean bridge = inputs.bridgeEnabled() && inputs.isBridge()[i];
         if (!centerOwned && !bridge) {
-            boolean localPavement = inputs.segments().get(i).positions().stream()
+            localPavement = inputs.segments().get(i).positions().stream()
                     .anyMatch(pos -> contains(inputs.currentChunk(), pos));
             if (!localPavement) {
                 // 洞壳索引属于当前施工事务，邻块站共用同一份定稿索引。
@@ -139,7 +140,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
             return;
         }
         if (!buildPavement(i)) return;
-
+        if (localPavement) state.markPaved();
         if (!centerOwned) return;
 
         // 路面已经铺好，路牌或灯位找不到可用地块时仍允许本站提交。
@@ -251,6 +252,11 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                         data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown", i, middle);
                 return;
             }
+        }
+        if (ownsDeck && !state.paved()) {
+            // 曲桥可能把本块的中线移到邻块，只按映射后确有甲板的区块报首块。
+            var deck = line == null ? seg.positions() : line.mapRoadPositions(seg.positions());
+            if (deck.stream().anyMatch(column -> contains(inputs.currentChunk(), column))) state.markPaved();
         }
         if (builtBridgeStations != null) builtBridgeStations.set(i);
     }

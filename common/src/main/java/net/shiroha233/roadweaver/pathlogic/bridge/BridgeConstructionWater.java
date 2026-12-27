@@ -1,6 +1,7 @@
 /* 文件职责：从世界生成器读取不受区块施工影响的桥面水体。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
+import java.util.function.LongToIntFunction;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
@@ -28,13 +29,22 @@ public interface BridgeConstructionWater {
     }
 
     static BridgeConstructionWater originalTerrain(ServerLevel level) {
-        var columns = originalColumns(level);
+        return originalTerrain(level, null);
+    }
+
+    /** 精采 WORLD_SURFACE_WG 是最高天然非空气方块的上一层，仅能排除整个判水区间均在其上的列。 */
+    static BridgeConstructionWater originalTerrain(ServerLevel level, LongToIntFunction firstAirY) {
+        var scope = OriginalColumnReadScope.active(level);
+        OriginalColumns columns = scope == null ? originalColumns(level) : scope::bridgeColumn;
         // 同一施工切片的曲桥、甲板与侧壳反复查询同列，生命周期随桥梁上下文结束。
         var retained = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<NoiseColumn>();
         return (column, deckY) -> {
-            // 高原河湖和悬湖同样可能淹到桥面，按实际噪声柱检查甲板上下水体。
-            int maxY = deckY + ScenicBridgeShell.SIDE_REACH;
             long key = CoordKeys.blockXz(column.getX(), column.getZ());
+            boolean aboveSurface = firstAirY != null && deckY >= firstAirY.applyAsInt(key);
+            if (scope != null) scope.recordBridgeCheck(aboveSurface);
+            if (aboveSurface) return false;
+            // 高原河湖、悬湖和地下水都可能淹到桥面，缺列或高度重叠时仍按实际噪声柱逐层检查。
+            int maxY = deckY + ScenicBridgeShell.SIDE_REACH;
             var blocks = retained.computeIfAbsent(key, ignored -> columns.get(column.getX(), column.getZ()));
             for (int y = deckY; y <= maxY; y++) {
                 if (blocks.getBlock(y).getFluidState().is(FluidTags.WATER)) return true;

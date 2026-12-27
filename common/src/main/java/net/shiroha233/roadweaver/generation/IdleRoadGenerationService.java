@@ -459,7 +459,7 @@ public final class IdleRoadGenerationService {
         if (active != null) {
             String state = RoadPlanningReadinessIndex.regionState(level, active.x(), active.z());
             if (!"READY".equals(state)) {
-                if ("FAILED".equals(state) && !InitialRoadContinuation.blocksPlanning(level, active)) {
+                if ("FAILED".equals(state)) {
                     RoadPlanningReadinessIndex.requestRegion(level, active.x(), active.z());
                 }
                 return false;
@@ -467,17 +467,10 @@ public final class IdleRoadGenerationService {
             window.activePlanningRegion = null;
         }
 
-        // 每个候选最多检查一次。与余路共用走廊的区域留给下一轮，独立区域仍可推进。
-        int candidates = window.planningRegions.size();
-        while (candidates-- > 0) {
+        while (!window.planningRegions.isEmpty()) {
             RadialRegionOrder.Region region = window.planningRegions.removeFirst();
             String state = RoadPlanningReadinessIndex.regionState(level, region.x(), region.z());
             if ("READY".equals(state)) continue;
-            if (InitialRoadContinuation.blocksPlanning(level, region)) {
-                window.planningRegions.addLast(region);
-                continue;
-            }
-
             // 五态 · GAMEPLAY_IDLE 节流:一条道路完成后,下一次低优先级区域
             // 规划至少间隔 runtimeRoadCompletionMinIntervalMs。闸关闭时把
             // region 放回队首并保持待命(不丢弃,region 状态机幂等)。
@@ -494,7 +487,7 @@ public final class IdleRoadGenerationService {
                     window.radiusChunks, window.planningRegions.size());
             return false;
         }
-        return window.planningRegions.isEmpty();
+        return true;
     }
 
     private static void resetPlanningRegions(IdleWindow window, int previousRadiusChunks, int radiusChunks) {

@@ -77,7 +77,7 @@ final class NoiseChunkHeightSampler {
         private final int[] oceanFloor = new int[AccurateHeightChunk.COLUMN_COUNT];
         private final int[] motionBlocking = new int[AccurateHeightChunk.COLUMN_COUNT];
         private final byte[] unresolvedMasks = new byte[AccurateHeightChunk.COLUMN_COUNT];
-        private final boolean[] requestedCells = new boolean[cellCountXZ * cellCountXZ];
+        private final int[] columnsPerCell = new int[cellCountXZ * cellCountXZ];
         private final Predicate<BlockState> worldSurfacePredicate = Heightmap.Types.WORLD_SURFACE_WG.isOpaque();
         private final Predicate<BlockState> oceanFloorPredicate = Heightmap.Types.OCEAN_FLOOR_WG.isOpaque();
         private final Predicate<BlockState> motionPredicate = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque();
@@ -88,7 +88,7 @@ final class NoiseChunkHeightSampler {
             Arrays.fill(oceanFloor, noiseSettings.minY());
             Arrays.fill(motionBlocking, noiseSettings.minY());
             unresolvedColumns = initializeRequestedColumns(
-                    requestedColumns, unresolvedMasks, requestedCells, cellWidth, cellCountXZ);
+                    requestedColumns, unresolvedMasks, columnsPerCell, cellWidth, cellCountXZ);
         }
 
         /** 原版插值器按横向切片推进。即使提前采齐所有列或异常退出，也要结束插值。 */
@@ -100,8 +100,9 @@ final class NoiseChunkHeightSampler {
                 for (int cellX = 0; cellX < cellCountXZ; cellX++) {
                     noise.advanceCellX(cellX);
                     for (int cellZ = 0; cellZ < cellCountXZ; cellZ++) {
-                        if (!requestedCells[cellX * cellCountXZ + cellZ]) continue;
-                        scanCell(noise, minBlockX + cellX * cellWidth, minBlockZ + cellZ * cellWidth, cellZ);
+                        int requested = columnsPerCell[cellX * cellCountXZ + cellZ];
+                        if (requested == 0) continue;
+                        scanCell(noise, minBlockX + cellX * cellWidth, minBlockZ + cellZ * cellWidth, cellZ, requested);
                         if (unresolvedColumns == 0) return;
                     }
                     noise.swapSlices();
@@ -112,7 +113,7 @@ final class NoiseChunkHeightSampler {
         }
 
         /** 以单元中心估计起扫高度，保持原版 Y、X、Z 的插值次序。 */
-        private void scanCell(AccessibleNoiseChunk noise, int baseX, int baseZ, int cellZ) {
+        private void scanCell(AccessibleNoiseChunk noise, int baseX, int baseZ, int cellZ, int remaining) {
             int surface = preliminarySurface(baseX + (cellWidth >> 1), baseZ + (cellWidth >> 1));
             int estimate = Mth.floorDiv(surface + airSkipMargin, cellHeight) - cellNoiseMinY;
             int startCellY = Math.max(0, Math.min(estimate, cellCountY - 1));
@@ -135,7 +136,8 @@ final class NoiseChunkHeightSampler {
                             if (state == null) state = defaultBlock;
                             if (state.isAir()) continue;
                             recordHeight(index, mask, state, blockY + 1);
-                            if (unresolvedColumns == 0) return;
+                            // 其它单元仍有缺列时，本单元已采齐的地表以下也无需再逐层插值。
+                            if (unresolvedMasks[index] == 0 && --remaining == 0) return;
                         }
                     }
                 }
@@ -193,12 +195,12 @@ final class NoiseChunkHeightSampler {
 
     private static int initializeRequestedColumns(int[] requestedColumns,
                                                   byte[] unresolvedMasks,
-                                                  boolean[] requestedCells,
+                                                  int[] columnsPerCell,
                                                   int cellWidth,
                                                   int cellCountXZ) {
         if (requestedColumns == null) {
             Arrays.fill(unresolvedMasks, (byte) 0x07);
-            Arrays.fill(requestedCells, true);
+            Arrays.fill(columnsPerCell, cellWidth * cellWidth);
             return unresolvedMasks.length;
         }
 
@@ -213,7 +215,7 @@ final class NoiseChunkHeightSampler {
             unresolvedMasks[column] = 0x07;
             int localX = column & 15;
             int localZ = column >> 4;
-            requestedCells[(localX / cellWidth) * cellCountXZ + localZ / cellWidth] = true;
+            columnsPerCell[(localX / cellWidth) * cellCountXZ + localZ / cellWidth]++;
             count++;
         }
         return count;

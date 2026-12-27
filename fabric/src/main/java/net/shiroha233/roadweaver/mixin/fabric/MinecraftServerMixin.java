@@ -78,8 +78,7 @@ public abstract class MinecraftServerMixin {
                 }
                 server.execute(() -> {
                     // 完成通知可能排在停服之后，不能向旧服务端重新投放初始道路任务。
-                    if (!InitialGenManager.releaseStartup(level) || server.isStopped() || prerequisites.isCancelled()
-                            || net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) return;
+                    if (!InitialGenManager.releaseStartup(level) || roadweaver$stopping(server) || prerequisites.isCancelled()) return;
                     InitialGenManager.begin(level);
                     InitialGenManager.blockUntilDone(level);
                 });
@@ -87,4 +86,18 @@ public abstract class MinecraftServerMixin {
         }
     }
 
+
+    /** 所有 HEAD 前置钩子都已运行。等异步交接回到本服线程并跑完全网，再允许准备世界返回。 */
+    @Inject(method = "prepareLevels", at = @At("RETURN"))
+    private void roadweaver$awaitInitialNetwork(ChunkProgressListener listener, CallbackInfo ci) {
+        MinecraftServer server = (MinecraftServer) (Object) this;
+        if (!InitialGenManager.waitingForStartup()) return;
+        // 回调会向本线程提交开局任务，等待时必须继续处理队列。
+        server.managedBlock(() -> !InitialGenManager.waitingForStartup() || roadweaver$stopping(server));
+    }
+
+    @Unique
+    private static boolean roadweaver$stopping(MinecraftServer server) {
+        return server.isStopped() || net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping();
+    }
 }

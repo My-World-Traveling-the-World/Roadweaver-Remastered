@@ -498,10 +498,6 @@ public final class RoadGenerationService {
         int warmed = 0;
         for (StructureConnection connection : active) {
             ThreadPoolManager.requireCurrentEpoch(epoch);
-            if (InitialGenManager.reservedForContinuation(level, connection)) {
-                timing.reserved();
-                continue;
-            }
             timing.reading();
             var path = readDraft.apply(connection);
             timing.read(path);

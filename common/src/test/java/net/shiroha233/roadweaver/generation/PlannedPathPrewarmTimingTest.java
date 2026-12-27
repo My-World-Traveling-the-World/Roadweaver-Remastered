@@ -25,13 +25,12 @@ class PlannedPathPrewarmTimingTest {
         var timing = new PlannedPathPrewarmTiming(1, "world-a", () -> clock[0], events::add);
         clock[0] = 4_000;
         timing.start();
-        timing.connections(3);
+        timing.connections(2);
         timing.reading();
         timing.read(List.of("draft"));
         timing.reading();
         // 正式读取器缺稿返回空列表，不能把非 null 当成预热命中。
         timing.read(List.of());
-        timing.reserved();
         clock[0] = 11_000;
         timing.finish(null, true);
 
@@ -39,7 +38,7 @@ class PlannedPathPrewarmTimingTest {
         var complete = events.getLast();
         assertEquals(4_000, complete.queueNanos());
         assertEquals(7_000, complete.executionNanos());
-        assertEquals(new PlannedPathPrewarmTiming.Counts(3, 2, 1, 1, 1), complete.counts());
+        assertEquals(new PlannedPathPrewarmTiming.Counts(2, 2, 1, 1), complete.counts());
     }
 
     @Test
@@ -77,7 +76,7 @@ class PlannedPathPrewarmTimingTest {
         assertEquals(3, events.size());
         assertEquals("cancel", events.getLast().stage());
         assertEquals(200, events.getLast().executionNanos());
-        assertEquals(new PlannedPathPrewarmTiming.Counts(2, 1, 0, 0, 0), events.getLast().counts());
+        assertEquals(new PlannedPathPrewarmTiming.Counts(2, 1, 0, 0), events.getLast().counts());
     }
 
     @Test
@@ -148,6 +147,6 @@ class PlannedPathPrewarmTimingTest {
         }
 
         assertEquals(List.of("submitted", "start", "cancel"), events.stream().map(PlannedPathPrewarmTiming.Event::stage).toList());
-        assertEquals(new PlannedPathPrewarmTiming.Counts(1, 1, 0, 0, 0), events.getLast().counts());
+        assertEquals(new PlannedPathPrewarmTiming.Counts(1, 1, 0, 0), events.getLast().counts());
     }
 }

@@ -28,11 +28,35 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
     private static final Gson GSON = new Gson();
     private record Entry(long from, long to, long actualFrom, long actualTo, long fingerprint, boolean supplement) {}
 
+    /** 终验前保留原连接编号。合路重建对象后，只有唯一归属才能用平面端点认领原编号。 */
+    static final class OriginalRoutes {
+        private final Map<RoadData, StructureConnection> byRoad = new java.util.IdentityHashMap<>();
+        private final Map<PlannedPathKey, StructureConnection> byOwner = new HashMap<>();
+
+        OriginalRoutes(InitialRoadReceipt receipt) {
+            for (var task : receipt.originals()) {
+                var result = receipt.results().get(PlannedPathKey.of(task));
+                if (result == null || result.road() == null) continue;
+                var road = result.road();
+                byRoad.put(road, task);
+                if (!road.hasOwnerPair()) continue;
+                var key = InitialPlanLifecycleOps.ownerKey(road);
+                byOwner.put(key, byOwner.containsKey(key) ? null : task);
+            }
+        }
+
+        StructureConnection find(RoadData road) {
+            var original = byRoad.get(road);
+            if (original != null || !road.hasOwnerPair()) return original;
+            return byOwner.get(InitialPlanLifecycleOps.ownerKey(road));
+        }
+    }
+
     void stage(ServerLevel level, List<RoadData> roads) {
         if (roads.isEmpty()) return;
         StructureFileStorage.requireReadableConnections(level);
-        boolean continuing = !InitialGenManager.active;
-        var pending = continuing ? StructureFileStorage.connectionSnapshot(level).active() : List.<StructureConnection>of();
+        boolean recheckOwnership = !InitialGenManager.active;
+        var pending = recheckOwnership ? StructureFileStorage.connectionSnapshot(level).active() : List.<StructureConnection>of();
         var indices = indexByEndpoints(pending);
         var automatic = InitialNetworkAttachment.automaticEdges(level);
         var byOwner = new HashMap<PlannedPathKey, Long>();
@@ -43,18 +67,18 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
             var result = results.get(key);
             var effective = result == null ? null : result.effectiveConnection();
             if (effective == null || !byOwner.containsKey(InitialNetworkAttachment.flatKey(effective))) effective = original;
-            if (continuing) {
+            if (recheckOwnership) {
                 var index = indices.get(key);
                 if (index == null || pending.get(index).status() != ConnectionStatus.PLANNED
                         || !automatic.test(original) || (effective != original && !automatic.test(effective))) {
-                    throw new CancellationException("续建期间原连接已变更，按新连接表重选");
+                    throw new CancellationException("提交前原连接已变更，按新连接表重选");
                 }
             }
             add(entries, byOwner, original, effective, false);
         }
         for (var edge : supplements) {
-            if (continuing && byOwner.containsKey(InitialNetworkAttachment.flatKey(edge)) && !automatic.test(edge)) {
-                throw new CancellationException("续建期间候补连接归属已变更");
+            if (recheckOwnership && byOwner.containsKey(InitialNetworkAttachment.flatKey(edge)) && !automatic.test(edge)) {
+                throw new CancellationException("提交前候补连接归属已变更");
             }
             add(entries, byOwner, edge, edge, true);
         }
@@ -129,7 +153,7 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
             if (changed) StructureFileStorage.setStructureConnections(level, connections);
             clear(level);
         } catch (java.nio.charset.CharacterCodingException | com.google.gson.JsonParseException failure) {
-            // 坏 JSON 不能永久阻塞启动与续建；隔离坏回执，保留当前连接表后继续。
+            // 隔离损坏回执，保留当前连接表继续启动。
             try {
                 Files.move(file, file.resolveSibling(file.getFileName() + ".corrupt-" + System.nanoTime()),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);

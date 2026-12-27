@@ -204,6 +204,16 @@ class GeometryProtectionProductTest {
         assertEquals(partial, replay.inputs.get(1), "升级半径时须保留上一轮已接受的局部修复");
     }
 
+    @Test
+    void exhaustedStructureSearchKeepsAcceptedSlicesAndStopsIncreasingTheRadius() {
+        var partial = List.of(START, START.north(2), END.north(2), END);
+        var replay = new StructureDetourReplay(List.of(partial), candidate -> true);
+        replay.reason = "budget_exhausted";
+        assertEquals(partial, PathFinalizeOps.repairStructureIntersections(List.of(START, END), CONNECTION, replay));
+        assertEquals(1, replay.attempts);
+        assertSame(partial, replay.refreshed);
+    }
+
     /** 回放生产半径升级流程，碰撞判据始终读取刚刷新的同一候选。 */
     private static final class StructureDetourReplay implements PathFinalizeOps.StructureDetourAccess {
         private final List<List<BlockPos>> candidates;
@@ -211,6 +221,7 @@ class GeometryProtectionProductTest {
         private final List<List<BlockPos>> inputs = new java.util.ArrayList<>();
         private List<BlockPos> refreshed;
         private int attempts;
+        private String reason;
 
         StructureDetourReplay(List<List<BlockPos>> candidates,
                 java.util.function.Predicate<List<BlockPos>> blocked) {
@@ -227,7 +238,7 @@ class GeometryProtectionProductTest {
             assertSame(refreshed, candidate);
             inputs.add(candidate);
             return new net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome(
-                    candidates.get(attempts++), null, -1, null);
+                    candidates.get(attempts++), null, -1, reason);
         }
 
         @Override

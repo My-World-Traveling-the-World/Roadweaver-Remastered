@@ -38,8 +38,6 @@ public class RoadWeaver implements ModInitializer {
         // 若本行晚于它们的注册时机，backend 仍是 null，注册会返回 false。
         // fabric.mod.json 的 depends 保证 roadweaver_api 先于本 mod 加载。
         RoadWeaverApi.installBackend(ApiBackendImpl.INSTANCE);
-        net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.setChangeListener(
-                net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService::onRoadStorageChanged);
         // 单次接驳会同时改写主次路，等本批提交结束再向地图发布各路的最终版本。
         StoredRoadJunctionCoordinator.setCommitListener(MapPatchService::publishRoads);
         net.shiroha233.roadweaver.worldgen.road.RoadPreviewProvider.register();
@@ -65,6 +63,7 @@ public class RoadWeaver implements ModInitializer {
         LOGGER.info("【道路结构类型注册完成】 " + "Structure types registered");
 
         RoadFeatureRegistry.register();
+        net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService.registerListeners();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 MapAccessCommand.register(dispatcher));

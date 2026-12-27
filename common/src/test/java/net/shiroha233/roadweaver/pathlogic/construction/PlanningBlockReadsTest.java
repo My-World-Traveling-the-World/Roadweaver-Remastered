@@ -94,6 +94,25 @@ final class PlanningBlockReadsTest {
     }
 
     @Test
+    void naturalBridgeHeightUsesOnlyConsistentCandidateSamplesEvenWhenTheLiveChunkIsWet() throws Exception {
+        var level = level();
+        long inconsistent = AccurateHeightSample.key(0, 16);
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level, allocate(AccurateHeightSampler.class),
+                StreamsReflowingCompat.openSession(null), Map.of(
+                        KEY, new AccurateHeightSample(65, 51, 65),
+                        inconsistent, new AccurateHeightSample(61, 62, 61)));
+        var reads = assertInstanceOf(PlanningBlockReads.class, context.blockAt());
+        assertEquals(65, reads.firstAirY(KEY));
+        assertEquals(Integer.MAX_VALUE, reads.firstAirY(inconsistent));
+        assertEquals(Integer.MAX_VALUE, reads.firstAirY(AccurateHeightSample.key(-1, 17)));
+        assertEquals(0, level.chunks.reads);
+        assertTrue(reads.get(POSITION).is(Blocks.WATER), "精采天然高度不能覆盖真实区块中的方块");
+        level.chunks.chunk = null;
+        assertTrue(reads.get(POSITION).isAir(), "区块缺席时可直接确认天然净空，夹具没有可供回源的生成器");
+        assertEquals(2, level.chunks.reads, "即使精采确认净空也要重新查实时区块");
+    }
+
+    @Test
     void actualForWorldContextUsesItsLoadedBlockPortAndRejectsAnUnprefetchedColumn() throws Exception {
         var level = level();
         var sampler = allocate(AccurateHeightSampler.class);

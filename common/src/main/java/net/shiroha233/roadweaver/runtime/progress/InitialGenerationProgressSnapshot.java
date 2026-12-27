@@ -58,7 +58,9 @@ public record InitialGenerationProgressSnapshot(
         RoutePhaseProgress candidateRoutes,
         int planningRound,
         java.util.List<InitialGenerationStage> visitedStages,
-        NetworkProgress networkRoutes
+        NetworkProgress networkRoutes,
+        RouteWork work,
+        String samplingMode
 ) {
     /** 提供当前阶段的可读子进度，让界面区分等待和实际工作。 */
     public String subProgressLabel() {
@@ -95,6 +97,15 @@ public record InitialGenerationProgressSnapshot(
 
     private String coarsePathLabel() {
         return coarsePathsTotal > 0 ? "粗路径 " + coarsePathsDone + "/" + coarsePathsTotal : "";
+    }
+
+    /** 预选、首轮、局修和终验的分母各自独立。当前操作可频繁变化，不能用它推断发布到了哪一步。 */
+    public record RouteWork(int planned, int firstProcessed, SamplingTelemetry.RoutePhase phase, int batchProcessed,
+                            String postStep, int mergeCandidates, int queuedChunks, boolean spawnPriority,
+                            SamplingTelemetry.SlowRoute current) {
+        static RouteWork empty() {
+            return new RouteWork(0, 0, SamplingTelemetry.RoutePhase.ORIGINAL, 0, "", -1, -1, false, null);
+        }
     }
 
     /** 只统计本轮开局原有连接的发布结果，补边和同路重试不增加分母。 */
@@ -176,7 +187,8 @@ public record InitialGenerationProgressSnapshot(
                 RoutePhaseProgress.zero(),
                 0,
                 java.util.List.of(),
-                NetworkProgress.zero()
+                NetworkProgress.zero(),
+                RouteWork.empty(), ""
         );
     }
 }

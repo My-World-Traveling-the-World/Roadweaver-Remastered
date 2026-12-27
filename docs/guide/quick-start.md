@@ -10,7 +10,7 @@
 2. 在 **游戏（Game）** 标签页下方，找到 **RoadWeaver 配置** 按钮并点击打开配置界面。
 3. 常见新手向确认项：
    - **初始规划半径**（`planning.initialPlanRadiusChunks`）：默认 `128` 区块。若机器性能一般或合装了大型地形模组（如 Tectonic），可先调小至 `64` 区块以缩短首次进服等待时间。
-   - **出生点道路优先**（`performance.spawnFirst`）：默认**开启**。优先打通出生点到首座村庄的道路并及时让你进入世界，其余路网在后台继续规划。
+   - **出生点道路优先**（`performance.spawnFirst`）默认开启。通往首村的路线优先排队，其他路线可同时计算。
    - **道路宽度**（`roadAppearance.roadWidth`）：默认 `3` 格（支持 `1..15` 之间的**正奇数**）。
 
 > 💡 安装 ModMenu 后，也可在模组列表中选中 RoadWeaver，点击配置按钮。
@@ -25,7 +25,7 @@
 2. **万里长城（PlainCraft Great Wall）**完成长城预热与占地发布
 3. **道路（RoadWeaver Remastered）**启动初始路网规划与生成
 
-加载界面会显示当前阶段文字、进度条与操作提示（可在 `client.loadingProgressEnabled` / `client.loadingTipsEnabled` 控制显示）。若首村道路已落库且连通校验通过，加载便会放行进入世界；未规划完的远端路线会在后台继续推进。
+加载界面显示当前阶段、进度、累计用时和操作。全网首轮按原路线计数，之后只对需要局修的路线计数。整网保存并提交施工队列后进入世界。道路会在区块加载后分批铺设。进度和提示分别由 `client.loadingProgressEnabled` 和 `client.loadingTipsEnabled` 控制。
 
 ---
 

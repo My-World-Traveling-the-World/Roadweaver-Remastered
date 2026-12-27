@@ -10,7 +10,7 @@
 1. **候选边筛查**：按 `planMaxEdgeLenBlocks`（默认 `2048` 格）筛选结构间三维直线距离内的候选连接。
 2. **测地代价 MST**：在采样的地形代价场上计算测地距离矩阵，构造最小生成树（MST），避免跨越天堑直连。
 3. **不连通分量补连**：由 `ComponentConnector` 检查隔离连通块，在 `bridgeJoinLenBlocks`（`1536` 格）、`componentMinAngleDeg`（`35°`）与 `componentDegreeCap`（`3`）约束下补齐跨分量连接。
-4. **出生点优先调度（`SpawnFirstRoutes`）**：开启 `performance.spawnFirst` 时，优先选择出生点到首座村庄的可连通走廊生成并校验真实铺面可达性，通过后即结束进服等待，其余边转入后台续建。
+4. **出生点优先调度（`SpawnFirstRoutes`）** 开启 `performance.spawnFirst` 时，粗搜先排出生点四方向候选，精修前再按坡度、可施工性、共桥和借道关系排列优先路线。每轮覆盖全部待算连接。首轮收齐后统一局修、补边、合路和终验。
 
 ---
 

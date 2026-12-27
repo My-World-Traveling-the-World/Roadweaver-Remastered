@@ -59,6 +59,9 @@ class VolumePlannerVisitTest {
                 var far = FootprintStructureFixture.snapshot(new BlockPos(-500, 64, 0));
                 assertTrue(bridgeVolumes(road, context, far, wet, reads).isEmpty());
                 assertTrue(reads.isEmpty());
+                var outsideProjection = FootprintStructureFixture.snapshot(new BlockPos(-15, 64, 0));
+                assertTrue(bridgeVolumes(road, context, outsideProjection, wet, reads).isEmpty());
+                assertTrue(reads.isEmpty(), "同块内、模板十格范围外的建筑也不需要桥面水柱");
                 // 长桥会弯曲，取生产枚举得到的最外侧壳层，不能把玻璃位置写死在原弦上。
                 var edge = all.stream().filter(v -> v.segmentIndex() == 40
                                 && v.kind() == (wet ? Kind.BRIDGE_GLASS : Kind.BRIDGE_TEMPLATE))
@@ -89,6 +92,19 @@ class VolumePlannerVisitTest {
             return wet;
         }, snapshot));
         return result;
+    }
+
+    @Test
+    void villageBoundsAloneNeverRequireWaterColumnsButTheActualWallDoes() {
+        var snapshot = FootprintStructureFixture.fortEntrance();
+        var square = new BlockPos(1760, 167, 460);
+        var wall = new BlockPos(1862, 171, 405);
+        assertTrue(snapshot.insideAnyStructureBox(square.getX(), square.getZ()));
+        assertFalse(snapshot.mayIntersectConstruction(square, 165, 175));
+        assertFalse(snapshot.mayIntersectConstruction(1757, 450, 1774, 470, Integer.MIN_VALUE, Integer.MAX_VALUE));
+        assertTrue(snapshot.mayIntersectConstruction(wall, 171, 172));
+        assertTrue(snapshot.mayIntersectConstruction(1840, 400, 1862, 405, Integer.MIN_VALUE, Integer.MAX_VALUE));
+        assertFalse(snapshot.mayIntersectConstruction(wall, 130, 160));
     }
 
     @Test

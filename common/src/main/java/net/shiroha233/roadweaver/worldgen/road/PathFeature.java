@@ -21,6 +21,22 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public class PathFeature extends Feature<PathFeatureConfig> {
+    /** 世界生成与加载补建共用路面回执。监听器只转发事件，整网计时归入各自世界的施工队列。 */
+    @FunctionalInterface
+    public interface PavementListener {
+        void committed(ServerLevel level, ChunkPos chunk, boolean backfill, long startedNanos);
+    }
+
+    private static volatile PavementListener pavementListener = (level, chunk, backfill, started) -> {};
+
+    public static void setPavementListener(PavementListener listener) {
+        pavementListener = listener;
+    }
+
+    static void pavementCommitted(ServerLevel level, ChunkPos chunk, boolean backfill, long startedNanos) {
+        pavementListener.committed(level, chunk, backfill, startedNanos);
+    }
+
     public PathFeature(Codec<PathFeatureConfig> codec) {
         super(codec);
     }

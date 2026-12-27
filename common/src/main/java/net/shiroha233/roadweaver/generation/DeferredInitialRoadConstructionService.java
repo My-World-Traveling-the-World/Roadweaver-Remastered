@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,12 @@ public final class DeferredInitialRoadConstructionService {
     private DeferredInitialRoadConstructionService() {
     }
 
+    /** 施工队列同时接收分片变更和路面提交，Chunky 开始时清空计划缓存也能收到首块。 */
+    public static void registerListeners() {
+        RoadShardStorage.setChangeListener(DeferredInitialRoadConstructionService::onRoadStorageChanged);
+        PathFeature.setPavementListener(DeferredInitialRoadConstructionService::onPavementCommitted);
+    }
+
     public static void enqueue(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return;
         State state = STATES.computeIfAbsent(level, State::new);
@@ -44,11 +51,8 @@ public final class DeferredInitialRoadConstructionService {
     }
 
     /**
-     * 依据当前持久化快照重新覆盖整张路网的真实施工 footprint。
-     *
-     * <p>开局批次只包含本批新生成的区块，旧档恢复、桥隧外扩列和收尾期间发布的道路
-     * 不一定会再次经过该批次入口。这里仅入队，不加载区块，也不把出生点等待扩成整网施工。
-     * </p>
+     * 以已存整网的实际施工范围入队，包括断点恢复的旧路和桥隧向外延伸的区块。
+     * 入队完成即可结束预热，方块由后续已加载区块分批施工。
      */
     public static int enqueueAllStoredRoadChunks(ServerLevel level) {
         if (!isOverworld(level)) return 0;
@@ -57,7 +61,7 @@ public final class DeferredInitialRoadConstructionService {
         Set<Long> chunkKeys = snapshot.constructionChunkKeys();
         if (chunkKeys.isEmpty()) return 0;
         State state = STATES.computeIfAbsent(level, State::new);
-        state.coverage.includeSnapshot(snapshot.entries().size(), chunkKeys.size(), System.nanoTime());
+        state.coverage.includeSnapshot(snapshot.entries().size(), chunkKeys, System.nanoTime());
         enqueue(level, chunkKeys);
         LOGGER.info("【初始道路整网施工已入队】 [INITIAL-ROAD-COVERAGE-QUEUED] roads={} chunks={} pending={}",
                 snapshot.entries().size(), chunkKeys.size(), state.pending.size());
@@ -158,7 +162,6 @@ public final class DeferredInitialRoadConstructionService {
             long expected = state.pending.version(key);
             try {
                 resumed = LoadedChunkRoadBackfill.resume(level, budget);
-                recordFirstCoveragePlacement(state, resumed);
                 if (!budget.replay.pending() && isComplete(level, key) && state.pending.remove(key, expected)) {
                     state.completed++;
                     resumedSettled = 1;
@@ -221,7 +224,6 @@ public final class DeferredInitialRoadConstructionService {
         }
         var attempted = new java.util.HashSet<Long>();
         int placed = LoadedChunkRoadBackfill.placeSelectedLoadedChunks(level, loadedForThisDrain, attempted);
-        recordFirstCoveragePlacement(state, placed);
         int settledNow = state.pending.settle(sample, attempted, key -> isComplete(level, key), selection.revision());
         state.completed += settledNow;
         state.cooldownTicks = cooldown(sample.size(), attempted.size(), settledNow, budget.pendingBackfill());
@@ -241,13 +243,15 @@ public final class DeferredInitialRoadConstructionService {
         return DRAIN_INTERVAL_TICKS - 1;
     }
 
-    private static void recordFirstCoveragePlacement(State state, int placed) {
-        if (placed <= 0 || !state.coverage.active()) return;
+    /** 只认整网范围内成功提交的铺面事务。跨刻补建的事务墙钟包含各次让步。 */
+    private static void onPavementCommitted(ServerLevel level, ChunkPos chunk, boolean backfill, long started) {
+        var state = STATES.get(level);
+        if (state == null || !state.coverage.waitingForPavement()) return;
         long now = System.nanoTime();
-        if (state.coverage.recordFirstPlacement(placed, now)) {
-            LOGGER.info("【初始道路首块施工完成】 [INITIAL-ROAD-FIRST-CHUNK] elapsedMs={} placed={} pending={}",
-                    state.coverage.firstChunkMillis(), placed, state.pending.size());
-        }
+        long elapsed = state.coverage.recordFirstPlacement(chunk.toLong(), now);
+        if (elapsed < 0) return;
+        LOGGER.info("【初始道路首块路面已提交】 [INITIAL-ROAD-FIRST-CHUNK] elapsedMs={} source={} chunk={},{} transactionWallUs={}",
+                elapsed, backfill ? "loaded" : "worldgen", chunk.x, chunk.z, (now - started) / 1_000L);
     }
 
     private static void logDrainedIfIdle(ServerLevel level, State state, int placed, int settled) {

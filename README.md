@@ -62,7 +62,8 @@
 flowchart LR
     A["1. 河流生成 (Streams Reflowing)"] -->|"RiverPlanApi.startup() 就绪"| B["2. 长城预热 (PlainCraft Great Wall)"]
     B -->|"GreatWallReadinessApi 就绪"| C["3. 道路规划 (RoadWeaver Remastered)"]
-    C -->|"InitialGenManager.begin()"| D["出生点优先路网与后台续建"]
+    C -->|"InitialGenManager.begin()"| D["整网并发规划与局部修复"]
+    D -->|"保存路网并提交施工队列"| E["进入世界，随区块加载铺路"]
 ```
 
 ### 联动精度边界（如实说明）

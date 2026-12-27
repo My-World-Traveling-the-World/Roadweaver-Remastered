@@ -228,16 +228,63 @@ final class ProfileFootprintHeightRepairTest {
         }
     }
 
-    @Test
-    void narrowTunnelCornerRepairsItsCoreWithoutPinningTheApproachToThePlatform() throws Exception {
-        RoadData road;
+    private static RoadData narrowTunnelCorner() throws Exception {
         try (var input = new java.io.InputStreamReader(java.util.Objects.requireNonNull(
-                getClass().getResourceAsStream("/construction/1056-sparse-corner.json")),
+                ProfileFootprintHeightRepairTest.class.getResourceAsStream("/construction/1056-sparse-corner.json")),
                 java.nio.charset.StandardCharsets.UTF_8)) {
             var source = com.google.gson.JsonParser.parseReader(input).getAsJsonObject();
-            road = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+            return RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
                     source.getAsJsonObject("case").get("road")).getOrThrow();
         }
+    }
+
+    @Test
+    void aLaterBlockedCornerKeepsTheEarlierVerifiedPlatform() throws Exception {
+        var corner = narrowTunnelCorner();
+        var stations = new java.util.ArrayList<>(corner.roadSegmentList());
+        var heights = new java.util.ArrayList<>(corner.targetY());
+        var end = stations.getLast().middlePos();
+        for (int i = 1; i <= 32; i++) {
+            var point = end.east(i);
+            stations.add(new RoadSegmentPlacement(point, List.of(point)));
+            heights.add(heights.getLast());
+        }
+        int second = stations.size();
+        var offset = stations.getLast().middlePos().east().subtract(stations.getFirst().middlePos()).atY(0);
+        for (var segment : corner.roadSegmentList()) {
+            stations.add(new RoadSegmentPlacement(segment.middlePos().offset(offset),
+                    segment.positions().stream().map(pos -> pos.offset(offset)).toList()));
+        }
+        int rise = heights.getLast() - heights.getFirst();
+        corner.targetY().forEach(y -> heights.add(y + rise));
+        var road = new RoadData(corner.width(), corner.roadType(), corner.materials(), corner.slabMaterials(), stations,
+                List.of(new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.TUNNEL)),
+                heights, corner.ownerA2dKey(), corner.ownerB2dKey());
+        var before = RoadProfileRecovery.Profile.fromRoad(road);
+        var blocked = new AtomicInteger();
+        var result = ProfileCandidateScope.inRoadCandidate(() -> RoadProfileRecovery.repairFinalFootprint(road, line -> {
+            if (!ProfileCandidateGeometry.sameGeometry(stations, line)
+                    || RoadProfileRecovery.retainedTrialStations(line)[second + 9]) {
+                blocked.incrementAndGet();
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.COVER,
+                        second + 9, second + 7, 154, 153));
+            }
+            return narrowCornerProfile(line, before);
+        }, (line, station, conflict, accept) -> {}, (profile, conflict) -> {}));
+        assertTrue(blocked.get() > 0);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(result, 0);
+        assertFalse(masks.protectedGapAt(9), "后段无解不能撤掉先前通过全幅净空的平台");
+        assertTrue(masks.protectedGapAt(second + 9));
+        assertNotEquals(heights.subList(0, 21), result.targetY().subList(0, 21));
+        assertEquals(heights.subList(second, heights.size()), result.targetY().subList(second, heights.size()));
+        assertEquals(stations, result.roadSegmentList());
+        assertTrue(result.spans().containsAll(road.spans()));
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateForPublication(result).valid());
+    }
+
+    @Test
+    void narrowTunnelCornerRepairsItsCoreWithoutPinningTheApproachToThePlatform() throws Exception {
+        var road = narrowTunnelCorner();
         assertEquals(21, road.roadSegmentList().size());
         assertEquals(180, road.roadSegmentList().stream().mapToInt(station -> station.positions().size()).sum());
         var before = RoadProfileRecovery.Profile.fromRoad(road);

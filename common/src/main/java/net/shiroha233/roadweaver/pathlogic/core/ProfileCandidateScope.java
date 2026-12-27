@@ -51,9 +51,11 @@ public final class ProfileCandidateScope {
         private FailedProfile failedProfile;
         private FailedProfile firstFailedProfile;
         private RoadProfileRecovery.Profile usableProfile;
-
+        private List<RoadSegmentPlacement> original;
+        private VerifiedPlatform platform;
     }
     record FailedProfile(ProfileFailureSnapshot snapshot, List<RoadSpan> spans) {}
+    record VerifiedPlatform(RoadProfileRecovery.Profile profile, GradeState grades, int station) {}
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
     private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
     private static final ThreadLocal<Permission> PERMISSION = new ThreadLocal<>();
@@ -82,11 +84,27 @@ public final class ProfileCandidateScope {
 
     static RoadProfileRecovery.Profile usableProfile() { return ROUTE.get() == null ? null : ROUTE.get().recovery.usableProfile; }
 
-    static void clearProfileFailures() {
+    static void beginProfile(List<RoadSegmentPlacement> original) {
         if (ROUTE.get() == null) return;
         var recovery = ROUTE.get().recovery;
         recovery.firstFailedProfile = recovery.failedProfile = null;
         recovery.usableProfile = null;
+        recovery.original = original;
+        recovery.platform = null;
+    }
+
+    /** 整幅检查按站序向前推进。只记原走廊已经通过局部净空的最远平台，回退时不能覆盖它。 */
+    static void rememberVerifiedPlatform(RoadProfileRecovery.Profile profile, int station) {
+        var route = ROUTE.get();
+        if (route == null || route.recovery.original == null) return;
+        var recovery = route.recovery;
+        if (recovery.platform != null && recovery.platform.station() >= station) return;
+        if (!ProfileCandidateGeometry.sameGeometry(recovery.original, profile.segments())) return;
+        recovery.platform = new VerifiedPlatform(profile, gradeState(), station);
+    }
+
+    static VerifiedPlatform verifiedPlatform() {
+        return ROUTE.get() == null ? null : ROUTE.get().recovery.platform;
     }
 
     /** 原稿只能使用同一正式站序的失败窗口，其他改线的下标不能回贴。 */
@@ -121,7 +139,8 @@ public final class ProfileCandidateScope {
         var enclosing = ROUTE.get();
         var recovery = enclosing == null ? new Recovery() : enclosing.recovery;
         long inherited = enclosing == null ? Long.MAX_VALUE : enclosing.deadline;
-        long limit = Math.min(Math.min(inherited, deadline), ConnectionRecoveryBudget.deadlineNanos());
+        // 常规定高和提取跨度本身不领取连接余额，首次恢复检查再叠加连接截止时间。
+        long limit = Math.min(inherited, deadline);
         // 连续恢复共享首次总时限。内部窗口只缩短本作用域，退出后继续使用外层余额。
         if (recovery.firstDeadline == Long.MAX_VALUE) recovery.firstDeadline = limit;
         return withRoute(new Route(recoveryTrial,

@@ -29,6 +29,90 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConnectionRecoveryBudgetTest {
     private static final StructureConnection EDGE = new StructureConnection(BlockPos.ZERO, new BlockPos(80, 10, 0));
 
+    @Test void endpointDetoursLeaveTimeForTheFirstProfileAndTheLocalWave() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(20_000, now::get);
+        var reverse = new StructureConnection(EDGE.to(), EDGE.from());
+        Supplier<Long> lateWorker;
+        try (var original = ledger.openOriginal(EDGE)) {
+            try (var geometry = ConnectionRecoveryBudget.geometry()) {
+                assertEquals(7_500, ConnectionRecoveryBudget.remainingNanos());
+                assertNull(ConnectionRecoveryBudget.geometry());
+                lateWorker = ConnectionRecoveryBudget.propagate(ConnectionRecoveryBudget::remainingNanos);
+                now.addAndGet(2_406);
+                assertEquals(5_094, lateWorker.get());
+                now.addAndGet(12_221);
+                assertFalse(ConnectionRecoveryBudget.hasTime(), "同处建筑的下一条切片已无搜索时间");
+            }
+            assertThrows(CancellationException.class, lateWorker::get);
+            try (var alternative = ConnectionRecoveryBudget.geometry()) {
+                assertFalse(ConnectionRecoveryBudget.hasTime(), "换稿不能动用第一次正式纵坡的预留");
+            }
+            now.addAndGet(3_000);
+            assertEquals(7_500, ConnectionRecoveryBudget.remainingNanos());
+            assertNull(ConnectionRecoveryBudget.geometry(), "正式恢复开始后备选沿用同一截止时间");
+            now.addAndGet(25_000);
+            assertFalse(ConnectionRecoveryBudget.hasTime());
+        }
+        try (var retry = ledger.openOriginal(reverse)) {
+            assertFalse(ConnectionRecoveryBudget.hasTime());
+        }
+        assertTrue(ledger.hasLocalWindowTime(reverse));
+        try (var splice = ledger.openLocalWindow(reverse)) {
+            assertEquals(2_500, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(4_000);
+        }
+        assertFalse(ledger.hasLocalWindowTime(EDGE));
+        try (var unit = ledger.openLocalWindow(EDGE)) {
+            assertFalse(ConnectionRecoveryBudget.hasTime(), "逐格拼接不能重复预支定稿时间");
+        }
+        try (var regenerate = ledger.open(EDGE)) {
+            assertEquals(2_500, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(2_500);
+        }
+        assertTrue(ledger.exhausted(reverse));
+    }
+
+    @Test void shortDetoursOnlySpendTheirActualTimeAcrossConnectionPhases() {
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(800, now::get);
+        try (var first = ledger.openOriginal(EDGE)) {
+            try (var geometry = ConnectionRecoveryBudget.geometry()) {
+                assertEquals(300, ConnectionRecoveryBudget.remainingNanos());
+                now.addAndGet(40);
+            }
+            try (var next = ConnectionRecoveryBudget.geometry()) {
+                assertEquals(260, ConnectionRecoveryBudget.remainingNanos());
+                now.addAndGet(10);
+            }
+            assertEquals(550, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(20);
+        }
+        try (var window = ledger.openLocalWindow(EDGE)) {
+            assertEquals(630, ConnectionRecoveryBudget.remainingNanos());
+            now.addAndGet(80);
+        }
+        try (var retry = ledger.open(EDGE)) {
+            assertEquals(650, ConnectionRecoveryBudget.remainingNanos());
+        }
+    }
+
+    @Test void expiredStructureSearchReturnsControlToTheProfileWithoutCancellingTheRoad() throws Exception {
+        var await = AccurateGradeRepairPlanner.class.getDeclaredMethod("awaitLocalStructureCircle",
+                net.minecraft.server.level.ServerLevel.class, StructureConnection.class, BlockPos.class, int.class);
+        await.setAccessible(true);
+        var now = new AtomicLong(1_000);
+        var ledger = new ConnectionRecoveryBudget.Ledger(800, now::get);
+        try (var original = ledger.openOriginal(EDGE)) {
+            try (var geometry = ConnectionRecoveryBudget.geometry()) {
+                assertEquals(300, ConnectionRecoveryBudget.remainingNanos());
+                now.addAndGet(300);
+                assertEquals(false, await.invoke(null, null, EDGE, EDGE.to(), 50));
+            }
+            assertEquals(300, ConnectionRecoveryBudget.remainingNanos());
+        }
+    }
+
     @Test void exhaustedGradeRepairDoesNotSubmitMoreWindows() throws Exception {
         var repair = AccurateGradeRepairPlanner.class.getDeclaredMethod("repairWindows",
                 List.class, AccurateHeightSampler.class, int.class, Function.class);

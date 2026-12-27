@@ -1,7 +1,6 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
 (root) -> generation 1
 (root) -> map 1
-(root) -> persistence 1
 (root) -> worldgen 2
 apiimpl -> generation 1
 band -> util 1

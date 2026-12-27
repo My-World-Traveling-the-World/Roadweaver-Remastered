@@ -6,6 +6,13 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 
 `[ROAD-LOCAL-WATER]` 补充 `newColumns`，局部拼接的成功、失败日志补充 `totalPlanMs`，最终无路异常记录实际尝试数。不同接点的拼接候选仍分别求场，累计规划耗时用于区分采样准备和求解成本。整轮预热、真实区块施工和二十倍提速尚无本批实测证据。
 
+### 2026-12-27 连接恢复和首块计时
+
+- `ROAD-CONNECTION-BUDGET` 在原始精修中给后续局修留下总额的四分之一。其余时间里前置绕行至多使用一半，未用的留给纵坡。默认 20 秒精修中，前置绕行至多 7.5 秒，纵坡至少有 7.5 秒恢复额度，另有 5 秒给拼接和重算。粗搜单独计费。`activeMs` 记录墙钟，`chargedMs` 记录本次实际扣减，`reservedMs` 记录本阶段不可借用的余额。正常验收和收尾也占用墙钟。
+- `ROAD-ORIGINAL-COLUMNS` 将生成器回源时间 `computeMs` 分成 `bridgeComputeMs` 和 `otherComputeMs`。`bridgeChecks`、`bridgeAirSkips`、`bridgeComputations` 分别是桥面判水检查、天然地表之上的跳过和实际回源。桥面净空需要计划水文、世界和存档证据时仍用相应来源。本候选没有可靠地表高度或判水区间与地形相交时回源检查。
+- 合路摘要依次看 `merged`、`acceptedAtCommit` 和 `retainedFingerprints`，分别是入选候选、提交通过和最终保留的改写指纹。`refineAwaitMs` 已包含 `serverPumpMs`，`candidateCommitMs` 已包含 `worldCheckMs`。再用 `overlapMs` 与 `bridgeShareMs` 区分重叠消解和共桥检查。逐路复核见 `ROAD-MERGE-VALIDATE` 与 `ROAD-STRUCTURE-TIMING`。
+- `INITIAL-ROAD-COVERAGE-QUEUED` 是整网施工入队，`INITIAL-ROAD-FIRST-CHUNK` 只记录入队后首个在路网范围内、完成路面或桥面施工且已提交台账的区块。`source=worldgen` 来自区块生成，`source=loaded` 来自加载补建。`elapsedMs` 从入队计时，`transactionWallUs` 为该事务截至结案的墙钟，跨刻时包含让步。实际落块要结合完整区块存档检查。`INITIAL-ROAD-COVERAGE-TIMING` 记录队列排空。
+
 ### 2026-12-27 开局重复计算与诊断
 
 - 粗稿采集与回放共用输入复核。`ROAD-COARSE-FRONTIER` 将候选窗口、网格、首稿与新稿接坡缺额和处理时间记在一起。只在首轮各方向已经比较完、路径避开建筑、地形完整时尝试优先修复集中的缺坡。选线仍可使用整条宽走廊。
@@ -57,7 +64,7 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 
 ### 已存路线预热与延迟施工冷却日志
 
-启用 `-Droadweaver.roadFlowDiagnostics=on` 并保留 INFO 日志后，`phase=planned-path-prewarm` 记录 `submitted`、`start` 和 `complete` / `cancel` / `error`。`scope` 含世界对象、运行代次和任务编号，`queueUs` 与 `executionUs` 分别统计排队和执行时间。尚未开始就取消的任务将执行时间记为 `-1`。`attempted` 是读取次数，`loaded` 是取得非空粗稿的次数，`missing` 是空结果次数，`reserved` 是留给后台续建而跳过的连接数。任务完成只表示本次已存粗稿读取结束。
+启用 `-Droadweaver.roadFlowDiagnostics=on` 并保留 INFO 日志后，`phase=planned-path-prewarm` 记录 `submitted`、`start` 和 `complete` / `cancel` / `error`。`scope` 含世界对象、运行代次和任务编号，`queueUs` 与 `executionUs` 分别统计排队和执行时间。尚未开始就取消的任务将执行时间记为 `-1`。`attempted` 是读取次数，`loaded` 是取得非空粗稿的次数，`missing` 是空结果次数。任务完成只表示本次已存粗稿读取结束。
 
 `phase=deferred-construction-cooldown` 合并相同原因的冷却窗口，累计 100 个实际冷却刻或遇到原因切换、恢复选块、队列排空、世界清理时输出。`scheduledTicks` 是安排的冷却刻数，`observedTicks` 是实际经过的冷却刻数。`skippedNewBatchTicks` 记录跳过新一轮选块，`resumeAttemptTicks` 记录尝试续跑已有切片，`skippedWithoutResumeTicks` 记录本服务既跳过选块又没有续跑切片的刻数。最后一项的范围仅为延迟施工服务，判断服务器空闲仍需整刻数据。
 

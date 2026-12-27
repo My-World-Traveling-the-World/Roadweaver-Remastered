@@ -66,9 +66,8 @@ class SpawnFirstRoutesTest {
         var split = SpawnFirstRoutes.choose(SPAWN, VILLAGES, tasks, List.of(), paths, 3, 0);
         assertEquals(tasks, split.first());
         assertEquals(42, reads.get(), "两段各计一次村口站，回边不重复遍历");
-        assertEquals(tasks, SpawnFirstRoutes.nextBatch(SPAWN, tasks, 2, paths.keySet(), 3, 0, edge -> {
-            throw new AssertionError("整批入选时无须读取借道草稿");
-        }));
+        assertSame(tasks, split.ordered(tasks));
+        assertEquals(42, reads.get(), "排序复用粗稿比较结果");
     }
 
     @Test
@@ -278,40 +277,22 @@ class SpawnFirstRoutesTest {
     }
 
     @Test
-    void backgroundBatchAddsOneCorridorRingThenFollowsExistingSharedDrafts() {
-        var parallel = new StructureConnection(SPAWN.north(500), VILLAGE.north(500));
-        var secondRing = new StructureConnection(SPAWN.north(900), VILLAGE.north(900));
-        var donor = new StructureConnection(SPAWN.north(1200), VILLAGE.north(1200));
-        var tasks = List.of(secondRing, donor, DIRECT, parallel);
-        var paths = new HashMap<StructureConnection, List<BlockPos>>();
-        for (var edge : tasks) paths.put(edge, List.of());
-        assertEquals(List.of(DIRECT), SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 0, paths::get));
-        var reads = new java.util.HashSet<StructureConnection>();
-        var batch = SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, edge -> {
-            assertTrue(reads.add(edge));
-            return paths.get(edge);
-        });
-        assertEquals(List.of(DIRECT, parallel), batch);
-        assertEquals(Set.of(DIRECT, parallel), reads);
-        var start = SPAWN.north(850);
-        paths.put(parallel, List.of(parallel.from(), start, start.east(), start.east(2), start.east(3), parallel.to()));
-        paths.put(donor, List.of(donor.from(), start, start.east(), start.east(2), start.east(3), donor.to()));
-        assertEquals(List.of(donor, DIRECT, parallel),
-                SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, paths::get));
+    void alreadyConnectedVillageStillSchedulesEveryRemoteRoute() {
+        var pending = List.of(FAR, DIRECT);
+        var connected = new SpawnFirstRoutes(List.of(), pending, true);
+        assertEquals(pending, connected.ordered(pending));
+        assertTrue(connected.ordered(List.of()).isEmpty());
     }
 
     @Test
-    void backgroundBatchUsesEitherEndpointKeepsEqualDistanceOrderAndSeparatesManualWork() {
-        var nearEnd = new StructureConnection(SPAWN.north(1200), SPAWN.north());
-        var nearStart = new StructureConnection(SPAWN.east(), SPAWN.south(600));
-        var tasks = List.of(FAR, nearEnd, nearStart);
-        var paths = Map.of(nearStart, List.<BlockPos>of(), FAR, List.<BlockPos>of());
-        assertEquals(List.of(nearEnd), SpawnFirstRoutes.nextBatch(SPAWN, tasks, 1, paths.keySet(), 5, 24, paths::get));
-        assertEquals(List.of(nearStart),
-                SpawnFirstRoutes.nextBatch(SPAWN, tasks.reversed(), 1, paths.keySet(), 5, 0, paths::get));
-        assertEquals(List.of(nearEnd, nearStart),
-                SpawnFirstRoutes.nextBatch(SPAWN, tasks, 2, paths.keySet(), 5, 0, paths::get));
-        assertTrue(SpawnFirstRoutes.nextBatch(SPAWN, tasks, 0, paths.keySet(), 5, 0, paths::get).isEmpty());
+    void priorityKeepsSharedAndRemoteLegsStableWithoutMergingDifferentElevations() {
+        var upper = new StructureConnection(DIRECT.from().above(8), DIRECT.to().above(8));
+        var reversed = new StructureConnection(DIRECT.to(), DIRECT.from());
+        var approach = new StructureConnection(GATE, VILLAGE);
+        var tasks = List.of(upper, approach, FAR, reversed);
+        var split = new SpawnFirstRoutes(List.of(DIRECT, approach), List.of(upper, FAR), false);
+        assertEquals(List.of(approach, reversed, upper, FAR), split.ordered(tasks));
+        assertEquals(List.of(upper, approach, FAR, reversed), tasks);
     }
 
     private static SpawnFirstRoutes topology(List<StructureConnection> tasks, List<StructureConnection> existing,

@@ -165,7 +165,8 @@ public final class ProfileSurfaceRepair {
             if (to <= from + 1) continue;
             var slice = new Slice(path, from, to);
             var original = slice.original();
-            AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
+            if (!AccurateGradeRepairPlanner.awaitLocalStructureCircle(
+                    level, connection, center, radius + (width + 1) / 2)) return false;
             var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
                     : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
             var searchWindow = new LocalRouteSearch.Window(radius, step, null, center);
@@ -323,7 +324,8 @@ public final class ProfileSurfaceRepair {
         var center = window.center();
         int radius = window.radius();
         // 横断面比中心线宽，给结构探测额外保留实际路幅。
-        AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
+        if (!AccurateGradeRepairPlanner.awaitLocalStructureCircle(
+                level, connection, center, radius + (width + 1) / 2)) return false;
         // 此处按一格爬坡。把两格网格的邻列高度当成本列，会制造不存在的断坡或放行超限填方。
         var terrain = FullRegionPlanningAdapter.sampleLocalTerrain(level, cache, center, radius, 1, start, end);
         var original = path.subList(window.from(), window.to() + 1);

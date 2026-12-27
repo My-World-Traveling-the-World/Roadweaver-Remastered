@@ -11,35 +11,53 @@ import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import org.slf4j.LoggerFactory;
 
-/** 每条连接的粗选和精修各结算一次额度，同阶段换口、反向、降步长及后台续建都沿用余额。 */
+/** 每条连接的粗选和精修各结算一次额度，同阶段换口、反向和降步长都沿用余额。 */
 public final class ConnectionRecoveryBudget implements AutoCloseable {
     public static final class Ledger {
         private final ConcurrentHashMap<PlannedPathKey, Account> coarse = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<PlannedPathKey, Account> fine = new ConcurrentHashMap<>();
         private final long limitNanos;
+        private final long regenerationReserve;
         private final LongSupplier clock;
 
         public Ledger() { this(configuredNanos(), System::nanoTime); }
 
         Ledger(long limitNanos, LongSupplier clock) {
             this.limitNanos = limitNanos;
+            this.regenerationReserve = limitNanos / 8;
             this.clock = clock;
         }
 
         public ConnectionRecoveryBudget open(StructureConnection connection) {
-            return open(connection, fine, "fine");
+            return open(connection, fine, "fine", 0L);
+        }
+
+        /** 首轮留四分之一给收齐原稿后的局修。额度以同一连接的总额为基准，换稿不能重领。 */
+        public ConnectionRecoveryBudget openOriginal(StructureConnection connection) {
+            return open(connection, fine, "fine stage=original", limitNanos / 4);
+        }
+
+        /** 圆窗拼接最多动用预留额的一半，另一半留给重算稿按实际路幅求坡。 */
+        public ConnectionRecoveryBudget openLocalWindow(StructureConnection connection) {
+            return open(connection, fine, "fine stage=local_window", regenerationReserve);
+        }
+
+        public boolean hasLocalWindowTime(StructureConnection connection) {
+            var account = fine.get(PlannedPathKey.of(connection));
+            long remaining = account == null ? limitNanos : account.remaining.get();
+            return remaining > regenerationReserve;
         }
 
         public ConnectionRecoveryBudget openCoarse(StructureConnection connection) {
-            return open(connection, coarse, "coarse");
+            return open(connection, coarse, "coarse", 0L);
         }
 
         private ConnectionRecoveryBudget open(StructureConnection connection,
-                ConcurrentHashMap<PlannedPathKey, Account> balances, String phase) {
+                ConcurrentHashMap<PlannedPathKey, Account> balances, String phase, long reserved) {
             if (CURRENT.get() != null) return null;
             var key = PlannedPathKey.of(connection);
             return new ConnectionRecoveryBudget(balances.computeIfAbsent(key, ignored -> new Account(limitNanos)),
-                    clock, key + " phase=" + phase);
+                    clock, key + " phase=" + phase, reserved);
         }
 
         public boolean exhausted(StructureConnection connection) {
@@ -57,21 +75,43 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     private final Account account;
     private final LongSupplier clock;
     private final String connection;
+    private final ConnectionRecoveryBudget parent;
+    private final long reserved;
+    private final long profileReserve;
     private long started;
     private long deadline = Long.MAX_VALUE;
     private volatile boolean closed;
 
-    private ConnectionRecoveryBudget(Account account, LongSupplier clock, String connection) {
+    private ConnectionRecoveryBudget(Account account, LongSupplier clock, String connection, long reserved) {
         this.account = account;
         this.clock = clock;
         this.connection = connection;
+        this.parent = CURRENT.get();
+        this.reserved = reserved;
+        this.profileReserve = reserved + available() / 2;
         CURRENT.set(this);
     }
 
     /** 普通生成和直接调用也共享同一次调用内的全部粗稿候选。 */
     public static ConnectionRecoveryBudget begin() {
         return CURRENT.get() == null
-                ? new ConnectionRecoveryBudget(new Account(configuredNanos()), System::nanoTime, "standalone") : null;
+                ? new ConnectionRecoveryBudget(new Account(configuredNanos()), System::nanoTime, "standalone", 0L) : null;
+    }
+
+    /** 稀疏线和施工中心线的前置绕行共用半份余额。正式纵坡只接过实耗后的余额。 */
+    public static ConnectionRecoveryBudget geometry() {
+        var scope = CURRENT.get();
+        if (scope == null || scope.parent != null) return null;
+        synchronized (scope) {
+            // 换稿或嵌套恢复已经开始计时，继续遵守先前的截止时间。
+            if (scope.closed || scope.deadline != Long.MAX_VALUE) return null;
+            return new ConnectionRecoveryBudget(scope.account, scope.clock,
+                    scope.connection + " part=geometry", scope.profileReserve);
+        }
+    }
+
+    private long available() {
+        return Math.max(0L, account.remaining.get() - reserved);
     }
 
     private static long configuredNanos() {
@@ -89,7 +129,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         if (closed) return clock.getAsLong();
         if (deadline == Long.MAX_VALUE) {
             started = clock.getAsLong();
-            deadline = started + account.remaining.get();
+            deadline = started + available();
         }
         return deadline;
     }
@@ -99,7 +139,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         var scope = CURRENT.get();
         if (scope == null) return Long.MAX_VALUE;
         synchronized (scope) {
-            if (scope.closed || scope.account.remaining.get() <= 0L) return 0L;
+            if (scope.closed || scope.available() == 0L) return 0L;
             return scope.deadline == Long.MAX_VALUE ? Long.MAX_VALUE
                     : Math.max(0L, scope.deadline - scope.clock.getAsLong());
         }
@@ -154,12 +194,17 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        CURRENT.remove();
+        if (parent == null) CURRENT.remove();
+        else CURRENT.set(parent);
         if (deadline == Long.MAX_VALUE) return;
-        long spent = Math.max(0, clock.getAsLong() - started);
-        long remaining = account.remaining.updateAndGet(balance -> Math.max(0, balance - spent));
+        long elapsed = Math.max(0L, clock.getAsLong() - started);
+        // 截止后的必需验收和收尾仍计入墙钟，不能挤占下一阶段尚未启动的恢复时间。
+        long spent = Math.min(elapsed, deadline - started);
+        long remaining = account.remaining.updateAndGet(balance ->
+                balance <= reserved ? balance : Math.max(reserved, balance - spent));
         LoggerFactory.getLogger("roadweaver").info(
-                "【连接恢复预算结算】 [ROAD-CONNECTION-BUDGET] connection={} activeMs={} remainingMs={} result={}",
-                connection, spent / 1_000_000L, remaining / 1_000_000L, remaining == 0 ? "exhausted" : "available");
+                "【连接恢复预算结算】 [ROAD-CONNECTION-BUDGET] connection={} activeMs={} remainingMs={} result={} chargedMs={} reservedMs={}",
+                connection, elapsed / 1_000_000L, remaining / 1_000_000L, remaining == 0 ? "exhausted" : "available",
+                spent / 1_000_000L, reserved / 1_000_000L);
     }
 }

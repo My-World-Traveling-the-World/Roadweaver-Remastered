@@ -10,7 +10,6 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
-import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 
 /** 世界创建期间按进度快照绘制道路、已访问阶段和当前任务详情。 */
 public final class LoadingGenerationOverlayRenderer {
@@ -20,8 +19,7 @@ public final class LoadingGenerationOverlayRenderer {
     private static final int CARD_BORDER = 0xFF404B5A;
     private static final int TEXT_PRIMARY = 0xFFFFFFFF;
     private static final int TEXT_SECONDARY = 0xFFB7C0CC;
-    private static final int TEXT_MUTED = 0xFF8D97A6;
-    private static final int TEXT_ACCENT = 0xFF8CE0FF;
+    private static final int TEXT_MUTED = 0xFFA3B0C2;
     private static final int THEME = 0xFFD8C9A0;          // 沙白色
     private static final int THEME_DIM = 0xFF6E6450;      // 未点亮的线稿
     private static final int STEP_DONE = 0xFF7FD07F;
@@ -58,8 +56,7 @@ public final class LoadingGenerationOverlayRenderer {
         Font font = mc.font;
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
-        var outcome = outcomeLine(snapshot.networkRoutes());
-        int detailLines = outcome == null ? 1 : 2;
+        int detailLines = 6;
         LoadingCardLayout layout = LoadingCardLayout.fit(sw, sh, 360, detailLines);
         int cardWidth = layout.width();
         int innerWidth = cardWidth - CARD_PADDING * 2;
@@ -94,7 +91,7 @@ public final class LoadingGenerationOverlayRenderer {
         }
         int stageX = x + 10 + font.width(title) + 8;
         drawFitted(graphics, font, stage, stageX, y,
-                Math.max(0, right - CARD_PADDING - font.width(pct) - 6 - stageX), TEXT_ACCENT);
+                Math.max(0, right - CARD_PADDING - font.width(pct) - 6 - stageX), ROAD_LIT);
 
         y += LINE;
         drawBand(graphics, x, y, innerWidth, bandHeight, snapshot);
@@ -102,17 +99,7 @@ public final class LoadingGenerationOverlayRenderer {
         y += bandHeight + 6;
         drawStepper(graphics, x, y, innerWidth, snapshot);
 
-        y += LINE + 4;
-        drawFitted(graphics, font, progressLine(snapshot), x, y, innerWidth, TEXT_PRIMARY);
-
-        y += LINE;
-        drawFitted(graphics, font, LoadingOverlayText.etaLine(snapshot.elapsedMillis()), x, y, innerWidth, TEXT_MUTED);
-
-        y += LINE + 4;
-        drawFitted(graphics, font, stageSummary(snapshot), x, y, innerWidth, TEXT_SECONDARY);
-        if (outcome != null) {
-            drawFitted(graphics, font, outcome, x, y + LINE, innerWidth, TEXT_SECONDARY);
-        }
+        drawDetails(graphics, font, x, y + LINE + 4, innerWidth, snapshot);
         graphics.pose().popPose();
     }
 
@@ -194,57 +181,6 @@ public final class LoadingGenerationOverlayRenderer {
         }
     }
 
-    private static Component stageSummary(InitialGenerationProgressSnapshot snapshot) {
-        return switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_summary",
-                    snapshot.planningTilesDone(), snapshot.planningTilesTotal(),
-                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(),
-                    snapshot.planningEmptyStarts());
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_sampling_summary",
-                    snapshot.samplesDone(), snapshot.samplesTotal());
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths",
-                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
-            case COARSE_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.coarse_sampling_summary",
-                    snapshot.tilesLoaded(), snapshot.tilesTotal());
-            case COARSE_PATHING -> operationLine(snapshot);
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_chunks",
-                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
-            case ROAD_GENERATION, FINISHED -> operationLine(snapshot);
-        };
-    }
-
-    private static Component operationLine(InitialGenerationProgressSnapshot snapshot) {
-        var longest = InitialGenManager.longestRunningRoute();
-        String state = longest == null ? snapshot.currentOperation() : longest.state();
-        String operation = LoadingOverlayText.operationLabel(state);
-        Component label = operation.equals(state) || "-".equals(operation)
-                ? Component.translatable(snapshot.stageLabel()) : Component.literal(operation);
-        if (longest == null) return label;
-        return Component.translatable("gui.roadweaver.initgen.longest_route", longest.ordinal(),
-                LoadingOverlayText.formatDuration(longest.elapsedMs()), label);
-    }
-
-    /** 每条原路线只计一次，重试和候补沿用该路线的计数。 */
-    static Component progressLine(InitialGenerationProgressSnapshot snapshot) {
-        var network = snapshot.networkRoutes();
-        if (network.total() == 0 && snapshot.stage().basePercent() < InitialGenerationStage.ROAD_GENERATION.basePercent()) {
-            return Component.translatable("gui.roadweaver.initgen.network_counting");
-        }
-        return Component.translatable("gui.roadweaver.initgen.network_progress",
-                network.total(), network.processed(), network.pending());
-    }
-
-    static Component outcomeLine(InitialGenerationProgressSnapshot.NetworkProgress network) {
-        if (network.processed() == network.completed()) return null;
-        return Component.translatable("gui.roadweaver.initgen.network_outcomes",
-                network.completed(), network.protectedGaps(), network.failed(), network.filtered());
-    }
-
     private static void drawCheck(GuiGraphics graphics, int cx, int cy, int color) {
         drawDot(graphics, cx, cy, 4, color);
         graphics.fill(cx - 1, cy, cx, cy + 2, 0xFF0E2A14);
@@ -274,15 +210,49 @@ public final class LoadingGenerationOverlayRenderer {
         graphics.fill(cx - radius + 1, cy + radius - 1, cx + radius - 1, cy + radius, color);
     }
 
+    /** 固定七行。缩小过长的单行时保留数字和单位，其他行及上方动画不受影响。 */
+    private static void drawDetails(GuiGraphics graphics, Font font, int x, int y, int width,
+                                    InitialGenerationProgressSnapshot snapshot) {
+        var panel = RoadLoadingPanel.from(snapshot);
+        int primary = width * 31 / 100;
+        int secondary = width * 71 / 100;
+        int label = 58;
+        int accent = ROAD_LIT;
+        drawFitted(graphics, font, panel.heading(), x, y, primary - 5, accent);
+        drawFitted(graphics, font, panel.primary(), x + primary, y, secondary - primary - 5, ROAD_LIT);
+        drawFitted(graphics, font, panel.secondary(), x + secondary, y, width - secondary, ROAD_LIT);
+        Component elapsed = RoadLoadingPanel.text("time");
+        int timeWidth = Math.min(width / 2, font.width(elapsed));
+        drawFitted(graphics, font, elapsed, x, y + 14, timeWidth, TEXT_MUTED);
+        graphics.drawString(font, RoadLoadingPanel.clock(snapshot.elapsedMillis()), x + timeWidth + 8, y + 14, 0xFFD8C9A0, false);
+        drawRow(graphics, font, x, y + 32, width, label, panel.first());
+        drawRow(graphics, font, x, y + 46, width, label, panel.second());
+        graphics.fill(x, y + 60, x + width, y + 61, CARD_BORDER);
+        drawRow(graphics, font, x, y + 67, width, label, RoadLoadingPanel.sampling(snapshot));
+        drawRow(graphics, font, x, y + 80, width, label, RoadLoadingPanel.backend(snapshot));
+        drawFitted(graphics, font, RoadLoadingPanel.text("operation"), x, y + 93, label - 4, accent);
+        drawFitted(graphics, font, panel.operation(), x + label, y + 93, width - label, TEXT_PRIMARY);
+    }
+
+    private static void drawRow(GuiGraphics graphics, Font font, int x, int y, int width, int label,
+                                RoadLoadingPanel.Row row) {
+        drawFitted(graphics, font, row.label(), x, y, label - 4, TEXT_MUTED);
+        drawFitted(graphics, font, row.value(), x + label, y, width - label, TEXT_SECONDARY);
+    }
+
     private static void drawFitted(GuiGraphics graphics, Font font, Component text,
                                    int x, int y, int maxWidth, int color) {
-        String raw = text.getString();
-        if (font.width(raw) <= maxWidth) {
-            graphics.drawString(font, raw, x, y, color, false);
+        if (maxWidth <= 0) return;
+        int measured = font.width(text);
+        if (measured <= maxWidth) {
+            graphics.drawString(font, text, x, y, color, false);
             return;
         }
-        int suffixWidth = font.width("...");
-        String clipped = font.plainSubstrByWidth(raw, Math.max(0, maxWidth - suffixWidth));
-        graphics.drawString(font, clipped + "...", x, y, color, false);
+        float scale = (float) maxWidth / measured;
+        graphics.pose().pushPose();
+        graphics.pose().translate(x, y + (1 - scale) * font.lineHeight / 2, 0);
+        graphics.pose().scale(scale, scale, 1F);
+        graphics.drawString(font, text, 0, 0, color, false);
+        graphics.pose().popPose();
     }
 }

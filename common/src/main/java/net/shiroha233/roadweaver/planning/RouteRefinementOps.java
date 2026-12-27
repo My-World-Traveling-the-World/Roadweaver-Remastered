@@ -162,8 +162,8 @@ public final class RouteRefinementOps {
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
             var key = PlannedPathKey.of(connection);
-            if (recoveryBudgets.exhausted(connection)) {
-                RoadPlanningService.LOGGER.info("【连接恢复预算已耗尽，保留现有路线和局部缺口】 [ROAD-CONNECTION-BUDGET] phase=local_windows connection={}->{} action=skip_search",
+            if (!recoveryBudgets.hasLocalWindowTime(connection)) {
+                RoadPlanningService.LOGGER.info("【拼接预算已耗尽，保留现有路线交回定稿】 [ROAD-CONNECTION-BUDGET] phase=local_windows connection={}->{} action=skip_search",
                         connection.from(), connection.to());
                 continue;
             }
@@ -233,15 +233,18 @@ public final class RouteRefinementOps {
                         && RoadPlanningService.horizontalDistanceSquared(profileFailure.repairCenter(), localWindow.center())
                         <= (long) localWindow.radius() * localWindow.radius();
                 // 共享预取失败时，每窗最多补采一次。采样器沿用已命中的列，缺列仅影响本路。
-                routeRefinement = routeRefinement.thenCompose(prefetched -> readyForWindow(
-                        prefetched, level, connection, localWindow, step, config, epoch)
+                routeRefinement = routeRefinement.thenCompose(prefetched -> {
+                    // 前窗已用完拼接时间时，沿用最后一份有效稿，后窗也不再补采。
+                    if (!recoveryBudgets.hasLocalWindowTime(connection)) return CompletableFuture.completedFuture(prefetched);
+                    return readyForWindow(prefetched, level, connection, localWindow, step, config, epoch)
                         .thenCompose(ignored -> {
                             ThreadPoolManager.requireCurrentEpoch(epoch);
                             try (var scope = ConfigService.useRouteSettings(config)) {
                                 return refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
                                         profileWindow ? profileFailure : null, config, recoveryBudgets);
                             }
-                        }).thenApply(ignored -> prefetched));
+                        }).thenApply(ignored -> prefetched);
+                });
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
@@ -335,7 +338,7 @@ public final class RouteRefinementOps {
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
         return prepared.thenCompose(ignored -> submitLocalWork(config, () -> {
-            try (var recovery = recoveryBudgets.open(connection)) {
+            try (var recovery = recoveryBudgets.openLocalWindow(connection)) {
                 RoadTerrainPlanningPort.Bounds localBounds =
                         new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
                 int candidateIndex = 0;
@@ -386,6 +389,8 @@ public final class RouteRefinementOps {
                             connection.from(), connection.to());
                     return;
                 }
+                // 超时仍保留前窗已拼好的路段，给原有正式重算入口继续定高。
+                if (!ConnectionRecoveryBudget.hasTime()) return;
                 throw new NoSplicePath(profileFailure, window, "local splice planner returned no usable candidate path"
                         + " center=" + window.center() + " radius=" + window.radius()
                         + " attempted=" + candidateIndex + "/" + slices.size() + " totalPlanMs=" + totalPlanMillis

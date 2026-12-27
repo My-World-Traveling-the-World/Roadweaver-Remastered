@@ -5,14 +5,12 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.runtime.progress.InitialRouteTaskDiagnostics;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
 
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -48,10 +46,6 @@ public final class SamplingTelemetry {
     private static final AtomicBoolean[] PHASE_STARTED = phaseFlags();
     private static final AtomicReference<String>[] PHASE_OPERATION = phaseOperations();
     private static final AtomicInteger[] PHASE_SAMPLING_STEPS = phaseCounters();
-    private static final AtomicLong ROAD_TASK_SEQUENCE = new AtomicLong();
-    private static final ThreadLocal<Long> CURRENT_ROAD_TASK = new ThreadLocal<>();
-    private static final ConcurrentHashMap<Long, Integer> ROAD_TASK_PROGRESS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Integer> ROAD_TASK_SAMPLING_STEPS = new ConcurrentHashMap<>();
 
     private static final AtomicInteger PLANNING_TILES_TOTAL = new AtomicInteger();
     private static final AtomicInteger PLANNING_TILES_DONE = new AtomicInteger();
@@ -75,7 +69,8 @@ public final class SamplingTelemetry {
     private static final AtomicInteger EXACT_PATHS_TOTAL = new AtomicInteger();
     private static final AtomicInteger EXACT_PATHS_DONE = new AtomicInteger();
     private static final AtomicInteger CONSTRUCTION_CHUNKS_TOTAL = new AtomicInteger();
-    private static final AtomicInteger CONSTRUCTION_CHUNKS_DONE = new AtomicInteger();
+    // 每批独享完成计数，取消后晚到的回调只持有旧批次的计数器。
+    private static volatile AtomicInteger postCompleted = new AtomicInteger();
 
     private static final AtomicLong SAMPLES_TOTAL = new AtomicLong();
     private static final AtomicLong SAMPLES_DONE = new AtomicLong();
@@ -94,22 +89,12 @@ public final class SamplingTelemetry {
         CANDIDATE
     }
 
+    private static volatile String samplingMode = "";
     private static final AtomicInteger INITIAL_THREADS = new AtomicInteger();
     private static final AtomicInteger ACTIVE_WORKERS = new AtomicInteger();
     private static final AtomicInteger CURRENT_SAMPLING_STEP = new AtomicInteger(-1);
 
-    /**
-     * 总进度的历史峰值，用于保证进度条**只增不减**。
-     *
-     * <p>为什么必须加：{@link InitialGenerationStage} 的 {@code basePercent} **不是单调递增**的
-     * （PLANNING=0 / EXACT_SAMPLING=15 / EXACT_PATHING=45 / **COARSE_SAMPLING=15** /
-     * **COARSE_PATHING=45** / ROAD_GENERATION=60 / POST_PROCESSING=90），而
-     * {@link #computeOverallPercent} 只做上下界钳制、没有单调性保证。于是玩家会看到
-     * 进度从 58% 暴跌回 15%（EXACT_PATHING → COARSE_SAMPLING 切换时），
-     * 而 COARSE_SAMPLING 本身要跑 40 分钟 —— 观感上像"卡住/倒退"。
-     * 另外 {@link #percent} 在 {@code total<=0} 时返回 100，阶段刚进入、总数未就绪时
-     * 会先显示满值再掉回，同样需要峰值保护。</p>
-     */
+    /** 在同一轮内锁存峰值，避免采样分支切换时进度条倒退。扩域后按新一轮重新计数。 */
     private static final AtomicInteger PEAK_OVERALL_PERCENT = new AtomicInteger();
 
     /**
@@ -147,6 +132,7 @@ public final class SamplingTelemetry {
     public static void beginPlanningRound(int round) {
         if (ROUTE_GENERATION_LOCKED.get()) return;
         PLANNING_ROUND.set(Math.max(1, round));
+        NETWORK.preview(0);
         VISITED_STAGES.clear();
         for (var planned : STAGE_PLANNED) planned.set(false);
         PEAK_OVERALL_PERCENT.set(0);
@@ -183,9 +169,6 @@ public final class SamplingTelemetry {
         resetPhaseCounters();
         for (AtomicBoolean started : PHASE_STARTED) started.set(false);
         InitialRouteTaskDiagnostics.reset();
-        CURRENT_ROAD_TASK.remove();
-        ROAD_TASK_PROGRESS.clear();
-        ROAD_TASK_SAMPLING_STEPS.clear();
         resetPlanningCounters();
         TILES_TOTAL.set(0);
         TILES_LOADED.set(0);
@@ -202,12 +185,13 @@ public final class SamplingTelemetry {
         EXACT_PATHS_TOTAL.set(0);
         EXACT_PATHS_DONE.set(0);
         CONSTRUCTION_CHUNKS_TOTAL.set(0);
-        CONSTRUCTION_CHUNKS_DONE.set(0);
+        postCompleted = new AtomicInteger();
         SAMPLES_TOTAL.set(0L);
         SAMPLES_DONE.set(0L);
         CLOCK.resetRate(0L);
         LAST_BATCH_SAMPLES.set(0);
         LAST_BATCH_MILLIS.set(0L);
+        samplingMode = "";
         BACKEND.set("-");
         DEVICE_NAME.set("-");
         DEVICE_PREFERENCE.set(resolveDevicePreference());
@@ -260,6 +244,7 @@ public final class SamplingTelemetry {
         VISITED_STAGES.addIfAbsent(stage);
         if (operation != null && !operation.isBlank()) {
             CURRENT_OPERATION.set(operation);
+            if (stage == InitialGenerationStage.POST_PROCESSING) NETWORK.postStep(operation);
         }
     }
 
@@ -272,9 +257,37 @@ public final class SamplingTelemetry {
         ACTIVE_WORKERS.set(Math.max(0, generating));
     }
 
-    /** 整轮路网与当前生成批次分别计数，避免首村单路批次覆盖全网总数。 */
+    /** 首轮使用全网原路线数，局修和补边各自统计本阶段工作量。 */
     public static void beginNetworkPlan(java.util.List<StructureConnection> connections) {
         NETWORK.begin(connections);
+    }
+
+    public static void setSamplingMode(String mode) {
+        if (!isFinished()) samplingMode = mode;
+    }
+
+    public static void setSpawnPriority(boolean priority) {
+        if (!isFinished()) NETWORK.spawnPriority(priority);
+    }
+
+    public static void previewNetworkSize(int count) {
+        if (!ROUTE_GENERATION_LOCKED.get() && !isFinished()) NETWORK.preview(count);
+    }
+
+    public static void recordRouteProcessed(StructureConnection task) {
+        if (!isFinished()) NETWORK.processed(task, ROUTE_PHASE.get());
+    }
+
+    public static void recordFilteredRoutes(java.util.List<StructureConnection> filtered) {
+        if (!isFinished()) NETWORK.screenedOut(filtered);
+    }
+
+    public static void recordMergeCandidates(int count) {
+        if (STAGE.get() == InitialGenerationStage.POST_PROCESSING) NETWORK.mergeCandidates(count);
+    }
+
+    public static void recordQueuedChunks(int count) {
+        if (!isFinished()) NETWORK.queuedChunks(count);
     }
 
     public static void recordNetworkResult(StructureConnection original, ConnectionStatus status) {
@@ -287,6 +300,7 @@ public final class SamplingTelemetry {
 
     /** 新批次清空阶段结果；同批次内部的精度重试继续沿用 beginRoutePhase 的累计规则。 */
     public static void beginRouteBatch() {
+        NETWORK.beginPhase();
         resetPhaseCounters();
         for (var started : PHASE_STARTED) started.set(false);
         ROUTE_PHASE.set(RoutePhase.ORIGINAL);
@@ -302,8 +316,11 @@ public final class SamplingTelemetry {
     /** 发布路线阶段与当前操作，避免阶段切换时界面显示空闲。 */
     public static void beginRoutePhase(RoutePhase phase, int total, String operation) {
         RoutePhase safe = phase == null ? RoutePhase.ORIGINAL : phase;
-        ROUTE_PHASE.set(safe);
+        var previousPhase = ROUTE_PHASE.getAndSet(safe);
         int index = safe.ordinal();
+        // 借道候选与拓扑补边分别结算，二者可以在同一批先后进入候补阶段。
+        if (previousPhase != safe || safe == RoutePhase.CANDIDATE) NETWORK.beginPhase();
+        if (safe == RoutePhase.CANDIDATE) PHASE_STARTED[index].set(false);
         int requestedTotal = Math.max(0, total);
         if (PHASE_STARTED[index].compareAndSet(false, true)) {
             PHASE_TOTAL[index].set(requestedTotal);
@@ -364,6 +381,7 @@ public final class SamplingTelemetry {
         RoutePhase safe = phase == null ? ROUTE_PHASE.get() : phase;
         int index = safe.ordinal();
         PHASE_GENERATING[index].set(0);
+        if (safe == ROUTE_PHASE.get()) NETWORK.settle(done + failed + retained + handedOff);
         PHASE_DONE[index].set(Math.max(0, done));
         PHASE_FAILED[index].set(Math.max(0, failed));
         PHASE_RETAINED[index].set(Math.max(0, retained));
@@ -387,59 +405,36 @@ public final class SamplingTelemetry {
     }
 
     public static void beginRoadTask(String operation, StructureConnection connection, int step) {
-        long taskId = ROAD_TASK_SEQUENCE.incrementAndGet();
-        CURRENT_ROAD_TASK.set(taskId);
-        ROAD_TASK_PROGRESS.put(taskId, 0);
-        ROAD_TASK_SAMPLING_STEPS.put(taskId, -1);
-        InitialRouteTaskDiagnostics.register(taskId, connection, step, operation);
+        InitialRouteTaskDiagnostics.begin(connection, step, operation);
         if (operation != null && !operation.isBlank()) CURRENT_OPERATION.set(operation);
     }
 
     public static void advanceCurrentRoadTask(int permille, String operation) {
-        Long taskId = CURRENT_ROAD_TASK.get();
-        if (taskId == null) return;
-        int bounded = Math.max(0, Math.min(999, permille));
-        ROAD_TASK_PROGRESS.computeIfPresent(taskId, (ignored, previous) -> Math.max(previous, bounded));
-        InitialRouteTaskDiagnostics.heartbeat(taskId, operation, "none", bounded);
-        if (operation != null && !operation.isBlank()) CURRENT_OPERATION.set(operation);
+        if (InitialRouteTaskDiagnostics.report(operation, "none", permille)
+                && operation != null && !operation.isBlank()) CURRENT_OPERATION.set(operation);
     }
 
-    /** 更新真实操作和心跳，不虚增路线进度；终验与发布阶段即使没有逐路任务也能展示步骤。 */
+    /** 只更新操作与心跳，保留已有进度。 */
     public static void reportRoadTaskOperation(String operation) {
         if (isFinished() || operation == null || operation.isBlank()) return;
         setRoutePhaseOperation(ROUTE_PHASE.get(), operation);
-        Long taskId = CURRENT_ROAD_TASK.get();
-        if (taskId != null) InitialRouteTaskDiagnostics.heartbeat(
-                taskId, operation, "none", ROAD_TASK_PROGRESS.getOrDefault(taskId, 0));
+        InitialRouteTaskDiagnostics.report(operation, "none", -1);
     }
+
     public static void reportRoadTaskWaiting(String waitingOn) {
-        Long taskId = CURRENT_ROAD_TASK.get();
-        if (taskId != null) InitialRouteTaskDiagnostics.waiting(taskId, waitingOn);
+        InitialRouteTaskDiagnostics.report(null, waitingOn, -1);
     }
 
     public static void finishRoadTask() {
-        Long taskId = CURRENT_ROAD_TASK.get();
-        if (taskId != null) {
-            ROAD_TASK_PROGRESS.remove(taskId);
-            ROAD_TASK_SAMPLING_STEPS.remove(taskId);
-            InitialRouteTaskDiagnostics.finish(taskId);
-            refreshCurrentSamplingStep();
-        }
-        CURRENT_ROAD_TASK.remove();
+        if (InitialRouteTaskDiagnostics.finishCurrent()) refreshCurrentSamplingStep();
     }
 
-    /** 发布当前工作线程所用精度，避免并行波次共用错误提示。 */
+    /** 并行路线按最细的在用步长显示，全部完成时回到当前批次的步长。 */
     public static void setCurrentSamplingStep(int step) {
         int safe = step > 0 ? step : -1;
-        Long taskId = CURRENT_ROAD_TASK.get();
-        if (taskId == null) {
-            CURRENT_SAMPLING_STEP.set(safe);
-            if (safe > 0) PHASE_SAMPLING_STEPS[ROUTE_PHASE.get().ordinal()].set(safe);
-            return;
-        }
-        ROAD_TASK_SAMPLING_STEPS.put(taskId, safe);
         if (safe > 0) PHASE_SAMPLING_STEPS[ROUTE_PHASE.get().ordinal()].set(safe);
-        refreshCurrentSamplingStep();
+        if (InitialRouteTaskDiagnostics.samplingStep(safe)) refreshCurrentSamplingStep();
+        else CURRENT_SAMPLING_STEP.set(safe);
     }
 
     public static void setPlanningTilePlan(int total, String operation) {
@@ -589,31 +584,27 @@ public final class SamplingTelemetry {
         EXACT_PATHS_DONE.updateAndGet(done -> Math.min(EXACT_PATHS_TOTAL.get(), done + 1));
     }
 
-    /** 规划定案后发布实际道路施工量，不能从规划READY反推落块完工。 */
+    /** 合路、终验各用本步实际道路数。施工区块数在整网入队后单独登记。 */
     public static void setConstructionChunkPlan(int totalChunks, String operation) {
         if (isFinished()) return;
         CONSTRUCTION_CHUNKS_TOTAL.set(Math.max(0, totalChunks));
         markPlanned(InitialGenerationStage.POST_PROCESSING);
-        CONSTRUCTION_CHUNKS_DONE.set(0);
+        postCompleted = new AtomicInteger();
+        NETWORK.postStep(operation);
         if (operation != null && !operation.isBlank()) CURRENT_OPERATION.set(operation);
     }
 
     public static void recordConstructionChunksDone(int completedChunks) {
         if (isFinished()) return;
         int total = CONSTRUCTION_CHUNKS_TOTAL.get();
-        CONSTRUCTION_CHUNKS_DONE.set(Math.max(0, total <= 0 ? completedChunks : Math.min(total, completedChunks)));
+        postCompleted.set(Math.max(0, total <= 0 ? completedChunks : Math.min(total, completedChunks)));
     }
 
-    /** 完成数单调更新，避免并发完成回调覆盖较大的已完成值。 */
-    public static void recordFinalRoadDone(int completedRoads) {
-        if (isFinished()) return;
+    /** 回调在每条路检查结束时增加本批计数，等待和提交仍遵循原顺序。 */
+    public static Runnable finalRoadCounter() {
+        var batch = postCompleted;
         int total = CONSTRUCTION_CHUNKS_TOTAL.get();
-        if (total <= 0) {
-            CONSTRUCTION_CHUNKS_DONE.set(Math.max(0, completedRoads));
-            return;
-        }
-        CONSTRUCTION_CHUNKS_DONE.accumulateAndGet(completedRoads, (current, update) ->
-                Math.max(current, Math.min(total, update)));
+        return () -> batch.updateAndGet(done -> Math.min(total, done + 1));
     }
 
     public static synchronized long setCoarsePathPlan(int totalPaths, String operation) {
@@ -718,7 +709,7 @@ public final class SamplingTelemetry {
                 COARSE_PATHS_TOTAL.get(),
                 COARSE_PATHS_DONE.get(),
                 CONSTRUCTION_CHUNKS_TOTAL.get(),
-                CONSTRUCTION_CHUNKS_DONE.get(),
+                postCompleted.get(),
                 working ? clock.samplesPerSecond() : 0.0,
                 LAST_BATCH_SAMPLES.get(),
                 LAST_BATCH_MILLIS.get(),
@@ -741,7 +732,8 @@ public final class SamplingTelemetry {
                 phaseProgress(RoutePhase.CANDIDATE),
                 PLANNING_ROUND.get(),
                 java.util.List.copyOf(VISITED_STAGES),
-                NETWORK.snapshot()
+                NETWORK.snapshot(),
+                NETWORK.work(ROUTE_PHASE.get(), working), samplingMode
         );
     }
 
@@ -799,7 +791,7 @@ public final class SamplingTelemetry {
             case COARSE_SAMPLING -> percent(TILES_LOADED.get(), TILES_TOTAL.get(), stage);
             case COARSE_PATHING -> percent(COARSE_PATHS_DONE.get(), COARSE_PATHS_TOTAL.get(), stage);
             case ROAD_GENERATION -> roadGenerationPercent();
-            case POST_PROCESSING -> percent(CONSTRUCTION_CHUNKS_DONE.get(), CONSTRUCTION_CHUNKS_TOTAL.get(), stage);
+            case POST_PROCESSING -> percent(postCompleted.get(), CONSTRUCTION_CHUNKS_TOTAL.get(), stage);
             case FINISHED -> 100;
         };
     }
@@ -808,11 +800,12 @@ public final class SamplingTelemetry {
         if (!active || stage == InitialGenerationStage.FINISHED) return 100;
         var network = NETWORK.snapshot();
         if (network.total() > 0) {
-            // 单路批次会多次经过采样、寻路和收尾，整轮比例以已发布路网为分母。
-            if (stage == InitialGenerationStage.POST_PROCESSING && network.pending() == 0) {
+            // 先按整网首轮推进到 90%，合路和终验使用最后一段进度。完成信号留给施工入队。
+            if (stage == InitialGenerationStage.POST_PROCESSING && NETWORK.firstProcessedCount() == network.total()) {
                 return Math.min(99, 90 + Math.round(stagePercent * 0.1f));
             }
-            return Math.min(90, 60 + Math.round(roadGenerationPercent() * 0.3f));
+            int progress = stage == InitialGenerationStage.ROAD_GENERATION ? stagePercent : roadGenerationPercent();
+            return Math.min(90, 60 + Math.round(progress * 0.3f));
         }
         int raw = stage.basePercent() + Math.round(stage.weightPercent() * (stagePercent / 100.0f));
         return Math.max(0, Math.min(99, raw));
@@ -867,16 +860,13 @@ public final class SamplingTelemetry {
         if (total <= 0) {
             return STAGE_PLANNED[InitialGenerationStage.ROAD_GENERATION.ordinal()].get() ? 100 : 0;
         }
-        int terminal = network.total() > 0 ? network.processed() : Math.min(total, Math.max(0,
+        int processed = network.total() > 0 ? NETWORK.firstProcessedCount() : Math.min(total, Math.max(0,
                 CONNECTIONS_DONE.get() + CONNECTIONS_FAILED.get()));
-        long activePermille = 0L;
-        for (int progress : ROAD_TASK_PROGRESS.values()) {
-            activePermille += Math.max(0, Math.min(1000, progress));
-        }
+        long activePermille = InitialRouteTaskDiagnostics.activePermille();
         long numerator = Math.min((long) total * 1000L,
-                (long) terminal * 1000L + activePermille);
+                (long) processed * 1000L + activePermille);
         int result = floorPercent(numerator, (long) total * 1000L);
-        if (terminal < total || CONNECTIONS_GENERATING.get() > 0 || !ROAD_TASK_PROGRESS.isEmpty()) {
+        if (processed < total || CONNECTIONS_GENERATING.get() > 0 || InitialRouteTaskDiagnostics.hasActiveTasks()) {
             // 工作线程首次发布子步骤前仍显示活动进度。
 
             return Math.max(1, Math.min(99, result));
@@ -928,12 +918,8 @@ public final class SamplingTelemetry {
     }
 
     private static void refreshCurrentSamplingStep() {
-        int minimum = Integer.MAX_VALUE;
-        for (int step : ROAD_TASK_SAMPLING_STEPS.values()) {
-            if (step > 0) minimum = Math.min(minimum, step);
-        }
-        CURRENT_SAMPLING_STEP.set(minimum == Integer.MAX_VALUE
-                ? PHASE_SAMPLING_STEPS[ROUTE_PHASE.get().ordinal()].get() : minimum);
+        int fallback = PHASE_SAMPLING_STEPS[ROUTE_PHASE.get().ordinal()].get();
+        CURRENT_SAMPLING_STEP.set(InitialRouteTaskDiagnostics.finestStep(fallback));
     }
 
     private static String resolveDevicePreference() {

@@ -245,7 +245,7 @@
 
 | JSON 键名 | 类型 | 默认值 | 范围 / 单位 | 层级 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `spawnFirst` | Boolean | `true` | — | 基础 | 出生点优先模式：打通首村后放行进服，余路后台续建。 |
+| `spawnFirst` | Boolean | `true` | — | 基础 | 优先调度通往首村的路线。开关两种状态都等整网保存并提交施工队列后进世界。 |
 | `sharedWorkerThreads` | Int | `0` | `0..128` 线程 | 高级 | 共享工作线程池大小（`0` 按硬件自动决定）。 |
 | `initialGenerationThreads` | Int | `0` | `0..128` 线程 | 高级 | 开局批量规划/生成线程数（`0` 自动）。 |
 | `maxConcurrentGenerations` | Int | `3` | `1..128` 条 | 高级 | 最大同时生成路线数。 |
@@ -255,7 +255,7 @@
 | `playerRoutePriorityMaxThreads` | Int | `0` | `0..128` 线程 | 专家 | 手绘优先施工线程上限（`0` 自动）。 |
 | `playerRoutePriorityHardLimitMinutes` | Int | `10` | `0..MAX_INT` 分钟 | 专家 | 手绘优先最长持续时间（`0` 不限时）。 |
 | `threadDutyCycle` | Int | `50` | `1..100` % | 高级 | 工作线程占空比。 |
-| `idleGenerationEnabled` | Boolean | `false` | — | 高级 | 允许后台空闲主动领取常规待建边（不影响开局续建与手绘施工）。 |
+| `idleGenerationEnabled` | Boolean | `false` | — | 高级 | 允许后台空闲主动领取常规待建边（开局预热和手绘施工独立调度）。 |
 | `idleThreadDutyCycle` | Int | `20` | `1..100` % | 高级 | 空闲生成线程占空比。 |
 | `openclCoarseSamplingEnabled` | Boolean | `true` | — | 高级 | 启用 OpenCL GPU 粗地形批量采样（精确采样固定使用 CPU）。 |
 | `openclDevicePreference` | String | `"AUTO"` | `AUTO` / `GPU` / `CPU` | 专家 | OpenCL 设备偏好。 |

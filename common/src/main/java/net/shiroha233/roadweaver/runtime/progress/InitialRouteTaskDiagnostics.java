@@ -16,12 +16,61 @@ public final class InitialRouteTaskDiagnostics {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final ConcurrentHashMap<Long, Entry> ACTIVE = new ConcurrentHashMap<>();
+    private static final AtomicLong TASK_SEQUENCE = new AtomicLong();
+    private static final ThreadLocal<Long> CURRENT = new ThreadLocal<>();
     private static final AtomicLong HEARTBEAT_SEQUENCE = new AtomicLong();
 
     public record Snapshot(long taskId, StructureConnection connection, int step,
                            String state, String waitingOn, String thread,
                            long elapsedMs, long idleMs, int progressPermille,
                            long heartbeat) {}
+
+    /** 进度、步长和心跳共用同一条在途记录，结束后一次移除。 */
+    static void begin(StructureConnection connection, int step, String state) {
+        long id = TASK_SEQUENCE.incrementAndGet();
+        CURRENT.set(id);
+        register(id, connection, step, state);
+    }
+
+    static boolean report(String operation, String waitingOn, int permille) {
+        var id = CURRENT.get();
+        if (id == null || !ACTIVE.containsKey(id)) return false;
+        heartbeat(id, operation, waitingOn, permille);
+        return true;
+    }
+
+    static boolean finishCurrent() {
+        var id = CURRENT.get();
+        CURRENT.remove();
+        return id != null && ACTIVE.remove(id) != null;
+    }
+
+    static boolean samplingStep(int step) {
+        var id = CURRENT.get();
+        if (id == null) return false;
+        var entry = ACTIVE.get(id);
+        if (entry != null) entry.samplingStep = step;
+        return true;
+    }
+
+    static int finestStep(int fallback) {
+        int minimum = Integer.MAX_VALUE;
+        for (var entry : ACTIVE.values()) {
+            int step = entry.samplingStep;
+            if (step > 0) minimum = Math.min(minimum, step);
+        }
+        return minimum == Integer.MAX_VALUE ? fallback : minimum;
+    }
+
+    static long activePermille() {
+        long sum = 0L;
+        for (var entry : ACTIVE.values()) sum += entry.progressPermille;
+        return sum;
+    }
+
+    static boolean hasActiveTasks() {
+        return !ACTIVE.isEmpty();
+    }
 
     public static void register(long taskId, StructureConnection connection, int step, String state) {
         if (taskId <= 0) return;
@@ -50,6 +99,7 @@ public final class InitialRouteTaskDiagnostics {
     }
 
     static void reset() {
+        CURRENT.remove();
         ACTIVE.clear();
     }
 
@@ -147,6 +197,8 @@ public final class InitialRouteTaskDiagnostics {
         private volatile String state;
         private volatile String waitingOn = "none";
         private volatile String thread = "-";
+        // step 是提交波次。局修内可能临时切换精度，单独跟踪后者以保留按波次查找的语义。
+        private volatile int samplingStep = -1;
         private volatile int progressPermille;
 
         private Entry(long taskId, StructureConnection connection, int step, String state) {

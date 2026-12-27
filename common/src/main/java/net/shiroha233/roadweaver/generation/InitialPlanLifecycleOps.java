@@ -143,20 +143,6 @@ public final class InitialPlanLifecycleOps {
         return persisted.protectedEdges().contains(key) ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
     }
 
-    /** 只结束进服等待。整网覆盖和完成标记要等所有远端批次提交。 */
-    static void releaseSpawn(ServerLevel level, int processed, int total) {
-        RoadShardStorage.flushAll(level);
-        DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level);
-        RoadPositionQuery.clearCache(level);
-        InitialGenerationCheckpointStore.recordProgress(level, InitialGenerationStage.ROAD_GENERATION.name(), processed, total);
-        InitialGenManager.active = false;
-        SamplingTelemetry.finish();
-        update(level);
-        InitialGenManager.logWarmup("spawn_ready");
-        InitialGenManager.LOGGER.info("【出生点通往首村，余路转入后台】 [INITIAL-SPAWN-READY] processed={} remaining={}",
-                processed, total - processed);
-    }
-
     public static PlannedPathKey ownerKey(RoadData road) {
         return PlannedPathKey.of(
                 net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
@@ -170,13 +156,14 @@ public final class InitialPlanLifecycleOps {
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
-        DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level);
+        int queuedChunks = DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level);
         long flushMs = InitialRoutePersistOps.elapsedMs(startedAt);
         RoadPositionQuery.clearCache(level);
         RoadPlanningReadinessIndex.markInitialCoverageReady(level);
         PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
         ThreadPoolManager.requireCurrentEpoch(epoch);
         InitialGenerationCheckpointStore.markCompleted(level);
+        SamplingTelemetry.recordQueuedChunks(queuedChunks);
         InitialGenManager.logWarmup("network_saved");
         InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
                 flushMs, InitialRoutePersistOps.elapsedMs(startedAt));

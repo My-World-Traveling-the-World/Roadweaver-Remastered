@@ -3,7 +3,6 @@ package net.shiroha233.roadweaver.generation;
 
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,10 +30,9 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 final class InitialRoadGenerationCoordinator {
     private final ServerLevel level;
     private final WorldDataProvider provider;
-    private boolean riversNotified;
     private final ConnectionRecoveryBudget.Ledger recoveryBudgets;
 
-    InitialRoadGenerationCoordinator(ServerLevel level) {
+    private InitialRoadGenerationCoordinator(ServerLevel level) {
         this.level = level;
         this.provider = WorldDataProvider.getInstance();
         this.recoveryBudgets = TerrainSamplingSessions.forLevel(level).recoveryBudgets();
@@ -56,7 +54,6 @@ final class InitialRoadGenerationCoordinator {
     private void run() throws Exception {
         var connections = provider.getStructureConnections(level);
         var pending = InitialGenManager.filterPlanned(connections);
-        var junctions = new ArrayList<StructureConnection>();
         boolean prioritize = ConfigService.routeSettings().performance().spawnFirst();
         int total = pending.size();
         SamplingTelemetry.beginNetworkPlan(pending);
@@ -68,30 +65,26 @@ final class InitialRoadGenerationCoordinator {
         InitialGenManager.logWarmup("planned");
         InitialGenManager.logPersistedReuse(connections, total);
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, total);
-        while (!pending.isEmpty()) {
-            // 每轮先用上一批落库后的实际铺面核对首村，再选候补，避免在两轮交界重复建立连通索引。
+        List<StructureConnection> junctions = List.of();
+        if (!pending.isEmpty()) {
+            // 与旧版一样，整网首轮同时投递。出生点优先只排队，不改变首轮、局修和终验的范围。
             var split = prioritize ? SpawnFirstRoutes.selectAfterCoarse(level, pending, connections)
                     : new SpawnFirstRoutes(pending, List.of(), false);
-            if (split.connected()) break;
+            var ordered = split.ordered(pending);
+            boolean spawnPriority = !split.first().isEmpty() && !split.remaining().isEmpty();
+            SamplingTelemetry.setSpawnPriority(spawnPriority);
             if (RoadFlowDiagnostics.enabled()) {
                 RoadFlowDiagnostics.log("initial.wave.begin", level.dimension().location().toString(),
-                        "requested=" + split.first().size() + " remaining=" + split.remaining().size()
+                        "requested=" + ordered.size() + " spawn_priority=" + (spawnPriority ? split.first().size() : 0)
                                 + " spawn_connected=" + split.connected()
                                 + " selection=" + (prioritize ? "coarse_quality" : "default"));
             }
-            if (!riversNotified) InitialGenManager.awaitGreatWallPrewarm(level);
-            var published = generate(split.first(), connections, ThreadPoolManager.currentEpoch());
-            junctions.addAll(publish(published));
-            pending = split.remaining();
-            if (pending.isEmpty()) break;
-            connections = provider.getStructureConnections(level);
+            InitialGenManager.awaitGreatWallPrewarm(level);
+            var batch = generate(ordered, connections, ThreadPoolManager.currentEpoch());
+            junctions = publish(batch);
         }
-        if (pending.isEmpty()) {
-            InitialPlanLifecycleOps.flushAndFinish(level, junctions);
-        } else {
-            InitialPlanLifecycleOps.releaseSpawn(level, total - pending.size(), total);
-            InitialRoadContinuation.start(level, pending, junctions, total);
-        }
+        // 空网和断点重进也要交付已存道路的施工区块，再写整网完成标记。
+        InitialPlanLifecycleOps.flushAndFinish(level, junctions);
     }
 
     private InitialRouteBatch prepareRoutes(List<StructureConnection> roadTasks) throws Exception {
@@ -106,10 +99,7 @@ final class InitialRoadGenerationCoordinator {
                 SamplingTelemetry.RoutePhase.ORIGINAL, roadTasks.size(),
                 "waiting_for_initial_routes");
         InitialGenManager.prewarmInitialRiverPlates(level, roadTasks);
-        if (InitialGenManager.active && !riversNotified) {
-            InitialGenerationEvents.fireRiversPrewarmed();
-            riversNotified = true;
-        }
+        InitialGenerationEvents.fireRiversPrewarmed();
         DetailedRoadGenerationStats.reset();
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.ORIGINAL, "generating_original_routes");
@@ -117,8 +107,8 @@ final class InitialRoadGenerationCoordinator {
         return new InitialRouteBatch(level, roadTasks, recoveryBudgets);
     }
 
-    /** 首批、首村候补和后台续建共用同一条求坡、局修、借道及入库链。 */
-    PublishedBatch generate(List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
+    /** 整网共享一次求坡、局修、借道及入库流程。 */
+    private PublishedBatch generate(List<StructureConnection> tasks, List<StructureConnection> connections, long epoch) throws Exception {
         boolean trace = RoadFlowDiagnostics.enabled();
         long startedAt = trace ? System.nanoTime() : 0L;
         String outcome = "exception";
@@ -168,6 +158,7 @@ final class InitialRoadGenerationCoordinator {
                     "requested=" + tasks.size() + " kept=" + filter.kept().size()
                             + " filtered=" + filter.filteredCount());
         }
+        if (InitialGenManager.active) SamplingTelemetry.recordFilteredRoutes(filter.filtered());
         if (filter.kept().isEmpty()) return PublishedBatch.filteredOnly(filter.filtered());
         InitialRouteBatch routes = prepareRoutes(filter.kept());
         long startedAt = System.nanoTime();
@@ -214,21 +205,20 @@ final class InitialRoadGenerationCoordinator {
                     "roads=" + persisted.roads().size() + " chunks=" + persisted.chunkKeys().size()
                             + " duration_us=" + (System.nanoTime() - persistStart) / 1_000L);
         }
-        InitialGenManager.LOGGER.info("【开局道路批次耗时】 [INITIAL-BATCH] background={} routes={} prepareUs={} originalUs={} repairUs={} persistUs={}",
-                routes.continuation, routes.tasks.size(), (startedAt - batchStart) / 1_000L, (originalEnd - startedAt) / 1_000L,
+        InitialGenManager.LOGGER.info("【开局道路批次耗时】 [INITIAL-BATCH] background=false routes={} prepareUs={} originalUs={} repairUs={} persistUs={}",
+                routes.tasks.size(), (startedAt - batchStart) / 1_000L, (originalEnd - startedAt) / 1_000L,
                 (persistStart - originalEnd) / 1_000L, (System.nanoTime() - persistStart) / 1_000L);
         return new PublishedBatch(filter.filtered(), finalBatch.results(), persisted, supplements, attachments);
     }
 
     /** 与玩家改线和运行期发布串行，始终在服务端线程读取最新连接表。 */
-    List<StructureConnection> publish(PublishedBatch batch) {
+    private List<StructureConnection> publish(PublishedBatch batch) {
         if (RoadFlowDiagnostics.enabled()) {
             RoadFlowDiagnostics.log("route_batch.publish.begin", level.dimension().location().toString(),
                     "results=" + batch.results().size() + " roads=" + batch.persisted().roads().size()
                             + " chunks=" + batch.persisted().chunkKeys().size());
         }
         InitialPlanLifecycleOps.batchUpdateConnectionStatus(provider, level, batch);
-        DeferredInitialRoadConstructionService.enqueue(level, batch.persisted().chunkKeys());
         if (!batch.results().isEmpty()) InitialRoadReceipt.clear(level);
         if (RoadFlowDiagnostics.enabled()) {
             RoadFlowDiagnostics.log("route_batch.publish.end", level.dimension().location().toString(),

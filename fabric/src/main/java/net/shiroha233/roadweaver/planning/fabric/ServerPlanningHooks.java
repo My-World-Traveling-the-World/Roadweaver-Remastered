@@ -115,7 +115,6 @@ public final class ServerPlanningHooks {
             boolean pauseOverworldRuntime = overworld != null
                     && overworld.players().isEmpty()
                     && !InitialGenManager.isActive()
-                    && !InitialGenManager.isContinuing(overworld)
                     && !RuntimeLoadPolicy.isChunkyActive();
             RoadPlanningReadinessIndex.setRuntimePausedForDimension(pauseOverworldRuntime);
             RoadGenerationService.setRuntimePausedForDimension(overworld, pauseOverworldRuntime);
@@ -123,7 +122,6 @@ public final class ServerPlanningHooks {
             StreamsReflowingCompat.setPrewarmPausedForDimension(pauseOverworldRuntime);
             if (overworld != null) {
                 try {
-                    InitialGenManager.tickContinuation(overworld);
                     if ((tick++ % 1200) == 0) {
                         for (ServerPlayer player : overworld.players()) {
                             SignTextService.onChunkReady(overworld, player.chunkPosition());

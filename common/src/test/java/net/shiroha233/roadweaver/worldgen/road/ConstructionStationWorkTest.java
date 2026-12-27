@@ -19,6 +19,28 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ConstructionStationWorkTest {
+    @Test void onlyPavementAndBridgeDecksProduceAFirstChunkReceipt() {
+        var ordinary = new Fixture(0);
+        ordinary.allowSuccess = true;
+        var work = ordinary.work();
+        work.accept(3);
+        work.accept(5);
+        work.accept(6);
+        assertFalse(ordinary.state.paved(), "跳过站、借道和保护缺口均未施工路面");
+        work.accept(0);
+        assertTrue(ordinary.state.paved());
+
+        var bridge = new Fixture(0);
+        bridge.allowSuccess = true;
+        bridge.work().accept(1);
+        assertTrue(bridge.state.paved());
+
+        var blocked = new Fixture(0);
+        blocked.blockTemplate = true;
+        blocked.work().accept(1);
+        assertFalse(blocked.state.paved());
+    }
+
     @Test void clearanceYieldsBetweenColumnsBeforeAnyStationPaving() {
         var fixture = new Fixture(0);
         var reads = new java.util.concurrent.atomic.AtomicInteger();

@@ -57,7 +57,7 @@ public final class InitialRouteSubmitOps {
         var settings = ConfigService.captureRouteSettings();
         try (var scope = ConfigService.useRouteSettings(settings)) {
             prefetchInitialRoadHeights(level, tasks, step);
-            List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), !startup, index -> {
+            List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), index -> {
                 StructureConnection task = tasks.get(index);
                 return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                     InitialGenManager.generating.incrementAndGet();
@@ -67,7 +67,7 @@ public final class InitialRouteSubmitOps {
                     SamplingTelemetry.updateConnections(
                             InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                     try (var worker = ConfigService.useRouteSettings(settings);
-                         var recovery = recoveryBudgets.open(task)) {
+                         var recovery = localOnly ? recoveryBudgets.open(task) : recoveryBudgets.openOriginal(task)) {
                         long taskStartedAt = System.nanoTime();
                         RoadGenerationService.InitialGenerationResult generated =
                                 RoadGenerationService.generateInitialRoadAtStep(level, task, step, localOnly);
@@ -135,7 +135,7 @@ public final class InitialRouteSubmitOps {
                 prefetchStep, routeCount, prefetchPositions.size(), batchCount,
                 Math.ceilDiv(prefetchPositions.size(), batchCount),
                 sampler.backendName(), sampler.deviceName());
-        List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, !InitialGenManager.active, batch -> {
+        List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, batch -> {
             int batchNumber = batch + 1;
             List<BlockPos> slice = prefetchSlice(prefetchPositions, batch, batchCount);
             return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
@@ -238,6 +238,12 @@ public final class InitialRouteSubmitOps {
                     madeProgress = true;
                     try {
                         GenResult result = future.get();
+                        // 原边完成首轮即算已处理。局修若还要加密到逐格，留到最后一次再记。
+                        if (step != -1 && InitialGenManager.active
+                                && (SamplingTelemetry.currentRoutePhase() != SamplingTelemetry.RoutePhase.LOCAL_REPAIR
+                                || !InitialRouteWaves.needsUnitGrid(result, step))) {
+                            SamplingTelemetry.recordRouteProcessed(task);
+                        }
                         if (result != null) {
                             results.put(result.originalKey(), result);
                             if (result.road() != null) roads.add(result.road());

@@ -52,8 +52,8 @@ class AdaptivePlanningRetryTest {
         assertTrue(first.local().isEmpty());
         assertEquals(Set.of(pending), first.pending());
         var region = new AdaptivePlanningSession.PlannedRegionResult(List.copyOf(first.pending()));
-        assertEquals(List.of(pending), region.needingDrafts(first.pending(), edge -> List.of()).terrainTasks());
-        assertTrue(region.needingDrafts(first.pending(), AdaptivePlanningRetryTest::path).terrainTasks().isEmpty());
+        assertEquals(List.of(pending), region.needingDrafts(first.pending(), edge -> List.of()).incoming());
+        assertTrue(region.needingDrafts(first.pending(), AdaptivePlanningRetryTest::path).incoming().isEmpty());
         var expanded = session.knownEdges(AdaptiveCandidateBounds.boundsWithMargin(core, 2048).toArray());
         assertEquals(List.of(pending, confirmed, remote), expanded.local());
         assertEquals(first.pending(), expanded.pending());
@@ -170,12 +170,12 @@ class AdaptivePlanningRetryTest {
     }
 
     @Test
-    void firstBatchLeavesTheRestOfTheNetworkPendingForPublicationAndExpansion() {
+    void priorityPreservesBothDirectionsAndRetriesOnlyTheMissingLeg() {
         var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
         var reversed = new StructureConnection(FIRST.to(), FIRST.from());
         var split = new SpawnFirstRoutes(List.of(reversed), List.of(SECOND), false);
-        var region = new AdaptivePlanningSession.PlannedRegionResult(CONNECTIONS).firstBatch(split);
-        assertEquals(List.of(FIRST), region.terrainTasks());
+        var region = new AdaptivePlanningSession.PlannedRegionResult(CONNECTIONS.reversed()).orderedBy(split);
+        assertEquals(CONNECTIONS, region.incoming());
         state.absorb(AdaptivePlanningSession.AdaptiveRound.of(region.incoming(), Map.of(FIRST, path(FIRST)), 512));
         assertEquals(CONNECTIONS, state.plannedConnections());
         assertFalse(state.complete());
@@ -183,32 +183,30 @@ class AdaptivePlanningRetryTest {
         var incoming = state.connectionsNeedingPaths(CONNECTIONS);
         assertEquals(List.of(SECOND), incoming);
         assertEquals(CONNECTIONS, state.pendingTopology(null, List.of(), incoming));
-        assertTrue(new AdaptivePlanningSession.PlannedRegionResult(incoming).firstBatch(split).terrainTasks().isEmpty());
+        assertEquals(incoming, new AdaptivePlanningSession.PlannedRegionResult(incoming).orderedBy(split).incoming());
         state.rewind(PlannedPathKey.of(FIRST));
         var retry = new AdaptivePlanningSession.PlannedRegionResult(state.connectionsNeedingPaths(CONNECTIONS));
-        assertEquals(List.of(FIRST), retry.firstBatch(split).terrainTasks());
+        assertEquals(CONNECTIONS, retry.orderedBy(split).incoming());
     }
 
     @Test
-    void spawnBatchReadsOnlySelectedOldDraftsAndPublishesEveryNewEdge() {
+    void spawnOrderReusesAllValidDraftsAndIncludesEveryMissingRoad() {
         var remote = new StructureConnection(SECOND.to(), SECOND.to().north(64));
         var fresh = new StructureConnection(remote.to(), remote.to().east(24));
         var saved = List.of(FIRST, SECOND, remote);
         var all = new AdaptivePlanningSession.PlannedRegionResult(List.of(FIRST, SECOND, remote, fresh));
         var split = new SpawnFirstRoutes(CONNECTIONS, List.of(remote, fresh), false);
         var reads = new java.util.ArrayList<StructureConnection>();
-        var selected = all.firstBatch(split).needingDrafts(Set.copyOf(saved), edge -> {
+        var selected = all.orderedBy(split).needingDrafts(Set.copyOf(saved), edge -> {
             reads.add(edge);
             return edge == FIRST ? path(edge) : List.of(edge.from());
         });
-        assertEquals(CONNECTIONS, reads);
-        assertEquals(List.of(SECOND), selected.terrainTasks());
-        assertEquals(List.of(SECOND, fresh), selected.incoming());
+        assertEquals(saved, reads);
+        assertEquals(List.of(SECOND, remote, fresh), selected.incoming());
         var state = new AdaptivePlanningSession.AdaptivePlanState(2048, 512);
         assertEquals(all.incoming(), state.pendingTopology(null, saved, selected.incoming()));
         var full = all.needingDrafts(Set.copyOf(saved), edge -> edge == FIRST ? path(edge) : List.of());
-        assertEquals(List.of(SECOND, remote, fresh), full.incoming());
-        assertEquals(full.incoming(), full.terrainTasks());
+        assertEquals(full.incoming(), selected.incoming());
     }
 
     @Test
@@ -222,13 +220,11 @@ class AdaptivePlanningRetryTest {
         assertEquals(List.of(FIRST, manual, SECOND, newLeg), pending);
         var region = new AdaptivePlanningSession.PlannedRegionResult(missing);
         var split = new SpawnFirstRoutes(List.of(FIRST, newLeg), List.of(manual, SECOND), false);
-        assertEquals(List.of(newLeg), region.firstBatch(split).terrainTasks());
-        assertEquals(missing, region.firstBatch(split).incoming());
+        assertEquals(List.of(newLeg, manual, SECOND), region.orderedBy(split).incoming());
         var connected = new SpawnFirstRoutes(List.of(), pending, true);
-        assertTrue(region.firstBatch(connected).terrainTasks().isEmpty());
-        assertEquals(missing, region.firstBatch(connected).incoming());
+        assertEquals(missing, region.orderedBy(connected).incoming());
         var fallback = new SpawnFirstRoutes(pending, List.of(), false);
-        assertSame(region, region.firstBatch(fallback));
+        assertSame(region, region.orderedBy(fallback));
     }
 
     @Test

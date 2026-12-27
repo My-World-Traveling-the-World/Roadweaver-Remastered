@@ -4,6 +4,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -17,6 +18,7 @@ import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 import java.util.ArrayList;
@@ -80,6 +82,7 @@ public final class ExistingRoadJunctionService {
         public BatchRefinement openRefinement() {
             // 选主和并行精修沿用本批配置，各精修任务独立采样。
             var settings = ConfigService.captureRouteSettings();
+            var batch = TerrainSamplingSessions.forLevel(level).columnBatch();
             TerrainSamplingCache cache = new TerrainSamplingCache();
             return new BatchRefinement() {
                 public CompletableFuture<MergeResult> refine(MergeWork item) {
@@ -93,9 +96,18 @@ public final class ExistingRoadJunctionService {
                 }
 
                 public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
-                    if (!RoadPathCalculator.hasBuildableConstructionHeight(road, level, cache))
-                        return new FinalRoadStructureValidator.ValidationResult(false, "construction-height", null);
-                    return FinalRoadStructureValidator.validate(level, road, cache, StreamsReflowingCompat.openSession(level));
+                    long started = System.nanoTime();
+                    boolean buildable = RoadPathCalculator.hasBuildableConstructionHeight(road, level, cache);
+                    long heightDone = System.nanoTime();
+                    // 候选和降坡后的主路分别复核。只复用同世界同批的天然列，新增路幅和实时保护仍按本稿重新读取。
+                    try (var columns = buildable ? OriginalColumnReadScope.open(level, batch) : null) {
+                        if (!buildable) return new FinalRoadStructureValidator.ValidationResult(false, "construction-height", null);
+                        return FinalRoadStructureValidator.validateForMerge(level, road, cache, StreamsReflowingCompat.openSession(level));
+                    } finally {
+                        LOGGER.info("【合路施工高度与建筑复核】 [ROAD-MERGE-VALIDATE] owners={}->{} buildable={} heightUs={} structureUs={}",
+                                road.ownerA2dKey(), road.ownerB2dKey(), buildable, (heightDone - started) / 1_000L,
+                                buildable ? (System.nanoTime() - heightDone) / 1_000L : 0L);
+                    }
                 }
 
                 public void close() {

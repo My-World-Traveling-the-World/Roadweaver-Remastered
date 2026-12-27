@@ -25,14 +25,14 @@ final class ProfileGapRecovery {
 
     static RoadProfileRecovery.Profile solve(List<RoadSegmentPlacement> segments, int width, PavementMode mode,
             Supplier<RoadProfileRecovery.Profile> solve) {
-        ProfileCandidateScope.clearProfileFailures();
+        ProfileCandidateScope.beginProfile(segments);
         try {
             return solve.get();
         } catch (ProfileConflict.Rejected failure) {
             TaskFailures.throwIfInterrupted();
             var usable = ProfileCandidateScope.usableProfile();
             if (usable != null) {
-                var road = RoadProfileRecovery.retainFootprintGaps(usable.geometry(width), mode);
+                var road = retainAfterRepairs(usable.geometry(width), mode);
                 if (hasPublishableSection(road)) {
                     Road.LOGGER.warn("【局修无解保留已定高路段】 [ROAD-PROFILE-GAP] source=footprint stations={} conflict={}",
                             road.targetY().size(), failure.conflict());
@@ -49,6 +49,20 @@ final class ProfileGapRecovery {
                     failure.conflict());
             return result;
         }
+    }
+
+    /** 后续弯道失败时沿用已验收的原走廊调坡，只隔离剩余争用，不再开启新的求解轮次。 */
+    static RoadData retainAfterRepairs(RoadData original, PavementMode mode) {
+        var saved = ProfileCandidateScope.verifiedPlatform();
+        if (saved != null && ProfileCandidateGeometry.sameGeometry(original.roadSegmentList(), saved.profile().segments())) {
+            var candidate = RoadProfileRecovery.withProfile(original, saved.profile());
+            var result = RoadProfileRecovery.retainFootprintGaps(candidate, mode);
+            if (hasPublishableSection(result)) {
+                ProfileCandidateScope.restoreGrades(saved.grades());
+                return result;
+            }
+        }
+        return RoadProfileRecovery.retainFootprintGaps(original, mode);
     }
 
     static RoadProfileRecovery.Profile retain(List<RoadSegmentPlacement> segments, int width, PavementMode mode,

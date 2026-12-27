@@ -1,4 +1,4 @@
-/* 文件职责：在开局精采前选取出生点到首村的路线和共用路段，发布后复核连通。 */
+/* 文件职责：按出生点到首村的可达性与粗稿质量给开局路线排序。 */
 package net.shiroha233.roadweaver.generation;
 
 import net.minecraft.core.BlockPos;
@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
@@ -28,10 +29,25 @@ import java.util.EnumMap;
 
 import static net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey;
 
-/** 已接通时首批为空。缺少出生点到村庄的完整候选时，全部任务仍走开局原流程。 */
+/** 已接通时优先组为空。缺少完整候选时沿用原任务顺序。 */
 public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureConnection> remaining, boolean connected) {
-    // 与粗搜第一轮的走廊半径一致。重试才会扩大的区域留给后台续建。
+    // 首轮共桥候选按粗搜走廊半径估算，扩围后的借道关系由实际粗稿确认。
     private static final int FIRST_RADIUS = 256;
+
+    /** 只调整本轮实际待算边的先后。保留方向和相同优先级的输入顺序，已接通首村也要处理全部余路。 */
+    public List<StructureConnection> ordered(List<StructureConnection> pending) {
+        if (first.isEmpty() || remaining.isEmpty()) return pending;
+        var priority = new HashSet<PlannedPathKey>();
+        for (var edge : first) priority.add(PlannedPathKey.of(edge));
+        var ordered = new ArrayList<StructureConnection>(pending.size());
+        var rest = new ArrayList<StructureConnection>();
+        for (var edge : pending) {
+            if (priority.contains(PlannedPathKey.of(edge))) ordered.add(edge);
+            else rest.add(edge);
+        }
+        ordered.addAll(rest);
+        return List.copyOf(ordered);
+    }
 
     /** 拓扑阶段尚未求解草稿，按待建里程选择首村。后续仍由同批粗搜协商共桥与接点。 */
     public static SpawnFirstRoutes preselect(ServerLevel level, List<StructureConnection> tasks,
@@ -40,7 +56,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
     }
 
     /**
-     * 开局只为粗采样保留出生点周围的四个主方向候选。
+     * 粗采样优先调度出生点周围四个主方向的候选，其余路线也在开局计算。
      * 这里不判断最终路线优劣，真正的质量排序必须等粗稿带回高程和桥隧信息后进行。
      */
     public static SpawnFirstRoutes preselectDirections(ServerLevel level, List<StructureConnection> tasks,
@@ -97,7 +113,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
         return select(level, tasks, connections, true);
     }
 
-    /** 粗采样已经交付路径草稿后，按四方向质量选择首批路线。 */
+    /** 粗采样已经交付路径草稿后，按四方向质量选择优先路线。 */
     public static SpawnFirstRoutes selectAfterCoarse(ServerLevel level, List<StructureConnection> tasks,
                                                      List<StructureConnection> connections) {
         return select(level, tasks, connections, true, true);
@@ -112,43 +128,6 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             if (readDraft.apply(edge).size() < 2) return false;
         }
         return true;
-    }
-
-    /** 续建以距出生点最近的待建端点为起点。同批必须协商的共桥与借道可超过批量上限。 */
-    static List<StructureConnection> nextBatch(ServerLevel level, List<StructureConnection> pending, SharedDrafts drafts) {
-        if (pending.size() <= 1) return List.copyOf(pending);
-        var settings = ConfigService.routeSettings();
-        var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-        var reader = PlannedPathCache.reader(level, mode, settings.pathfindingCost());
-        drafts.prepare(reader);
-        return nextBatch(level.getSharedSpawnPos(), pending, 1, automatic(level, pending),
-                settings.roadAppearance().roadWidth(), shareRadius(settings),
-                reader, drafts);
-    }
-
-    static List<StructureConnection> nextBatch(BlockPos spawn, List<StructureConnection> pending, int limit,
-                                               Set<StructureConnection> eligible, int width, int shareRadius,
-                                               Function<StructureConnection, List<BlockPos>> readDraft) {
-        return nextBatch(spawn, pending, limit, eligible, width, shareRadius, readDraft, new SharedDrafts());
-    }
-
-    static List<StructureConnection> nextBatch(BlockPos spawn, List<StructureConnection> pending, int limit,
-                                               Set<StructureConnection> eligible, int width, int shareRadius,
-                                               Function<StructureConnection, List<BlockPos>> readDraft, SharedDrafts drafts) {
-        if (limit <= 0) return List.of();
-        var order = Comparator.comparingDouble((StructureConnection edge) ->
-                Math.min(horizontal(spawn, edge.from()), horizontal(spawn, edge.to())));
-        var nearest = limit == 1 ? pending.stream().min(order).stream().toList()
-                : pending.stream().sorted(order).limit(limit).toList();
-        var selected = new HashSet<>(nearest);
-        selected.retainAll(eligible);
-        if (selected.isEmpty()) return nearest;
-        if (shareRadius > 0) includeBridgeCandidates(eligible, selected, shareRadius);
-        // 自动路线全在本批时，共桥和借道都无法再引入新边。
-        if (selected.size() < eligible.size()) drafts.include(eligible, selected, Math.max(1, width), readDraft);
-        // 依赖判断只采用自动路线，批次中原有的手绘任务仍交给各自的生成入口。
-        selected.addAll(nearest);
-        return pending.stream().filter(selected::contains).toList();
     }
 
     private static SpawnFirstRoutes select(ServerLevel level, List<StructureConnection> tasks,
@@ -218,7 +197,7 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             if (step.edge.status() == ConnectionStatus.PLANNED) selected.add(step.edge);
         }
         // 已完成的二维边只用于估算里程，旧路的实际连通性已在选路前核对。
-        // 旧路单独到村却缺少可通铺面时，再选一遍独立待建线，避免把远端也拉入首批。
+        // 旧路单独到村却缺少可通铺面时，再选一遍独立待建线，避免无关远端路线占用优先位置。
         if (selected.isEmpty()) return choose(spawn, villages, tasks, List.of(), paths, width, preselectShareRadius);
         if (selected.size() < paths.size()) {
             if (hasDrafts) includeRelated(sharedSections(paths, Math.max(1, width)), selected);
@@ -594,58 +573,6 @@ public record SpawnFirstRoutes(List<StructureConnection> first, List<StructureCo
             for (var edge : related.getOrDefault(pending.removeFirst(), Set.of())) {
                 if (selected.add(edge)) pending.addLast(edge);
             }
-        }
-    }
-
-    /** 一次远端续建只保存稿件版本和邻接关系。整组退出后可直接复用剩下的组。 */
-    static final class SharedDrafts {
-        private Map<StructureConnection, PlannedPathCache.DraftReader.Stamp> stamps = Map.of();
-        private Map<StructureConnection, Set<StructureConnection>> related = Map.of();
-        private int roadWidth;
-        private PlannedPathCache.DraftReader reader;
-
-        void prepare(PlannedPathCache.DraftReader current) {
-            if (!current.equals(reader)) {
-                stamps = Map.of();
-                related = Map.of();
-                reader = current;
-            }
-        }
-
-        private boolean reusable(Set<StructureConnection> eligible, int width) {
-            if (reader == null || width != roadWidth || eligible.size() > stamps.size()) return false;
-            for (var edge : eligible) {
-                TaskFailures.throwIfInterrupted();
-                var stamp = stamps.get(edge);
-                if (stamp == null || !stamp.current(reader.level())) return false;
-                // 删除或暂缓组内部分道路后，原有中继边不能继续证明另外两条路共用。
-                var neighbors = related.get(edge);
-                if (neighbors != null && !eligible.containsAll(neighbors)) return false;
-            }
-            return true;
-        }
-
-        void include(Set<StructureConnection> eligible, Set<StructureConnection> selected, int width,
-                     Function<StructureConnection, List<BlockPos>> readDraft) {
-            if (!reusable(eligible, width)) {
-                // 新档远端通常还没有草稿，先读本批，避免为缺稿路线遍历整张路网。
-                var paths = new HashMap<StructureConnection, List<BlockPos>>();
-                for (var edge : selected) paths.put(edge, readDraft.apply(edge));
-                if (paths.values().stream().noneMatch(path -> path.size() >= 2)) return;
-                var versions = new HashMap<StructureConnection, PlannedPathCache.DraftReader.Stamp>();
-                for (var edge : eligible) {
-                    TaskFailures.throwIfInterrupted();
-                    var path = paths.computeIfAbsent(edge, readDraft);
-                    if (reader != null && !path.isEmpty()) {
-                        var stamp = reader.stamp(edge, path);
-                        if (stamp != null) versions.put(edge, stamp);
-                    }
-                }
-                related = sharedSections(paths, width);
-                stamps = versions;
-                roadWidth = width;
-            }
-            includeRelated(related, selected);
         }
     }
 

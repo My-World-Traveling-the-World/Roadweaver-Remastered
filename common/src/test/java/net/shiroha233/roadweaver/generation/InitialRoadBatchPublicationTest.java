@@ -2,12 +2,17 @@ package net.shiroha233.roadweaver.generation;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +22,50 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 覆盖批次提交中断和存储拒绝发生在最终收集之前的出口。 */
 class InitialRoadBatchPublicationTest {
+    @Test
+    void mergedCopyOnlyClaimsAnUnambiguousOriginalRoute() {
+        var lower = new StructureConnection(new BlockPos(1, 64, 0), new BlockPos(2, 64, 0));
+        var upper = new StructureConnection(lower.from().above(16), lower.to().above(16));
+        var first = new InitialGenManager.GenResult(PlannedPathKey.of(lower), lower,
+                RoadGenerationService.InitialTaskResult.COMPLETED, road());
+        var second = new InitialGenManager.GenResult(PlannedPathKey.of(upper), upper,
+                RoadGenerationService.InitialTaskResult.COMPLETED, road());
+        var one = new InitialRoadReceipt(List.of(lower), List.of(), Map.of(first.originalKey(), first));
+        assertSame(lower, new InitialRoadReceipt.OriginalRoutes(one).find(road()));
+        var both = new InitialRoadReceipt(List.of(lower, upper), List.of(),
+                Map.of(first.originalKey(), first, second.originalKey(), second));
+        var routes = new InitialRoadReceipt.OriginalRoutes(both);
+        assertSame(lower, routes.find(first.road()));
+        assertSame(upper, routes.find(second.road()));
+        assertNull(routes.find(road()), "同一平面端点有两层道路，不能把合路副本强行归给其中一条");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3})
+    void reportsThreeFinishedChecksEvenWhenTheFirstTaskIsSlow(int slow) {
+        SamplingTelemetry.reset();
+        try {
+            SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "processing_final_roads");
+            SamplingTelemetry.setConstructionChunkPlan(4, "processing_final_roads");
+            var roads = List.of(road(), road(), road(), road());
+            var expected = roads.stream().map(road -> new InitialGenManager.FinalRoadWork(
+                    InitialPlanLifecycleOps.ownerKey(road), road)).toList();
+            var futures = new ArrayList<CompletableFuture<InitialGenManager.FinalRoadWork>>();
+            for (var work : expected) futures.add(CompletableFuture.completedFuture(work));
+            futures.set(slow, new CompletableFuture<>());
+            var wait = new InitialRoadWait(ready -> {
+                assertFalse(ready.getAsBoolean());
+                assertEquals(3, SamplingTelemetry.snapshot(true).constructionChunksDone());
+                futures.get(slow).complete(expected.get(slow));
+            });
+            var results = InitialRoadBatchPublisher.collectFinalRoads(roads, futures, wait);
+            for (int i = 0; i < results.size(); i++) assertSame(expected.get(i), results.get(i));
+            assertEquals(4, SamplingTelemetry.snapshot(true).constructionChunksDone());
+        } finally {
+            SamplingTelemetry.reset();
+        }
+    }
+
     @Test
     void finalCollectionPreservesMissingInputBesidePermanentAndUnknownFailureControls() {
         var roads = List.of(road(), road(), road());

@@ -19,7 +19,7 @@ public final class PerformanceKeys {
 
             ConfigCategory.PERFORMANCE.basic().bool("spawnFirst", true,
                     "出生点道路优先", "Prioritize spawn roads",
-                    "优先生成出生点通往村庄的道路，余路在后台续建。关闭后等待整个初始路网完成规划"),
+                    "优先调度出生点通往村庄的路线。整张路网保存并提交施工队列后进入世界"),
 
             ConfigCategory.PERFORMANCE.advanced().integer("initialGenerationThreads", 0, 0, RoadConstants.COMPUTE_THREADS_MAX,
                     "初始生成线程数", "Initial generation threads",

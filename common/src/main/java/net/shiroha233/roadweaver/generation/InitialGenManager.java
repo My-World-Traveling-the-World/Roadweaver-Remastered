@@ -80,23 +80,9 @@ public final class InitialGenManager {
         return WAITING.compareAndSet(level, null);
     }
 
-    /** 进服等待结束后，只有原开局拓扑中的待建边仍由续建批次负责。 */
-    public static boolean isContinuing(ServerLevel level) {
-        return InitialRoadContinuation.running(level);
-    }
-
-    public static boolean reservedForContinuation(ServerLevel level, StructureConnection edge) {
-        return InitialRoadContinuation.reserved(level, edge);
-    }
-
-    public static void tickContinuation(ServerLevel level) {
-        InitialRoadContinuation.tick(level);
-    }
-
     /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
         WAITING.set(null);
-        InitialRoadContinuation.stop();
         warmupStartedNanos = 0L;
         active = false;
         roadGenerationWorkersActive = false;
@@ -120,7 +106,7 @@ public final class InitialGenManager {
         return SamplingTelemetry.snapshot(active);
     }
 
-    /** 从本次开局预热起计时。首村放行后继续计入后台排队和重试，重进从恢复断点重新计时。 */
+    /** 从本次开局计到整网施工入队。重进时从恢复断点重新计时。 */
     static void logWarmup(String milestone) {
         long start = warmupStartedNanos;
         if (start == 0L) return;
@@ -163,6 +149,7 @@ public final class InitialGenManager {
 
         try {
             ModConfig config = ConfigService.get();
+            SamplingTelemetry.setSamplingMode(config.planning().terrainSamplingMode().name());
             var appearance = config.roadAppearance();
             LOGGER.info("【启动时实际读取的道路外观与规划配置】 " + "RoadWeaver config appearance: width={} clearHeight={} tunnelClearHeight={} "
                             + "tunnelDrySeal={} culvert={} culvertMaxStations={} culvertMaxWaterDepth={} "
@@ -206,11 +193,10 @@ public final class InitialGenManager {
             }
             // 中断后重进也必须从干净的开局交接开始。
             TerrainSamplingSessions.forLevel(level).clearInitialBand();
-            if (sameArea && cfg.performance().spawnFirst()) {
+            if (sameArea) {
                 var saved = WorldDataProvider.getInstance().getStructureConnections(level);
-                // 已发布拓扑包含还没做地形采样的远端。复核首村道路后由下一阶段直接接管。
+                // 同范围断点可复用已核实的拓扑。下一阶段仍将补全余路的粗稿、终验和施工队列。
                 if (SpawnFirstRoutes.connected(level, saved, List.of())) {
-                    recordCheckpoint(level, resumeStage, resume.get().done(), resume.get().total());
                     total.set(saved.size());
                     return;
                 }

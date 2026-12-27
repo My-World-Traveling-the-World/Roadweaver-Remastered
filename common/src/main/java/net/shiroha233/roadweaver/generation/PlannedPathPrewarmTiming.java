@@ -25,7 +25,6 @@ final class PlannedPathPrewarmTiming {
     private int attempted;
     private int loaded;
     private int missing;
-    private int reserved;
 
     PlannedPathPrewarmTiming(long epoch, String world) {
         this(epoch, world, System::nanoTime, null);
@@ -49,10 +48,6 @@ final class PlannedPathPrewarmTiming {
 
     synchronized void connections(int count) {
         if (enabled && !finished) connections = count;
-    }
-
-    synchronized void reserved() {
-        if (enabled && !finished) reserved++;
     }
 
     synchronized void reading() {
@@ -82,18 +77,18 @@ final class PlannedPathPrewarmTiming {
         long queueNanos = Math.max(0, (started ? startedAt : now) - submittedAt);
         long executionNanos = started ? Math.max(0, now - startedAt) : -1;
         var event = new Event(scope, stage, now, queueNanos, executionNanos,
-                new Counts(connections, attempted, loaded, missing, reserved), failure);
+                new Counts(connections, attempted, loaded, missing), failure);
         if (listener != null) listener.accept(event);
         else RoadFlowDiagnostics.log("planned-path-prewarm", scope,
                 "event=" + stage + " atNanos=" + now + " started=" + started
                         + " queueUs=" + queueNanos / 1_000L
                         + " executionUs=" + (executionNanos < 0 ? -1 : executionNanos / 1_000L)
                         + " connections=" + connections + " attempted=" + attempted
-                        + " loaded=" + loaded + " missing=" + missing + " reserved=" + reserved
+                        + " loaded=" + loaded + " missing=" + missing
                         + " failure=" + failure);
     }
 
-    record Counts(int connections, int attempted, int loaded, int missing, int reserved) {}
+    record Counts(int connections, int attempted, int loaded, int missing) {}
     record Event(String scope, String stage, long atNanos, long queueNanos, long executionNanos,
                  Counts counts, String failure) {}
 }

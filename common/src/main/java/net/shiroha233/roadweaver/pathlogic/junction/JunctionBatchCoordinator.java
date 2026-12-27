@@ -15,7 +15,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
@@ -24,6 +23,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidato
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 import static net.shiroha233.roadweaver.pathlogic.junction.ParallelOverlapResolver.elapsedMs;
 
@@ -53,7 +53,12 @@ final class JunctionBatchCoordinator {
         private final long mergeStartedAt;
         private long donorSelectMs;
         private long refineMs;
+        private long awaitMs;
+        private long serverPumpNanos;
         private long commitStartedAt;
+        private long candidateMs;
+        private long worldCheckNanos;
+        private long overlapMs;
         private int mergedCount;
         private int braidSkipAbsorbed;
         private boolean[] mergedIndices;
@@ -70,7 +75,7 @@ final class JunctionBatchCoordinator {
                     : ExistingRoadJunctionService.loadNearbyPersisted(access, current);
             this.refinement = access == null ? null : access.openRefinement();
             SamplingTelemetry.setConstructionChunkPlan(
-                    Math.max(1, current.size()), "merging_final_network");
+                    current.size(), "merging_final_network");
             this.refinedRoadFingerprints = new HashSet<>();
             this.dependencies = new ArrayList<>();
             this.mergeStartedAt = System.nanoTime();
@@ -83,8 +88,11 @@ final class JunctionBatchCoordinator {
                 List<MergeResult> results = refineCandidates(work);
                 commitStartedAt = System.nanoTime();
                 commitResults(results);
+                candidateMs = elapsedMs(commitStartedAt);
+                long overlapStarted = System.nanoTime();
                 BraidPrecheck braid = resolveOverlaps();
-                recordConstructionProgress();
+                overlapMs = elapsedMs(overlapStarted);
+                SamplingTelemetry.recordConstructionChunksDone(current.size());
                 recordBatchSummary(braid);
             } finally {
                 closeRefinement();
@@ -108,6 +116,7 @@ final class JunctionBatchCoordinator {
             }
             donorSelectMs = elapsedMs(mergeStartedAt);
             mergedCount = work.size();
+            SamplingTelemetry.recordMergeCandidates(mergedCount);
             return work;
         }
 
@@ -116,9 +125,11 @@ final class JunctionBatchCoordinator {
             // 提交全部精修后按原候选顺序等待，保持选主快照与结果归属。
             for (MergeWork item : work) futures.add(refinement.refine(item));
             List<MergeResult> results = new ArrayList<>(futures.size());
+            long awaitStarted = System.nanoTime();
             for (int i = 0; i < futures.size(); i++) {
                 results.add(awaitCandidate(work.get(i), futures.get(i)));
             }
+            awaitMs = elapsedMs(awaitStarted);
             refineMs = elapsedMs(refineStartedAt);
             return results;
         }
@@ -128,8 +139,12 @@ final class JunctionBatchCoordinator {
                 long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
                         ExistingRoadJunctionService.junctionRefineTimeoutMs());
                 // 精修会回投流体和地表快照，不能用阻塞 get 占住处理这些任务的服务端线程。
-                if (!future.isDone()) access.runServerTasksUntil(() -> future.isDone()
-                        || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
+                if (!future.isDone()) {
+                    long started = System.nanoTime();
+                    access.runServerTasksUntil(() -> future.isDone()
+                            || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
+                    serverPumpNanos += System.nanoTime() - started;
+                }
                 return future.get(Math.max(0L, deadline - System.nanoTime()),
                         java.util.concurrent.TimeUnit.NANOSECONDS);
             } catch (java.util.concurrent.TimeoutException timedOut) {
@@ -142,12 +157,9 @@ final class JunctionBatchCoordinator {
                 Thread.currentThread().interrupt();
                 throw new CancellationException("道路合并等待被中断");
             } catch (ExecutionException failure) {
-                Throwable cause = failure.getCause();
-                while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
-                if (cause instanceof CancellationException cancelled) throw cancelled;
-                if (cause instanceof Error fatal) throw fatal;
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
                 ExistingRoadJunctionService.LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
-                        item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), cause);
+                        item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), TaskFailures.unwrap(failure));
                 return originalResult(item);
             }
         }
@@ -166,6 +178,21 @@ final class JunctionBatchCoordinator {
             }
         }
 
+        /** 本稿的世界读取失败只撤回依赖它的改写，原路和先前候选仍可参与后续复核。 */
+        private FinalRoadStructureValidator.ValidationResult validateWorld(RoadData road) {
+            long started = System.nanoTime();
+            try {
+                return refinement.validate(road);
+            } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                ExistingRoadJunctionService.LOGGER.warn("【路口施工复核失败，撤回改写】 [ROAD-MERGE-VALIDATE-FAILED] owners={}->{}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), failure);
+                return new FinalRoadStructureValidator.ValidationResult(false, "validation-failed", null);
+            } finally {
+                worldCheckNanos += System.nanoTime() - started;
+            }
+        }
+
         private RoadData commitCandidate(MergeResult result) {
             RoadData secondary = result.secondary();
             RoadData best = result.candidate();
@@ -178,7 +205,7 @@ final class JunctionBatchCoordinator {
             best = RoadDataValidator.repairFinalHeightSteps(best);
             RoadDataValidator.ValidationResult dataValidation = RoadDataValidator.validateFinalRoad(best);
             FinalRoadStructureValidator.ValidationResult structureValidation = dataValidation.valid()
-                    ? refinement.validate(best)
+                    ? validateWorld(best)
                     : null;
             if (!dataValidation.valid() || structureValidation == null || !structureValidation.safe()) {
                 ExistingRoadJunctionService.LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
@@ -195,7 +222,7 @@ final class JunctionBatchCoordinator {
                     RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(donor, best);
                     if (lowered != donor) {
                         if (RoadDataValidator.validateFinalRoad(lowered).valid()
-                                && refinement.validate(lowered).safe()) {
+                                && validateWorld(lowered).safe()) {
                             current.set(j, lowered);
                         } else {
                             best = secondary;
@@ -230,29 +257,28 @@ final class JunctionBatchCoordinator {
             return braid;
         }
 
-        private void recordConstructionProgress() {
-            for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
-                SamplingTelemetry.recordConstructionChunksDone(secondaryIndex + 1);
-            }
-        }
-
         private void recordBatchSummary(BraidPrecheck braid) {
+            long bridgeStarted = System.nanoTime();
             var bridgeShare = BridgeShareService.inspect(current,
                     net.shiroha233.roadweaver.config.ConfigService.routeSettings().bridgeShareRadius());
+            // merged 沿用旧的入选候选数。等待含服务端泵任务，候选提交含世界复核，子项不能重复相加。
             ExistingRoadJunctionService.LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
                             + "refineMs={} commitMs={} totalMs={} braidPairs={} braidRerouted={} "
                             + "braidRejected={} braidScanMs={} braidRerouteMs={} "
                             + "braidSkipAbsorbed={} braidSkipTotal={} "
                             + "bridgeShareRoads={} bridgeShareBridges={} bridgeShareMissingEndpoints={} "
                             + "bridgeShareRecoveredEndpoints={} "
-                            + "bridgeShareCandidates={}",
+                            + "bridgeShareCandidates={} acceptedAtCommit={} retainedFingerprints={} "
+                            + "refineAwaitMs={} serverPumpMs={} candidateCommitMs={} worldCheckMs={} overlapMs={} bridgeShareMs={}",
                     current.size(), persisted.size(), mergedCount, donorSelectMs,
                     refineMs, elapsedMs(commitStartedAt), elapsedMs(mergeStartedAt),
                     braid.pairs(), braid.rerouted(), braid.rejected(), braid.scanMs(), braid.rerouteMs(),
                     braidSkipAbsorbed, mergedCount,
                     bridgeShare.roads(), bridgeShare.bridges(), bridgeShare.spanEndpointsMissing(),
                     bridgeShare.spanEndpointsRecovered(),
-                    bridgeShare.candidates());
+                    bridgeShare.candidates(), braidSkipAbsorbed, refinedRoadFingerprints.size(),
+                    awaitMs, serverPumpNanos / 1_000_000L, candidateMs, worldCheckNanos / 1_000_000L,
+                    overlapMs, elapsedMs(bridgeStarted));
         }
 
         private void closeRefinement() {

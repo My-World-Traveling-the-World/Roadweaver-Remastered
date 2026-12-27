@@ -250,7 +250,6 @@ public final class RoadPlanningReadinessIndex {
     /** 当前连接触及正在规划的区域时，为协调器保留处理通道。 */
     public static boolean shouldReserveForCoordinator(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) return false;
-        if (InitialGenManager.reservedForContinuation(level, connection)) return true;
         WorldKey world = worldKey(level);
         for (RegionKey activeKey : ACTIVE) {
             if (!activeKey.world.equals(world)) continue;
@@ -376,7 +375,7 @@ public final class RoadPlanningReadinessIndex {
 
     private static boolean adoptCompletedInitialCoverage(ServerLevel level, int regionX, int regionZ) {
         // 开局仍在运行时直接返回，完成后再检查持久化覆盖与区域路径。
-        if (InitialGenManager.isActive() || InitialGenManager.isContinuing(level)) return false;
+        if (InitialGenManager.isActive()) return false;
         if (InitialGenManager.shouldRunInitialGeneration(level)) return false;
         var area = InitialGenerationCheckpointStore.initialArea(level);
         if (!coverageContainsRegion(area, regionX, regionZ)) return false;

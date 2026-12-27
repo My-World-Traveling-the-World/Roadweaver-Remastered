@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -225,15 +226,50 @@ class SpawnRoadReplayTest {
         });
     }
 
-    @Test void continuationDoesNotStealManualOrNewEdges() {
-        var auto = new StructureConnection(JOIN, WEST);
-        var manual = new StructureConnection(JOIN, NORTH);
-        var completed = new StructureConnection(VILLAGE, SPAWN, ConnectionStatus.COMPLETED);
-        var other = new StructureConnection(SPAWN, WEST);
-        var owned = Set.of(PlannedPathKey.of(ORIGINAL), PlannedPathKey.of(auto), PlannedPathKey.of(manual));
-        assertEquals(List.of(auto), InitialRoadContinuation.remaining(owned,
-                List.of(manual, completed, auto, other), edge -> !edge.equals(manual)));
-        assertTrue(InitialRoadContinuation.remaining(owned, List.of(other, completed), edge -> true).isEmpty());
+    @Test void savedNetworkQueuesBothSpawnAndRemoteChunksOnceAfterReopening(@TempDir Path root) throws Exception {
+        var spawnRoad = road(SPAWN, JOIN);
+        var remote = road(SPAWN.east(4096), JOIN.east(4096));
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(spawnRoad, remote));
+            RoadShardStorage.flushAll(level);
+        });
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.preload(level);
+            var keys = RoadShardStorage.constructionSnapshot(level).constructionChunkKeys();
+            assertTrue(keys.contains(new ChunkPos(SPAWN).toLong()));
+            assertTrue(keys.contains(new ChunkPos(SPAWN.east(4096)).toLong()));
+            assertEquals(keys.size(), DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level));
+            assertEquals(keys.size(), DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level));
+            var queue = DeferredInitialRoadConstructionService.queue(level);
+            assertEquals(keys.size(), queue.size());
+            var queued = new HashSet<Long>();
+            while (!queue.isEmpty()) {
+                var chunks = queue.select(key -> DeferredChunkQueue.Probe.BUILDABLE).build();
+                assertFalse(chunks.isEmpty());
+                queued.addAll(chunks);
+                queue.settle(chunks, Set.copyOf(chunks), key -> true);
+            }
+            assertEquals(keys, queued);
+        });
+    }
+
+    @Test void emptyNetworkDoesNotInventAConstructionChunk(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.preload(level);
+            assertEquals(0, DeferredInitialRoadConstructionService.enqueueAllStoredRoadChunks(level));
+            assertTrue(DeferredInitialRoadConstructionService.queue(level).isEmpty());
+        });
+    }
+
+    @Test void settledSpawnRouteCannotExcludePlannedRemoteRoadsOnResume() {
+        var first = new StructureConnection(SPAWN, VILLAGE, ConnectionStatus.COMPLETED);
+        var remote = new StructureConnection(JOIN, WEST);
+        var last = new StructureConnection(JOIN, NORTH);
+        var failed = new StructureConnection(SPAWN, WEST, ConnectionStatus.FAILED);
+        var pending = InitialGenManager.filterPlanned(List.of(first, remote, failed, last));
+        var existing = new SpawnFirstRoutes(List.of(), pending, true);
+        assertEquals(List.of(remote, last), existing.ordered(pending));
+        assertTrue(InitialGenManager.filterPlanned(List.of(first, failed)).isEmpty());
     }
 
     @ParameterizedTest

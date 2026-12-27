@@ -101,15 +101,15 @@ final class BridgeConstructionVolumes {
     /** 模板沿原弦投影。程序桥、玻璃外壳及桥墩随弯线偏移，桥口补板还有自己的落脚列。 */
     private boolean nearStructure(PlanningSnapshot snapshot, int index, Line line, BlockPos previous,
                                   BlockPos middle, RoadSegmentPlacement segment) {
-        var chunks = snapshot.boxesByChunk();
-        if (chunks.isEmpty()) return false;
+        if (snapshot.boxesByChunk().isEmpty()) return false;
         var bounds = BridgeSegmentPlannerNew.ProjectionBounds.around(previous, middle);
+        // 长弯桥的模板按原弦投影，甲板和玻璃按弯线展开。二者间的空地不属于桥站。
+        if (snapshot.mayIntersectConstruction(bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(),
+                Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         var pier = line == null ? middle : line.mapRoadPosition(middle);
         int reach = Math.max(0, context.config().bridgePierWidth() - 1);
-        int minX = Math.min(bounds.minX(), pier.getX() - reach);
-        int minZ = Math.min(bounds.minZ(), pier.getZ() - reach);
-        int maxX = Math.max(bounds.maxX(), pier.getX() + reach);
-        int maxZ = Math.max(bounds.maxZ(), pier.getZ() + reach);
+        int minX = pier.getX() - reach, minZ = pier.getZ() - reach;
+        int maxX = pier.getX() + reach, maxZ = pier.getZ() + reach;
         var deck = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
         for (var column : deck) {
             minX = Math.min(minX, column.getX() - ScenicBridgeShell.SIDE_REACH);
@@ -117,13 +117,9 @@ final class BridgeConstructionVolumes {
             maxX = Math.max(maxX, column.getX() + ScenicBridgeShell.SIDE_REACH);
             maxZ = Math.max(maxZ, column.getZ() + ScenicBridgeShell.SIDE_REACH);
         }
-        for (int x = minX >> 4; x <= maxX >> 4; x++) {
-            for (int z = minZ >> 4; z <= maxZ >> 4; z++) {
-                if (chunks.containsKey(ChunkPos.asLong(x, z))) return true;
-            }
-        }
+        if (snapshot.mayIntersectConstruction(minX, minZ, maxX, maxZ, Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         for (var pavement : geometry.bridge().gradePavements(index)) {
-            if (chunks.containsKey(ChunkPos.asLong(pavement.deck()))) return true;
+            if (snapshot.mayIntersectConstruction(pavement.deck(), Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         }
         return false;
     }

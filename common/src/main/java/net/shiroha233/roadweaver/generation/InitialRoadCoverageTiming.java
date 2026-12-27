@@ -1,30 +1,40 @@
 /* 文件职责：统计开局整网道路从入队到首块施工、队列排空的耗时。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.util.Set;
+
 /** 开局道路可能分批发布，因此始终使用最近的完整快照统计规模。 */
 final class InitialRoadCoverageTiming {
     private long queuedAtNanos;
     private long firstPlacedAtNanos;
     private int roads;
     private int chunks;
+    private volatile Set<Long> awaitingFirst = Set.of();
 
-    void includeSnapshot(int roadCount, int chunkCount, long nowNanos) {
+    synchronized void includeSnapshot(int roadCount, Set<Long> chunkKeys, long nowNanos) {
         if (queuedAtNanos == 0L) queuedAtNanos = nowNanos;
         roads = roadCount;
-        chunks = chunkCount;
+        chunks = chunkKeys.size();
+        if (firstPlacedAtNanos == 0L) awaitingFirst = chunkKeys;
     }
 
-    boolean recordFirstPlacement(int placed, long nowNanos) {
-        if (placed <= 0 || queuedAtNanos == 0L || firstPlacedAtNanos != 0L) return false;
+    /** 世界生成和补建可能同时结案。首个整网回执返回入队后毫秒数，其余返回 -1。 */
+    synchronized long recordFirstPlacement(long chunkKey, long nowNanos) {
+        if (nowNanos < queuedAtNanos || !awaitingFirst.contains(chunkKey)) return -1L;
+        awaitingFirst = Set.of();
         firstPlacedAtNanos = nowNanos;
-        return true;
+        return firstChunkMillis();
+    }
+
+    boolean waitingForPavement() {
+        return !awaitingFirst.isEmpty();
     }
 
     boolean active() {
         return queuedAtNanos != 0L;
     }
 
-    long firstChunkMillis() {
+    synchronized long firstChunkMillis() {
         return firstPlacedAtNanos == 0L ? -1L : elapsedMillis(queuedAtNanos, firstPlacedAtNanos);
     }
 
@@ -40,7 +50,8 @@ final class InitialRoadCoverageTiming {
         return chunks;
     }
 
-    void reset() {
+    synchronized void reset() {
+        awaitingFirst = Set.of();
         queuedAtNanos = 0L;
         firstPlacedAtNanos = 0L;
         roads = 0;

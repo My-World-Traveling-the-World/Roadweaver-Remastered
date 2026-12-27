@@ -12,6 +12,7 @@ public final class ConstructionSliceState {
     // 正常切片没有拒建，无需分配整路长度的数组。位图在首次拒建时才扩容。
     private final BitSet refused = new BitSet();
     private boolean completed = true;
+    private boolean paved;
     private int[] profile;
 
     public ConstructionSliceState(int stations, int count, IntUnaryOperator stationAt) {
@@ -35,6 +36,15 @@ public final class ConstructionSliceState {
 
     public void fail() {
         completed = false;
+    }
+
+    /** 记录本块成功施工的路面或桥面。仅跳过保护站、借道、补墩和放置装饰均不计入。 */
+    void markPaved() {
+        paved = true;
+    }
+
+    public boolean paved() {
+        return paved;
     }
 
     public void refuse(int station) {

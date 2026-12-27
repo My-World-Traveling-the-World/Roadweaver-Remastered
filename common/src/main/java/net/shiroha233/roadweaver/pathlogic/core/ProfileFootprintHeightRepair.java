@@ -312,6 +312,7 @@ final class ProfileFootprintHeightRepair {
                         Road.LOGGER.info("【同走廊平台调坡已通过局部完整路幅验收】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint attempt={} platform={}..{} repairWindow={}..{} platformY={} result=local_ready elapsedMs={}",
                                 attempt, platformFirst, platformLast, approachFirst, approachLast, height,
                                 elapsedMillis(started));
+                        ProfileCandidateScope.rememberVerifiedPlatform(result, conflict.station());
                         // continuation运行在RetainedSolve内，外层已验核心继续作为硬约束。
                         continuing[0] = true;
                         return continuation.apply(result);

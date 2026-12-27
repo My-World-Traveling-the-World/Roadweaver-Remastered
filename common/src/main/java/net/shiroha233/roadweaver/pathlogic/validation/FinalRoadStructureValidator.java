@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -60,21 +61,27 @@ public final class FinalRoadStructureValidator {
                                             RoadData road,
                                             TerrainSamplingCache cache,
                                             StreamsReflowingCompat.SamplingSession streams) {
+        return validate(level, connection, road, cache, streams, false);
+    }
+
+    /** 合路会在提交线程同步复核已改写候选，单独记录各项墙钟耗时。 */
+    public static ValidationResult validateForMerge(ServerLevel level, RoadData road,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        return validate(level, null, road, cache, streams, true);
+    }
+
+    private static ValidationResult validate(ServerLevel level, StructureConnection connection,
+            RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
+            boolean merging) {
         if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return ValidationResult.success();
         if (level == null || road == null || cache == null) {
             return ValidationResult.failure("missing-final-validation-input", null);
         }
-        SamplingTelemetry.reportRoadTaskOperation("road_structure_snapshot");
-        PlanningSnapshot snapshot = snapshotForRoad(level, connection, road);
-        SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
-        AccurateHeightSampler sampler = cache.getAccurateSampler(level);
-        Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler, cache, level);
-        RoadConstructionVolumePlanner.Context context =
-                RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams, prefetched, snapshot);
-        if (!AUDIT_FINAL_FOOTPRINT) return validate(snapshot, road, context);
         // 巨树预留只有 X/Z，而且可能随新区块加载变化。先观察结果，不能把空中桥面或深洞当成已证实的撞树。
-        var audit = new FootprintAudit((x, z) -> HugeTreeReservation.isReserved(level, x, z));
-        ValidationResult result = validate(snapshot, road, context, audit);
+        var audit = AUDIT_FINAL_FOOTPRINT ? new FootprintAudit((x, z) -> HugeTreeReservation.isReserved(level, x, z)) : null;
+        ValidationResult result = checkWorld(level, connection, road, cache, streams, merging ? "merge" : "validate",
+                (snapshot, context) -> validate(snapshot, road, context, audit));
+        if (audit == null) return result;
         var hit = audit.firstHit();
         LOGGER.info("【最终施工占地与预留保护列交集审计】 " + "[FINAL-FOOTPRINT-AUDIT] roadId={} complete={} reservationOverlap={} segment={} kind={} pos={}",
                 roadId(road), result.safe(), hit != null, hit == null ? -1 : hit.segmentIndex(),
@@ -93,11 +100,36 @@ public final class FinalRoadStructureValidator {
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
         if (level == null || road == null || cache == null) return null;
         if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return road;
+        return checkWorld(level, connection, road, cache, streams, "retain_gaps",
+                (snapshot, context) -> retainConstructionGaps(snapshot, road, context));
+    }
+
+    /** 留缺口时会多次扫描同一份施工证据，与单次终验使用相同的取样入口和计时边界。 */
+    private static <T> T checkWorld(ServerLevel level, StructureConnection connection, RoadData road,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams, String phase,
+            BiFunction<PlanningSnapshot, RoadConstructionVolumePlanner.Context, T> check) {
+        long started = System.nanoTime();
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_snapshot");
         var snapshot = snapshotForRoad(level, connection, road);
+        long snapshotDone = System.nanoTime();
+        SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         var sampler = cache.getAccurateSampler(level);
-        var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
-                prefetchMissingValidationColumns(road, sampler, cache, level), snapshot);
-        return retainConstructionGaps(snapshot, road, context);
+        var prefetched = prefetchMissingValidationColumns(road, sampler, cache, level);
+        long terrainDone = System.nanoTime();
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams, prefetched, snapshot);
+        long contextDone = System.nanoTime();
+        try {
+            return check.apply(snapshot, context);
+        } finally {
+            long finished = System.nanoTime();
+            if ("merge".equals(phase) || finished - started >= 250_000_000L) {
+                LOGGER.info("【结构终验各阶段耗时】 [ROAD-STRUCTURE-TIMING] owners={}->{} phase={} columns={} "
+                                + "snapshotUs={} terrainUs={} contextUs={} scanUs={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), phase, prefetched.size(),
+                        (snapshotDone - started) / 1_000L, (terrainDone - snapshotDone) / 1_000L,
+                        (contextDone - terrainDone) / 1_000L, (finished - contextDone) / 1_000L);
+            }
+        }
     }
 
     static RoadData retainConstructionGaps(PlanningSnapshot snapshot, RoadData road,

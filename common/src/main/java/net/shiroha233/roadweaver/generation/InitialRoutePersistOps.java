@@ -44,6 +44,7 @@ public final class InitialRoutePersistOps {
                 RoadGenerationService.InitialTaskResult.FAILED, null, null,
                 RouteFailureScope.classify(failure)));
         if (step != -1 && InitialGenManager.active) {
+            SamplingTelemetry.recordRouteProcessed(task);
             if (SamplingTelemetry.currentRoutePhase()
                     == SamplingTelemetry.RoutePhase.ORIGINAL) {
                 InitialGenManager.failed.incrementAndGet();

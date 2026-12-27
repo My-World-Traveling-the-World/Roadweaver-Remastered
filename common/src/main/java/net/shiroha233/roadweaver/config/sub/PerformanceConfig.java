@@ -12,7 +12,7 @@ public final class PerformanceConfig implements SubConfig {
     private int sharedWorkerThreads = 0;
     /** 零值使用硬件自适应开局预算，避免写死某台机器的并行度。 */
     private int initialGenerationThreads = 0;
-    /** 开局先交付出生点到村庄的道路，其余初始连接按游玩期预算继续。 */
+    /** 只影响开局路线顺序。整网保存并提交施工队列后才结束预热。 */
     private boolean spawnFirst = true;
     /** 限制开局结束后的普通道路在途任务数，控制后台工作积压。 */
     private int maxConcurrentGenerations = 3;

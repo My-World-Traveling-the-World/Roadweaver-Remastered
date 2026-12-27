@@ -97,6 +97,36 @@ class JunctionOrchestrationTest {
     }
 
     @Test
+    void aFailedWorldCheckRestoresOnlyThatCandidateAndContinuesInCommitOrder() {
+        var first = line(8, 3, 4);
+        var second = line(1008, 7, 8);
+        var site = new Site(List.of(line(0, 1, 2), line(1000, 5, 6)), true);
+        site.firstValidationFailure = new IllegalStateException("候选的精采列暂不可用");
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(first, second));
+        assertEquals(2, site.validated.size());
+        assertSame(first, result.roads().getFirst());
+        assertReused(second, result.roads().getLast());
+        assertArrayEquals(new boolean[]{false, true}, site.overlapSkip);
+        assertEquals(java.util.Set.of(RoadShardStorage.computeFingerprint(result.roads().getLast())),
+                result.refinedRoadFingerprints());
+        assertEquals(1, result.dependencies().size());
+        assertSame(second, result.dependencies().getFirst().original());
+        assertTrue(site.closed);
+    }
+
+    @Test
+    void cancellationDuringWorldCheckStopsBeforeOverlapAndClosesTheBatch() {
+        var site = new Site(List.of(line(0, 1, 2)), true);
+        site.firstValidationFailure = new java.util.concurrent.CompletionException(
+                new java.util.concurrent.CancellationException("世界已退出"));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(line(8, 3, 4))));
+        assertEquals(1, site.validated.size());
+        assertNull(site.overlapInputs);
+        assertTrue(site.closed);
+    }
+
+    @Test
     void restoringOneDependencyPreservesTheUnchangedRefinementFingerprint() {
         var firstPrimary = line(0, 1, 2);
         var firstBranch = line(8, 3, 4);
@@ -181,6 +211,10 @@ class JunctionOrchestrationTest {
         assertEquals(1, site.validated.size(), "必须在已选出候选后被拒绝");
         assertReused(secondary, site.validated.getFirst());
         assertTrue(messages.stream().anyMatch(message -> message.contains("structureReason=test-structure-collision")));
+        assertTrue(messages.stream().anyMatch(message -> message.contains("merged=1 ")
+                && message.contains("acceptedAtCommit=0 retainedFingerprints=0")
+                && message.contains("refineAwaitMs=") && message.contains("serverPumpMs=")
+                && message.contains("candidateCommitMs=") && message.contains("worldCheckMs=")));
         assertSame(secondary, result.roads().getFirst());
         assertTrue(result.refinedRoadFingerprints().isEmpty());
         assertTrue(site.closed);
@@ -296,6 +330,7 @@ class JunctionOrchestrationTest {
         private List<RoadData> overlapInputs;
         private boolean[] overlapSkip;
         private RuntimeException runtimeFailure;
+        private RuntimeException firstValidationFailure;
 
         private Site(List<RoadData> persisted, boolean safe) {
             this.persisted = persisted;
@@ -335,6 +370,7 @@ class JunctionOrchestrationTest {
 
         public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
             validated.add(road);
+            if (validated.size() == 1 && firstValidationFailure != null) throw firstValidationFailure;
             return validation;
         }
 

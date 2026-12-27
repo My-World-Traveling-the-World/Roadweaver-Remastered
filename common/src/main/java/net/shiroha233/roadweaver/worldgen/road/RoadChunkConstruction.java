@@ -55,6 +55,8 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     private final Set<Long> incompleteRoads = new HashSet<>();
     private final Set<Long> malformedRoads = new HashSet<>();
     private final Map<Long, Object> constructionVersions = new HashMap<>();
+    private final long transactionStarted = System.nanoTime();
+    private RoadChunkSlice pavedSlice;
     private boolean refusalWriteFailed;
     private boolean settled;
     private boolean incremental;
@@ -310,6 +312,9 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             long startedAt = trace ? System.nanoTime() : 0L;
             markCurrentConstruction(roadFingerprint,
                     () -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));
+            if (pavedSlice != null && pavedSlice.fingerprint() == roadFingerprint) {
+                PathFeature.pavementCommitted(server, currentChunk, world == server, transactionStarted);
+            }
             if (trace) {
                 RoadFlowDiagnostics.log("construction.ledger.complete",
                         server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z
@@ -475,6 +480,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
             return false;
         }
         if (activeSlice.finish().getAsBoolean()) {
+            if (activeSlice.state().paved()) pavedSlice = slice;
             completedRoads.add(fingerprint);
             incompleteRoads.remove(fingerprint);
             if (trace) {

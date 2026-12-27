@@ -459,14 +459,13 @@ public final class AccurateGradeRepairPlanner {
         return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
     }
 
-    static void awaitLocalStructureCircle(ServerLevel level,
-                                                   StructureConnection connection,
-                                                   BlockPos center,
-                                                   int radius) {
-        if (connection == null || center == null) return;
+    /** 局修时间到只结束当前搜索。外部取消、中断和快照本身的异常仍向上传递。 */
+    static boolean awaitLocalStructureCircle(ServerLevel level, StructureConnection connection,
+                                             BlockPos center, int radius) {
+        if (connection == null || center == null) return true;
+        TaskFailures.throwIfInterrupted();
         long recoveryNanos = SearchBudgetPolicy.remainingRecoveryNanos();
-        if (recoveryNanos <= 0L) throw new java.util.concurrent.CancellationException(
-                "connection recovery budget exhausted before structure snapshot wait");
+        if (recoveryNanos <= 0L) return false;
         int effectiveRadius = SnapshotOrchestrator.clampCircleProbeRadius(Math.max(1, radius));
         try {
             java.util.concurrent.CompletableFuture<Void> future =
@@ -476,11 +475,13 @@ public final class AccurateGradeRepairPlanner {
                 // 实际快照按已覆盖区块复用，世界清理或快照淘汰后重新准备。
                 // 结构预测使用独立线程池，有界等待避免道路工作永久阻塞。
 
-                long waitNanos = Math.min(
-                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()), recoveryNanos);
+                long waitNanos = Math.min(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()),
+                        SearchBudgetPolicy.remainingRecoveryNanos());
                 future.get(waitNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
             }
+            return SearchBudgetPolicy.hasRecoveryTime();
         } catch (java.util.concurrent.TimeoutException timedOut) {
+            if (!SearchBudgetPolicy.hasRecoveryTime()) return false;
             throw new java.util.concurrent.CancellationException(
                     "local structure circle prediction timed out");
         } catch (InterruptedException interrupted) {

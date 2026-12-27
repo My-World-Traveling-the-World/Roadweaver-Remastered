@@ -364,6 +364,7 @@ public final class PathFinalizeOps {
                     }
                     working = List.copyOf(exact);
                 }
+                if (outcome.budgetExhausted()) break;
                 if (!access.intersects(working)) {
                     RoadPathCalculator.LOGGER.info("【建筑局部修复后保留已确认的保护缺口】 " + "RoadWeaver accepted verified structure protection gap after building radius={} connection={}->{}",
                             localRepairRadius, connection.from(), connection.to());

@@ -289,7 +289,7 @@ final class RoadProfileRecovery {
                         result = solve.apply(candidate);
                         break;
                     } catch (ProfileConflict.Rejected failure) {
-                        if (!mayExtend || attempt >= MAX_RETAINED_PROFILE_RETRIES
+                        if (!mayExtend || attempt >= MAX_RETAINED_PROFILE_RETRIES || !ProfileCandidateScope.hasRecoveryTime()
                                 || !RetainedProfileConstraints.releaseConflictingDraftHeights(fixed, previous, anchors, trial, failure.conflict(), attempt + 1)) {
                             throw failure;
                         }
@@ -404,6 +404,7 @@ final class RoadProfileRecovery {
             Search search, BiConsumer<Profile, ProfileConflict> failureOutput) {
         var initial = Profile.fromRoad(road);
         if (clashAtNewFootprint(List.of(), initial, road.width()) == null) return road;
+        ProfileCandidateScope.beginProfile(road.roadSegmentList());
         Road.LOGGER.info("【后处理路幅冲突交回局部规划】 [ROAD-PROFILE-FOOTPRINT] phase=postprocessing owners={}->{} stations={}",
                 road.ownerA2dKey(), road.ownerB2dKey(), road.roadSegmentList().size());
         Function<List<RoadSegmentPlacement>, Profile> decorated = candidate -> {
@@ -422,7 +423,7 @@ final class RoadProfileRecovery {
             return withProfile(road, result);
         } catch (ProfileConflict.Rejected failure) {
             // 初稿已有可用高程。局修穷尽后只隔离仍争用的路幅，保留其它可施工路段。
-            var gapped = retainFootprintGaps(road);
+            var gapped = ProfileGapRecovery.retainAfterRepairs(road, initial.pavementMode());
             if (gapped == null) throw failure;
             return gapped;
         }

@@ -39,6 +39,18 @@ final class OriginalColumnReadScopeTest {
             assertEquals(1, reads.get());
             assertFalse(water.covers(new net.minecraft.core.BlockPos(4, 0, -5), 80));
             assertEquals(2, reads.get(), "相邻列必须独立计算");
+
+            var deck = new net.minecraft.core.BlockPos(-17, 0, 3);
+            var key = net.shiroha233.roadweaver.core.model.CoordKeys.blockXz(deck);
+            var planned = BridgeConstructionWater.originalTerrain(null, column -> column == key ? 71 : Integer.MAX_VALUE);
+            assertFalse(planned.covers(deck, 71), "天然水面上方第一层就是可排除边界");
+            assertEquals(2, scope.requests(), "整个查水带均高于地表时无须生成原始列");
+            assertTrue(planned.covers(deck, 70), "同列降低桥面后要重新判水");
+            assertTrue(planned.covers(deck, 70 - ScenicBridgeShell.SIDE_REACH), "最高一层仍进入判水");
+            assertFalse(planned.covers(deck, 69 - ScenicBridgeShell.SIDE_REACH), "高处有水不能推断下方每层均有水");
+            assertTrue(planned.covers(deck.east(), 70), "曲桥缺少精采证据时回源");
+            assertEquals(4, scope.requests());
+            assertEquals(4, reads.get());
         } finally {
             BuiltInRegistries.FLUID.bindTags(original);
         }
@@ -94,7 +106,7 @@ final class OriginalColumnReadScopeTest {
         assertEquals(101, reads.get(), "下一条道路不能继承上一条道路的列");
     }
 
-    @Test void publicationReusesTheFinePassOnAnotherWorkerButRereadsTheChangedShoulder() throws Exception {
+    @Test void mergeAndPublicationReuseTheFinePassButRereadTheChangedShoulder() throws Exception {
         var session = new TerrainSamplingSession(null);
         var otherWorld = new TerrainSamplingSession(null);
         var reads = new AtomicInteger();
@@ -111,16 +123,23 @@ final class OriginalColumnReadScopeTest {
                 assertEquals(0, fine.batchHits());
             }
             var reused = executor.submit(() -> {
-                try (var publication = new OriginalColumnReadScope(null, source, session.columnBatch())) {
+                try (var merge = new OriginalColumnReadScope(null, source, session.columnBatch())) {
                     var columns = BridgeConstructionWater.originalColumns(null);
                     for (int x = 99; x < 2291; x++) columns.get(x, -x);
                     columns.get(100, -99);
                     columns.get(100, -99);
-                    return publication.batchHits();
+                    return merge.batchHits();
                 }
             });
             assertEquals(2192L, reused.get());
             assertEquals(2292, reads.get(), "重合的原始列只读一次，接边新增列必须重新计算");
+            try (var publication = new OriginalColumnReadScope(null, source, session.columnBatch())) {
+                var columns = BridgeConstructionWater.originalColumns(null);
+                for (int x = 99; x < 2291; x++) columns.get(x, -x);
+                columns.get(100, -99);
+                assertEquals(2193, publication.batchHits(), "定稿同时复用精修和合路新采列");
+                assertEquals(2292, reads.get());
+            }
         }
         assertNull(session.columnBatch());
         try (var next = session.beginColumnBatch(2048);

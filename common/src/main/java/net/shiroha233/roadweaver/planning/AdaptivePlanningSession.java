@@ -179,26 +179,33 @@ final class AdaptivePlanningSession {
         return !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to());
     }
 
-    /** 扩围时保留已有粗稿及前轮已接纳的路段参与选路，本轮只为缺稿的首批连接准备快照。 */
+    /** 扩围时保留已有粗稿及前轮已接纳的路段参与选路，本轮为全网缺稿连接准备快照。 */
     PlannedRegionResult selectTerrainTasks(PlannedRegionResult region) {
-        if (!spawnFirst || region.incoming().isEmpty()) return region;
+        if (!spawnFirst || region.incoming().isEmpty()) {
+            if (startupProgress) {
+                SamplingTelemetry.previewNetworkSize(region.incoming().size());
+                SamplingTelemetry.setSpawnPriority(false);
+            }
+            return region;
+        }
         ThreadPoolManager.requireCurrentEpoch(epoch);
         var pending = state.pendingTopology(level, existingSnapshot, region.incoming());
+        SamplingTelemetry.previewNetworkSize(pending.size());
         var split = SpawnFirstRoutes.preselectDirections(level, pending, existingSnapshot);
-        var selected = region.firstBatch(split);
-        RoadPlanningService.LOGGER.info("【开局粗采样前保留四方向候选】 [PLAN-SPAWN-FIRST] round={} pending={} candidates={} selected={} connected={}",
-                state.rounds(), pending.size(), region.incoming().size(), selected.terrainTasks().size(), split.connected());
-        return selected;
+        SamplingTelemetry.setSpawnPriority(!split.first().isEmpty() && !split.remaining().isEmpty());
+        RoadPlanningService.LOGGER.info("【开局粗采样按四方向排序】 [PLAN-SPAWN-FIRST] round={} pending={} candidates={} priority={} connected={}",
+                state.rounds(), pending.size(), region.incoming().size(), split.first().size(), split.connected());
+        return region.orderedBy(split);
     }
 
     /** 结构快照准备完成后提交地形任务，分别累计快照、排队与实际规划耗时。 */
     private CompletableFuture<TerrainPlannedRegionResult> planTerrain(PlannedRegionResult region) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        if (region.terrainTasks().isEmpty()) {
+        if (region.incoming().isEmpty()) {
             return CompletableFuture.completedFuture(new TerrainPlannedRegionResult(region, null));
         }
         long phaseStartedAt = System.nanoTime();
-        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.terrainTasks(), prepTiming)
+        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.incoming(), prepTiming)
                 .thenCompose(ignored -> {
                     long submittedAt = System.nanoTime();
                     timing.terrainSnapshotPrepNanos += submittedAt - phaseStartedAt;
@@ -210,13 +217,13 @@ final class AdaptivePlanningSession {
     private TerrainPlannedRegionResult solveTerrain(PlannedRegionResult region, long submittedAt) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         int[] terrainBounds = PlanningBoundsOps.boundsIncludingConnections(
-                coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.terrainTasks());
+                coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.incoming());
         timing.terrainQueueNanos += System.nanoTime() - submittedAt;
         long[] terrainParts = new long[2];
         var settings = ConfigService.captureRouteSettings();
         var request = new RoadTerrainPlanningPort.Request(level,
                 new RoadTerrainPlanningPort.Bounds(terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3]),
-                region.terrainTasks(), settings.pathfindingCost(), null, 0,
+                region.incoming(), settings.pathfindingCost(), null, 0,
                 startupProgress ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
                         : RoadTerrainPlanningPort.InitialSolvePass.NONE);
         var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, settings, epoch, terrainParts);
@@ -326,32 +333,20 @@ final class AdaptivePlanningSession {
                 state.margin(), state.capMargin());
     }
 
-    /** incoming 完整参与扩围和最终发布，terrainTasks 只控制本轮重快照与粗搜的开销。 */
-    record PlannedRegionResult(List<StructureConnection> incoming, List<StructureConnection> terrainTasks) {
-        PlannedRegionResult(List<StructureConnection> incoming) {
-            this(incoming, incoming);
+    /** 本轮粗搜覆盖全部缺稿连接。既有有效稿沿用原结果，扩围时只追加真正缺少的部分。 */
+    record PlannedRegionResult(List<StructureConnection> incoming) {
+        PlannedRegionResult orderedBy(SpawnFirstRoutes split) {
+            var ordered = split.ordered(incoming);
+            return ordered == incoming ? this : new PlannedRegionResult(ordered);
         }
 
-        PlannedRegionResult firstBatch(SpawnFirstRoutes split) {
-            if (split.connected()) return new PlannedRegionResult(incoming, List.of());
-            if (split.remaining().isEmpty()) return this;
-            var first = new HashSet<PlannedPathKey>();
-            for (var edge : split.first()) first.add(PlannedPathKey.of(edge));
-            return new PlannedRegionResult(incoming, incoming.stream()
-                    .filter(edge -> first.contains(PlannedPathKey.of(edge))).toList());
-        }
-
-        /** 旧边已经在连接表内，只查本批选中的稿。新边即使延期也要随拓扑发布，供后台续建。 */
         PlannedRegionResult needingDrafts(Set<StructureConnection> existing,
                                           Function<StructureConnection, List<BlockPos>> readDraft) {
             var missing = new LinkedHashSet<StructureConnection>();
-            for (var edge : terrainTasks) {
+            for (var edge : incoming) {
                 if (!existing.contains(edge) || readDraft.apply(edge).size() < 2) missing.add(edge);
             }
-            var tasks = List.copyOf(missing);
-            if (terrainTasks == incoming) return new PlannedRegionResult(tasks);
-            var publish = incoming.stream().filter(edge -> !existing.contains(edge) || missing.contains(edge)).toList();
-            return new PlannedRegionResult(publish, tasks);
+            return new PlannedRegionResult(List.copyOf(missing));
         }
     }
 

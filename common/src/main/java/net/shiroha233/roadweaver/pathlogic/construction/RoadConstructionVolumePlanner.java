@@ -249,7 +249,7 @@ public final class RoadConstructionVolumePlanner {
                                  : Math.max(sample.worldSurfaceWg(), actual);
                      }, (x, z, roofY) -> {
                          throw new PlanningSnapshotUnavailableException("最终洞口角色缺少候选精采列 x=" + x + " z=" + z);
-                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot, saved,
+                     }), PlanningBlockReads.forWorld(level, prefetched, session, snapshot, saved,
                              config.structureAvoidanceEnabled()));
         }
 
@@ -410,7 +410,8 @@ public final class RoadConstructionVolumePlanner {
     public static boolean visitForStructures(RoadData road, Context context, PlanningSnapshot snapshot,
             VolumeVisitor visitor, Consumer<ColumnVolume> templatePierAudit) {
         var bridgeWater = context == null || context.level() == null ? null
-                : BridgeConstructionWater.originalTerrain(context.level());
+                : BridgeConstructionWater.originalTerrain(context.level(),
+                        context.blockAt() instanceof PlanningBlockReads reads ? reads::firstAirY : null);
         return visit(road, context, visitor, templatePierAudit, bridgeWater, snapshot);
     }
 
@@ -540,8 +541,7 @@ public final class RoadConstructionVolumePlanner {
                     + Math.max(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, roof + 2);
             top = AboveColumnClearer.fallingCapEndY(top, 1);
             final int highest = top;
-            if (envelopeColumns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
-                    pos.getX(), pos.getZ(), bottom, highest))) return true;
+            if (envelopeColumns.stream().noneMatch(pos -> snapshot.mayIntersectConstruction(pos, bottom, highest))) return true;
         }
         boolean portal = !junction && (context.level() == null
                 ? !halfOpen && TunnelStationRoles.isPortal(section,
@@ -552,8 +552,7 @@ public final class RoadConstructionVolumePlanner {
         if (!halfOpen && !portal && !junction && snapshot != null) {
             // 密封洞身不作洞口明挖或高空落块扫描，实际最高写入为观景玻璃顶冠。
             int highest = highestColumn + roof + 2;
-            if (envelopeColumns.stream().noneMatch(pos -> snapshot.insideAnyStructureBox(
-                    pos.getX(), pos.getZ(), bottom, highest))) return true;
+            if (envelopeColumns.stream().noneMatch(pos -> snapshot.mayIntersectConstruction(pos, bottom, highest))) return true;
         }
         boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
         if (halfOpen && scenic) return false;

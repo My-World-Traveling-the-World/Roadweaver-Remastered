@@ -31,6 +31,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
     }
 
     private final Set<Long> authorized;
+    private final Map<Long, AccurateHeightSample> prefetched;
     private final Function<BlockPos, BlockState> loaded;
     private final BridgeConstructionWater.OriginalColumns original;
     private final PlannedWater water;
@@ -41,24 +42,25 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
 
     PlanningBlockReads(Set<Long> authorized, Function<BlockPos, BlockState> loaded,
             BridgeConstructionWater.OriginalColumns original, PlannedWater water) {
-        this(authorized, loaded, original, water, (road, position) -> false);
+        this(authorized, loaded, original, water, (road, position) -> false, Map.of());
     }
 
     private PlanningBlockReads(Set<Long> authorized, Function<BlockPos, BlockState> loaded,
             BridgeConstructionWater.OriginalColumns original, PlannedWater water,
-            BiPredicate<RoadData, BlockPos> optionalProtection) {
+            BiPredicate<RoadData, BlockPos> optionalProtection, Map<Long, AccurateHeightSample> prefetched) {
         this.authorized = authorized;
+        this.prefetched = prefetched;
         this.loaded = loaded;
         this.original = original;
         this.water = water;
         this.optionalProtection = optionalProtection;
     }
 
-    static PlanningBlockReads forWorld(ServerLevel level, Set<Long> authorized,
+    static PlanningBlockReads forWorld(ServerLevel level, Map<Long, AccurateHeightSample> prefetched,
             StreamsReflowingCompat.SamplingSession streams, PlanningSnapshot prepared,
             Map<Long, SavedRoadChunks.Snapshot> saved, boolean avoidBuildings) {
         var snapshots = new IdentityHashMap<RoadData, PlanningSnapshot>();
-        return new PlanningBlockReads(authorized, position -> {
+        return new PlanningBlockReads(prefetched.keySet(), position -> {
             var chunk = level.getChunkSource().getChunkNow(position.getX() >> 4, position.getZ() >> 4);
             if (chunk != null) return chunk.getBlockState(position);
             var stored = saved.get(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
@@ -74,7 +76,16 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
                     ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4)))
                 throw unavailable("观景外扩列缺少完整保护快照", position.getX(), position.getZ());
             return snapshot.findCollision(position.getX(), position.getZ(), position.getY(), position.getY()) != null;
-        });
+        }, prefetched);
+    }
+
+    /** 只用本候选已取得的天然高度。缺列、通道矛盾或额外曲桥投影交回原始列，不查询实时区块。 */
+    int firstAirY(long key) {
+        var sample = prefetched.get(key);
+        if (sample == null || sample.worldSurfaceWg() == Integer.MIN_VALUE
+                || sample.oceanFloorWg() > sample.worldSurfaceWg()
+                || sample.motionBlockingNoLeaves() > sample.worldSurfaceWg()) return Integer.MAX_VALUE;
+        return sample.worldSurfaceWg();
     }
 
     private static StreamsReflowingCompat.SurfaceWater confirmedWater(
@@ -107,6 +118,8 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
             return Blocks.WATER.defaultBlockState();
         var block = loaded.apply(position);
         if (block != null) return block;
+        // 先核对计划水位、已加载和已保存的方块。只剩生成器回退时，天然地表以上的净空无需生成整列。
+        if (position.getY() >= firstAirY(key)) return Blocks.AIR.defaultBlockState();
         // 每次终验只持有实际访问的候选列，既不发布样本也不申请世界区块。
         return columns.computeIfAbsent(key, ignored -> original.get(x, z)).getBlock(position.getY());
     }

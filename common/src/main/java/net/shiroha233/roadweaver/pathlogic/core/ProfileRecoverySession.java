@@ -46,7 +46,7 @@ final class ProfileRecoverySession {
             TaskFailures.throwIfInterrupted();
             var witness = failure.conflict();
             if (steepApproach != null && TargetProfileRepair.minorGradeConflict(witness, segments.size())
-                    && ProfileCandidateScope.canUseMinorGradeException()) {
+                    && ProfileCandidateScope.canUseMinorGradeException() && ProfileCandidateScope.hasRecoveryTime()) {
                 try {
                     var relaxed = ProfileCandidateScope.gradeTrial(() -> {
                         var candidate = steepApproach.apply(segments);

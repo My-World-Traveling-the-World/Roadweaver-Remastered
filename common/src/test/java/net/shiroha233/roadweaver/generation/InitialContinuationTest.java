@@ -1,16 +1,11 @@
 /* 文件职责：核对续建批次退避、玩家窗口隔离以及手绘接管后的自动归属。 */
 package net.shiroha233.roadweaver.generation;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.RejectedExecutionException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -28,7 +23,7 @@ import static net.shiroha233.roadweaver.generation.RoadCommitReplayTest.inTempor
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialContinuationTest {
-    @Test void finalMissingInputPublicationReactivatesTheSameBatchAndItsContinuation(@TempDir Path root) throws Exception {
+    @Test void finalMissingInputPublicationReactivatesOnlyTheMissingEdge(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             StructureFileStorage.setStructureConnections(level, List.of(NEAR, FAR));
             publishFailures(level, Map.of(NEAR, RouteFailureScope.Reason.MISSING_INPUT,
@@ -36,11 +31,11 @@ class InitialContinuationTest {
             assertTrue(StructureFileStorage.connectionSnapshot(level).active().isEmpty());
             var owned = Set.of(PlannedPathKey.of(NEAR), PlannedPathKey.of(FAR));
             assertTrue(StructureFileStorage.hasPendingInputFailures(level, owned),
-                    "续建必须保留已结案但仍有恢复额度的原边");
+                    "缺稿连接在自动恢复期间保留重试额度");
             assertTrue(StructureFileStorage.reactivateMissingInputFailures(level, 0).isEmpty(), "未到期时保留退避");
             assertEquals(List.of(NEAR), StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE));
-            assertEquals(List.of(NEAR), InitialRoadContinuation.remaining(owned,
-                    StructureFileStorage.connectionSnapshot(level).active(), InitialNetworkAttachment.automaticEdges(level)));
+            assertEquals(List.of(NEAR), InitialGenManager.filterPlanned(
+                    StructureFileStorage.connectionSnapshot(level).active()));
             assertEquals(ConnectionStatus.FAILED, StructureFileStorage.getStructureConnections(level).getLast().status());
             assertFalse(StructureFileStorage.hasPendingInputFailures(level, owned));
         });
@@ -142,8 +137,7 @@ class InitialContinuationTest {
             var failed = new StructureConnection(NEAR.from(), NEAR.to(), ConnectionStatus.FAILED);
             assertEquals(failed, StructureFileStorage.updateStructureConnection(level, NEAR, failed, ConnectionStatus.PLANNED));
             assertTrue(StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE).isEmpty());
-            assertTrue(InitialRoadContinuation.remaining(Set.of(PlannedPathKey.of(NEAR)),
-                    List.of(NEAR), InitialNetworkAttachment.automaticEdges(level)).isEmpty(),
+            assertFalse(InitialNetworkAttachment.automaticEdges(level).test(NEAR),
                     "玩家接管后的连接不得被原自动批次重新认领");
         });
     }
@@ -278,72 +272,23 @@ class InitialContinuationTest {
         }
     }
 
-    @Test void repeatedCalculationFailuresStopAfterThreeAttemptsWithoutAffectingOtherEdges() {
-        var retry = new InitialRoadContinuation.BatchRetries();
-        var reversed = new StructureConnection(NEAR.to(), NEAR.from());
-        for (int i = 0; i < 3; i++) {
-            assertTrue(retry.defer(List.of(i == 1 ? reversed : NEAR), new ExecutionException(new IllegalStateException())));
-            for (int tick = 0; tick < 100; tick++) retry.advanceTick();
-        }
-        assertEquals(List.of(NEAR), retry.exhausted(List.of(NEAR, FAR)));
-        assertEquals(List.of(FAR), retry.ready(List.of(NEAR, FAR)));
-        assertTrue(retry.defer(List.of(FAR), new IllegalStateException()));
-        assertEquals(List.of(NEAR), retry.exhausted(List.of(NEAR, FAR)));
-    }
-
     private static final BlockPos SPAWN = new BlockPos(-32, 68, -208);
     private static final StructureConnection NEAR = new StructureConnection(SPAWN, SPAWN.east(180));
     private static final StructureConnection BRIDGE = new StructureConnection(SPAWN.north(32), SPAWN.north(32).east(200));
     private static final StructureConnection FAR = new StructureConnection(SPAWN.south(2800), SPAWN.south(3200));
 
-    @Test void failedBatchLeavesIndependentRouteReadyUntilJointRetry() {
-        var pending = List.of(NEAR, FAR, BRIDGE);
-        var retry = new InitialRoadContinuation.BatchRetries();
-        var selected = SpawnFirstRoutes.nextBatch(SPAWN, pending, 1, Set.copyOf(pending), 3, 32, edge -> List.of());
-        assertEquals(List.of(NEAR, BRIDGE), selected);
-        assertTrue(retry.defer(selected, new ExecutionException(new IllegalArgumentException())));
-        assertEquals(List.of(FAR), retry.ready(pending));
-        var reversed = new StructureConnection(NEAR.to(), NEAR.from());
-        var remaining = List.of(reversed, BRIDGE);
-        for (int i = 0; i < 99; i++) retry.advanceTick();
-        assertTrue(retry.ready(remaining).isEmpty());
-        assertEquals(0, retry.waitTicks());
-        retry.advanceTick();
-        assertEquals(remaining, retry.ready(remaining));
-    }
-
-    @Test void sharedFailuresDoNotClaimAnIndividualRoad() {
-        var retry = new InitialRoadContinuation.BatchRetries();
-        var pending = List.of(NEAR, FAR);
-        for (var cause : List.of(new IllegalStateException(new UncheckedIOException(new IOException())),
-                new CancellationException(), new InterruptedException(), new RejectedExecutionException())) {
-            assertFalse(retry.defer(List.of(NEAR), new ExecutionException(cause)));
-        }
-        assertFalse(retry.defer(List.of(), new IllegalArgumentException()));
-        assertSame(pending, retry.ready(pending));
-    }
-
-    @Test void planningMarginCoversBothNegativeAndPositiveBoundaryChunks() {
-        var pending = List.of(NEAR, BRIDGE);
-        assertTrue(InitialRoadContinuation.touches(pending, new RadialRegionOrder.Region(-2, -2)));
-        assertTrue(InitialRoadContinuation.touches(pending, new RadialRegionOrder.Region(1, 0)));
-        assertFalse(InitialRoadContinuation.touches(pending, new RadialRegionOrder.Region(2, 0)));
-        assertFalse(InitialRoadContinuation.touches(pending, new RadialRegionOrder.Region(-1, 5)));
-    }
-
     @Test void ownershipIsReadOncePerSelectionAndRecheckedBeforePublish(@TempDir Path root) throws Exception {
-        var owned = Set.of(PlannedPathKey.of(NEAR), PlannedPathKey.of(BRIDGE), PlannedPathKey.of(FAR));
         var candidates = List.of(NEAR, BRIDGE, FAR);
         inTemporaryWorld(root, level -> {
             StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(NEAR), "{}");
             var automatic = InitialNetworkAttachment.automaticEdges(level);
-            assertEquals(List.of(BRIDGE, FAR), InitialRoadContinuation.remaining(owned, candidates, automatic));
+            assertEquals(List.of(BRIDGE, FAR), candidates.stream().filter(automatic).toList());
             StructureFileStorage.suppressConnection(level, BRIDGE.from(), BRIDGE.to());
             assertFalse(automatic.test(BRIDGE));
             StructureFileStorage.addPlayerConnections(level, UUID.randomUUID(), List.of(FAR), "{}");
             assertTrue(automatic.test(FAR));
             assertFalse(InitialNetworkAttachment.allowsAutomaticReplacement(level, FAR));
-            assertTrue(InitialRoadContinuation.remaining(owned, candidates, InitialNetworkAttachment.automaticEdges(level)).isEmpty());
+            assertTrue(candidates.stream().noneMatch(InitialNetworkAttachment.automaticEdges(level)));
         });
     }
 }

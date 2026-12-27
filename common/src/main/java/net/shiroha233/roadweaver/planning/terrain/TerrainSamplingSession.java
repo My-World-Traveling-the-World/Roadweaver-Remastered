@@ -109,7 +109,7 @@ public final class TerrainSamplingSession {
                         && evidence.matches(rivers), requiredTerrain);
     }
 
-    /** 开局、候补和后台续建按世界串行推进，每轮补稿只交接一次。 */
+    /** 开局首轮与候补按世界顺序推进，每轮补稿只交接一次。 */
     DeferredRouteBatch exchangeDeferred(DeferredRouteBatch batch) {
         return deferred.getAndSet(batch);
     }

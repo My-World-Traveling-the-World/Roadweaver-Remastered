@@ -462,6 +462,31 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return insideAnyStructureBox(x, z, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
+    public boolean mayIntersectConstruction(BlockPos column, int minY, int maxY) {
+        return mayIntersectConstruction(column.getX(), column.getZ(), column.getX(), column.getZ(), minY, maxY);
+    }
+
+    /** 施工碰撞和落块保护都需要具体构件。仅用于归属的聚合盒和扩展到相邻块的索引不能单独触发桥隧精查。 */
+    public boolean mayIntersectConstruction(int minX, int minZ, int maxX, int maxZ, int minY, int maxY) {
+        if (boxesByChunk.isEmpty()) return false;
+        for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
+            for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                var candidates = boxesByChunk.get(ChunkPos.asLong(cx, cz));
+                if (candidates == null) continue;
+                for (var owned : candidates) {
+                    if (owned == null || owned.occupancy() == null || owned.box() == null) continue;
+                    var box = owned.box();
+                    if (box.minX() > maxX || box.maxX() < minX || box.minZ() > maxZ || box.maxZ() < minZ) continue;
+                    // 随地形投影的模板可能越过原始高度带，只有需要按 Y 排除时才解析投影。
+                    if (minY == Integer.MIN_VALUE && maxY == Integer.MAX_VALUE) return true;
+                    if (owned.occupancy().hasTerrainProjection()) box = owned.occupancy().collisionBounds();
+                    if (box != null && box.maxY() >= minY && box.minY() <= maxY) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 仅作包围盒排除，不解析模板，也不把端点豁免误当成没有实物。 */
     public boolean insideAnyStructureBox(int x, int z, int minY, int maxY) {
         if (boxesByChunk.isEmpty()) return false;

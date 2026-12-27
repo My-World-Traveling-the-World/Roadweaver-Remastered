@@ -29,7 +29,7 @@ public final class InitialGenerationCheckpointStore {
     private static final String ACTIVE = "state=ACTIVE";
     private static final String COMPLETED = "state=COMPLETED";
     private static final String AREA = "initialArea=";
-    // 后台续建期间出生点和配置都可能变化。即使首次写盘失败，后续批次也沿用开局快照。
+    // 即使首次写盘失败，也沿用本次开局的出生点和半径，避免阶段间范围漂移。
     private static final Map<ServerLevel, InitialArea> SESSION_AREAS = Collections.synchronizedMap(new WeakHashMap<>());
     /** 当前写入版本。schema=1 为旧版（仅两态），schema=2 起带 phase/done/total。 */
     private static final int SCHEMA_CURRENT = 2;

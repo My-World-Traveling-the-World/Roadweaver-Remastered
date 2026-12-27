@@ -37,6 +37,8 @@ final class InitialRoadBatchPublisher {
     private final Set<PlannedPathKey> playerOwners;
     private final java.util.Collection<InitialNetworkAttachment.Candidate> attachments;
     private final Map<PlannedPathKey, RoadData> originalsByEdge = new HashMap<>();
+    // 仅用原稿的对象身份回查编号，避免把同一水平坐标上不同高程的原路混在一起。
+    private InitialRoadReceipt.OriginalRoutes validationRoutes;
     private final Map<RoadData, RoadData> savedDonors = new java.util.IdentityHashMap<>();
     private final AtomicLong finalRoadTotalNanos = new AtomicLong();
     private final AtomicLong finalRoadSlowestNanos = new AtomicLong();
@@ -60,7 +62,8 @@ final class InitialRoadBatchPublisher {
     private PersistedBatch publishBatch(List<RoadData> roads, InitialRoadReceipt receipt) {
         long startedAt = System.nanoTime();
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "merging_final_network");
-        SamplingTelemetry.setConstructionChunkPlan(Math.max(1, roads.size()), "merging_final_network");
+        SamplingTelemetry.setConstructionChunkPlan(roads.size(), "merging_final_network");
+        validationRoutes = receipt != null && InitialGenManager.active ? new InitialRoadReceipt.OriginalRoutes(receipt) : null;
         for (RoadData road : roads) {
             if (road != null && road.hasOwnerPair()) originalsByEdge.put(InitialPlanLifecycleOps.ownerKey(road), road);
         }
@@ -71,6 +74,7 @@ final class InitialRoadBatchPublisher {
         List<RoadData> roadsToPersist = finalizeRoads(connected, mergeBatch);
         long finalRoadsMs = InitialRoutePersistOps.elapsedMs(finalRoadsStartedAt);
         long persistStartedAt = System.nanoTime();
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "saving_final_network");
         PersistedBatch persisted = commitAlternatives(roadsToPersist, receipt);
         long persistMs = InitialRoutePersistOps.elapsedMs(persistStartedAt);
         InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
@@ -170,7 +174,7 @@ final class InitialRoadBatchPublisher {
     private List<RoadData> finalizeRoads(List<RoadData> connected,
             ExistingRoadJunctionService.MergeBatchResult mergeBatch) {
         long startedAt = System.nanoTime();
-        SamplingTelemetry.setConstructionChunkPlan(Math.max(1, connected.size()), "processing_final_roads");
+        SamplingTelemetry.setConstructionChunkPlan(connected.size(), "processing_final_roads");
         List<RoadData> roadsToPersist = new ArrayList<>();
         var settings = ConfigService.captureRouteSettings();
         var work = collectFinalRoads(connected, road -> ThreadPoolManager.supplyAsync(
@@ -213,6 +217,8 @@ final class InitialRoadBatchPublisher {
 
     private FinalRoadWork processRoad(RoadData road, Set<Long> refinedRoadFingerprints) {
         long startedAt = System.nanoTime();
+        var original = validationRoutes == null ? null : validationRoutes.find(road);
+        if (original != null) SamplingTelemetry.beginRoadTask("processing_final_roads", original, -1);
         try {
             FinalRoadWork work = InitialRoutePersistOps.processFinalRoad(level, road, originalsByEdge,
                     StreamsReflowingCompat.openSession(level), refinedRoadFingerprints,
@@ -220,6 +226,7 @@ final class InitialRoadBatchPublisher {
             if (work.road() != null && work.road() != road) finalRoadChanged.incrementAndGet();
             return work;
         } finally {
+            if (original != null) SamplingTelemetry.finishRoadTask();
             long spent = System.nanoTime() - startedAt;
             finalRoadTotalNanos.addAndGet(spent);
             finalRoadSlowestNanos.accumulateAndGet(spent, Math::max);
@@ -244,6 +251,13 @@ final class InitialRoadBatchPublisher {
             List<CompletableFuture<FinalRoadWork>> futures, InitialRoadWait wait) {
         List<FinalRoadWork> results = new ArrayList<>(futures.size());
         try {
+            // 按实际结束时间报进度，按原序收结果。保留原 Future，取消仍直接传到工作任务。
+            var checked = SamplingTelemetry.finalRoadCounter();
+            for (var future : futures) {
+                future.whenComplete((value, error) -> {
+                    if (!future.isCancelled()) checked.run();
+                });
+            }
             for (int index = 0; index < futures.size(); index++) {
                 try {
                     results.add(wait.join(futures.get(index)));
@@ -256,7 +270,6 @@ final class InitialRoadBatchPublisher {
                     results.add(new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road), null,
                             RouteFailureScope.classify(cause)));
                 }
-                SamplingTelemetry.recordFinalRoadDone(index + 1);
             }
             return List.copyOf(results);
         } finally {

@@ -322,8 +322,11 @@ public final class Road {
             var pavementMode = SegmentPaver.pavementMode(profileTemplate);
             long stageStartedAt = System.nanoTime();
             stage = "geometry";
-            PathCalculationResult pathResult = PathFinalizeOps.calculateFromPlannedPath(
-                    planned, width, level, cache, genConfig, connection);
+            PathCalculationResult pathResult;
+            try (var geometry = ConnectionRecoveryBudget.geometry()) {
+                pathResult = PathFinalizeOps.calculateFromPlannedPath(
+                        planned, width, level, cache, genConfig, connection);
+            }
             // 取消、裁短和空候选也由本次生成负责释放地形。
             terrain = pathResult.terrain();
             List<RoadSegmentPlacement> rawSegments = pathResult.segments();

@@ -40,6 +40,9 @@ public final class StructureRepair {
                                               BlockPos lastRejectedCenter,
                                               int lastRejectedIndex,
                                               String lastRejectionReason) {
+        public boolean budgetExhausted() {
+            return "budget_exhausted".equals(lastRejectionReason);
+        }
     }
 
     /** 返回无法绕行的冲突中心，避免同冲突在每个半径重复无效尝试。 */
@@ -80,15 +83,16 @@ public final class StructureRepair {
 
         ExactStructureRepairOutcome repair() {
             for (int repaired = 0; repaired < AccurateGradeRepairPlanner.MAX_STRUCTURE_REPAIRS; repaired++) {
-                if (!SearchBudgetPolicy.hasRecoveryTime()) break;
                 Violation conflict = findConflict(false);
                 if (conflict == null) break;
+                if (!SearchBudgetPolicy.hasRecoveryTime()) return exhausted();
                 var fixedEndpoint = blockedFixedEndpoint(conflict);
                 if (fixedEndpoint != null) return fixedEndpoint;
                 BlockPos localCenter = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
                 // 补齐整个搜索圆的结构证据，再合并触及当前路幅的邻近冲突。
                 if (localCenter != null && localDetourBlocks > 0) {
-                    AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, localCenter, localDetourBlocks);
+                    if (!AccurateGradeRepairPlanner.awaitLocalStructureCircle(
+                            level, connection, localCenter, localDetourBlocks)) return exhausted();
                 }
                 conflict = findConflict(true);
                 if (conflict == null) break;
@@ -104,6 +108,7 @@ public final class StructureRepair {
                 }
                 if (accepted == null) {
                     window.logFailure();
+                    if (!SearchBudgetPolicy.hasRecoveryTime()) return exhausted();
                     BlockPos center = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
                     int index = Math.max(0, Math.min(working.size() - 1, (conflict.start() + conflict.end()) / 2));
                     return new ExactStructureRepairOutcome(List.copyOf(working), center, index,
@@ -116,6 +121,11 @@ public final class StructureRepair {
                         accepted.slice().path().size(), accepted.path().size());
             }
             return new ExactStructureRepairOutcome(List.copyOf(working), null, -1, null);
+        }
+
+        /** 后续半径共用同一时限，带回已接纳的切片，剩余占地交给实物保护复核。 */
+        private ExactStructureRepairOutcome exhausted() {
+            return new ExactStructureRepairOutcome(List.copyOf(working), null, -1, "budget_exhausted");
         }
 
         /** 固定三维端点的通行体积已被实物占据时，换搜索半径无法改变端点，交回上层保留局部缺口。 */
