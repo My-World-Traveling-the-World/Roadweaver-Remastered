@@ -13,6 +13,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DirtPathBlock;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -466,7 +467,7 @@ final class PieceOccupancy {
     }
 
     private static byte classify(BlockState state) {
-        if (state.is(Blocks.DIRT_PATH)) return SOLID | VILLAGE_PATH;
+        if (state.getBlock() instanceof DirtPathBlock) return SOLID | VILLAGE_PATH;
         if (AboveColumnClearer.isFallingBlock(state)) return FALLING;
         if (AboveColumnClearer.isCapClutter(state)) return CLUTTER;
         return SOLID;

@@ -134,6 +134,11 @@ public final class RoadDataValidator {
     /** 已有冲突见证时同时标出短折返及两端的插值邻站，供原路幅最后一次联合调坡。 */
     public static BitSet footprintGapStations(RoadData road, SegmentPaver.PavementMode mode, BitSet eligible,
             BitSet turns) {
+        return footprintGapStations(road, mode, eligible, turns, null);
+    }
+
+    static BitSet footprintGapStations(RoadData road, SegmentPaver.PavementMode mode, BitSet eligible,
+            BitSet turns, Consumer<FootprintClash> shortTurn) {
         var earlier = new BitSet();
         var later = new BitSet();
         scanFootprint(road, List.of(), i -> false, mode, clash -> {
@@ -142,13 +147,51 @@ public final class RoadDataValidator {
             boolean mayStopFirst = eligible == null || eligible.get(first);
             boolean mayStopLast = eligible == null || eligible.get(last);
             if (!mayStopFirst && !mayStopLast) return;
-            if (turns != null && last - first <= 2 * (road.width() + 4)) {
-                turns.set(Math.max(0, first - 2), Math.min(road.targetY().size(), last + 3));
+            if (last - first <= 2 * (road.width() + 4)) {
+                if (turns != null) turns.set(Math.max(0, first - 2), Math.min(road.targetY().size(), last + 3));
+                if (shortTurn != null) shortTurn.accept(clash);
             }
             earlier.set(mayStopFirst ? first : last);
             later.set(mayStopLast ? last : first);
         });
         return earlier.cardinality() < later.cardinality() ? earlier : later;
+    }
+
+    /** 同列的两个台阶只差一格就能错开时，把其中一级挪到弯外。复验前不改原断面和原停铺站。 */
+    static RoadData shiftTurnSteps(RoadData road, List<FootprintClash> turns) {
+        var heights = new ArrayList<>(road.targetY());
+        var masks = ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments());
+        if (masks.unmatchedCount() != 0) return road;
+        for (var turn : turns) {
+            int a = turn.earlier(), b = turn.later();
+            if (Math.abs((long) heights.get(a) - heights.get(b)) != 2) continue;
+            int high = heights.get(a) > heights.get(b) ? a : b;
+            int low = high == a ? b : a;
+            // 洞内优先推迟上坡，保留原覆土。桥头、洞口、保护、借道和接驳均沿用原高程。
+            if (!shiftStep(road, masks, heights, high, -1)) shiftStep(road, masks, heights, low, 1);
+        }
+        if (heights.equals(road.targetY())) return road;
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), road.spans(), heights, road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static boolean shiftStep(RoadData road, ConstructionSpanMasks.Masks masks,
+            List<Integer> heights, int station, int delta) {
+        if (station < 2 || station + 2 >= heights.size() || !heights.get(station).equals(road.targetY().get(station))) {
+            return false;
+        }
+        boolean tunnel = masks.tunnelAt(station);
+        if (tunnel && (delta > 0 || station < 3 || station + 3 >= heights.size()
+                || !masks.tunnelAt(station - 3) || !masks.tunnelAt(station + 3))) return false;
+        int y = heights.get(station) + delta;
+        if (heights.get(station - 1) != y && heights.get(station + 1) != y) return false;
+        for (int i = station - 2; i <= station + 2; i++) {
+            if (masks.tunnelAt(i) != tunnel || masks.protectedGapAt(i) || masks.preserveGradeAt(i)
+                    || masks.networkReuseAt(i) || masks.junctionAt(i) || road.roadSegmentList().get(i).openTunnelSide() != 0
+                    || Math.abs((long) heights.get(i) - y) > 1) return false;
+        }
+        heights.set(station, y);
+        return true;
     }
 
     private static FootprintClash scanFootprint(RoadData candidate, List<RoadSegmentPlacement> before,

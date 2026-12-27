@@ -433,6 +433,17 @@ class WallPavementProtectionTest {
                 net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true), materials, slabs, true));
     }
 
+    @Test void villagePathAndCoarseDirtCanJoinAtGradeWithoutReplacingTheProtectedBase() {
+        var materials = List.of(Blocks.STONE_BRICKS.defaultBlockState());
+        var slabs = List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState());
+        for (var block : List.of(Blocks.DIRT_PATH, Blocks.COARSE_DIRT)) {
+            assertTrue(SegmentPaver.protectedRoadbedFits(block.defaultBlockState(), materials, slabs, false));
+            assertFalse(SegmentPaver.protectedRoadbedFits(block.defaultBlockState(), materials, slabs, true));
+        }
+        assertFalse(SegmentPaver.protectedRoadbedFits(Blocks.OAK_PLANKS.defaultBlockState(), materials, slabs, false));
+        assertFalse(SegmentPaver.protectedRoadbedFits(Blocks.DIRT.defaultBlockState(), materials, slabs, false));
+    }
+
     @Test void matchingExistingFullPavementKeepsItsHeightAndReceivesThePlannedHalfStep() {
         var site = new Site(false);
         site.initial.put(OPEN.below(), Blocks.BEDROCK.defaultBlockState());

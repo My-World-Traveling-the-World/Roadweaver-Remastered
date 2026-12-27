@@ -323,7 +323,8 @@ public final class RoadConstructionSafety {
         private GradePreparation validateColumn(int index) {
             BlockPos column = positions.get(index);
             if (column == null) return GradePreparation.failure("missing-column", null, 0);
-            if (skipEarthwork[index]) return null;
+            if (skipEarthwork[index]) return bore
+                    ? GradePreparation.failure("protected-column:great-wall", column.atY(profile[index]), 0) : null;
             int target = profile[index];
             int original = terrain[index];
             // 邻列水面低于开挖底部时，保留的路基仍能挡水，旱岸上方的岩层要正常清除。
@@ -331,14 +332,16 @@ public final class RoadConstructionSafety {
                     && hasSurfaceWaterNearby(column.getX(), column.getZ(), (x, z) ->
                     (x != column.getX() || z != column.getZ())
                             && waterSurface(x, z) >= target);
-            if (skipEarthwork[index]) return null;
+            if (skipEarthwork[index]) return bore && original < target
+                    ? GradePreparation.failure("unsafe-field-bore:wet-support", column.atY(original), target - original)
+                    : null;
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();
             // 已确认的建筑或受保护地基保留为施工缺口，邻列继续验收。
             if (verifiedStructure(roadBlock) || verifiedStructure(construction) || protectedBlock(roadBlock)) return null;
 
             BlockState predictedRoadbed = world.getBlockState(roadBlock);
-            if (original < target && predictedRoadbed.isAir()) {
+            if (original < target && (predictedRoadbed.isAir() || bore && canFillBore(predictedRoadbed))) {
                 predictedRoadbed = Blocks.DIRT.defaultBlockState();
             }
             if (!PlacementRules.placeAllowedCheck(predictedRoadbed.getBlock())) {
@@ -454,8 +457,16 @@ public final class RoadConstructionSafety {
             }
             for (int y = fromY; y < targetY; y++) {
                 var pos = new BlockPos(column.getX(), y, column.getZ());
-                if (world.getBlockState(pos).isAir()) world.setBlock(pos, Blocks.DIRT.defaultBlockState(), 3);
+                var state = world.getBlockState(pos);
+                if (!state.isAir() && !(bore && canFillBore(state))) continue;
+                // 由下往上补，遇到拒写立即停列，避免重试时把悬空填土误认成实底。
+                if (!world.setBlock(pos, Blocks.DIRT.defaultBlockState(), 3) && bore) return;
             }
+        }
+
+        /** 悬檐下方可能垂落藤蔓。只替换已通过整幅保护和流体检查的干燥空隙。 */
+        private boolean canFillBore(BlockState state) {
+            return state.getFluidState().isEmpty() && (state.canBeReplaced() || state.is(Blocks.VINE));
         }
     }
 

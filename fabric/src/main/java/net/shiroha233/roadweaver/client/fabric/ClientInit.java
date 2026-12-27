@@ -243,6 +243,6 @@ public class ClientInit implements ClientModInitializer {
     private static void syncScreenPauseState(Minecraft client) {
         Screen screen = client.screen;
         boolean guiOpen = screen != null && !(screen instanceof RoadMapScreen);
-        RuntimeLoadPolicy.setGuiScreenOpen(guiOpen);
+        RuntimeLoadPolicy.setGuiScreenOpen(guiOpen, screen instanceof net.minecraft.client.gui.screens.ChatScreen);
     }
 }

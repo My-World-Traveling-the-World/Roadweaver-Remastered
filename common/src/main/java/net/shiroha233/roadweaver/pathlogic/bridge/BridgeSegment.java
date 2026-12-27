@@ -20,6 +20,8 @@ public class BridgeSegment {
     private static final int CURVED_LANDING_TREAD_STATIONS = 16;
     // 每站只存定稿曲线引用，构造结束后施工线程只读，认领和拒建状态归各区块。
     private final Line[] linesByStation;
+    private final int[] deckHeights;
+    private final Map<Line, Boolean> drySpans = new java.util.concurrent.ConcurrentHashMap<>();
     private final boolean[] landing;
     private final Map<Integer, List<LandingPavement>> landingPavement = new LinkedHashMap<>();
 
@@ -36,6 +38,7 @@ public class BridgeSegment {
     public BridgeSegment(boolean[] isBridge, List<RoadSegmentPlacement> segments, int[] targetY,
             java.util.function.Predicate<BlockPos> approachVolume) {
         linesByStation = new Line[segments.size()];
+        deckHeights = targetY != null && targetY.length == segments.size() ? targetY : null;
         landing = new boolean[segments.size()];
         List<List<BlockPos>> footprints = null;
         List<BlockPos> centers = null;
@@ -61,13 +64,12 @@ public class BridgeSegment {
                 centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             }
             // 短桥也会起拱或接坡，模板不能用两端弦高替代逐站定稿。
-            line.connectRoadDeck(footprints, centers, targetY != null && targetY.length == segments.size() ? targetY : null,
-                    first, last);
+            line.connectRoadDeck(footprints, centers, deckHeights, first, last);
             // 连续桥段共享同一条曲线，查询不再遍历所有桥段或装箱站号。
             Arrays.fill(linesByStation, first, last + 1, line);
             landing[first] = true;
             landing[last] = true;
-            if (targetY != null && targetY.length == segments.size() && last > first) {
+            if (deckHeights != null && last > first) {
                 if (Arrays.stream(targetY, first, last + 1).anyMatch(height -> height != targetY[first])) {
                     addGradedPavement(segments, targetY, line, first, last);
                 }
@@ -274,6 +276,19 @@ public class BridgeSegment {
 
     public boolean isLanding(int index) {
         return index >= 0 && index < landing.length && landing[index];
+    }
+
+    /** 仅在模板已通过整幅几何检查时复核一次原始水体。任何一站需要水廊，整跨都用程序桥。 */
+    public boolean drySpan(int station, List<RoadSegmentPlacement> segments, BridgeConstructionWater water) {
+        if (water == null || deckHeights == null || getLine(station) == null) return true;
+        return drySpans.computeIfAbsent(getLine(station), line -> {
+            int first = station;
+            while (first > 0 && linesByStation[first - 1] == line) first--;
+            for (int i = first; i < linesByStation.length && linesByStation[i] == line; i++) {
+                if (submerged(segments.get(i), line, deckHeights[i], water)) return false;
+            }
+            return true;
+        });
     }
 
     /** 用弯后完整甲板判水，让保护终验和各施工区块共享横断面。 */

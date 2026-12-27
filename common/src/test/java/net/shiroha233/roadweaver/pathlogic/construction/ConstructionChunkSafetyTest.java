@@ -264,13 +264,18 @@ class ConstructionChunkSafetyTest {
 
     private static boolean paveDry(Site site, RoadData road, int index, ModConfig config,
                                    java.util.function.Predicate<BlockPos> wall) {
+        return paveDry(site, road, index, config, wall, new HashMap<>());
+    }
+
+    private static boolean paveDry(Site site, RoadData road, int index, ModConfig config,
+                                   java.util.function.Predicate<BlockPos> wall, Map<Integer, String> refusals) {
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var station = road.roadSegmentList().get(index);
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var grade = SegmentPaver.planGrade(site.world(), station, index, centers, profile, false, false, site.current);
         return SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, station, index,
                 centers, profile, grade, 0, road.materials(), road.slabMaterials(), RandomSource.create(309),
-                config, new HashMap<>(), false, false, site.current), wall);
+                config, refusals, false, false, site.current), wall);
     }
 
     @Test void newCliffAfterPlanningOpensOnlyTheDryBoreAndPreservesTheRoof() {
@@ -312,6 +317,95 @@ class ConstructionChunkSafetyTest {
             }
             assertFalse(paveDry(site, road, 3, config, p -> reason.equals("wall") && p.getZ() == edge.getZ()), reason);
             assertTrue(site.writes.isEmpty(), reason);
+        }
+    }
+
+    @Test void fieldBoreSupportsOverhangsAndLeavesTheShallowShoulderRoofIntact() {
+        var road = dryRoute();
+        var center = road.roadSegmentList().get(3).middlePos();
+        var config = new ModConfig();
+        config.roadAppearance().setRoadClearHeight(4);
+        config.roadAppearance().setTunnelClearHeight(5);
+        var site = new Site(92);
+        site.current = new ChunkPos(center);
+        site.initialGround.put(columnKey(center.north()), 74);
+        site.blocks.put(center.north().above(5), Blocks.GRAVEL.defaultBlockState());
+        site.blocks.put(center.below(), Blocks.VINE.defaultBlockState());
+        site.blocks.put(center.below(2), Blocks.AIR.defaultBlockState());
+        site.blocks.put(center.below(3), Blocks.AIR.defaultBlockState());
+        site.blocks.put(center.south().below(2), Blocks.AIR.defaultBlockState());
+        site.refuseWrite = center.below(3);
+        assertFalse(paveDry(site, road, 3, config, p -> false), "不能在缺撑处落铺面");
+        assertFalse(site.state(center.below()).is(Blocks.STONE_BRICKS));
+        site.refuseWrite = null;
+        for (int pass = 0; pass < 2; pass++) {
+            assertTrue(paveDry(site, road, 3, config, p -> false));
+            assertTrue(site.state(center.below()).is(Blocks.STONE_BRICKS));
+            assertTrue(site.state(center.below(2)).is(Blocks.DIRT));
+            assertTrue(site.state(center.below(3)).is(Blocks.DIRT));
+            assertTrue(site.state(center.south().below(2)).is(Blocks.DIRT));
+            assertTrue(site.state(center.above(4)).isAir());
+            assertTrue(site.state(center.above(5)).is(Blocks.STONE));
+            assertTrue(site.state(center.north().above(3)).isAir());
+            assertTrue(site.state(center.north().above(4)).is(Blocks.STONE));
+            assertTrue(site.state(center.north().above(5)).is(Blocks.GRAVEL));
+        }
+    }
+
+    @Test void boreRefusalsNameTheActualObstructionBeforeAnyWrite() {
+        var road = dryRoute();
+        var center = road.roadSegmentList().get(3).middlePos();
+        var config = new ModConfig();
+        for (var reason : List.of("unsafe-field-bore:missing-support", "unsafe-field-bore:fluid-in-support",
+                "unsafe-field-bore:falling-cap", "protected-column:great-wall", "protected-fill-volume")) {
+            var site = new Site(92);
+            site.current = new ChunkPos(center);
+            var edge = center.south();
+            for (int dy = 1; dy <= 9; dy++) site.blocks.put(edge.below(dy), Blocks.AIR.defaultBlockState());
+            switch (reason) {
+                case "unsafe-field-bore:fluid-in-support" -> site.blocks.put(edge.below(3), Blocks.LAVA.defaultBlockState());
+                case "protected-fill-volume" -> site.blocks.put(edge.below(3), Blocks.CHEST.defaultBlockState());
+                case "unsafe-field-bore:falling-cap" ->
+                        site.blocks.put(edge.above(config.tunnelClearHeight()), Blocks.SAND.defaultBlockState());
+            }
+            var refusals = new HashMap<Integer, String>();
+            assertFalse(paveDry(site, road, 3, config,
+                    p -> reason.endsWith("great-wall") && p.equals(edge.below(3)), refusals));
+            assertEquals(reason, refusals.get(3));
+            assertTrue(site.writes.isEmpty());
+        }
+    }
+
+    @Test void adjacentChunksOwnOnlyTheirPavedColumnsAndReadBackTheirWrites() {
+        var center = new BlockPos(-1745, 70, 392);
+        var next = center.west().south();
+        var stations = List.of(new RoadSegmentPlacement(center, List.of(center, center.east(), center.south())),
+                new RoadSegmentPlacement(next, List.of(next, center.east().south())));
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(), List.of(70, 70), 1, 2);
+        ChunkPos left = new ChunkPos(center), right = new ChunkPos(center.east());
+        for (var order : List.of(List.of(left, right), List.of(right, left))) {
+            var site = new Site(92);
+            for (var chunk : order) {
+                site.current = chunk;
+                for (int i = 0; i < 2; i++) {
+                    assertTrue(paveDry(site, road, i, new ModConfig(), p -> false));
+                }
+                if (chunk.equals(order.getFirst())) {
+                    var pending = chunk.equals(left) ? center.east() : center;
+                    assertTrue(site.state(pending.below()).is(Blocks.STONE));
+                }
+            }
+            for (var pos : List.of(center.east(), center, center.south(), next)) {
+                assertTrue(site.state(pos.below()).is(Blocks.STONE_BRICKS));
+                assertTrue(site.state(pos).isAir() && site.state(pos.above()).isAir());
+            }
+            site.current = left;
+            site.blocks.put(center, Blocks.STONE.defaultBlockState());
+            site.refuseWrite = center;
+            assertFalse(paveDry(site, road, 0, new ModConfig(), p -> false), "实际净空未清不得记为完工");
+            site.refuseWrite = null;
+            assertTrue(paveDry(site, road, 0, new ModConfig(), p -> false));
         }
     }
 
@@ -560,6 +654,7 @@ class ConstructionChunkSafetyTest {
         int fluidReads;
         ChunkPos current;
         ChunkPos missing;
+        BlockPos refuseWrite;
         boolean waterReadDeferred;
 
         Site(int ground) { this.ground = ground; }
@@ -617,6 +712,7 @@ class ConstructionChunkSafetyTest {
                             var position = ((BlockPos) args[0]).immutable();
                             assertTrue(ConstructionChunkBounds.contains(current, position),
                                     "实际施工写块越界 current=" + current + " position=" + position);
+                            if (position.equals(refuseWrite)) yield false;
                             blocks.put(position, (BlockState) args[1]);
                             writes.add(position);
                             yield true;

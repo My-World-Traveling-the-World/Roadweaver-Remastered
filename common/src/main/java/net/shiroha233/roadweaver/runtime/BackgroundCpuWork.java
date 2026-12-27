@@ -89,7 +89,9 @@ public final class BackgroundCpuWork {
         try {
             // 同线程的嵌套计算仍只占一个实际 worker，重复认领会在上限为 1 时自锁。
             if (!scope.warmup() && !HOLDING.get()) {
+                long started = System.nanoTime();
                 acquired = RuntimeLoadPolicy.acquireCoarseUnit(false, () -> cancelled(scope), scope.originRole());
+                SamplingWaitTime.recordAdmission(System.nanoTime() - started);
                 if (!acquired) throw new CancellationException("background CPU work cancelled while waiting");
                 HOLDING.set(true);
             }

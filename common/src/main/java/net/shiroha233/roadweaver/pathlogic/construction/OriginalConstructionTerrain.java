@@ -18,6 +18,16 @@ public final class OriginalConstructionTerrain {
         return memoized((x, z) -> heightAt(level, accurate, x, z));
     }
 
+    /** 桥面只需用已存精采排除明显高于天然水面的列。缺列由桥梁判水回查原始噪声柱。 */
+    public static java.util.function.LongToIntFunction cachedSurface(ServerLevel level) {
+        var accurate = AccurateHeightSampler.create(level);
+        var surfaces = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        return key -> surfaces.computeIfAbsent(key, column -> {
+            var sample = accurate.cachedWorldSurfaceWg((int) (column >> 32), (int) column);
+            return sample == null ? Integer.MAX_VALUE : sample;
+        });
+    }
+
     /** 单站只查一次，无需为一个中心列分配整路缓存。 */
     public static int heightAt(ServerLevel level, int x, int z) {
         return heightAt(level, AccurateHeightSampler.create(level), x, z);

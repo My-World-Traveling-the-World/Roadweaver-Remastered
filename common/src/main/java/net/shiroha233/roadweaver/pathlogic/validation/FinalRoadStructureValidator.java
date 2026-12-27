@@ -36,6 +36,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.SamplingWaitTime;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
@@ -199,7 +200,8 @@ public final class FinalRoadStructureValidator {
         var timing = DetailedRoadGenerationStats.routeTiming();
         SamplingTelemetry.reportRoadTaskWaiting("final_structure_terrain_columns");
         AccurateHeightSampler.ValidationColumns batch;
-        try {
+        var waits = new SamplingWaitTime();
+        try (waits) {
             java.util.function.IntConsumer reportLookup = missing -> {
                 lookupDone[0] = System.nanoTime();
                 if (missing > 0) {
@@ -218,9 +220,12 @@ public final class FinalRoadStructureValidator {
         long finished = System.nanoTime();
         if (finished - started >= 250_000_000L) {
             LOGGER.info("【终验地形列慢批次】 [ROAD-VALIDATION-COLUMNS] roadId={} columns={} missing={} "
-                            + "enumerateUs={} lookupAndWaitUs={} completeUs={}",
+                            + "enumerateUs={} lookupAndWaitUs={} completeUs={} interactionUs={} recoveryUs={} "
+                            + "pressureUs={} otherPermitUs={} completeExcludingPermitUs={}",
                     roadId(road), positions.size(), batch.missing(), (enumerated - started) / 1_000L,
-                    (lookupDone[0] - enumerated) / 1_000L, (finished - lookupDone[0]) / 1_000L);
+                    (lookupDone[0] - enumerated) / 1_000L, (finished - lookupDone[0]) / 1_000L,
+                    waits.interactionUs(), waits.recoveryUs(), waits.pressureUs(), waits.otherPermitUs(),
+                    waits.activeUs(finished - lookupDone[0]));
         }
         if (timing != null) timing.addColumnSource(positions.size() - batch.missing(), 0, batch.missing());
         return batch.samples();

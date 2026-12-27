@@ -23,7 +23,7 @@ public record RoadSpec(
         List<RoadSegmentPlacement> stations,
         /** 每站目标路面高度（与 {@code RoadData.targetY()} 同尺寸）。 */
         int[] profile,
-        /** 区间（带站索引），按起始站升序、互不重叠。 */
+        /** 按起始站升序排列，停铺、借道和路口标记可以覆盖实体跨度。 */
         List<Section> sections,
         long ownerA2dKey,
         long ownerB2dKey) {
@@ -58,7 +58,8 @@ public record RoadSpec(
                     + "「按站取高度」都在越界或错位）");
         }
         sections = List.copyOf(sections);
-        int prevEnd = -1;
+        int previousStart = -1;
+        Section physical = null;
         for (Section s : sections) {
             if (s.fromStation() < 0 || s.toStation() >= stations.size()) {
                 throw new SpecViolationException("区间越界：" + s + "，站数=" + stations.size());
@@ -66,11 +67,27 @@ public record RoadSpec(
             if (s.fromStation() > s.toStation()) {
                 throw new SpecViolationException("区间起止颠倒：" + s);
             }
-            if (s.fromStation() <= prevEnd) {
-                throw new SpecViolationException("区间重叠或未排序：" + s + "（上一段止于 " + prevEnd + "）");
+            if (s.fromStation() < previousStart) {
+                throw new SpecViolationException("区间未排序：" + s);
             }
-            prevEnd = s.toStation();
+            previousStart = s.fromStation();
+            // 施工掩码独立保存保护、借道和路口信息。它们不会结束桥隧，也不能遮住桥隧冲突。
+            if (overlay(s.type())) continue;
+            if (physical != null && s.fromStation() <= physical.toStation()) {
+                if (physical.type() != SpanType.ROAD_CROSSING || s.type() != SpanType.ROAD_CROSSING) {
+                    throw new SpecViolationException("实体区间重叠：" + physical + " 与 " + s);
+                }
+                if (physical.toStation() >= s.toStation()) continue;
+            }
+            physical = s;
         }
+    }
+
+    private static boolean overlay(SpanType type) {
+        return switch (type) {
+            case PROTECTED_GAP, NETWORK_REUSE, JUNCTION_ANCHOR, TUNNEL_JUNCTION -> true;
+            case BRIDGE, TUNNEL, CULVERT, ROAD_CROSSING -> false;
+        };
     }
 
     /**
@@ -165,12 +182,17 @@ public record RoadSpec(
         return profile[station];
     }
 
-    /** 第 i 站所属的区间；不在任何区间内返回 {@code null}。 */
+    /** 优先显示停铺，其次借道，再显示实体跨度与路口标记。 */
     public Section sectionAt(int station) {
+        Section result = null;
         for (Section s : sections) {
-            if (s.covers(station)) return s;
+            if (s.fromStation() > station) break;
+            if (!s.covers(station)) continue;
+            if (s.type() == SpanType.PROTECTED_GAP) return s;
+            if (result == null || s.type() == SpanType.NETWORK_REUSE
+                    || (result.type() != SpanType.NETWORK_REUSE && !overlay(s.type()))) result = s;
         }
-        return null;
+        return result;
     }
 
     /** 某类型的全部区间。 */
@@ -184,10 +206,14 @@ public record RoadSpec(
 
     /** 未被任何区间覆盖的站数（诊断用：应当等于「普通路面」站数）。 */
     public int uncoveredStations() {
-        int n = 0;
-        for (int i = 0; i < stations.size(); i++) {
-            if (sectionAt(i) == null) n++;
+        int covered = 0;
+        int next = 0;
+        for (Section section : sections) {
+            int start = Math.max(next, section.fromStation());
+            if (start > section.toStation()) continue;
+            next = section.toStation() + 1;
+            covered += next - start;
         }
-        return n;
+        return stationCount() - covered;
     }
 }

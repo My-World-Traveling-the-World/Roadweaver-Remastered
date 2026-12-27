@@ -117,6 +117,30 @@ final class RoadSpecTest {
     }
 
     @Test
+    void 停铺可叠加隧道且站数只算一次() {
+        var data = spec(straight(20), List.of(
+                new RoadSpan(new BlockPos(0, 64, 0), new BlockPos(13, 64, 0), SpanType.PROTECTED_GAP),
+                new RoadSpan(new BlockPos(1, 64, 0), new BlockPos(15, 64, 0), SpanType.TUNNEL),
+                new RoadSpan(new BlockPos(14, 64, 0), new BlockPos(16, 64, 0), SpanType.JUNCTION_ANCHOR)),
+                flat(20, 64));
+        assertEquals(SpanType.PROTECTED_GAP, data.sectionAt(5).type());
+        assertEquals(SpanType.TUNNEL, data.sectionAt(14).type());
+        assertEquals(SpanType.JUNCTION_ANCHOR, data.sectionAt(16).type());
+        assertEquals(3, data.uncoveredStations());
+    }
+
+    @Test
+    void 重叠短跨取并集且保护标记不能掩盖后面的实体冲突() {
+        var spans = new ArrayList<>(List.of(
+                new RoadSpan(new BlockPos(1, 64, 0), new BlockPos(6, 64, 0), SpanType.ROAD_CROSSING),
+                new RoadSpan(new BlockPos(2, 64, 0), new BlockPos(3, 64, 0), SpanType.ROAD_CROSSING),
+                new RoadSpan(new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), SpanType.PROTECTED_GAP)));
+        assertEquals(4, spec(straight(10), spans, flat(10, 64)).uncoveredStations());
+        spans.add(new RoadSpan(new BlockPos(5, 64, 0), new BlockPos(8, 64, 0), SpanType.TUNNEL));
+        assertThrows(RoadSpec.SpecViolationException.class, () -> spec(straight(10), spans, flat(10, 64)));
+    }
+
+    @Test
     void 负控_区间重叠必须失败() {
         List<RoadSpan> spans = List.of(
                 new RoadSpan(new BlockPos(1, 64, 0), new BlockPos(5, 64, 0), SpanType.BRIDGE),

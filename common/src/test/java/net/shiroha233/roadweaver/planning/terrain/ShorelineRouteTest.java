@@ -111,6 +111,87 @@ class ShorelineRouteTest {
         assertNull(unavailable.capture());
     }
 
+    @Test void confirmedVillageThirtyNineBlocksAboveBothDensityGridsChecksOnlyTheApproach() {
+        for (int step : new int[]{4, 8}) {
+            var field = new PathTerrainField() {
+                public int seaLevel() { return 63; }
+                public int height(int x, int z) { return x <= 64 ? 268 : 307; }
+                public int oceanFloor(int x, int z) { return height(x, z); }
+                public int verticalSampleStep() { return 4; }
+                public boolean isColumnWater(int x, int z) { return false; }
+                public boolean isNearWater(int x, int z, int distance) { return false; }
+                public Holder<Biome> biome(int x, int z) { return null; }
+                public boolean contains(int x, int z) { return true; }
+                public int step() { return step; }
+            };
+            var path = IntStream.rangeClosed(0, 128 / step)
+                    .mapToObj(i -> new BlockPos(i * step, 307, 0)).toList();
+            var checked = new ConfirmedLandingTerrain(field, path.getFirst(), null);
+            var config = new PathfindingCostConfig().withPathGridStep(step).forCoarseDetourDisk();
+            for (var line : List.of(path, path.reversed())) {
+                var rough = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(line, checked, config, null);
+                assertTrue(rough.sketch().gradeDeficit() > 0);
+                var inputs = new VillageLandingInputs(p -> fail("村口引道应合批补采"), probes -> {
+                    var columns = new HashMap<BlockPos, CoarseVillageLanding.Column>();
+                    for (var p : probes) {
+                        assertTrue(p.getX() > 0 && p.getX() <= 64);
+                        columns.put(p, new CoarseVillageLanding.Column(307, 0));
+                    }
+                    return columns;
+                });
+                var profile = inputs.inScope(() ->
+                        CoarseTerrainProfilePlanner.applyCoarseTerrainModes(line, checked, config, null));
+                assertEquals(64 / step, inputs.capture().size());
+                assertEquals(0, profile.sketch().gradeDeficit());
+                assertEquals(line, profile.stations());
+            }
+        }
+    }
+
+    @Test void sparseLowGroundChecksFindAShortUnmarkedCrossingAndSurveyBothShoulders() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var field = new Terrain((x, z) -> false, true);
+            var original = field.draft();
+            var wet = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 14);
+            var result = field.review().compare(original, (a, b, terrain, grid) -> fail("短跨应先找到岸线"),
+                    wet::columns);
+            assertSame(original, PlannedRoute.alternativesOf(result).getFirst());
+            assertTrue(result.stream().noneMatch(p -> wet.isColumnWater(p.getX(), p.getZ())));
+            assertEquals(original.getFirst(), result.getFirst());
+            assertEquals(original.getLast(), result.getLast());
+        }
+    }
+
+    @Test void shortCoastalRoadAcceptsShallowShoulderButRejectsDeepFillAndExcessCut() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var field = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 10);
+            var original = field.draft();
+            ShorelineRoute.Search detour = (a, b, terrain, grid) -> List.of(a,
+                    new BlockPos(-32, 65, 16), new BlockPos(32, 65, 16), b);
+            for (int depth : new int[]{1, 8}) {
+                for (int cut : new int[]{7, 11}) {
+                    var result = field.review().compare(original, detour, probes -> {
+                        var columns = field.columns(probes);
+                        // 五格路幅的里侧贴着一小片浅水，另一侧需要挖掉岸上的土坡。
+                        columns.replaceAll((p, c) -> {
+                            if (Math.abs(p.getX()) > 3) return c;
+                            if (p.getZ() == 14) return new CoarseVillageLanding.Column(63, depth);
+                            if (p.getZ() == 18) return new CoarseVillageLanding.Column(65 + cut, 0);
+                            return c;
+                        });
+                        return columns;
+                    });
+                    if (depth == 1 && cut == 7) {
+                        assertNotSame(original, result);
+                        assertTrue(result.stream().noneMatch(p -> field.isColumnWater(p.getX(), p.getZ())));
+                    } else {
+                        assertSame(original, result);
+                    }
+                }
+            }
+        }
+    }
+
     @Test void missingColumnsSteepShouldersAndAnUnavoidableWideSpanRetainTheBridge() {
         try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
             var original = RIVER.draft();

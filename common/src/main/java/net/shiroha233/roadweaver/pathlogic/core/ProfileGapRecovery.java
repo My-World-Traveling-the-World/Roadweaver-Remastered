@@ -123,7 +123,10 @@ final class ProfileGapRecovery {
                 if (reachable >= lower[entry]) continue;
                 int limiter = slopes.limitingStation(entry, upper, reachable);
                 var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, entry, limiter, lower[entry], reachable);
-                if (!TargetProfileRepair.mountainEndpoint(conflict, size)) continue;
+                // 长接坡可能只因累计长坡窗差几格，按高山入口的绝对缺口筛选会把它切成断崖。
+                // 仅在最后分段前，允许两站一升就能接到限制站的长坡沿原走廊重投影。
+                if (!TargetProfileRepair.mountainEndpoint(conflict, size)
+                        && !TargetProfileRepair.longApproach(conflict, upper)) continue;
                 if (pairs == null) pairs = new boolean[size - 2];
                 TargetProfileRepair.permitApproach(pairs, Math.min(entry, limiter), Math.max(entry, limiter),
                         gradeCrossing, constraints);

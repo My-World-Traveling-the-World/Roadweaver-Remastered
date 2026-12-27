@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignalsRegistry;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.SamplingWaitTime;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.junit.jupiter.api.AfterEach;
@@ -138,6 +139,35 @@ class RuntimeCpuSamplingWorkTest {
             // 仅在主体尚未执行释放时补清，防止提前断言失败留下夹具持有的许可。
             if (held) RuntimeLoadPolicy.releaseCoarseUnit(false);
         }
+    }
+
+    @Test void 聊天窗口保留单条后台通道且地图打开仍优先() throws Exception {
+        RuntimeLoadPolicy.setGuiScreenOpen(true, true);
+        expirePause();
+        assertTrue(RuntimeLoadPolicy.isScreenPauseActive());
+        assertEquals(1, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
+        assertEquals(RuntimeLoadPolicy.PauseKind.NONE, RuntimeLoadPolicy.currentPauseKind());
+        RuntimeLoadPolicy.setMapScreenOpen(true);
+        expirePause();
+        assertEquals(RuntimeLoadPolicy.PauseKind.PLAYER_INTERACTION, RuntimeLoadPolicy.currentPauseKind());
+    }
+
+    @Test void 采样计时将界面暂停与实际执行分开() throws Exception {
+        RuntimeLoadPolicy.setGuiScreenOpen(true);
+        expirePause();
+        var result = fork(() -> {
+            try (var timer = new SamplingWaitTime()) {
+                CpuAccurateHeightBackend.fromSource(source(true, () -> {})).sampleChunks(List.of(0L));
+                return timer;
+            }
+        });
+        awaitPolicyPark(workers.getLast());
+        RuntimeLoadPolicy.setGuiScreenOpen(false);
+        expirePause();
+        var time = result.get(3, TimeUnit.SECONDS);
+        assertTrue(time.interactionUs() > 0);
+        assertEquals(0, time.pressureUs());
+        assertEquals(0, time.activeUs(time.interactionUs() * 1_000L));
     }
 
     @Test void foregroundPauseIsRecheckedBetweenChunks() throws Exception {

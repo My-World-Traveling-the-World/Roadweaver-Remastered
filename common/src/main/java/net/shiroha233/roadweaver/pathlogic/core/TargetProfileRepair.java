@@ -32,6 +32,15 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                 && (long) conflict.requiredMinY() - conflict.reachableMaxY() >= MIN_STEEP_GRADE_DEFICIT;
     }
 
+    /** 短接坡仍走原有次数和缺额预算；长坡量实际可用站数，桥涵仍由 permitApproach 排除。 */
+    static boolean longApproach(ProfileConflict conflict, int[] upper) {
+        int entry = conflict.station(), limiter = conflict.limitingStation();
+        if (limiter < 0 || limiter >= upper.length || entry != 0 && entry != upper.length - 1) return false;
+        int length = Math.abs(entry - limiter);
+        return length > 2 * GradeCap.riseStations(GradeCap.current())
+                && (long) conflict.requiredMinY() - upper[limiter] <= length / 2;
+    }
+
     /** 村口短折返的两条腿共用路面。在重合列两侧留出两个缓坡窗口，再把余下坡长均匀用到限制站。 */
     static int[] approachPreference(List<BlockPos> centers, int entry, int limiter, int pinY,
             int[] terrain, int fill, int[] seed) {

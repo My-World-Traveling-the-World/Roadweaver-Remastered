@@ -140,16 +140,16 @@ public final class RoadPlanConsistencyService {
                 withWindows.add(span);
             }
             if (retained.size() == road.spans().size()) return road;
-            var candidate = reconnect(road, retained, supports, singles);
+            var candidate = reconnect(road, retained, supports, singles, verify);
             // 整幅冲突会留下多站窗口。窗口仍相撞时仅重试独立断点，避免每个断点各扫一次整路。
             if (candidate == null && retained.size() < withWindows.size() && withWindows.size() < road.spans().size()) {
                 retained = withWindows;
-                candidate = reconnect(road, retained, supports, singles);
+                candidate = reconnect(road, retained, supports, singles, verify);
             }
             if (candidate == null) return road;
             long restored = road.spans().stream().filter(RoadPlanConsistencyService::profileGap).count()
                     - candidate.spans().stream().filter(RoadPlanConsistencyService::profileGap).count();
-            if (restored <= 0 || !verify.test(candidate)) return road;
+            if (restored <= 0) return road;
             LOGGER.info("【定稿接平原纵坡缺口】 [ROAD-PROFILE-GAP] owners={}->{} restored={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), restored);
             return candidate;
@@ -161,15 +161,24 @@ public final class RoadPlanConsistencyService {
     }
 
     private static RoadData reconnect(RoadData road, List<RoadSpan> spans, Function<RoadData, List<RoadSpan>> supports,
-            BitSet singles) {
+            BitSet singles, Predicate<RoadData> verify) {
         var open = withSpans(road, spans);
         var candidate = withSpans(open, supports.apply(open));
         var validation = RoadDataValidator.validateForPublication(candidate);
-        if (validation.valid()) return candidate;
+        if (validation.valid()) return verify.test(candidate) ? candidate : null;
         if (singles.isEmpty() || !"full-width-clearance-conflict".equals(validation.reason())) return null;
         // 独立断点已接平时，只退回复验仍相撞的原停铺站。重新展开短跨后再验完整路幅。
-        var blocked = RoadDataValidator.footprintGapStations(candidate, SegmentPaver.pavementMode(candidate), singles);
+        var turns = new ArrayList<RoadDataValidator.FootprintClash>();
+        var blocked = RoadDataValidator.footprintGapStations(candidate, SegmentPaver.pavementMode(candidate),
+                singles, null, turns::add);
         if (blocked.isEmpty()) return null;
+        // 原桥涵和保护范围先锁高，移阶后再按新高程展开承托，整幅及现场条件全部通过才接回。
+        var adjusted = RoadDataValidator.shiftTurnSteps(candidate, turns);
+        if (adjusted != candidate) {
+            adjusted = withSpans(adjusted, spans);
+            adjusted = withSpans(adjusted, supports.apply(adjusted));
+            if (RoadDataValidator.validateForPublication(adjusted).valid() && verify.test(adjusted)) return adjusted;
+        }
         var partial = new ArrayList<>(spans);
         for (int i = blocked.nextSetBit(0); i >= 0; i = blocked.nextSetBit(i + 1)) {
             var center = road.roadSegmentList().get(i).middlePos();
@@ -178,7 +187,7 @@ public final class RoadPlanConsistencyService {
         if (partial.size() == road.spans().size()) return null;
         open = withSpans(road, partial);
         candidate = withSpans(open, supports.apply(open));
-        return RoadDataValidator.validateForPublication(candidate).valid() ? candidate : null;
+        return RoadDataValidator.validateForPublication(candidate).valid() && verify.test(candidate) ? candidate : null;
     }
 
     private static boolean profileGap(RoadSpan span) {

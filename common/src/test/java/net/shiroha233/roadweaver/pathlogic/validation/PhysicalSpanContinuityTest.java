@@ -70,6 +70,48 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void shortTurnMovesOneStepAndRechecksSupportsAndProtectionBeforeReopening() {
+        var gap = new RoadSpan(centers.get(7), centers.get(7), SpanType.PROTECTED_GAP, "profile-conflict");
+        var stations = new ArrayList<>(road(List.of()).roadSegmentList());
+        stations.set(7, new RoadSegmentPlacement(centers.get(7), List.of(centers.get(7), centers.get(2))));
+        var heights = List.of(64, 64, 64, 64, 65, 65, 65, 66, 66, 66);
+        var input = new RoadData(3, 0, List.of(), List.of(), stations, List.of(gap), heights, 1, 2);
+        var supports = new ArrayList<Integer>();
+        var repaired = RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+            supports.add(candidate.targetY().get(7));
+            return candidate.spans();
+        }, candidate -> true);
+        assertEquals(List.of(66, 65), supports);
+        assertTrue(repaired.spans().isEmpty());
+        assertEquals(List.of(64, 64, 64, 64, 65, 65, 65, 65, 66, 66), repaired.targetY());
+        assertTrue(RoadDataValidator.validateForPublication(repaired).valid());
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, r -> false));
+        var building = new RoadSpan(centers.get(8), centers.get(8), SpanType.PROTECTED_GAP, "building-protection");
+        var protectedRoad = new RoadData(3, 0, List.of(), List.of(), stations, List.of(gap, building), heights, 1, 2);
+        assertSame(protectedRoad, RoadPlanConsistencyService.restoreConnectedProfiles(protectedRoad, RoadData::spans,
+                candidate -> fail("保护边界的两格插值范围应锁高")));
+    }
+
+    @Test
+    void tunnelTurnKeepsCoverAndAFixedHigherExitMovesOnlyTheEarlierStep() {
+        var shared = new RoadDataValidator.FootprintClash(centers.get(5), 2, 6);
+        var heights = List.of(64, 64, 64, 65, 65, 65, 66, 66, 66, 66);
+        var stations = road(List.of()).roadSegmentList();
+        var tunnel = new RoadData(3, 0, List.of(), List.of(), stations,
+                List.of(span(0, 9, SpanType.TUNNEL)), heights, 1, 2);
+        var adjusted = RoadDataValidator.shiftTurnSteps(tunnel, List.of(shared));
+        assertEquals(65, adjusted.targetY().get(6));
+        assertEquals(64, adjusted.targetY().get(2));
+        assertEquals(tunnel.spans(), adjusted.spans());
+        var exit = new RoadData(3, 0, List.of(), List.of(), stations,
+                List.of(span(8, 9, SpanType.JUNCTION_ANCHOR)), heights, 1, 2);
+        var earlier = RoadDataValidator.shiftTurnSteps(exit, List.of(shared));
+        assertEquals(65, earlier.targetY().get(2));
+        assertEquals(66, earlier.targetY().get(6));
+        assertEquals(exit.spans(), earlier.spans());
+    }
+
+    @Test
     void oneSharedShoulderCannotPreventAnotherStationFromReopening() {
         var shared = new RoadSpan(centers.get(1), centers.get(1), SpanType.PROTECTED_GAP, "profile-conflict");
         var independent = new RoadSpan(centers.get(4), centers.get(4), SpanType.PROTECTED_GAP, "profile-conflict");

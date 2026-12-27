@@ -191,6 +191,38 @@ final class RoadRecoveryPolicyTest {
     }
 
     @Test
+    void longPinnedApproachCanUseItsRunBeforeSplittingTheRoad() {
+        // 171 站只要每四站升一格即可接上。累计长坡窗仍差约十格，低于原高山入口的阈值。
+        int n = 172;
+        var mode = new PavementMode(false, false, false);
+        for (boolean reverse : List.of(false, true)) {
+            int[] terrain = java.util.stream.IntStream.range(0, n)
+                    .map(i -> 64 + (reverse ? n - 1 - i : i) / 4).toArray();
+            var centers = java.util.stream.IntStream.range(0, n).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+            var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+            boolean[] pinned = new boolean[n];
+            pinned[0] = pinned[n - 1] = true;
+            int[] deck = new int[n], rises = new int[n];
+            Arrays.fill(deck, Integer.MIN_VALUE);
+            Arrays.fill(rises, 1);
+            int[] ends = java.util.stream.IntStream.range(0, n).map(i -> i + 5 < n ? i + 5 : -1).toArray();
+            int entry = reverse ? 0 : n - 1;
+            var input = new ProfileFailureSnapshot(1, "minecraft:overworld", "long-approach",
+                    java.util.stream.LongStream.range(0, n).map(i -> i << 32).toArray(),
+                    terrain, new boolean[n], terrain, pinned, new boolean[n], 8, deck, 5, 4, 1, 1,
+                    new ProfileFailureSnapshot.Conflict("LOCKED_HEIGHT", entry, n - 1 - entry, 106, 99),
+                    new ProfileGradeWindow(ends, rises));
+            var source = new ProfileCandidateScope.FailedProfile(input, List.of());
+            assertFalse(ProfileGapRecovery.retain(segments, 1, mode, source, false, null).spans().isEmpty());
+            var result = ProfileGapRecovery.retain(segments, 1, mode, source, true, null);
+            assertTrue(result.spans().isEmpty());
+            assertEquals(terrain[0], result.heights().getFirst());
+            assertEquals(terrain[n - 1], result.heights().getLast());
+            assertTrue(RoadDataValidator.validateForPublication(result.geometry(1)).valid());
+        }
+    }
+
+    @Test
     void aLockedDeckAtOneEndCannotHideTheOtherMountainApproach() {
         int n = 33;
         int[] terrain = java.util.stream.IntStream.range(0, n).map(i -> 64 + Math.max(0, i - 4)).toArray();

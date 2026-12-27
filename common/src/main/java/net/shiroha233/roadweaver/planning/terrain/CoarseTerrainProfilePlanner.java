@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 final class CoarseTerrainProfilePlanner {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -46,8 +47,8 @@ final class CoarseTerrainProfilePlanner {
             int step = config.effectivePathGridStep();
             var samples = samplePath(path, terrain, streams, surfaceFrom, surfaceTo, useSearchedGrade);
             var rules = rules(path, grade, step);
-            List<Integer> banks = !useSearchedGrade && config.coarseDetourDisk() && samples.hasWater()
-                    && terrain.verticalSampleStep() > 1 ? samples.confirmBanks(path, terrain) : List.of();
+            List<Integer> banks = !useSearchedGrade && config.coarseDetourDisk()
+                    && terrain.verticalSampleStep() > 1 ? samples.confirmApproaches(path, terrain) : List.of();
             int[] profile = useSearchedGrade ? samples.searchedGrade(path)
                     : samples.planGrade(path, terrain, rules.grade(), grade, surfaceFrom, surfaceTo);
             // 岸外的粗密度常偏低，不能把实测岸高压成洞底。草图仍用同一接坡包络检查两侧高差。
@@ -87,7 +88,6 @@ final class CoarseTerrainProfilePlanner {
         int size = path.size();
         int[] ground = new int[size], waterTop = new int[size], depth = new int[size];
         boolean[] crossings = new boolean[size];
-        boolean hasWater = false;
         for (int i = 0; i < size; i++) {
             BlockPos point = path.get(i);
             var sample = terrain.sampleBundle(point.getX(), point.getZ());
@@ -102,7 +102,6 @@ final class CoarseTerrainProfilePlanner {
             }
             if (depth[i] > 0) {
                 crossings[i] = true;
-                hasWater = true;
                 continue;
             }
             // 多层搜索保留入口锁高，地表搜索只接受对应量化层内的高程提示。
@@ -112,7 +111,7 @@ final class CoarseTerrainProfilePlanner {
                 ground[i] = point.getY();
             }
         }
-        return new Samples(ground, crossings, waterTop, depth, hasWater);
+        return new Samples(ground, crossings, waterTop, depth);
     }
 
     /** 只有全程一格站距才使用整数坡面包络，混合间距按实际边长计算。 */
@@ -130,10 +129,10 @@ final class CoarseTerrainProfilePlanner {
         return allowances;
     }
 
-    private record Samples(int[] ground, boolean[] crossings, int[] waterTop, int[] depth, boolean hasWater) {
-        /** 粗水口两侧仍可能读到海床。只补查紧邻水口、低于海面的粗列，避免虚构上桥陡坎。 */
-        List<Integer> confirmBanks(List<BlockPos> path, PathTerrainField terrain) {
-            var probes = new LinkedHashSet<BlockPos>();
+    private record Samples(int[] ground, boolean[] crossings, int[] waterTop, int[] depth) {
+        /** 粗水口两侧仍可能读到海床。岸高和偏差过大的村口引道合批复核，取样跟随候选走向。 */
+        List<Integer> confirmApproaches(List<BlockPos> path, PathTerrainField terrain) {
+            var bankProbes = new LinkedHashSet<BlockPos>();
             for (int i = 1; i < path.size(); i++) {
                 if (crossings[i] == crossings[i - 1]) continue;
                 int direction = crossings[i] ? -1 : 1;
@@ -142,9 +141,14 @@ final class CoarseTerrainProfilePlanner {
                     var point = path.get(j);
                     if (CoarseRouteSketch.gradeDistance(path.get(bank), point, true) > ShorelineRoute.APPROACH) break;
                     if (ground[j] < terrain.seaLevel() && !terrain.hasAccurateSample(point.getX(), point.getZ())) {
-                        probes.add(point.atY(0));
+                        bankProbes.add(point.atY(0));
                     }
                 }
+            }
+            var probes = new LinkedHashSet<>(bankProbes);
+            if (terrain instanceof ConfirmedLandingTerrain landings) {
+                probeLanding(path, landings, probes, 0, 1);
+                probeLanding(path, landings, probes, path.size() - 1, -1);
             }
             if (probes.isEmpty()) return List.of();
             var samples = VillageLandingInputs.sampleBanks(List.copyOf(probes));
@@ -155,7 +159,8 @@ final class CoarseTerrainProfilePlanner {
                 if (column == null) continue;
                 ground[i] = column.height();
                 if (column.dry()) {
-                    banks.add(i);
+                    // 岸高继续作为桥头依据，村口邻列仅校准地形，仍允许按纵坡包络挖填。
+                    if (bankProbes.contains(path.get(i).atY(0))) banks.add(i);
                     continue;
                 }
                 crossings[i] = true;
@@ -163,6 +168,23 @@ final class CoarseTerrainProfilePlanner {
                 depth[i] = column.depth();
             }
             return banks;
+        }
+
+        private void probeLanding(List<BlockPos> path, ConfirmedLandingTerrain terrain, Set<BlockPos> probes,
+                                  int anchor, int direction) {
+            if (path.size() < 3) return;
+            int reach = terrain.approachCheckLength(path.get(anchor));
+            if (reach == 0) return;
+            double length = 0;
+            for (int i = anchor + direction; i > 0 && i < path.size() - 1; i += direction) {
+                var p = path.get(i);
+                length += CoarseRouteSketch.gradeDistance(path.get(i - direction), p, true);
+                if (length > reach || crossings[i]) break;
+                // 粗图已回到村口所在的高度层时，远端无需继续精采。
+                if (length > ShorelineRoute.APPROACH
+                        && Math.abs(ground[i] - ground[anchor]) < terrain.verticalSampleStep()) break;
+                if (!terrain.hasAccurateSample(p.getX(), p.getZ())) probes.add(p.atY(0));
+            }
         }
 
         /** 保留多层搜索给出的洞内折返和洞口爬升。水面接岸交由草图统一处理。 */
@@ -198,8 +220,10 @@ final class CoarseTerrainProfilePlanner {
 
         CoarseProfile build(List<BlockPos> path, int[] profile, CoarseRouteSketch.Rules rules, int step) {
             int changed = 0;
+            boolean hasWater = false;
             List<BlockPos> result = new ArrayList<>(path.size());
             for (int i = 0; i < profile.length; i++) {
+                hasWater |= crossings[i];
                 if (profile[i] + 2 < ground[i]) changed++;
                 BlockPos point = path.get(i);
                 result.add(new BlockPos(point.getX(), profile[i], point.getZ()));

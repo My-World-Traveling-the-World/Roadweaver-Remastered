@@ -79,6 +79,7 @@ public final class RuntimeLoadPolicy {
      * 客户端界面状态由独立信号上报，供运行期粗采样让路；打开界面未必产生服务端交互包。
      */
     private static volatile boolean guiScreenOpen = false;
+    private static volatile boolean chatOpen;
 
     /** 地图界面打开/关闭时由 RoadMapScreen 调用（客户端侧）。 */
     public static void setMapScreenOpen(boolean open) {
@@ -89,13 +90,13 @@ public final class RuntimeLoadPolicy {
         return mapScreenOpen;
     }
 
-    /**
-     * 任意界面（背包/ESC/熔炉/设置/**聊天栏**…）打开/关闭时由客户端每 tick 调用。
-     *
-     * <p>0.8.351 起**聊天栏也算**：0.8.348 曾刻意排除它，真机证伪（玩家开聊天后仍卡）——
-     * 详见 {@code ClientInit.syncScreenPauseState} 的说明。</p>
-     */
     public static void setGuiScreenOpen(boolean open) {
+        setGuiScreenOpen(open, false);
+    }
+
+    /** 聊天期间保留 GPU 让路和 CPU 单通道，只有实际交互或负载压力才暂停后台计算。 */
+    public static void setGuiScreenOpen(boolean open, boolean chat) {
+        chatOpen = open && chat;
         guiScreenOpen = open;
     }
 
@@ -488,6 +489,7 @@ public final class RuntimeLoadPolicy {
             int chunkyCeiling = Math.max(2, clampGameplayThreadCap(2) * 4);
             return Math.min(maximum, chunkyCeiling);
         }
+        if (chatOpen && !mapScreenOpen) return 1;
         if (isScreenPauseActive() || INTERACTION_ACTIVE.invoke() || RuntimePlayerActivity.isActive()) {
             return clampGameplayThreadCap(2);
         }
@@ -634,7 +636,10 @@ public final class RuntimeLoadPolicy {
             }
             cancelIfStopping();
             logPause(current);
+            long before = System.nanoTime();
             LockSupport.parkNanos(PAUSE_NANOS);
+            SamplingWaitTime.recordPause(System.nanoTime() - before, current == PauseReason.PLAYER_INTERACTION,
+                    current == PauseReason.RECOVERY);
             current = pauseReason();
         }
         if (!Thread.currentThread().isInterrupted() && !cancelled.getAsBoolean()) {
@@ -670,17 +675,14 @@ public final class RuntimeLoadPolicy {
         long now = System.nanoTime();
         long refresh = NEXT_REFRESH.get();
         if (now >= refresh && NEXT_REFRESH.compareAndSet(refresh, now + REFRESH_NANOS)) {
-            // 界面打开也算前台压力。0.8.348 只让 GPU 粗采样让路，
-            // CPU 侧后台 worker（结构解析 / 粗采样 CPU 兜底 / 回填）仍照跑 ——
-            // 真机实测开背包后仍有 4s 卡顿，且日志显示那时 GPU 已是 active=0，
-            // 说明残留压力来自 CPU 侧。这里补上，让 CPU worker 也在界面期间停手。
+            // 背包、地图等界面同时保护 CPU 和 GPU。聊天栏可长期挂着，空闲时留一条 CPU 通道。
             PauseReason observed = chunkyPreflightActive
                     ? PauseReason.NONE
                     : chunkyExclusiveActive || CHUNKY_ACTIVE.invoke()
                     ? PauseReason.CHUNKY
                     : CRUISE_ACTIVE.invoke()
                     ? PauseReason.PLAYER_TRAVEL
-                    : isScreenPauseActive()
+                    : isScreenPauseActive() && (mapScreenOpen || !chatOpen || INTERACTION_ACTIVE.invoke())
                     ? PauseReason.PLAYER_INTERACTION
                     : AUXILIARY_PAUSE.invoke()
                     ? PauseReason.SYSTEM_PRESSURE

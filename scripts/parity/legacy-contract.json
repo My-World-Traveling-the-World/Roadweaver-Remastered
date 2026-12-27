@@ -46,8 +46,8 @@
       "reason": "去掉模板占位依赖，更新维护地址并注册可选 ModMenu 客户端配置入口。"
     },
     "fabric/src/main/resources/roadweaver.mixins.json": {
-      "sha256": "ec7631a449f5bd4609f1951e235580498e61365e201463e6966353f56dadaaa3",
-      "reason": "Mixin 兼容级别与项目运行和编译所需的 Java 21 对齐。"
+      "sha256": "20ca0a4a9d3f8736b8c62e38f0115d0f69a1882f00c0bd3ba8977eec1f8bea45",
+      "reason": "Mixin 兼容级别与 Java 21 对齐，登记邻块地物跨界写入时的已铺路面保护。"
     },
     "common/src/main/resources/data/roadweaver/worldgen/structure/bridge_bridge_0.json": {
       "sha256": "88d3476c1fe602856e39d950856b026a4066024f59dc9823257f118ddfcab08b",

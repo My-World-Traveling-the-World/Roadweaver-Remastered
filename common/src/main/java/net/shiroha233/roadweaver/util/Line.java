@@ -11,6 +11,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 线段几何计算，提供最近点投影和 Frenet 标架
@@ -24,6 +25,7 @@ public class Line {
     private final Set<BlockPos> roadWalkway = new HashSet<>();
     private java.util.function.Predicate<BlockPos> approachVolume = pos -> false;
     private Long2IntOpenHashMap roadDeckHeights;
+    private volatile DeckCoverage coverage;
     private volatile double measuredLength = -1.0D;
     private int bridgeTemplateSeed;
 
@@ -172,6 +174,32 @@ public class Line {
 
     public int roadDeckHeight(int x, int z, int fallback) {
         return roadDeckHeights == null ? fallback : roadDeckHeights.getOrDefault(BlockPos.asLong(x, 0, z), fallback);
+    }
+
+    public boolean hasRoadDeck() {
+        return roadDeckHeights != null;
+    }
+
+    private record DeckCoverage(Object template, boolean complete) {}
+
+    /** 每跨按模板实例核对一次全部定稿列。资源重载后的新模板不能继承旧体素的判定。 */
+    public boolean coversRoadDeck(Object template, Predicate<BlockPos> supports) {
+        if (!hasRoadDeck()) return roadDeckJoins.isEmpty();
+        if (horizontalLength() < 1.0E-6D) return false;
+        var known = coverage;
+        if (known != null && known.template() == template) return known.complete();
+        synchronized (this) {
+            known = coverage;
+            if (known != null && known.template() == template) return known.complete();
+            boolean complete = !roadDeckHeights.isEmpty();
+            var iterator = roadDeckHeights.long2IntEntrySet().fastIterator();
+            while (complete && iterator.hasNext()) {
+                var entry = iterator.next();
+                complete = supports.test(BlockPos.of(entry.getLongKey()).atY(entry.getIntValue()));
+            }
+            coverage = new DeckCoverage(template, complete);
+            return complete;
+        }
     }
 
     public boolean isRoadWalkway(BlockPos surface) {

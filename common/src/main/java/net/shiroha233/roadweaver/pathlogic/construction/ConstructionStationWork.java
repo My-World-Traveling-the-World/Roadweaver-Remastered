@@ -216,7 +216,9 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         // 淹没站使用完整封护断面，同一模板不能只替换其中一块甲板。
         PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
                 : access.templateBridge(new PlacementRequest(inputs.currentChunk(), data, line, seg, middle, prev,
-                        actualDeckY, bridgeSegment.isLanding(i)));
+                        actualDeckY, bridgeSegment.isLanding(i), () -> bridgeCtx.drySpan(i)));
+        // 仅有投影余量落在本块时不换工法，避免在模板旁另起程序桥或桥墩。
+        if (template == PlacementResult.OUTSIDE) return;
         if (template == PlacementResult.BLOCKED) {
             refusals.putIfAbsent(i, "protected-bridge-template");
             state.refuse(i);

@@ -73,11 +73,17 @@ public final class BridgeSegmentPlannerNew {
     }
 
     /** 保护拒建要传回施工台账，不能触发改用程序桥。 */
-    public enum PlacementResult { PLACED, NO_DECK, BLOCKED }
+    public enum PlacementResult { PLACED, NO_DECK, OUTSIDE, BLOCKED }
 
     /** 本站模板桥输入，区块归属与定稿脚底高度随施工请求一起传递。 */
     public record PlacementRequest(ChunkPos chunk, RoadData road, Line line, RoadSegmentPlacement segment,
-                                   BlockPos middle, BlockPos previous, int deckY, boolean landingStation) {}
+                                   BlockPos middle, BlockPos previous, int deckY, boolean landingStation,
+                                   java.util.function.BooleanSupplier drySpan) {
+        public PlacementRequest(ChunkPos chunk, RoadData road, Line line, RoadSegmentPlacement segment,
+                                BlockPos middle, BlockPos previous, int deckY, boolean landingStation) {
+            this(chunk, road, line, segment, middle, previous, deckY, landingStation, () -> true);
+        }
+    }
 
     /** 兼容入口沿用本路配置，独立调用时才复制当前全局配置。 */
     public static PlacementResult processSegment(
@@ -117,14 +123,9 @@ public final class BridgeSegmentPlannerNew {
         int deckY = request.deckY();
         boolean landingStation = request.landingStation();
         ModConfig config = access.config();
-        // 补列需要完整桥板，模板曲线上的装饰体素不能替代这一列。
-        if (line.roadDeckJoins(segment.positions()).stream().anyMatch(
-                column -> ChunkPos.asLong(column) == currentChunk.toLong())) return PlacementResult.NO_DECK;
         double bridgeLength = line.getTotalLength();
         BridgeTemplate bridge = access.template(line.bridgeTemplateSeed());
-        if (bridge == null) {
-            return PlacementResult.NO_DECK;
-        }
+        if (!coversSpan(bridge, line) || !request.drySpan().getAsBoolean()) return PlacementResult.NO_DECK;
         String logKey = access.dimensionId() + "|" + Math.round(bridgeLength)
                 + "|" + bridge.getId();
         if (LOGGED_BRIDGES.add(logKey)) {
@@ -148,8 +149,6 @@ public final class BridgeSegmentPlannerNew {
                 LOGGER.debug("【模板桥护栏避让通行列】 [ROAD-BRIDGE-RAIL] pos={} result=walkway_reserved", pos);
                 return false;
             }
-            // 逐体素保护长城，使桥体在墙边止步。
-            if (isWallOwned(pos)) return false;
             placements.add(new TemplatePlacement(pos, state));
             return true;
         };
@@ -163,7 +162,7 @@ public final class BridgeSegmentPlannerNew {
 
         // 干岸桥台或贴岸的桥身可能只有低半砖。再试一次桥身列，成功时仍保留原模板的材质。
         boolean repairedLanding = false;
-        if (hasAbutment && !clampToBody && !visit.handles(ownsDeck, landingStation)) {
+        if (hasAbutment && !clampToBody && !visit.handles(ownsDeck, landingStation, line)) {
             placements.clear();
             omittedApproach.clear();
             visit = visitTemplateBlocks(
@@ -175,24 +174,26 @@ public final class BridgeSegmentPlannerNew {
             LOGGER.info("【桥模板避让定稿接坡体积】 [ROAD-BRIDGE-APPROACH] chunk={} first={} omitted={} result=filtered",
                     currentChunk, omittedApproach.getFirst(), omittedApproach.size());
         }
-        if (!visit.handles(ownsDeck, landingStation)) return PlacementResult.NO_DECK;
+        if (!visit.handles(ownsDeck, landingStation, line)) {
+            if (!line.hasRoadDeck()) return PlacementResult.NO_DECK;
+            return ownsDeck ? PlacementResult.BLOCKED : PlacementResult.OUTSIDE;
+        }
         // 投影也会收集站点前后及路幅外的模板件。保留其保护块，同时允许路幅内的甲板施工。
         for (var iterator = placements.iterator(); iterator.hasNext(); ) {
             BlockPos pos = iterator.next().pos();
-            if (!access.isProtected(pos, road)) continue;
+            if (!isWallOwned(pos) && !access.isProtected(pos, road)) continue;
             if (footprint.columns().contains(CoordKeys.blockXz(pos.getX(), pos.getZ()))) return PlacementResult.BLOCKED;
             iterator.remove();
         }
         // 只接收模板外伸件的区块可能一个可写体素都不剩，仍应报告没有可施工模板。
-        if (placements.isEmpty()) return PlacementResult.NO_DECK;
+        if (placements.isEmpty()) return line.hasRoadDeck() ? PlacementResult.OUTSIDE : PlacementResult.NO_DECK;
 
         // 曲桥与程序桥使用同一列映射。映射后再划归区块，避免清掉原弦线或邻区块的方块。
         if (segment != null && segment.positions() != null) {
             List<BlockPos> surfaceColumns = new ArrayList<>(segment.positions().size());
-            for (BlockPos position : segment.positions()) {
-                if (position == null) continue;
-                BlockPos mapped = line.mapRoadPosition(position);
-                if (ownsTarget(currentChunk, mapped)) surfaceColumns.add(mapped.atY(deckY));
+            for (BlockPos mapped : line.mapRoadPositions(segment.positions())) {
+                if (mapped == null || !ownsTarget(currentChunk, mapped)) continue;
+                surfaceColumns.add(mapped.atY(line.roadDeckHeight(mapped.getX(), mapped.getZ(), deckY)));
             }
             // 运行时出现保护也必须拒建，不能把堵住的甲板记为模板施工成功。
             if (!surfaceColumns.isEmpty() && !access.clearHeadroom(surfaceColumns, road, config)) return PlacementResult.BLOCKED;
@@ -221,8 +222,6 @@ public final class BridgeSegmentPlannerNew {
                         deckY, visit.placedBlocks(), visit.coveredRoadColumns(), filled);
             }
         }
-
-        // 本块已有其它桥体不代表当前站点已接上桥；未覆盖岸边仍由普通铺桥补齐。
 
         return PlacementResult.PLACED;
     }
@@ -392,6 +391,8 @@ public final class BridgeSegmentPlannerNew {
                 near = pos;
             }
         }
+        // 已定稿的桥面中心列只有一个区块负责。邻块不能抢先在边板补灯，令灯位随施工顺序漂移。
+        if (line.hasRoadDeck()) return exact;
         return exact != null ? exact : near;
     }
 
@@ -429,16 +430,14 @@ public final class BridgeSegmentPlannerNew {
             return PlannedBridge.none();
         }
         BridgeTemplate bridge = access.template(line.bridgeTemplateSeed());
-        if (bridge == null) return PlannedBridge.none();
+        if (!coversSpan(bridge, line)) return PlannedBridge.none();
         var footprint = deckFootprint(line, segment);
         var projection = projectColumns(bridge, line, footprint.columns(), deckY, ProjectionBounds.around(previous, middle));
         // 预测和施工用同一口径判断每个区块是否真正有甲板，再决定是否需要验收程序桥。
         boolean wetAbutment = touchesAbutment(bridge, projection) && access.isOpenWater(middle);
         ChunkPos centerChunk = new ChunkPos(middle);
-        Set<Long> joins = new HashSet<>();
-        for (var column : line.roadDeckJoins(segment.positions())) joins.add(ChunkPos.asLong(column));
         return new TemplateProjection(bridge, line, projection, deckY, footprint)
-                .planChunks(wetAbutment, centerChunk, landingStation, joins);
+                .planChunks(wetAbutment, centerChunk, landingStation);
     }
 
     private static boolean touchesAbutment(BridgeTemplate bridge, List<ProjectedColumn> projection) {
@@ -450,10 +449,10 @@ public final class BridgeSegmentPlannerNew {
         return false;
     }
 
-    /** 一次预测共享模板、桥线、投影及完整路幅，按区块决定模板覆盖与程序桥补位。 */
+    /** 整跨选材后才裁出各区块的模板体积。 */
     private record TemplateProjection(BridgeTemplate bridge, Line line, List<ProjectedColumn> projection,
                                       int deckY, DeckFootprint footprint) {
-        private PlannedBridge planChunks(boolean wetAbutment, ChunkPos centerChunk, boolean landingStation, Set<Long> joins) {
+        private PlannedBridge planChunks(boolean wetAbutment, ChunkPos centerChunk, boolean landingStation) {
             Map<Long, List<ProjectedColumn>> columnsByChunk = new HashMap<>();
             for (ProjectedColumn column : projection) {
                 long chunk = ChunkPos.asLong(column.x() >> 4, column.z() >> 4);
@@ -469,17 +468,16 @@ public final class BridgeSegmentPlannerNew {
             boolean centerChunkHandles = false;
             var handledChunks = new HashSet<Long>();
             for (var entry : columnsByChunk.entrySet()) {
-                if (joins.contains(entry.getKey())) continue;
                 int before = cells.size();
                 boolean ownsDeck = footprint.chunks().contains(entry.getKey());
                 boolean hasAbutment = touchesAbutment(bridge, entry.getValue());
                 boolean clampToBody = hasAbutment && wetAbutment;
                 var visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, landingStation, clampToBody, collectAll);
-                if (!visit.handles(ownsDeck, landingStation) && hasAbutment && !clampToBody) {
+                if (!visit.handles(ownsDeck, landingStation, line) && hasAbutment && !clampToBody) {
                     cells.subList(before, cells.size()).clear();
                     visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, landingStation, true, collectAll);
                 }
-                if (!visit.handles(ownsDeck, landingStation)) {
+                if (!visit.handles(ownsDeck, landingStation, line)) {
                     // 有路幅却无可走甲板时，预检要走程序桥的体积，舍弃模板候选体素。
                     cells.subList(before, cells.size()).clear();
                     continue;
@@ -523,10 +521,7 @@ public final class BridgeSegmentPlannerNew {
             int lastY = (int) Math.min(deckY + 20, baseY + voxelHeight);
             for (int y = lastY; y >= firstY; y--) {
                 double dy = y - templateY;
-                // 沿用点积原有运算顺序，模板恰好贴体素边界时也不能换格。
-                double localY = column.normalX() + dy * column.normalY() + column.normalZ();
-                double localZ = column.binormalX() + dy * column.binormalY() + column.binormalZ();
-                BlockState state = bridge.getBlock(localX, localY, localZ);
+                BlockState state = bridge.getBlock(localX, dy, column.lateral());
                 if (state == null || state.is(Blocks.AIR)) continue;
                 if (!consumer.accept(new BlockPos(column.x(), y, column.z()), state)) continue;
                 placedBlocks++;
@@ -551,30 +546,64 @@ public final class BridgeSegmentPlannerNew {
                 BlockPos.ZERO, net.minecraft.core.Direction.UP);
     }
 
+    /** 模板须在实际定稿路幅的每列有承托，中心和转角还要留两格净空。折线脱轴时整跨走程序桥。 */
+    private static boolean coversSpan(BridgeTemplate bridge, Line line) {
+        if (bridge == null) return false;
+        return line.coversRoadDeck(bridge, surface -> {
+            var column = projectColumn(bridge, line, surface.getX(), surface.getZ(), surface.getY(), true);
+            if (column == null || line.isApproachVolume(surface.below())) return false;
+            double z = column.lateral();
+            var support = bridge.getBlock(column.templateX(), -1, z);
+            if (support == null || !isBridgeDeck(-1, 0, support)) return false;
+            if (!line.isRoadWalkway(surface)) return true;
+            for (int dy = 0; dy <= 1; dy++) {
+                var block = bridge.getBlock(column.templateX(), dy, z);
+                if (block == null || block.isAir()) continue;
+                if (block.getBlock() instanceof FenceBlock && line.isRoadWalkway(surface.above(dy))) continue;
+                if (!block.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
+
     /** 只投影静态坐标；碰撞、实际水位、支撑和写方块仍由各自的入口负责。 */
     private static List<ProjectedColumn> projectColumns(BridgeTemplate bridge, Line line, Set<Long> roadColumns,
             int deckY, ProjectionBounds bounds) {
-        double length = line.getTotalLength();
         List<ProjectedColumn> columns = new ArrayList<>();
         for (int x = bounds.minX(); x <= bounds.maxX(); x++) {
             for (int z = bounds.minZ(); z <= bounds.maxZ(); z++) {
-                Vec3 testPos = new Vec3(x, deckY, z);
-                Line.Frame frame = line.getFrame(testPos);
-                Vec3 offset = testPos.subtract(frame.closestPoint);
-                if (Math.abs(offset.dot(frame.tangent0)) > 2 || !bridge.isInVoxelGrid(0, 0, offset.dot(frame.binormal0))) {
-                    continue;
-                }
-                double along = Math.min(Math.max(0, frame.globalT), 1) * length;
-                double localX = mapTemplateX(along, length, bridge.getStartLength(),
-                        bridge.getEndLength(), bridge.getDeckLength(), bridge.getTotalLength());
-                // 陆侧桥头改用桥身时只改变 localX 的夹取，曲线帧与列坐标不应重新计算。
-                columns.add(new ProjectedColumn(x, z, localX, frame.closestPoint.y,
-                        offset.x * frame.normal0.x, frame.normal0.y, offset.z * frame.normal0.z,
-                        offset.x * frame.binormal0.x, frame.binormal0.y, offset.z * frame.binormal0.z,
-                        roadColumns.contains(CoordKeys.blockXz(x, z)), line.roadDeckHeight(x, z, Integer.MIN_VALUE)));
+                var column = projectColumn(bridge, line, x, z, deckY, roadColumns.contains(CoordKeys.blockXz(x, z)));
+                if (column != null) columns.add(column);
             }
         }
         return columns;
+    }
+
+    private static ProjectedColumn projectColumn(BridgeTemplate bridge, Line line, int x, int z, int deckY,
+                                                  boolean onRoad) {
+        int plannedY = line.roadDeckHeight(x, z, Integer.MIN_VALUE);
+        // 桥轴穿过方块中心。相邻站重复投影同一列时，用该列的定稿高度计算里程，避免坡面错位。
+        double center = line.hasRoadDeck() ? 0.5D : 0.0D;
+        var point = new Vec3(x + center, plannedY == Integer.MIN_VALUE ? deckY : plannedY, z + center);
+        var frame = line.getFrame(point);
+        var offset = point.subtract(frame.closestPoint);
+        if (Math.abs(offset.dot(frame.tangent0)) > 2) return null;
+        double lateral = offset.dot(frame.binormal0);
+        if (!bridge.isInVoxelGrid(0, 0, lateral)) {
+            // 弯桥取整处的补板可能越过最外侧模板列的中心，至多借用相邻的一格边板。
+            if (plannedY == Integer.MIN_VALUE || !line.isCurved()) return null;
+            lateral = Math.copySign(Math.floor(Math.abs(lateral)), lateral);
+            if (!bridge.isInVoxelGrid(0, 0, lateral)) return null;
+        }
+        double length = line.getTotalLength();
+        double along = Math.clamp(frame.globalT, 0.0D, 1.0D) * length;
+        double localX = mapTemplateX(along, length, bridge.getStartLength(),
+                bridge.getEndLength(), bridge.getDeckLength(), bridge.getTotalLength());
+        // 定稿桥口直接用桥身列接到岸上，各块无需按施工后的水面重新选桥台。
+        if (line.hasRoadDeck()) localX = Math.max(bridge.getStartLength(), Math.min(bodyEndX(bridge), localX));
+        return new ProjectedColumn(x, z, localX, frame.closestPoint.y, lateral, onRoad, plannedY);
     }
 
     /** 模板外伸范围保留十格余量，施工再与当前区块求交。空交集由遍历边界自然跳过。 */
@@ -591,9 +620,8 @@ public final class BridgeSegmentPlannerNew {
         }
     }
 
-    private record ProjectedColumn(int x, int z, double templateX, double centerY,
-                                   double normalX, double normalY, double normalZ,
-                                   double binormalX, double binormalY, double binormalZ, boolean onRoad, int plannedY) {}
+    private record ProjectedColumn(int x, int z, double templateX, double centerY, double lateral,
+                                   boolean onRoad, int plannedY) {}
 
     @FunctionalInterface
     private interface TemplateBlockConsumer {
@@ -601,9 +629,9 @@ public final class BridgeSegmentPlannerNew {
     }
 
     private record TemplateVisit(int placedBlocks, int coveredRoadColumns) {
-        private boolean handles(boolean ownsDeck, boolean landingStation) {
-            // 无路幅的桥侧区块仍可承接模板外伸件，避免裁去本来可保留的装饰。
-            return placedBlocks > 0 && (!(ownsDeck || landingStation) || coveredRoadColumns > 0);
+        private boolean handles(boolean ownsDeck, boolean landingStation, Line line) {
+            // 已整跨验过承托与通行列，单独落在邻块的护栏边板也随同一模板施工。
+            return placedBlocks > 0 && (line.hasRoadDeck() || !(ownsDeck || landingStation) || coveredRoadColumns > 0);
         }
     }
 

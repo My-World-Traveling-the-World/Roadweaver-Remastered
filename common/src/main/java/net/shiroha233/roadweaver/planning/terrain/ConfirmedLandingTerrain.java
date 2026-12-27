@@ -6,6 +6,7 @@ import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockPos exit,
@@ -22,6 +23,18 @@ record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockP
 
     private static boolean covers(BlockPos pin, int x, int z) {
         return pin != null && pin.getX() == x && pin.getZ() == z;
+    }
+
+    /** 密度面可能在相邻两档网格都漏掉同一层高地。以实测村口和底图的偏差决定是否补查引道。 */
+    int approachCheckLength(BlockPos station) {
+        int x = station.getX(), z = station.getZ();
+        if (covers(entry, x, z) || covers(exit, x, z)) {
+            int delta = Math.abs(height(x, z) - delegate.height(x, z));
+            if (delta <= RoadConstants.MAX_OPEN_CUT_DEPTH) return 0;
+            // 村口降坡和接回粗图各留一段爬升里程，防止把假陡坎平移到采样边界。
+            return Math.clamp((int) (2 * SearchBudgetPolicy.climbLength(delta)), 64, 256);
+        }
+        return delegate instanceof ConfirmedLandingTerrain source ? source.approachCheckLength(station) : 0;
     }
 
     void pinEnds(List<BlockPos> path, int[] profile) {

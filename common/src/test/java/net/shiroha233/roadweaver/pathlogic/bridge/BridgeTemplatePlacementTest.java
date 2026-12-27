@@ -46,6 +46,98 @@ class BridgeTemplatePlacementTest {
             List.of(), List.of(DECK), 1L, 2L);
 
     @Test
+    void bentShoreCrossingRejectsTheChordTemplateEvenAtItsStraightEnds() {
+        // 首桥两端弦长约 61 格，实际站线在前段已经到达西岸一侧，弦线不能穿过桥身路幅。
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i <= 60; i++) {
+            var p = new BlockPos(-52 - Math.min(13, i), DECK, -1 - i);
+            stations.add(new RoadSegmentPlacement(p, List.of(p)));
+        }
+        var span = span(stations);
+        var site = new Site(null);
+        for (int i = 0; i < stations.size(); i++) {
+            var station = stations.get(i);
+            var middle = station.middlePos();
+            var previous = stations.get(Math.max(0, i - 2)).middlePos();
+            assertEquals(BridgeSegmentPlannerNew.PlannedBridge.none(),
+                    BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, span.getLine(i), station,
+                            middle, previous, DECK, span.isLanding(i)));
+            var request = new BridgeSegmentPlannerNew.PlacementRequest(new ChunkPos(middle), ROAD,
+                    span.getLine(i), station, middle, previous, DECK, span.isLanding(i));
+            assertEquals(PlacementResult.NO_DECK, BridgeSegmentPlannerNew.processSegment(site, request));
+        }
+        assertTrue(site.written.isEmpty());
+        assertTrue(site.cleared.isEmpty());
+    }
+
+    @Test
+    void alignedSpanKeepsOneTemplateAcrossTheSideChunkAndDryLandings() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 6; x <= 70; x++) {
+            var p = new BlockPos(x, DECK, 15);
+            stations.add(new RoadSegmentPlacement(p, List.of(p.north(), p, p.south())));
+        }
+        var span = span(stations);
+        var site = new Site(null);
+        site.lowAbutment = true;
+        for (int i = 0; i < stations.size(); i++) {
+            var station = stations.get(i);
+            var middle = station.middlePos();
+            var previous = stations.get(Math.max(0, i - 2)).middlePos();
+            var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, span.getLine(i), station,
+                    middle, previous, DECK, span.isLanding(i));
+            for (var chunk : List.of(new ChunkPos(middle.south()), new ChunkPos(middle))) {
+                assertTrue(plan.handles(chunk));
+                var request = new BridgeSegmentPlannerNew.PlacementRequest(chunk, ROAD, span.getLine(i),
+                        station, middle, previous, DECK, span.isLanding(i));
+                assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, request));
+            }
+            for (var p : station.positions()) {
+                assertTrue(plan.blocks().contains(p.below()));
+                assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(p.below()));
+            }
+        }
+        assertEquals(0, site.waterReads);
+        var first = stations.getFirst();
+        var outside = new BridgeSegmentPlannerNew.PlacementRequest(new ChunkPos(2, 1), ROAD, span.getLine(0),
+                first, first.middlePos(), first.middlePos(), DECK, true);
+        assertEquals(PlacementResult.OUTSIDE, BridgeSegmentPlannerNew.processSegment(site, outside));
+    }
+
+    @Test
+    void submergedFarLandingSelectsTheProceduralSpanBeforeTheDryEndWrites() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 0; x <= 36; x++) {
+            var p = new BlockPos(x, DECK, 8);
+            stations.add(new RoadSegmentPlacement(p, List.of(p)));
+        }
+        var span = span(stations);
+        var site = new Site(null);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        BridgeConstructionWater water = (p, y) -> {
+            reads.incrementAndGet();
+            return p.getX() == 36 && y == DECK - 1;
+        };
+        for (int i : new int[]{0, 24, 36}) {
+            var seg = stations.get(i);
+            var request = new BridgeSegmentPlannerNew.PlacementRequest(new ChunkPos(seg.middlePos()), ROAD,
+                    span.getLine(i), seg, seg.middlePos(), seg.middlePos(), DECK, span.isLanding(i),
+                    () -> span.drySpan(i, stations, water));
+            assertEquals(PlacementResult.NO_DECK, BridgeSegmentPlannerNew.processSegment(site, request));
+        }
+        assertEquals(stations.size(), reads.get());
+        assertTrue(site.written.isEmpty());
+    }
+
+    private static BridgeSegment span(List<RoadSegmentPlacement> stations) {
+        var mask = new boolean[stations.size()];
+        var heights = new int[stations.size()];
+        java.util.Arrays.fill(mask, true);
+        java.util.Arrays.fill(heights, DECK);
+        return new BridgeSegment(mask, stations, heights);
+    }
+
+    @Test
     void configuredBridgeLightsRespectBlockSpacingAndZeroDisablesAddedLights() {
         var bridge = net.shiroha233.roadweaver.config.ConfigService.get().bridge();
         int saved = bridge.lightIntervalBlocks();

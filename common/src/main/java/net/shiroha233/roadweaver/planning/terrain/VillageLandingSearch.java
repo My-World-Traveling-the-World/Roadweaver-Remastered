@@ -65,25 +65,31 @@ final class VillageLandingSearch {
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
         var first = ObstacleJudge.activeVillageApproachBox(connection, true);
         var last = ObstacleJudge.activeVillageApproachBox(connection, false);
-        var path = first == null && last == null
-                ? RawPathSearch.solve(new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain,
-                        start, end, step, pathfinder, rivers))
-                : find(start, end, first, last, boundaryInputs::sample, checkpoint, fixedEnd);
+        if (first != null || last != null) {
+            return find(start, end, first, last, boundaryInputs::sample, checkpoint, fixedEnd);
+        }
+        var candidate = new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain,
+                start, end, step, pathfinder, rivers);
+        if (fixedEnd || !preferLand() || level == null) return RawPathSearch.solve(candidate);
+        var preview = RawPathSearch.measure(candidate::searchPlanarCandidate);
+        var reviewed = reviewShore(preview.path(), null, null, false);
+        var path = RawPathSearch.solve(candidate);
+        return sameRoute(path, preview.path()) ? keepChoices(path, reviewed) : reviewShore(path, null, null, false);
+    }
+
+    private List<BlockPos> reviewShore(List<BlockPos> path, BoundingBox first, BoundingBox last, boolean fixedEnd) {
         if (!(path instanceof PlannedRoute draft) || fixedEnd || !preferLand() || level == null || rivers.isFailed()) {
             return path;
         }
         try {
             var settings = ConfigService.routeSettings();
+            var villageBan = CorridorBan.villageBoxes(first, last);
             var review = new ShorelineRoute(terrain, settings.roadAppearance().roadWidth(),
-                    settings.planning().landDetourFactor(), settings.planning().narrowWaterMaxWidth());
+                    settings.planning().landDetourFactor(), settings.planning().narrowWaterMaxWidth(), villageBan);
             return review.compare(draft, (from, to, field, grid) -> {
-                if (!SearchBudgetPolicy.hasRecoveryTime()) {
-                    InitialBandSolveReuse.skipDraftCapture();
-                    return List.of();
-                }
                 var local = config.withPathGridStep(grid);
                 local.setCoarseSearchPadding(128);
-                local.setCorridorBan(CorridorBan.villageBoxes(first, last));
+                local.setCorridorBan(villageBan);
                 var solved = RawPathSearch.searchWithHardBuildingObstacles(
                         pathfinder, from, to, level, local, cache, field);
                 if (solved == null || !solved.success() || !solved.hasRawPath()) return List.of();
@@ -92,9 +98,26 @@ final class VillageLandingSearch {
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             InitialBandSolveReuse.skipDraftCapture();
-            LOGGER.warn("【沿岸候选复核失败，交接原稿】 from={} to={}", start, end, failure);
+            LOGGER.warn("【沿岸候选复核失败，交接原稿】 from={} to={}", connection.from(), connection.to(), failure);
             return path;
         }
+    }
+
+    private static boolean sameRoute(List<BlockPos> path, List<BlockPos> preview) {
+        if (path == preview) return true;
+        if (!(path instanceof PlannedRoute actual) || !(preview instanceof PlannedRoute earlier)
+                || !path.equals(preview)) return false;
+        for (int i = 0; i < actual.size(); i++) if (actual.modeAt(i) != earlier.modeAt(i)) return false;
+        return true;
+    }
+
+    /** 入口恢复可能只增加了备选，沿岸稿仍须携带这些原始走廊。 */
+    private static List<BlockPos> keepChoices(List<BlockPos> path, List<BlockPos> reviewed) {
+        if (!(path instanceof PlannedRoute original) || !(reviewed instanceof PlannedRoute shore)
+                || original.equals(shore)) return path;
+        var choices = new ArrayList<>(PlannedRoute.alternativesOf(path));
+        choices.addFirst(original);
+        return shore.withAlternatives(choices);
     }
 
     /** 注入村界采样时仍走正式入口的换口、禁入、候选比较与草稿交接。 */
@@ -167,6 +190,9 @@ final class VillageLandingSearch {
         var best = previews.getFirst();
         int recoveryAttempts = 0;
         if (checkpoint != null) checkpoint.offerLanding(best.draft(), best.tendency(), best.blocked());
+        // 先给首选走廊一次绕水机会。与盘山和隧道恢复共用原连接额度，避免先耗光再查岸线。
+        var previewPath = best.draft().path();
+        var reviewed = reviewShore(previewPath, first, last, fixedEnd);
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
         // 能完整接坡的候选直接交给精采。否则只对首选走廊做整路恢复。
         // 其他入口的有效草稿继续可用，由精采判断是否需要换口。
@@ -195,6 +221,13 @@ final class VillageLandingSearch {
                 break;
             }
             if (checkpoint != null) checkpoint.offerLanding(best.draft(), best.tendency(), best.blocked());
+        }
+        var path = best.draft().path();
+        var shore = sameRoute(path, previewPath) ? keepChoices(path, reviewed)
+                : reviewShore(path, first, last, fixedEnd);
+        if (shore != path) {
+            best = new LandingDraft(best.approach(), new RawPathSearch.Draft(shore, best.deficit()), best.tendency(),
+                    best.blocked() && RawPathSearch.hasCoarseStructureConflict(shore), PathQuality.of(shore, terrain, true));
         }
         // 恢复阶段超时也要交接其他已确认的入口，精修失败后可以换口。
         if (best.draft().path() instanceof PlannedRoute && !best.blocked() && Double.isFinite(best.deficit())) {
@@ -317,7 +350,7 @@ final class VillageLandingSearch {
                 if (first != null || last != null) {
                     if (first != null && !wetEntry) logLandingHeight(entry, "entry");
                     if (last != null && !fixedEnd && !wetExit) logLandingHeight(exit, "exit");
-                    // 精采只覆盖入口列。借道支路也不得穿入附近的村盒。
+                    // 入口锁高交给粗剖面复核引道。借道支路也不得穿入附近的村盒。
                     routeConfig = config.snapshot();
                     routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
                     routeConfig.setCorridorBan(villageBan);

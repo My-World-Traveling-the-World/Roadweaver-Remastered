@@ -91,7 +91,7 @@ map -> worldgen 2
 mixin -> client 3
 mixin -> compat 6
 mixin -> config 3
-mixin -> decoration 2
+mixin -> decoration 3
 mixin -> generation 1
 mixin -> map 1
 mixin -> persistence 2
@@ -119,7 +119,7 @@ pathlogic -> generation 19
 pathlogic -> pathfinding 97
 pathlogic -> persistence 22
 pathlogic -> planning 32
-pathlogic -> runtime 27
+pathlogic -> runtime 28
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
@@ -138,15 +138,15 @@ pipeline -> band 4
 pipeline -> metric 6
 pipeline -> topology 8
 planning -> compat 14
-planning -> config 74
-planning -> core 103
+planning -> config 75
+planning -> core 104
 planning -> decoration 1
 planning -> generation 15
 planning -> map 2
 planning -> metric 5
 planning -> network 1
-planning -> pathfinding 75
-planning -> pathlogic 66
+planning -> pathfinding 76
+planning -> pathlogic 69
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
@@ -154,7 +154,7 @@ planning -> runtime 32
 planning -> search 1
 planning -> solverbridge 12
 planning -> topology 2
-planning -> util 29
+planning -> util 30
 route -> core 16
 route -> generation 1
 route -> pathfinding 2

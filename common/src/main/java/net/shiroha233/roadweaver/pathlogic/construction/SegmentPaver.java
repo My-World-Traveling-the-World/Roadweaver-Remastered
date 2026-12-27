@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DirtPathBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.WorldGenLevel;
@@ -114,8 +115,8 @@ public final class SegmentPaver {
     static boolean protectedRoadbedFits(BlockState existing, List<BlockState> materials,
             List<BlockState> slabs, boolean baseSlab) {
         if (!existing.getFluidState().isEmpty() || existing.hasBlockEntity()) return false;
-        // 原村道低于整格 1/16，仍可步行平接。半砖底层不能借此获得整格高度。
-        if (!baseSlab && existing.is(Blocks.DIRT_PATH)) return true;
+        // 村道处理器会把原版土径换成模组土径或砂土。平接时保留原块，半砖底层仍按定稿形状验收。
+        if (!baseSlab && (existing.getBlock() instanceof DirtPathBlock || existing.is(Blocks.COARSE_DIRT))) return true;
         boolean fullBlock = net.minecraft.world.level.block.Block.isShapeFullBlock(existing.getCollisionShape(
                 net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
         if (!baseSlab || slabs == null || slabs.isEmpty()) return fullBlock && materials.contains(existing);

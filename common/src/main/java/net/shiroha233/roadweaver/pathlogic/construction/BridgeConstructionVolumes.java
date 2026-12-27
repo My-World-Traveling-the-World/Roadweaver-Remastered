@@ -70,7 +70,8 @@ final class BridgeConstructionVolumes {
                 : context.templateBridgeProvider().plan(new BridgeStation(
                         line, segment, middle, previous, deckY, geometry.bridge().isLanding(index)));
         LongOpenHashSet templateChunks = null;
-        if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
+        if (templatePlan != null && !templatePlan.blocks().isEmpty()
+                && geometry.bridge().drySpan(index, geometry.segments(), bridgeWater)) {
             templateChunks = new LongOpenHashSet();
             for (BlockPos block : templatePlan.blocks()) {
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
@@ -142,11 +143,11 @@ final class BridgeConstructionVolumes {
         // 只检查模板实际接受区块的路幅，不把原弦或拒建区块算入模板净空。
         var columns = line.mapRoadPositions(segment.positions());
         if (columns == null) return true;
-        int deckY = geometry.profile()[index];
         int headroom = AboveColumnClearer.bridgeHeadroom(context.config());
         for (BlockPos column : columns) {
             if (column == null || !chunks.contains(ChunkPos.asLong(column))) continue;
             int x = column.getX(), z = column.getZ();
+            int deckY = line.roadDeckHeight(x, z, geometry.profile()[index]);
             if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM, x, z, deckY, deckY + headroom - 1))
                     || !visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP, x, z, deckY, headroom)) return false;
         }

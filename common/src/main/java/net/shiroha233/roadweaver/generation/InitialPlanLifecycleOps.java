@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.generation;
 import net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.HashSet;
 import net.minecraft.server.level.ServerLevel;
@@ -69,6 +70,11 @@ public final class InitialPlanLifecycleOps {
                                               InitialRoadGenerationCoordinator.PublishedBatch batch) {
         var changes = new ArrayList<ConnectionChange>();
         var persisted = batch.persisted();
+        // 合路会裁短次路或改接支路，按实际交付的归属边核对最终站数。
+        var savedStations = new HashMap<PlannedPathKey, Integer>();
+        for (var road : persisted.roads()) {
+            savedStations.put(ownerKey(road), InitialGenManager.roadStationCount(road));
+        }
         var automatic = InitialGenManager.active ? null : InitialNetworkAttachment.automaticEdges(level);
         var filtered = new HashSet<PlannedPathKey>();
         for (var edge : batch.filtered()) filtered.add(PlannedPathKey.of(edge));
@@ -111,8 +117,9 @@ public final class InitialPlanLifecycleOps {
                             original.from(), original.to());
                 }
             } else {
-                InitialGenManager.LOGGER.info("【初始道路连接处理结果】 " + "RoadWeaver initial connection {} : {} -> {} (stations={})",
+                InitialGenManager.LOGGER.info("【初始道路连接处理结果】 RoadWeaver initial connection {} : {} -> {} (stations={} beforeMergeStations={})",
                         newStatus, changedConnection.from(), changedConnection.to(),
+                        savedStations.getOrDefault(InitialNetworkAttachment.flatKey(changedConnection), -1),
                         result.road() == null ? -1 : InitialGenManager.roadStationCount(result.road()));
             }
         }

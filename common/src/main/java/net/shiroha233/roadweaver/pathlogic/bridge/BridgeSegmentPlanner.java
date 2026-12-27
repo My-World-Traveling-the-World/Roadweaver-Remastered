@@ -93,6 +93,10 @@ public final class BridgeSegmentPlanner {
             return submerged.computeIfAbsent(index, ignored -> BridgeSegment.submerged(station, line, deckY, water));
         }
 
+        public boolean drySpan(int index) {
+            return !sharedGeometry || geometry.drySpan(index, stations, water);
+        }
+
         void visitSideColumns(List<BlockPos> deck, int y, int radius, Consumer<BlockPos> visitor) {
             BitSet candidates = new BitSet(256);
             int baseX = chunk.getMinBlockX(), baseZ = chunk.getMinBlockZ();

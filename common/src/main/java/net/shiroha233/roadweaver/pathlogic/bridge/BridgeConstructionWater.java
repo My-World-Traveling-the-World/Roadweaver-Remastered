@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.NoiseColumn;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
+import net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain;
 
 /** 原始地形水体不会被先施工的区块清掉，可为跨块甲板和玻璃提供一致的证据。 */
 @FunctionalInterface
@@ -29,7 +30,7 @@ public interface BridgeConstructionWater {
     }
 
     static BridgeConstructionWater originalTerrain(ServerLevel level) {
-        return originalTerrain(level, null);
+        return originalTerrain(level, level == null ? null : OriginalConstructionTerrain.cachedSurface(level));
     }
 
     /** 精采 WORLD_SURFACE_WG 是最高天然非空气方块的上一层，仅能排除整个判水区间均在其上的列。 */
