@@ -96,7 +96,10 @@ if (Test-GradleSucceeded -Result $result2 -RequireSuite) {
         Write-Host "[verify] FAIL: gradle daemon unreachable after $MaxAttempts attempts (NOT a test failure)"
     } else {
         Write-Host "[verify] FAIL: 回归未完整通过，exit=$($result2.ExitCode)，要求tests>0且skipped/aborted/failed均为0"
-        ($out2 | Select-String -Pattern 'AssertionFailedError|FAILED|error:' | Select-Object -First 20) | ForEach-Object { "    " + $_.Line }
+        # 负向用例也会输出 failed，优先打印 JUnit 结案段里的真实失败。
+        $failures = $out2 | Select-String -Pattern '^Failures \(\d+\):|^  JUnit |^    => |^ *[^ ]+\.java:\d+:|^> Task .* FAILED$|^FAILURE:'
+        if (-not $failures) { $failures = $out2 | Select-String -Pattern 'AssertionFailedError|error:' }
+        $failures | Select-Object -First 20 | ForEach-Object { "    " + $_.Line }
     }
     exit 1
 }

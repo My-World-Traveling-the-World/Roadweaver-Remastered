@@ -89,7 +89,7 @@ map -> worldgen 2
 mixin -> client 3
 mixin -> compat 6
 mixin -> config 3
-mixin -> decoration 1
+mixin -> decoration 2
 mixin -> generation 1
 mixin -> map 1
 mixin -> persistence 2

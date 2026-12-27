@@ -2,8 +2,7 @@
 package net.shiroha233.roadweaver.mixin.fabric;
 
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.StringTag;
+import net.shiroha233.roadweaver.decoration.text.SignTextRepair;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.core.HolderLookup;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,24 +17,7 @@ public abstract class SignBlockEntityMixin {
     private void roadweaver$sanitizeMalformedSignText(CompoundTag tag,
                                                        HolderLookup.Provider registries,
                                                        CallbackInfo ci) {
-        sanitizeSide(tag, "front_text");
-        sanitizeSide(tag, "back_text");
-    }
-
-    private static void sanitizeSide(CompoundTag root, String key) {
-        if (root == null || !root.contains(key, CompoundTag.TAG_COMPOUND)) return;
-        CompoundTag text = root.getCompound(key);
-        if (!text.contains("messages", ListTag.TAG_LIST)
-                || text.getList("messages", StringTag.TAG_STRING).size() != 4) {
-            ListTag messages = new ListTag();
-            for (int line = 0; line < 4; line++) messages.add(StringTag.valueOf("\"\""));
-            text.put("messages", messages);
-        }
-        if (text.contains("filtered_messages")
-                && (!text.contains("filtered_messages", ListTag.TAG_LIST)
-                || text.getList("filtered_messages", StringTag.TAG_STRING).size() != 4)) {
-            text.remove("filtered_messages");
-        }
-        root.put(key, text);
+        SignTextRepair.sanitizeSide(tag, "front_text");
+        SignTextRepair.sanitizeSide(tag, "back_text");
     }
 }

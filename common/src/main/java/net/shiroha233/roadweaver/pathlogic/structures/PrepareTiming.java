@@ -41,6 +41,9 @@ public final class PrepareTiming {
         generationNanos.add(Math.max(0L, nanos));
         if (sets != null) sets.computeIfAbsent(set, ignored -> new SetCost()).recordGeneration(nanos);
     }
+    private final java.util.concurrent.atomic.LongAdder excludedFossils = new java.util.concurrent.atomic.LongAdder();
+    void recordFossilExcluded() { excludedFossils.increment(); }
+
     void recordOccupancy(long nanos) { occupancyNanos.add(Math.max(0L, nanos)); }
 
     public boolean ran() {
@@ -223,6 +226,7 @@ public final class PrepareTiming {
                 + " starts=" + starts
                 + " resolvedBoxes=" + resolvedBoxes
                 + " obstacleTiles=" + obstacleTiles
+                + " excludedFossilColumns=" + excludedFossils.sum()
                 + " nativeGenerationWorkMs=" + generationNanos.sum() / 1_000_000L
                 + " occupancyExtractionWorkMs=" + occupancyNanos.sum() / 1_000_000L
                 + " corridorNote=corridor-snapshot-not-on-this-path";

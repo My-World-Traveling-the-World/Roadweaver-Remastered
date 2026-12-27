@@ -401,8 +401,12 @@ public final class PreparedStartResolver {
             Structure structure = candidates.get(selectedIndex).structure().value();
             StructureStart start = null;
             var allowedBiomes = structure.biomes();
-            if (StructureAvoidanceCache.BIOME_INTERSECTIONS.intersects(
+            if (!StructureAvoidanceCache.BIOME_INTERSECTIONS.intersects(
                     possibleBiomes, allowedBiomes, allowedBiomes::contains)) {
+                StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.incrementAndGet();
+            } else if (!FossilStartColumn.mayGenerate(structure, level, pos, seed)) {
+                if (timing != null) timing.recordFossilExcluded();
+            } else {
                 long started = timing == null ? 0 : System.nanoTime();
                 try {
                     start = structure.generate(level.registryAccess(), generator, source,
@@ -411,9 +415,6 @@ public final class PreparedStartResolver {
                 } finally {
                     if (timing != null) timing.recordGeneration(structureSetHolder, System.nanoTime() - started);
                 }
-            } else {
-                // 完整可能群系集合确无交集才排除。不得用有限高度探针替代此判据。
-                StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.incrementAndGet();
             }
             if (start != null && start.isValid()) {
                 traceOverlap(level, structureSetHolder, pos, scanStarted, "present");
