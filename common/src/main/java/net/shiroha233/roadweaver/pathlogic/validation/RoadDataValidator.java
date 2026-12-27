@@ -32,6 +32,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
@@ -43,6 +44,18 @@ public final class RoadDataValidator {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     /** 模型冻结后按实例复用，避免热命中仍扫描整路内容；弱键不延长道路生命周期。 */
     private static final WeakIdentityCache<RoadData, ValidationResult> VALIDATION_RESULTS = new WeakIdentityCache<>(4096);
+    private static final WeakIdentityCache<RoadData, FullFootprint> FOOTPRINTS = new WeakIdentityCache<>(512);
+
+    /** 只保存冻结道路的纯几何结果。路幅、站高、停铺与跨度变化均由新道路实例承接。 */
+    private record FootprintSettings(SegmentPaver.PavementMode mode, BridgeRangeCalculator.Settings bridges,
+                                     int ramp, int roadClear, int tunnelClear) {
+        static FootprintSettings current(SegmentPaver.PavementMode mode) {
+            var config = ConfigService.routeSettings();
+            return new FootprintSettings(mode, BridgeRangeCalculator.Settings.from(config),
+                    config.bridgeRampSegments(), config.roadClearHeight(), config.tunnelClearHeight());
+        }
+    }
+    private record FullFootprint(FootprintSettings settings, FootprintClash clash) {}
 
     private RoadDataValidator() {
     }
@@ -102,11 +115,25 @@ public final class RoadDataValidator {
     /** 草稿尚未携带材料时也要按本次真实铺面模式验几何，不能用空材料跳过共列冲突。 */
     public static FootprintClash findFootprintClash(RoadData candidate, List<RoadSegmentPlacement> before,
             java.util.function.IntPredicate heightChanged, SegmentPaver.PavementMode pavementMode) {
-        return scanFootprint(candidate, before, heightChanged, pavementMode, null);
+        if (!before.isEmpty()) return scanFootprint(candidate, before, heightChanged, pavementMode, null);
+        var settings = FootprintSettings.current(pavementMode);
+        var previous = FOOTPRINTS.get(candidate);
+        if (previous != null && previous.settings().equals(settings)) return previous.clash();
+        var clash = scanFootprint(candidate, before, heightChanged, pavementMode, null);
+        if (settings.equals(FootprintSettings.current(pavementMode))) {
+            FOOTPRINTS.put(candidate, new FullFootprint(settings, clash));
+        }
+        return clash;
     }
 
     /** 折返路的一站可能同时和对侧数站相撞。整幅只扫一次，比较两侧实际相撞的站数。 */
     public static BitSet footprintGapStations(RoadData road, SegmentPaver.PavementMode mode, BitSet eligible) {
+        return footprintGapStations(road, mode, eligible, null);
+    }
+
+    /** 已有冲突见证时同时标出短折返及两端的插值邻站，供原路幅最后一次联合调坡。 */
+    public static BitSet footprintGapStations(RoadData road, SegmentPaver.PavementMode mode, BitSet eligible,
+            BitSet turns) {
         var earlier = new BitSet();
         var later = new BitSet();
         scanFootprint(road, List.of(), i -> false, mode, clash -> {
@@ -115,6 +142,9 @@ public final class RoadDataValidator {
             boolean mayStopFirst = eligible == null || eligible.get(first);
             boolean mayStopLast = eligible == null || eligible.get(last);
             if (!mayStopFirst && !mayStopLast) return;
+            if (turns != null && last - first <= 2 * (road.width() + 4)) {
+                turns.set(Math.max(0, first - 2), Math.min(road.targetY().size(), last + 3));
+            }
             earlier.set(mayStopFirst ? first : last);
             later.set(mayStopLast ? last : first);
         });

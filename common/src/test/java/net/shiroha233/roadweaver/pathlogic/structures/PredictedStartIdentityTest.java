@@ -34,6 +34,19 @@ import org.junit.jupiter.api.Test;
 class PredictedStartIdentityTest {
     private static final long SEED = 544010L;
 
+    @Test void expensiveStartsMoveAheadWithoutChangingIdentityOrOrderOfTies() {
+        var placement = placement(16, 0);
+        var light = new PreparedStartKey("test:window", SEED, 0, StructureFileStorage.SOURCE_PREDICTED, null);
+        var entry = new StructureSet.StructureSelectionEntry(null, 1);
+        var set = Holder.direct(new StructureSet(List.of(entry, entry, entry), placement));
+        var a = new PreparedStartKey(light.dimension(), SEED, 1, light.source(), set);
+        var b = new PreparedStartKey(light.dimension(), SEED, 2, light.source(), set);
+        var starts = new java.util.ArrayList<>(List.of(light, b, a));
+        PreparedStartResolver.prioritizeLongStarts(starts);
+        assertEquals(List.of(b, a, light), starts);
+        assertSame(set, starts.getFirst().structureSet());
+    }
+
     @Test void locateOffsetAcrossNegativeChunkBoundaryDoesNotDropCorridorCandidate() {
         var placement = placement(-16, 16);
         var start = placement.getPotentialStructureChunk(SEED, -64, -96);

@@ -82,10 +82,10 @@ public final class RoadWorldgenPlanCache {
     public static void prewarm(ServerLevel level, Collection<Long> chunks, ModConfig config) {
         if (level == null || chunks == null || !Level.OVERWORLD.equals(level.dimension()) || config == null
                 || !config.roadAppearance().roadsEnabled()) return;
-        int count = 0;
-        for (long key : chunks) {
+        var nearby = chunks.size() <= 1 ? chunks
+                : RoadConstructionPrewarm.nearest(chunks, new ChunkPos(level.getSharedSpawnPos()));
+        for (long key : nearby) {
             prepared(level, new ChunkPos(key), config);
-            if (++count == RoadConstructionPrewarm.MAX_PENDING) break;
         }
     }
 

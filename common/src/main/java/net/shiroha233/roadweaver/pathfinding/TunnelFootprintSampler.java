@@ -57,7 +57,8 @@ public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<B
         if (segments == null || level == null || cache == null) return Map.of();
         List<BlockPos> positions = footprintSamplePositions(segments, centers, targetY);
         if (positions.isEmpty()) return Map.of();
-        var samples = cache.getAccurateSampler(level).samplePositions(positions);
+        // 只复用天然列。现场地面随施工变化，仍在本次选洞按新高程重新取证。
+        var samples = cache.sampleValidationColumns(level, positions, ignored -> {}).samples();
         var loaded = net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids
                 .captureGround(level, positions, targetY);
         var result = new Long2ObjectOpenHashMap<AccurateHeightSample>(samples);

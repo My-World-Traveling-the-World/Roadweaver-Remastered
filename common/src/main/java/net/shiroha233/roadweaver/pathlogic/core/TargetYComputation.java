@@ -256,8 +256,9 @@ public final class TargetYComputation {
 
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         // 中心地面、路幅支撑和平均高度来自同一批精确采样。
+        // 与跨度提取和终验共用本路已取得的天然列，重排站序后仍按新路幅组装支撑及窗口。
         var inputs = TargetTerrainInputs.sample(segments, centers, Math.max(0, cfg.averagingRadius()),
-                accurate::samplePositions, accurate::surfaceHeight,
+                positions -> cache.sampleValidationColumns(level, positions, ignored -> {}).samples(), accurate::surfaceHeight,
                 center -> center == null ? level.getMinBuildHeight()
                         : RoadConstructionSafety.terrainHeight(level, center.getX(), center.getZ()));
         int[] terrainY = inputs.terrainY(), footprintSupport = inputs.footprintSupport(), base = inputs.base();
@@ -374,7 +375,7 @@ public final class TargetYComputation {
                         options.dpTiming(), options.allowSteepApproach(), plannedWholeStepPairs, crossings.all(),
                         null, tunnels, centers, reference)),
                 (station, clearance) -> TargetProfileSolver.deckFloorFromWater(water.applyAsInt(station), clearance),
-                floors);
+                floors, ProfileFailureFiles.recorder(request, prepared));
         return finishProfile(request, finalRequest, crossings.ranges(), result, true);
     }
 
@@ -408,7 +409,8 @@ public final class TargetYComputation {
                 tunnelMask, pinnedMask, crossingRanges);
         var proposalLocks = boundaryLocks;
         var proposalSegments = List.copyOf(segments);
-        var proposalSamples = Map.copyOf(footprintSamples);
+        // 逐路采样返回独立只读批次，局修追加列不会改动这份候选的证据。
+        var proposalSamples = footprintSamples;
         var proposalConfig = cfg.snapshot();
         var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
             @Override
@@ -435,7 +437,8 @@ public final class TargetYComputation {
                             LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
                                     proposalLocks, proposalPasses, constraints), tunnelSelector, centers)),
                     (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
-                            footprintWater.applyAsInt(station), clearance), shortDeckFloors);
+                            footprintWater.applyAsInt(station), clearance), shortDeckFloors,
+                    ProfileFailureFiles.recorder(request, prepared));
         } catch (IllegalArgumentException failure) {
             // 高程数组来自本次精采；不能拿中心点携带的旧规划Y代替地形来判断锁高是否正确。
             Road.LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "

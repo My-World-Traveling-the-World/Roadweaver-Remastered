@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGapProjection;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.util.RoadInputUnavailableException;
 import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
@@ -133,7 +134,7 @@ final class ProfileGapRecovery {
         // 固定入口在选洞之前就可能被拒。先按原坡限、填方、桥面和锁高求参考线，
         // 只有整幅断面确认的洞身才能使用深挖下界。
         var projection = new Projection(input, centers, upper, gaps, pairs);
-        var partition = tunnels == null ? null : projection.tunnelPartition(preferred, lower, gradeCrossing, spans, tunnels);
+        var partition = tunnels == null ? null : projection.tunnelPartition(preferred, lower.clone(), gradeCrossing, spans, tunnels);
         if (partition == null) partition = projection.project(preferred, lower);
         int[] heights = partition.heights();
         for (int i = 0; i < size; i++) {
@@ -148,8 +149,12 @@ final class ProfileGapRecovery {
             segments = ProfileCandidateGeometry.markSteepStations(segments, targetY, true, pairs);
         }
         var profile = new RoadProfileRecovery.Profile(segments, spans, targetY, mode);
-        var result = RoadProfileRecovery.retainFootprintGaps(profile.geometry(width), mode);
+        var turns = new BitSet();
+        var result = RoadProfileRecovery.retainFootprintGaps(profile.geometry(width), mode, null, turns);
         if (!hasPublishableSection(result)) return null;
+        if (!turns.isEmpty() && tunnels != null) {
+            result = projection.easeTurns(result, profile, turns, partition, lower, gradeCrossing, source.spans(), tunnels);
+        }
         ProfileCandidateScope.rememberGradePermissions(centers, pairs);
         return new RoadProfileRecovery.Profile(result.roadSegmentList(), result.spans(), result.targetY(), mode);
     }
@@ -159,6 +164,70 @@ final class ProfileGapRecovery {
         ProfileGapProjection.Result project(int[] preferred, int[] lower) {
             return ProfileGapProjection.project(preferred, lower, upper, input.step(), input.perTwo(),
                     input.gradeWindow(), gaps, pairs, null);
+        }
+
+        /** 共列的内外弯可能只差一两格。一次联合投影把台阶移到弯外，仍按原站序复核洞壳和路面。 */
+        RoadData easeTurns(RoadData retained, RoadProfileRecovery.Profile profile, BitSet turns,
+                ProfileGapProjection.Result partition, int[] lower, boolean[] gradeCrossing, List<RoadSpan> initial,
+                BiFunction<List<RoadSpan>, List<Integer>, List<RoadSpan>> tunnels) {
+            int[] current = partition.heights();
+            var preferred = current.clone();
+            for (int first = turns.nextSetBit(0); first >= 0;) {
+                int end = turns.nextClearBit(first);
+                int low = Integer.MAX_VALUE;
+                for (int i = first; i < end; i++) {
+                    if (!partition.gaps()[i]) low = Math.min(low, current[i]);
+                }
+                for (int i = first; i < end; i++) {
+                    if (!partition.gaps()[i] && current[i] > low) preferred[i] = low + 1;
+                }
+                first = turns.nextSetBit(end);
+            }
+            if (Arrays.equals(current, preferred)) return retained;
+            var excavation = RoadSpanProfileOps.excavationMask(centers, profile.spans());
+            var pinned = input.pinnedStations();
+            var crossing = input.crossing();
+            var deck = input.deckFloor();
+            int bottom = Arrays.stream(current).min().orElseThrow();
+            for (int i = 0; i < current.length; i++) {
+                // 原高度作上界，保护、锁高与桥涵一律不动。只有已选洞段可在复核后继续降高。
+                if (pinned[i] || crossing[i] || gradeCrossing[i] || deck[i] != Integer.MIN_VALUE) lower[i] = current[i];
+                else lower[i] = excavation[i] ? bottom : Math.min(current[i], lower[i]);
+            }
+            var trial = ProfileGapProjection.project(preferred, lower, current, input.step(), input.perTwo(),
+                    input.gradeWindow(), partition.gaps(), pairs, null);
+            if (!Arrays.equals(trial.gaps(), partition.gaps()) || Arrays.equals(current, trial.heights())) return retained;
+            var target = Arrays.stream(trial.heights()).boxed().toList();
+            List<RoadSpan> verified;
+            try {
+                verified = tunnels.apply(initial, target);
+            } catch (RoadInputUnavailableException unavailable) {
+                TaskFailures.rethrowIfCancelledOrFatal(unavailable);
+                return retained;
+            }
+            // 改高后洞口可能移动。用新断面完整重验；退洞不能把深挖站变成明挖，也不能撤销原保护。
+            var approved = RoadSpanProfileOps.excavationMask(centers, verified);
+            var terrain = input.terrain();
+            var covered = input.mustBeCovered();
+            for (int i = 0; i < current.length; i++) {
+                if (!excavation[i] || approved[i] || partition.gaps()[i]) continue;
+                if (covered[i] || terrain[i] - trial.heights()[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
+                    return retained;
+                }
+            }
+            var spans = new ArrayList<>(verified);
+            for (var span : profile.spans()) {
+                if (span.type() == SpanType.PROTECTED_GAP && !spans.contains(span)) spans.add(span);
+            }
+            var segments = profile.segments();
+            if (pairs != null) segments = ProfileCandidateGeometry.markSteepStations(segments, target, true, pairs);
+            var candidate = new RoadProfileRecovery.Profile(segments, spans, target, profile.pavementMode());
+            var repaired = RoadProfileRecovery.retainFootprintGaps(candidate.geometry(retained.width()), profile.pavementMode());
+            if (repaired == null || repaired.spans().size() - spans.size() >= retained.spans().size() - profile.spans().size()
+                    || !hasPublishableSection(repaired)) {
+                return retained;
+            }
+            return repaired;
         }
 
         ProfileGapProjection.Result tunnelPartition(int[] preferred, int[] lower, boolean[] gradeCrossing,

@@ -2,6 +2,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,27 @@ class ShorelineRouteTest {
             var original = field.draft();
             assertSame(original, field.review().compare(original,
                     (a, b, terrain, grid) -> fail("不应另启选线"), probes -> fail("不应精采")));
+        }
+    }
+
+    @Test void oversizedCrossingsLeaveBothSearchesAvailableInEitherDirection() {
+        var field = new Terrain((x, z) -> false);
+        var points = IntStream.rangeClosed(0, 4000).mapToObj(x -> new BlockPos(x, 65, 0)).toList();
+        // 前两段含引道分别长 1128、1025，后三段含引道长 1024、327、223。最后一段水宽 96。
+        var modes = points.stream().map(point -> {
+            int x = point.getX();
+            boolean bridge = x >= 100 && x <= 1100 || x >= 1300 && x <= 2197
+                    || x >= 2400 && x <= 3296 || x >= 3450 && x <= 3649 || x >= 3790 && x <= 3885;
+            return bridge ? PlannedRoute.Mode.BRIDGE : PlannedRoute.Mode.ROAD;
+        }).toList();
+        var original = new PlannedRoute(points, modes);
+        for (var path : List.of(original, original.reversed())) {
+            var widths = new ArrayList<Integer>();
+            assertSame(path, field.review().compare(path, (a, b, terrain, grid) -> {
+                widths.add(Math.abs(b.getX() - a.getX()));
+                return null;
+            }, probes -> fail("搜索未返回候选，无需补采")));
+            assertEquals(List.of(327, 1024), widths.stream().sorted().toList());
         }
     }
 

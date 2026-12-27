@@ -431,8 +431,13 @@ class RoadUnitStationsTest {
 
         assertEquals(95, input.terrainY()[1], "新增列必须读真实精采，不能沿用150的插值提示");
         assertEquals(70, input.terrainY()[2]);
-        assertTrue(sampled.contains(centers.get(1)));
-        assertTrue(sampled.containsAll(normalized.get(1).positions()));
+        // 精采按水平列取地形。同一列可以来自不同高度的中心站或相邻路肩。
+        var expected = java.util.stream.Stream.concat(centers.stream(),
+                normalized.stream().flatMap(station -> station.positions().stream()))
+                .map(p -> AccurateHeightSample.key(p.getX(), p.getZ())).collect(java.util.stream.Collectors.toSet());
+        var actual = sampled.stream().map(p -> AccurateHeightSample.key(p.getX(), p.getZ())).toList();
+        assertEquals(expected, new java.util.HashSet<>(actual), "所有新增站和整幅路肩必须进入精采");
+        assertEquals(expected.size(), actual.size(), "每个水平列只请求一次");
         assertTrue(sampled.stream().allMatch(p -> p.getX() >= -3 && p.getX() <= 7 && Math.abs(p.getZ()) <= 3),
                 "只精采本路线已有走廊和路幅");
     }

@@ -46,6 +46,8 @@ class ProfileFeasibilityTest {
                 expected[i] = Math.min(expected[i], upper[j] + distance[i][j]);
             assertArrayEquals(expected, ProfileFeasibility.upperEnvelope(upper, step, two),
                     "独立最短路对拍 trial=" + trial);
+            assertArrayEquals(expected, new ProfileSlopeLimits(n, step, two, null, null).upperEnvelope(upper),
+                    "坡限图只将能压低邻站的起点入队 trial=" + trial);
         }
     }
 

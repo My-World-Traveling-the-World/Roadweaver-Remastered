@@ -81,6 +81,16 @@ class PhysicalSpanContinuityTest {
         var open = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), elevations, 1, 2);
         var mode = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.pavementMode(open);
         assertEquals(List.of(1), RoadDataValidator.footprintGapStations(open, mode, null).stream().boxed().toList());
+        var clash = RoadDataValidator.findFootprintClash(open, List.of(), i -> false, mode);
+        assertNotNull(clash);
+        assertSame(clash, RoadDataValidator.findFootprintClash(open, List.of(), i -> false, mode));
+        assertNull(RoadDataValidator.findFootprintClash(open, stations, i -> false, mode), "局部检查只看改过的列");
+        var slabs = new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode(false, true, false);
+        assertNotSame(clash, RoadDataValidator.findFootprintClash(open, List.of(), i -> false, slabs));
+        var flat = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), Collections.nCopies(10, 64), 1, 2);
+        assertNull(RoadDataValidator.findFootprintClash(flat, List.of(), i -> false, mode));
+        var moved = new RoadData(3, 0, List.of(), List.of(), road(List.of()).roadSegmentList(), List.of(), elevations, 1, 2);
+        assertNull(RoadDataValidator.findFootprintClash(moved, List.of(), i -> false, mode));
         var original = new RoadData(3, 0, List.of(), List.of(), stations, List.of(shared, independent), elevations, 1, 2);
         var result = RoadPlanConsistencyService.restoreConnectedProfiles(original, RoadData::spans,
                 candidate -> RoadDataValidator.validateForPublication(candidate).valid());

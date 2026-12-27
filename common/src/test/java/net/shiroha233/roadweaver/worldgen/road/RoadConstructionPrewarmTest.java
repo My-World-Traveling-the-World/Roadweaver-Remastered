@@ -25,6 +25,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 控制后台执行次序，核验前台不编译、版本不串用、队列满或取消后仍保留施工资格。 */
 class RoadConstructionPrewarmTest {
+    @Test
+    void firstPlansCoverSpawnEvenWhenDistantKeysArriveFirst() {
+        var spawn = new ChunkPos(-12, 42);
+        var keys = new java.util.ArrayList<Long>();
+        for (int i = 100; i >= 0; i--) keys.add(ChunkPos.asLong(spawn.x + i, spawn.z));
+        keys.add(spawn.toLong());
+        keys.add(ChunkPos.asLong(spawn.x - 1, spawn.z));
+        var nearby = RoadConstructionPrewarm.nearest(keys, spawn);
+        assertEquals(8, nearby.size());
+        assertEquals(spawn.toLong(), nearby.getFirst());
+        assertEquals(ChunkPos.asLong(spawn.x + 6, spawn.z), nearby.getLast());
+        assertEquals(nearby, RoadConstructionPrewarm.nearest(keys.reversed(), spawn));
+        assertEquals(103, keys.size());
+    }
+
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
     private static final RoadWorldgenPlanCache.PlanConfig CONFIG = new RoadWorldgenPlanCache.PlanConfig(4, true);
     private static final RoadWorldgenPlanCache.Compiler EMPTY =

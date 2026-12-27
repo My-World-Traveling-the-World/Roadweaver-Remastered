@@ -23,6 +23,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PieceOccupancyStorageTest {
     @Test
+    void largePiecesKeepExactShapeDecisionsAcrossCellsAndPartialHeights() throws Exception {
+        var input = new LinkedHashMap<BlockPos, BlockState>();
+        for (int z = -16; z < 16; z++) {
+            for (int x = -16; x < 16; x++) {
+                if ((x + z) % 3 != 0) input.put(new BlockPos(x, (x - z) & 3, z), Blocks.STONE_SLAB.defaultBlockState());
+            }
+        }
+        var piece = PieceOccupancy.fromBlocks(input);
+        var shapes = collisionShapes(piece);
+        assertTrue(shapes.size() >= 128);
+        for (int x = -18; x <= 18; x++) {
+            for (int z = -18; z <= 18; z++) {
+                for (int radius : new int[]{0, 1, 4}) {
+                    int y = (x + z) & 3;
+                    var road = new AABB(x - radius, y, z - radius, x + radius + 1, y + 1, z + radius + 1);
+                    assertEquals(shapes.stream().anyMatch(road::intersects), piece.intersects(x, z, y, y, radius));
+                }
+            }
+        }
+        var box = new AABB(-4.25, 0.5, -0.5, 0.5, 2, 4);
+        assertNull(PieceShapeIndex.build(java.util.Collections.nCopies(128, box), box),
+                "大量跨六桶的大盒应沿用线性检查");
+        var mixed = new ArrayList<>(java.util.Collections.nCopies(127, new AABB(-1, 1, 1, 0, 2, 2)));
+        mixed.add(box);
+        var index = PieceShapeIndex.build(mixed, box);
+        assertNotNull(index);
+        assertTrue(index.intersects(new AABB(-5, 1, -1, -4, 2, 0)));
+        assertTrue(index.intersects(new AABB(0, 1, 3, 1, 2, 4)));
+        assertFalse(index.intersects(new AABB(0, 1, 4, 1, 2, 5)));
+        assertFalse(index.intersects(new AABB(0, 0, 1, 1, 0.5, 2)));
+    }
+
+    @Test
     void actualBlocksRemainAFrozenSnapshotIncludingZeroAndEmptyKeys() throws Exception {
         var position = new BlockPos.MutableBlockPos(0, 0, 0);
         var input = new LinkedHashMap<BlockPos, BlockState>();

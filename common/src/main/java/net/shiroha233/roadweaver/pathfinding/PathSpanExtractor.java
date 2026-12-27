@@ -138,7 +138,9 @@ public final class PathSpanExtractor {
                 }
             }
         }
-        return new WaterSamples(level, cache, terrain, accurate, accurate.samplePositions(missing), streams);
+        var samples = missing.isEmpty() ? Map.<Long, AccurateHeightSample>of()
+                : cache.sampleValidationColumns(level, missing, ignored -> {}).samples();
+        return new WaterSamples(level, cache, terrain, accurate, samples, streams);
     }
 
     record InputSettings(

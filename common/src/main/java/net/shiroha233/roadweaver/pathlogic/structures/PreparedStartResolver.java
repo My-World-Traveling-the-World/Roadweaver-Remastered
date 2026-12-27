@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +91,9 @@ public final class PreparedStartResolver {
         }
         StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.addAndGet(starts.size() - unresolved.size());
         int batchWindow = structureStartBatchWindow(resolutionRole);
+        if (resolutionRole == ThreadPoolManager.TaskRole.INITIAL && batchWindow > 1) {
+            prioritizeLongStarts(unresolved);
+        }
         if (timing != null) {
             timing.setColumns(StructureAvoidanceService.STRUCTURE_START_BATCH_SIZE * batchWindow);
             timing.observeWorkerThread();
@@ -109,6 +113,13 @@ public final class PreparedStartResolver {
             if (result.isCancelled()) window.cancel(true);
         });
         return result;
+    }
+
+    /** 每个起点最多尝试结构集中的全部条目。先派可能耗时的起点，避免最后一批独占尾程。
+     * 稳定排序只作用于待解析副本，集内抽签和按原起点键回收结果的顺序由原逻辑决定。 */
+    static void prioritizeLongStarts(List<PreparedStartKey> starts) {
+        starts.sort(Comparator.comparingInt((PreparedStartKey start) -> start.structureSet() == null
+                ? 1 : start.structureSet().value().structures().size()).reversed());
     }
 
     public static CompletableFuture<Void> resolvePreparedStartWindow(

@@ -98,6 +98,7 @@ final class PieceOccupancy {
     private volatile List<AABB> collisionBoxes;
     /** 所有碰撞形状的并集包围盒，用于在逐形状扫描前快速排除远离道路的查询。 */
     private volatile AABB collisionAabbBounds;
+    private PieceShapeIndex shapeIndex;
     private volatile boolean resolved;
     private volatile boolean available;
 
@@ -151,6 +152,7 @@ final class PieceOccupancy {
             this.collisionBoxes = List.copyOf(suppliedCollisionBoxes);
         }
         this.collisionAabbBounds = unionBounds(this.collisionBoxes);
+        this.shapeIndex = PieceShapeIndex.build(this.collisionBoxes, this.collisionAabbBounds);
         this.resolved = true;
         this.available = true;
     }
@@ -236,6 +238,7 @@ final class PieceOccupancy {
                     x + horizontalRadius + 1.0D, maxY + 1.0D, z + horizontalRadius + 1.0D);
             AABB bounds = collisionAabbBounds;
             if (bounds != null && !bounds.intersects(roadBox)) return false;
+            if (shapeIndex != null) return shapeIndex.intersects(roadBox);
             for (AABB shape : shapes) {
                 if (shape != null && shape.intersects(roadBox)) return true;
             }
@@ -357,6 +360,7 @@ final class PieceOccupancy {
                 occupied = freezeOccupied(blocks);
                 collisionBoxes = List.copyOf(shapes);
                 collisionAabbBounds = unionBounds(collisionBoxes);
+                shapeIndex = PieceShapeIndex.build(collisionBoxes, collisionAabbBounds);
                 available = true;
             } catch (PlanningSnapshotUnavailableException unavailable) {
                 incomplete = true;

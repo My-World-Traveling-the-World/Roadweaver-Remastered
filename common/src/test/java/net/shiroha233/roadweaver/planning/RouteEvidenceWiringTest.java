@@ -69,9 +69,12 @@ class RouteEvidenceWiringTest {
                 extraction.getArguments().stream().map(Object::toString).toList());
         var target = parse("pathlogic/core/TargetYComputation.java");
         var solve = (MethodInvocationTree)only(calls(target, "TargetProfileSolver.applyProfileSolver")).getLeaf();
-        assertEquals("shortDeckFloors", solve.getArguments().getLast().toString(),
+        assertEquals(5, solve.getArguments().size());
+        assertEquals("ProfileFailureFiles.recorder(request, prepared)", solve.getArguments().getLast().toString(),
+                "拒绝快照必须使用本次求坡的站序和同批路幅精采");
+        assertEquals("shortDeckFloors", solve.getArguments().get(3).toString(),
                 "必须把短跨的甲板高度窗口交给正式求解器");
-        var repair = assertInstanceOf(NewClassTree.class, solve.getArguments().get(solve.getArguments().size() - 3));
+        var repair = assertInstanceOf(NewClassTree.class, solve.getArguments().get(1));
         assertEquals("TargetProfileRepair", repair.getIdentifier().toString());
         var factory = assertInstanceOf(LambdaExpressionTree.class, repair.getArguments().getFirst());
         assertEquals("constraints", factory.getParameters().getFirst().getName().toString());
@@ -113,7 +116,7 @@ class RouteEvidenceWiringTest {
     void bridgeAndCulvertPlanningUseOfflineWaterSamples() throws Exception {
         var target = parse("pathlogic/core/TargetYComputation.java");
         var solve = (MethodInvocationTree)only(calls(target, "TargetProfileSolver.applyProfileSolver")).getLeaf();
-        var deck = assertInstanceOf(LambdaExpressionTree.class, solve.getArguments().get(solve.getArguments().size() - 2));
+        var deck = assertInstanceOf(LambdaExpressionTree.class, solve.getArguments().get(2));
         var floor = assertInstanceOf(MethodInvocationTree.class, deck.getBody());
         assertEquals("TargetProfileSolver.deckFloorFromWater", floor.getMethodSelect().toString());
         assertEquals("footprintWater.applyAsInt(station)", floor.getArguments().getFirst().toString(),

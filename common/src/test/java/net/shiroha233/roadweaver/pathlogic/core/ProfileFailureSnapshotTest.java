@@ -9,6 +9,8 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.*;
 import org.junit.jupiter.api.Test;
@@ -76,6 +78,35 @@ class ProfileFailureSnapshotTest {
         var replay=assertThrows(ProfileConflict.Rejected.class,()->TargetProfileRepair.solveForRoad(reopened.terrain(), reopened.crossing(), reopened.cut(), reopened.fill(), reopened.step(), reopened.perTwo(), reopened.constraints(),
                 new TargetProfileRepair.Options(null, null, false, null, reopened.crossing(), null, preview->{throw new AssertionError("重放也不应借助真实世界");}, null)));
         assertEquals(expected,replay.conflict());
+    }
+
+    @Test void diagnosticColumnsKeepExactStationOrderAndDistinguishMissingFromOmitted() throws Exception {
+        var snapshot = capture(new int[]{-9, -9, -1}, null, false);
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 3; i++) {
+            var center = new BlockPos(i - 1, snapshot.terrain()[i], -17);
+            var cells = java.util.stream.IntStream.range(0, 32).mapToObj(z -> center.offset(0, 0, z)).toList();
+            segments.add(new RoadSegmentPlacement(center, cells));
+        }
+        var evidence = ProfileFailureFiles.evidence(segments, null, 2, 0, null, positions -> {
+            assertEquals(48, positions.size());
+            return Map.of(AccurateHeightSample.key(1, -17), new AccurateHeightSample(-1, -2, -1));
+        });
+        var file = ProfileFailureFiles.write(directory, snapshot, evidence);
+        assertArrayEquals(snapshot.stationXZ(), ProfileFailureFiles.read(file).stationXZ());
+        var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonObject("columnEvidence");
+        assertEquals(16, json.get("omitted").getAsInt());
+        assertEquals(47, json.get("missing").getAsInt());
+        var columns = json.getAsJsonArray("columns");
+        assertEquals(2, columns.get(0).getAsJsonObject().get("station").getAsInt());
+        assertEquals(-1, columns.get(0).getAsJsonObject().getAsJsonObject("sample").get("worldSurfaceWg").getAsInt());
+        assertFalse(columns.get(1).getAsJsonObject().has("sample"));
+        assertEquals(0, columns.get(24).getAsJsonObject().get("station").getAsInt());
+        var other = new BlockPos(0, -9, -18);
+        segments.set(1, new RoadSegmentPlacement(other, List.of(other)));
+        var moved = ProfileFailureFiles.evidence(segments, null, 2, 2, null, positions -> Map.of());
+        assertNotEquals(evidence.stationOrder(), moved.stationOrder());
+        assertEquals(24, moved.missing(), "同站的冲突只保留一组列");
     }
 
     @Test void rejectedVerticalProposalReplaysItsFilteredGradePermissionsOutsideTheOriginalScope() throws Exception {

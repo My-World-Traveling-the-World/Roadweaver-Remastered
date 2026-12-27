@@ -439,12 +439,16 @@ final class RoadProfileRecovery {
     }
 
     static RoadData retainFootprintGaps(RoadData road, PavementMode mode, BitSet eligible) {
+        return retainFootprintGaps(road, mode, eligible, null);
+    }
+
+    static RoadData retainFootprintGaps(RoadData road, PavementMode mode, BitSet eligible, BitSet turns) {
         var current = road;
         var stopped = new BitSet();
         // 局修搜索半径包含重栅格需要的缓冲站。实际停铺只隔离相撞站，再验邻站的半砖与净空。
         while (true) {
             TaskFailures.throwIfInterrupted();
-            var hits = RoadDataValidator.footprintGapStations(current, mode, eligible);
+            var hits = RoadDataValidator.footprintGapStations(current, mode, eligible, turns);
             TaskFailures.throwIfInterrupted();
             if (hits.isEmpty()) return current;
             if (hits.intersects(stopped) || cutsJunction(current, hits)) return null;

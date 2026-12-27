@@ -32,6 +32,7 @@ import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
 import net.shiroha233.roadweaver.runtime.RuntimePlayerActivity;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.runtime.ServerTickStallProbe;
 
 /**
  * Fabric 服务端规划钩子
@@ -40,6 +41,7 @@ public final class ServerPlanningHooks {
     private ServerPlanningHooks() {}
 
     private static int tick;
+    private static ServerTickStallProbe tickProbe;
 
     private static final TicketType<Unit> ROUTE_PRELOAD_TICKET =
             TicketType.create("roadweaver_route_preload", (left, right) -> 0);
@@ -83,6 +85,7 @@ public final class ServerPlanningHooks {
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            tickProbe = new ServerTickStallProbe();
             RoadLifecycle.onServerStarted();
             CacheManager.onServerStarted();
             ThreadPoolManager.onServerStarted(server);
@@ -103,6 +106,9 @@ public final class ServerPlanningHooks {
 
         });
 
+        ServerTickEvents.START_SERVER_TICK.register(server -> {
+            if (tickProbe != null) tickProbe.beginTick();
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             RuntimePlayerActivity.observe(server);
             RuntimeLoadPolicy.tickGameplayPolicy();
@@ -154,7 +160,14 @@ public final class ServerPlanningHooks {
             }
         });
 
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (tickProbe != null) tickProbe.endTick();
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (tickProbe != null) {
+                tickProbe.close();
+                tickProbe = null;
+            }
             tick = 0;
             chunkyCacheReleased = false;
             RoadLifecycle.beginStopping();

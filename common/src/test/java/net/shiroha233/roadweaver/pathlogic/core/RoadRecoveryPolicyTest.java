@@ -157,6 +157,40 @@ final class RoadRecoveryPolicyTest {
     }
 
     @Test
+    void shortTurnMovesStepsOutOfTheSharedShoulderAndKeepsProtectedStations() {
+        int n = 20;
+        int[] terrain = java.util.stream.IntStream.range(0, n).map(i -> 64 + Math.min(3, i / 2)).toArray();
+        var centers = java.util.stream.IntStream.range(0, n).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p)))
+                .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
+        for (int i : List.of(7, 8)) {
+            segments.set(i, new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i), centers.get(1))));
+        }
+        var pinned = new boolean[n];
+        pinned[0] = pinned[n - 1] = true;
+        int[] deck = new int[n];
+        Arrays.fill(deck, Integer.MIN_VALUE);
+        var input = new ProfileFailureSnapshot(1, "minecraft:overworld", "turn",
+                java.util.stream.LongStream.range(0, n).map(i -> i << 32).toArray(),
+                terrain, new boolean[n], terrain, pinned, new boolean[n], 8, deck, 5, 4, 1, 1,
+                new ProfileFailureSnapshot.Conflict("LOCKED_HEIGHT", 1, 7, 67, 64));
+        var wall = new RoadSpan(centers.get(17), centers.get(17), SpanType.PROTECTED_GAP, "wall-biome");
+        var source = new ProfileCandidateScope.FailedProfile(input, List.of(wall));
+        var mode = new PavementMode(false, false, false);
+        var original = ProfileGapRecovery.retain(segments, 3, mode, source, false, null);
+        assertTrue(original.spans().size() > 1);
+        var repaired = ProfileGapRecovery.retain(segments, 3, mode, source, false, (spans, heights) -> spans);
+        assertEquals(List.of(wall), repaired.spans());
+        assertEquals(64, repaired.heights().getFirst());
+        assertEquals(67, repaired.heights().getLast());
+        assertTrue(RoadDataValidator.validateForPublication(repaired.geometry(3)).valid());
+        assertEquals(original, ProfileGapRecovery.retain(segments, 3, mode, source, false,
+                (spans, heights) -> { throw new RoadPlanningTimeoutException("turn"); }));
+        assertThrows(CancellationException.class, () -> ProfileGapRecovery.retain(segments, 3, mode, source, false,
+                (spans, heights) -> { throw new CancellationException(); }));
+    }
+
+    @Test
     void aLockedDeckAtOneEndCannotHideTheOtherMountainApproach() {
         int n = 33;
         int[] terrain = java.util.stream.IntStream.range(0, n).map(i -> 64 + Math.max(0, i - 4)).toArray();

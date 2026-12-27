@@ -33,7 +33,7 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
         List<BlockPos> route(BlockPos from, BlockPos to, PathTerrainField shore, int grid);
     }
 
-    private record Window(int first, int last, double wet) {}
+    private record Window(int first, int last, double wet, double length) {}
 
     List<BlockPos> compare(PlannedRoute original, Search search,
             Function<List<BlockPos>, Map<BlockPos, CoarseVillageLanding.Column>> sample) {
@@ -81,7 +81,11 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
             if (wet >= Math.max(MIN_SPAN, narrowWidth)) {
                 int from = approach(path, first, -1);
                 int to = approach(path, last, 1);
-                if (from < first && to > last) windows.add(new Window(from, to, wet));
+                // 先算含两岸引道的实际路程。无法发起搜索的长跨不占后续窄口的名额。
+                if (from < first && to > last && distance(path.get(from), path.get(to)) >= MIN_SPAN / 2) {
+                    double length = length(path.subList(from, to + 1));
+                    if (length <= MAX_WINDOW) windows.add(new Window(from, to, wet, length));
+                }
             }
             first = -1;
             wet = 0;
@@ -106,8 +110,7 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
         var before = path.subList(window.first(), window.last() + 1);
         var from = before.getFirst();
         var to = before.getLast();
-        double originalLength = length(before);
-        if (originalLength > MAX_WINDOW || distance(from, to) < MIN_SPAN / 2) return null;
+        double originalLength = window.length();
         long started = System.nanoTime();
         int grid = Math.clamp(terrain.step(), 4, 8);
         // 预留半幅和半个量化格，避免贴岸时粗采中心已上岸、外侧铺面仍浸水。

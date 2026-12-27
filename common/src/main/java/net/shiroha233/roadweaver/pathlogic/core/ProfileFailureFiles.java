@@ -10,21 +10,31 @@ import com.mojang.serialization.JsonOps;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
 /** 临时文件写完再改名，同一组完整输入按摘要去重；不会留下被误认成成功证据的半份JSON。 */
 final class ProfileFailureFiles {
-    private static final Gson JSON=new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
+    private static final Gson JSON=new GsonBuilder().disableHtmlEscaping().create();
+    private static final int MAX_COLUMNS_PER_STATION = 24;
     private ProfileFailureFiles(){}
 
     static BiConsumer<RoadProfileRecovery.Profile, ProfileConflict> footprintSink(Road owner, RoadData road) {
@@ -37,20 +47,79 @@ final class ProfileFailureFiles {
             var connection = owner.connection;
             var road = new RoadData(width, type, materials, slabMaterials, profile.segments(), profile.spans(),
                     profile.heights(), PlanningUtils.pos2dKey(connection.from()), PlanningUtils.pos2dKey(connection.to()));
-            recordFootprint(owner.level, connection.from() + "->" + connection.to(), conflict.toString(),
-                    RoadData.CODEC.encodeStart(JsonOps.INSTANCE, road).getOrThrow());
+            recordFootprint(owner.level, connection.from() + "->" + connection.to(), conflict, road);
         };
     }
 
-    static void record(ServerLevel level,ProfileFailureSnapshot snapshot) {
-        var directory=level.getServer().getWorldPath(LevelResource.ROOT).resolve("roadweaver-diagnostics")
-                .resolve("profile-failures").resolve(snapshot.dimension().replace(':','_').replace('/','_'));
-        recordTo(directory,snapshot);
+    /** 按完整平面站序配对两类快照；保留站号，折返时同一列可属于不同的路腿。 */
+    private record Column(int station, int x, int z, AccurateHeightSample sample) {}
+    record Evidence(String stationOrder, int stations, int missing, int omitted, List<Column> columns) {}
+
+    static Evidence evidence(List<RoadSegmentPlacement> segments, List<Integer> heights, int station,
+            int limitingStation, BlockPos clash, java.util.function.Function<List<BlockPos>,
+                    Map<Long, AccurateHeightSample>> lookup) {
+        var order = Hashing.sha256().newHasher();
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var center : centers) order.putInt(center.getX()).putInt(center.getZ());
+        int[] profile = heights == null ? null : heights.stream().mapToInt(Integer::intValue).toArray();
+        var selected = new ArrayList<BlockPos>();
+        var owners = new ArrayList<Integer>();
+        int omitted = 0;
+        for (int index : java.util.stream.IntStream.of(station, limitingStation).distinct().toArray()) {
+            if (index < 0 || index >= segments.size()) continue;
+            var columns = new java.util.LinkedHashMap<Long, BlockPos>();
+            Consumer<BlockPos> add = point -> columns.putIfAbsent(AccurateHeightSample.key(point.getX(), point.getZ()), point);
+            add.accept(centers.get(index));
+            if (clash != null) add.accept(clash);
+            var segment = segments.get(index);
+            segment.positions().forEach(add);
+            if (profile != null) {
+                var section = PlannedSectionBuilder.plannedSection(segment, index, centers, profile, index);
+                if (section != null) section.shell().forEach(add);
+            }
+            int count = 0;
+            for (var point : columns.values()) {
+                if (++count > MAX_COLUMNS_PER_STATION) { omitted++; continue; }
+                selected.add(point);
+                owners.add(index);
+            }
+        }
+        var samples = lookup.apply(selected);
+        var columns = new ArrayList<Column>();
+        int missing = 0;
+        for (int i = 0; i < selected.size(); i++) {
+            var point = selected.get(i);
+            var sample = samples.get(AccurateHeightSample.key(point.getX(), point.getZ()));
+            if (sample == null) missing++;
+            columns.add(new Column(owners.get(i), point.getX(), point.getZ(), sample));
+        }
+        return new Evidence(order.hash().toString(), segments.size(), missing, omitted, List.copyOf(columns));
+    }
+
+    static Consumer<ProfileFailureSnapshot> recorder(TargetYComputation.Request request,
+            TargetYComputation.PreparedProfile prepared) {
+        if (request.level() == null) return null;
+        return snapshot -> {
+            var conflict = snapshot.conflict();
+            var columns = evidence(request.segments(), null, conflict.station(), conflict.limitingStation(),
+                    null, ignored -> prepared.footprintSamples());
+            record(request.level(), snapshot, columns);
+        };
+    }
+
+    static void record(ServerLevel level, ProfileFailureSnapshot snapshot, Evidence columns) {
+        var directory = level.getServer().getWorldPath(LevelResource.ROOT).resolve("roadweaver-diagnostics")
+                .resolve("profile-failures").resolve(snapshot.dimension().replace(':', '_').replace('/', '_'));
+        recordTo(directory, snapshot, columns);
     }
 
     static void recordTo(Path directory,ProfileFailureSnapshot snapshot) {
+        recordTo(directory, snapshot, null);
+    }
+
+    private static void recordTo(Path directory, ProfileFailureSnapshot snapshot, Evidence columns) {
         try {
-            var file=write(directory,snapshot);
+            var file=write(directory,snapshot,columns);
             LOGGER.warn("【纵断面失败快照已保存】 file={} stations={} conflict={} 选洞前拒绝={}",
                     file,snapshot.terrain().length,snapshot.conflict(),snapshot.beforePhysicalSelection());
         } catch(IOException|RuntimeException failure) {
@@ -60,25 +129,47 @@ final class ProfileFailureFiles {
     }
 
     static Path write(Path directory,ProfileFailureSnapshot snapshot) throws IOException {
-        return writeJson(directory, "profile-", JSON.toJson(snapshot));
+        return write(directory, snapshot, null);
+    }
+
+    static Path write(Path directory, ProfileFailureSnapshot snapshot, Evidence columns) throws IOException {
+        var value = JSON.toJsonTree(snapshot).getAsJsonObject();
+        if (columns != null) value.add("columnEvidence", JSON.toJsonTree(columns));
+        return writeJson(directory, "profile-", JSON.toJson(value));
     }
 
     /** 物理跨度已确定后的失败保留完整路幅，不再借用只保存求坡约束的快照。 */
-    static void recordFootprint(ServerLevel level, String connection, String conflict, JsonElement road) {
+    private static void recordFootprint(ServerLevel level, String connection, ProfileConflict conflict, RoadData road) {
         String dimension = level.dimension().location().toString();
         var directory = level.getServer().getWorldPath(LevelResource.ROOT).resolve("roadweaver-diagnostics")
                 .resolve("footprint-failures").resolve(dimension.replace(':', '_').replace('/', '_'));
         try {
-            var file = writeFootprint(directory, dimension, connection, conflict, road);
+            Evidence columns = null;
+            try {
+                // 完整路幅可能已换线，只读当时已有的精采列；缺列保留原坐标，不触发补采。
+                columns = evidence(road.roadSegmentList(), road.targetY(), conflict.station(), conflict.limitingStation(),
+                        conflict.repairCenter(), positions -> AccurateHeightSampler.create(level).cachedSamples(positions));
+            } catch (RuntimeException unavailable) {
+                TaskFailures.rethrowIfCancelledOrFatal(unavailable);
+                LOGGER.warn("【路幅冲突列取证失败】 connection={} cause={}", connection, unavailable.toString());
+            }
+            var file = writeFootprint(directory, dimension, connection, conflict.toString(),
+                    RoadData.CODEC.encodeStart(JsonOps.INSTANCE, road).getOrThrow(), columns);
             LOGGER.warn("【完整路幅失败快照已保存】 [ROAD-FOOTPRINT-SNAPSHOT] file={} connection={} conflict={}",
                     file, connection, conflict);
         } catch (IOException | RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("【完整路幅失败快照写入失败】 directory={} cause={}", directory, failure.toString());
         }
     }
 
     static Path writeFootprint(Path directory, String dimension, String connection, String conflict,
             JsonElement road) throws IOException {
+        return writeFootprint(directory, dimension, connection, conflict, road, null);
+    }
+
+    private static Path writeFootprint(Path directory, String dimension, String connection, String conflict,
+            JsonElement road, Evidence columns) throws IOException {
         var snapshot = new JsonObject();
         snapshot.addProperty("format", 1);
         snapshot.addProperty("phase", "physical_footprint");
@@ -86,6 +177,7 @@ final class ProfileFailureFiles {
         snapshot.addProperty("connection", connection);
         snapshot.addProperty("conflict", conflict);
         snapshot.addProperty("roofOffset", RoadTunnelBuilder.roofOffset());
+        if (columns != null) snapshot.add("columnEvidence", JSON.toJsonTree(columns));
         snapshot.add("road", road);
         return writeJson(directory, "footprint-", JSON.toJson(snapshot));
     }

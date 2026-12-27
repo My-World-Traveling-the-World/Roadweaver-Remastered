@@ -114,8 +114,16 @@ public final class ProfileSlopeLimits {
         int[] result = upper.clone();
         var queue = new PriorityQueue<Visit>(Comparator.comparingInt(Visit::height)
                 .thenComparingInt(Visit::station));
+        // 初始时只有能压低邻站的上界需要入队。其余站若被压低，会由下面的松弛重新入队。
+        // 已经满足坡限的长平路由此只需扫一次边，反查限制站时也只会从实际起点出发。
         for (int i = 0; i < result.length; i++) {
-            if (result[i] != Integer.MAX_VALUE) queue.add(new Visit(i, result[i]));
+            if ((i & 255) == 0) TaskFailures.throwIfInterrupted();
+            if (result[i] == Integer.MAX_VALUE) continue;
+            for (var edge : neighbors.get(i)) {
+                if ((long) result[i] + edge.rise() >= result[edge.station()]) continue;
+                queue.add(new Visit(i, result[i]));
+                break;
+            }
         }
         while (!queue.isEmpty()) {
             TaskFailures.throwIfInterrupted();

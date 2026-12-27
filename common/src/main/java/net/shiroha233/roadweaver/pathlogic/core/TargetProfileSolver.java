@@ -64,9 +64,13 @@ final class TargetProfileSolver {
 
     static Optional<int[]> applyProfileSolver(Request request, Solver repair,
             DeckFloorSampler deckSampler, int[] shortDeckFloors) {
-        return solve(request, deckSampler, optimizer(request), repair,
-                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot),
-                shortDeckFloors);
+        return applyProfileSolver(request, repair, deckSampler, shortDeckFloors,
+                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot, null));
+    }
+
+    static Optional<int[]> applyProfileSolver(Request request, Solver repair, DeckFloorSampler deckSampler,
+            int[] shortDeckFloors, java.util.function.Consumer<ProfileFailureSnapshot> rejected) {
+        return solve(request, deckSampler, optimizer(request), repair, rejected, shortDeckFloors);
     }
 
     /** 正式求坡与对照使用同一洞内参考线，避免比较时重新追随山顶地表。 */
@@ -79,9 +83,14 @@ final class TargetProfileSolver {
     /** 旧式世界处理完成后，固定端点、水位、覆土与长坡共同进入正式施工窗口。 */
     static int[] closeLegacyProfile(Request request, Solver repair,
             DeckFloorSampler deckSampler, int[] shortDeckFloors) {
+        return closeLegacyProfile(request, repair, deckSampler, shortDeckFloors,
+                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot, null));
+    }
+
+    static int[] closeLegacyProfile(Request request, Solver repair, DeckFloorSampler deckSampler,
+            int[] shortDeckFloors, java.util.function.Consumer<ProfileFailureSnapshot> rejected) {
         var window = profileWindow(request, deckSampler, shortDeckFloors);
-        int[] legacy = repair(request, window, repair,
-                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot));
+        int[] legacy = repair(request, window, repair, rejected);
         if (ProfileAbObserver.enabled()) {
             // 重建窗口会再采桥面并重新选择复用锁。这里直接沿用改桥为洞后的全部硬约束。
             var connection = request.connection();

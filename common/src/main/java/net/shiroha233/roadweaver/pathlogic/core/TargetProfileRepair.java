@@ -404,7 +404,7 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
             return floor;
         }
 
-        private record Preview(int[] roof, int[] approach) {}
+        private record Preview(int[] roof, int[] approach, int[] upper) {}
 
         /** 先校验原有锁高。低洼地只在端点确实无法接回时试算路堤，失败时保留原限制站。 */
         private Preview preview(ProfileSlopeLimits slopes, Consumer<ProfileConflict> rejected) {
@@ -423,7 +423,7 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                     return null;
                 }
             }
-            return new Preview(preview, approach);
+            return new Preview(preview, approach, initial.hi());
         }
 
         /** 只修正选洞的试算高度。原剖面仍用作投影偏好，已有洞身和岩层上界由施工窗口独立约束。 */
@@ -493,7 +493,9 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                     if (!covered[i]) upper[i] = Math.max(upper[i], initial.approach()[i]);
                 }
             }
-            if (!optimize) preview = slopes.upperEnvelope(upper);
+            // 同一坡限图内，选洞没有改变任何上界时，沿用锁高预检的完整传播结果。
+            boolean sameUpper = Arrays.equals(initial.upper(), upper);
+            if (!optimize && !sameUpper) preview = slopes.upperEnvelope(upper);
             int floor = Math.min(Arrays.stream(lower).min().orElseThrow(), Arrays.stream(preview).min().orElseThrow());
             if (seed != null) {
                 for (int i = 0; i < terrain.length; i++) {
@@ -526,7 +528,7 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
             int[] reference = seed == null ? terrain : seed;
             var feasible = slopes.project(reference, lower, upper);
             if (feasible.isEmpty()) {
-                var roof = slopes.upperEnvelope(upper);
+                var roof = !optimize || sameUpper ? preview : slopes.upperEnvelope(upper);
                 for (int i = 0; i < lower.length; i++) {
                     if (lower[i] <= roof[i]) continue;
                     rejected.accept(conflictAt(ProfileConflict.Reason.SLOPE_WINDOW, i, lower[i],

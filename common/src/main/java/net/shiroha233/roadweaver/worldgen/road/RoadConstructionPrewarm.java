@@ -1,10 +1,14 @@
 /* 文件职责：在后台准备近期区块施工计划及安全类初始化，取消与世界会话一起收口。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -40,6 +44,25 @@ final class RoadConstructionPrewarm {
     }
 
     synchronized boolean pending(ChunkPos chunk) { return pending.containsKey(chunk); }
+
+    /** 整网键来自无序集合。只挑出生点附近的少量计划，远处仍随区块加载准备。 */
+    static List<Long> nearest(Collection<Long> keys, ChunkPos spawn) {
+        var order = Comparator.comparingLong((Long key) -> {
+            long dx = (long) ChunkPos.getX(key) - spawn.x;
+            long dz = (long) ChunkPos.getZ(key) - spawn.z;
+            return dx * dx + dz * dz;
+        }).thenComparingLong(Long::longValue);
+        var best = new PriorityQueue<Long>(MAX_PENDING, order.reversed());
+        for (Long key : keys) {
+            if (best.size() == MAX_PENDING && order.compare(key, best.element()) >= 0) continue;
+            if (best.contains(key)) continue;
+            if (best.size() == MAX_PENDING) best.remove();
+            best.add(key);
+        }
+        var result = new ArrayList<>(best);
+        result.sort(order);
+        return result;
+    }
 
     /** 空区块键只用于开局类初始化，其余请求按区块去重，前台不等待后台任务。 */
     void request(ChunkPos chunk, BooleanSupplier current, Runnable action) {

@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.*;
 import java.util.function.*;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -21,15 +22,20 @@ final class TargetTerrainInputs {
         // 一批同时取路面和中心；精确样本完整时不触碰实时世界，避免等待未加载区块。
         int n = segments.size();
         int[] terrainY = new int[n], footprintSupport = new int[n], base = new int[n];
+        var columns = new LongOpenHashSet(n);
         List<BlockPos> footprintPositions = new ArrayList<>(n);
         for (RoadSegmentPlacement segment : segments) {
             throwIfInterrupted();
             if (segment != null && segment.positions() != null) {
-                for (var position : segment.positions()) footprintPositions.add(position);
+                for (var position : segment.positions()) {
+                    if (columns.add(AccurateHeightSample.key(position.getX(), position.getZ()))) footprintPositions.add(position);
+                }
             }
         }
         // 连接端点Y按身份扁平化为零，中心列必须与铺装列同批采样，才能锚定真实地形。
-        footprintPositions.addAll(centers);
+        for (var center : centers) {
+            if (center != null && columns.add(AccurateHeightSample.key(center.getX(), center.getZ()))) footprintPositions.add(center);
+        }
         throwIfInterrupted();
         Map<Long, AccurateHeightSample> footprintSamples = samples.apply(footprintPositions);
         throwIfInterrupted();

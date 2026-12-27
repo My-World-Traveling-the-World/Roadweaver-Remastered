@@ -53,7 +53,7 @@ class TargetTerrainInputsTest {
         AtomicInteger calls = new AtomicInteger();
         var input = TargetTerrainInputs.sample(segments, centers, 1, positions -> {
             calls.incrementAndGet();
-            assertEquals(List.of(p(-2), p(0), p(2), p(-2), p(0), p(2)), positions);
+            assertEquals(List.of(p(-2), p(0), p(2)), positions, "路幅已覆盖的中心列只请求一次");
             return Map.of(key(-2), sample(60), key(0), sample(80), key(2), sample(70));
         }, AccurateHeightSample::worldSurfaceWg, p -> { throw new AssertionError("unexpected world read"); });
         assertEquals(1, calls.get());
