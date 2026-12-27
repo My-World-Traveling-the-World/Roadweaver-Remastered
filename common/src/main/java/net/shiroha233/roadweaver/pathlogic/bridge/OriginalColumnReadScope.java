@@ -1,4 +1,4 @@
-/* 文件职责：一条路的同步终验与恢复复用天然噪声列，离开会话即释放。 */
+/* 文件职责：逐路复用天然噪声列，开局精修与合路定稿之间只交接有界的原始列。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -13,25 +13,51 @@ public final class OriginalColumnReadScope implements AutoCloseable {
     private final OriginalColumnReadScope previous;
     private final ServerLevel level;
     private final BridgeConstructionWater.OriginalColumns source;
+    private final Batch batch;
+    private long batchHits;
     private final Long2ObjectOpenHashMap<NoiseColumn> columns = new Long2ObjectOpenHashMap<>();
     private long requests;
     private long computations;
     private long computeNanos;
     private boolean closed;
 
-    private OriginalColumnReadScope(ServerLevel level, BridgeConstructionWater.OriginalColumns source) {
+    /** 只传递生成器的只读列。长世界按高度缩减留存列数，满额后照常计算，避免同序复验时逐列挤掉待用数据。 */
+    public static final class Batch {
+        private static final int MAX_STATES = 8 * 1024 * 1024;
+        private final int capacity;
+        private final Long2ObjectOpenHashMap<NoiseColumn> retained = new Long2ObjectOpenHashMap<>();
+
+        public Batch(int worldHeight) {
+            capacity = Math.min(8192, MAX_STATES / Math.max(1, worldHeight));
+        }
+
+        synchronized NoiseColumn find(long key) {
+            return retained.get(key);
+        }
+
+        synchronized void remember(long key, NoiseColumn column) {
+            if (retained.size() < capacity) retained.putIfAbsent(key, column);
+        }
+    }
+
+    OriginalColumnReadScope(ServerLevel level, BridgeConstructionWater.OriginalColumns source, Batch batch) {
         this.previous = ACTIVE.get();
         this.level = level;
         this.source = source;
+        this.batch = batch;
         ACTIVE.set(this);
     }
 
     public static OriginalColumnReadScope open(ServerLevel level) {
-        return open(level, BridgeConstructionWater.originalColumns(level));
+        return open(level, (Batch) null);
+    }
+
+    public static OriginalColumnReadScope open(ServerLevel level, Batch batch) {
+        return new OriginalColumnReadScope(level, BridgeConstructionWater.originalColumns(level), batch);
     }
 
     static OriginalColumnReadScope open(ServerLevel level, BridgeConstructionWater.OriginalColumns source) {
-        return new OriginalColumnReadScope(level, source);
+        return new OriginalColumnReadScope(level, source, null);
     }
 
     static BridgeConstructionWater.OriginalColumns current(ServerLevel level) {
@@ -45,11 +71,21 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         long key = CoordKeys.blockXz(x, z);
         var column = columns.get(key);
         if (column != null) return column;
+        if (batch != null) {
+            column = batch.find(key);
+            if (column != null) {
+                batchHits++;
+                columns.put(key, column);
+                return column;
+            }
+        }
+        // 生成器可能耗时很长，各条路只在查表和发布时短暂互斥。
         long started = System.nanoTime();
         computations++;
         try {
             column = java.util.Objects.requireNonNull(source.get(x, z), "原始列不可为空");
             columns.put(key, column);
+            if (batch != null) batch.remember(key, column);
             return column;
         } finally {
             computeNanos += System.nanoTime() - started;
@@ -58,6 +94,7 @@ public final class OriginalColumnReadScope implements AutoCloseable {
 
     long requests() { return requests; }
     int uniqueColumns() { return columns.size(); }
+    long batchHits() { return batchHits; }
 
     @Override public void close() {
         if (closed) return;
@@ -66,9 +103,10 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         if (previous == null) ACTIVE.remove();
         else ACTIVE.set(previous);
         LoggerFactory.getLogger("roadweaver").info(
-                "【终验天然列复用】 [ROAD-ORIGINAL-COLUMNS] requests={} unique={} hits={} computations={} failed={} computeMs={} thread={}",
-                requests, columns.size(), requests - computations, computations, computations - columns.size(), computeNanos / 1_000_000L,
-                Thread.currentThread().getName());
+                "【终验天然列复用】 [ROAD-ORIGINAL-COLUMNS] requests={} unique={} hits={} computations={} failed={} computeMs={} thread={} batchHits={}",
+                requests, columns.size(), requests - computations, computations,
+                computations + batchHits - columns.size(), computeNanos / 1_000_000L,
+                Thread.currentThread().getName(), batchHits);
         columns.clear();
     }
 }

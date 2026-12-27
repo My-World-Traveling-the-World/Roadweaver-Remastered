@@ -122,7 +122,7 @@ final class InitialRoadGenerationCoordinator {
         boolean trace = RoadFlowDiagnostics.enabled();
         long startedAt = trace ? System.nanoTime() : 0L;
         String outcome = "exception";
-        try {
+        try (var columns = TerrainSamplingSessions.forLevel(level).beginColumnBatch(level.getHeight())) {
             PublishedBatch batch = generateBatch(tasks, connections, epoch);
             outcome = "completed";
             return batch;

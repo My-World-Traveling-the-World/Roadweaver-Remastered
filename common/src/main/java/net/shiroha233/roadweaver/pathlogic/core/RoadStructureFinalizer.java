@@ -21,7 +21,6 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
-import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
@@ -40,9 +39,7 @@ final class RoadStructureFinalizer {
 
     static RoadData finish(Road owner, RoadData rd, TerrainSamplingCache cache, PathTerrainField terrain,
             StreamsReflowingCompat.SamplingSession streams, UnaryOperator<RoadData> buildIntent) {
-        try (var columns = OriginalColumnReadScope.open(owner.level)) {
-            return new StructureRepair(owner, rd, cache, terrain, streams, buildIntent).run();
-        }
+        return new StructureRepair(owner, rd, cache, terrain, streams, buildIntent).run();
     }
 
     /** 后一处绕行失败时，前一处已绕开的建筑不应重新变成缺口。两稿按各自站序复核。 */

@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-27：开局定稿向世界采样会话取天然列批次，会话持有原始列批次类型。generation → planning、planning → pathlogic 各增加一次既有方向的导入。
 # 2026-12-26：按连接统计进度，拆批回读已完成粗稿的连接及地形，按建筑模式合并等价查询。仅调整已有方向的引用次数。
 # 2026-12-25：村口复核接入求解交接层的 VillageInputs、VillageColumn 两处导入及取消工具一处导入，均为已有依赖方向。
 # 2026-12-24：瓦片等待与并行修坡共用连接预算，瓦片截止沿用失败分类；新增三处既有方向导入。
@@ -68,7 +69,7 @@ generation -> map 5
 generation -> pathfinding 7
 generation -> pathlogic 34
 generation -> persistence 49
-generation -> planning 44
+generation -> planning 45
 generation -> route 7
 generation -> runtime 47
 generation -> structures 3
@@ -141,7 +142,7 @@ planning -> map 2
 planning -> metric 3
 planning -> network 1
 planning -> pathfinding 74
-planning -> pathlogic 64
+planning -> pathlogic 65
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2

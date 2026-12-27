@@ -70,6 +70,19 @@ final class RoadRouteQualityImproverTest {
     }
 
     @Test
+    void failedRebuildSkipsValidationAndKeepsTheNextShortcutAvailable() {
+        var original = road(false);
+        var attempts = new AtomicInteger();
+        var validations = new AtomicInteger();
+        var result = RoadRouteQualityImprover.improve(original,
+                path -> attempts.incrementAndGet() == 1 ? null : rebuild(original, path),
+                candidate -> validations.incrementAndGet() == 1);
+        assertNotSame(original, result);
+        assertEquals(2, attempts.get());
+        assertEquals(1, validations.get());
+    }
+
+    @Test
     void aLaterValidatedCandidateCanFollowARejectedOne() {
         var original = road(false);
         var attempts = new AtomicInteger();

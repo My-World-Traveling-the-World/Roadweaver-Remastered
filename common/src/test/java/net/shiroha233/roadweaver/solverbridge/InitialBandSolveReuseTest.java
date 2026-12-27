@@ -187,9 +187,10 @@ final class InitialBandSolveReuseTest {
         var run = new Run();
         run.find(false, 1, landing.entry().getY());
         run.find(true, 1, 64);
+        run.find(false, 1, 64);
         run.find(true, 1, 64);
         assertEquals(1, searches.get(), "三维求坡未完成时仍可复用已经完成的平面搜索");
-        assertEquals(2, restored.get(), "每一波复用都恢复缺片证据");
+        assertEquals(3, restored.get(), "再次采集和复核都要恢复缺片证据");
         run.find(true, 2, 64);
         run.find(true, 1, 65);
         assertEquals(3, searches.get(), "水文或入口标高变化必须重算");
@@ -348,6 +349,71 @@ final class InitialBandSolveReuseTest {
         assertEquals(1, memo.cacheStats().solves());
         assertEquals(1, memo.hits());
         assertEquals(3, memo.misses());
+    }
+
+    @Test
+    void recaptureChecksEveryInputAndWithdrawsThePreviousDraftBeforeFailedSearch() {
+        var terrain = region(tile(), 64);
+        var protection = snapshot(Set.of(), LongSet.of(1));
+        var blocked = snapshot(Set.of(new OwnedStructureBox(null,
+                new BoundingBox(80, 60, 60, 112, 70, 68), null)), LongSet.of(1));
+        var path = List.of(START, END);
+        var edge = new StructureConnection(START, END);
+        class Run {
+            final InitialBandSolveReuse memo = new InitialBandSolveReuse();
+            int searches, restored;
+            int water = 1;
+            long trees = 1;
+            String config = "step8";
+            PlanningSnapshot structures = protection;
+            CoarseTerrainRegion current = terrain;
+            InitialBandSolveReuse.Trace trace;
+
+            List<BlockPos> find(boolean replay, boolean success) {
+                trace = new InitialBandSolveReuse.Trace();
+                var view = current.solveTerrain();
+                var result = memo.inPass(replay, current, view, config, trace, () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, structures, trees, () -> {
+                            searches++;
+                            return success ? path : null;
+                        }, () -> () -> restored++, new InitialBandSolveReuse.DraftWater<>(
+                                () -> water, Integer.class, saved -> saved == water), () -> true));
+                if (!replay && result != null) {
+                    assertTrue(trace.completeDraft());
+                    assertSame(view, memo.capturedTerrain(List.of(edge), config));
+                }
+                return result;
+            }
+        }
+        for (int change = 0; change < 6; change++) {
+            var run = new Run();
+            assertEquals(path, run.find(false, true));
+            assertEquals(path, run.find(true, true));
+            assertEquals(path, run.find(false, true));
+            assertEquals(InitialBandSolveReuse.Decision.REUSED, run.trace.decision());
+            assertEquals(path, run.find(true, true));
+            assertEquals(1, run.searches);
+            assertEquals(3, run.restored);
+            switch (change) {
+                case 0 -> run.water++;
+                case 1 -> run.structures = blocked;
+                case 2 -> run.current = region(tile(), 64);
+                case 3 -> run.trees++;
+                case 4 -> run.config = "step4";
+                case 5 -> run.structures = PlanningSnapshot.EMPTY;
+                default -> throw new AssertionError(change);
+            }
+            assertNull(run.find(false, false), "输入变化后应实际重搜 " + change);
+            assertEquals(2, run.searches);
+            run.water = 1;
+            run.structures = protection;
+            run.current = terrain;
+            run.trees = 1;
+            run.config = "step8";
+            assertNull(run.find(true, false), "恢复旧输入也不能取回已撤回的路径");
+            assertEquals(InitialBandSolveReuse.Decision.NO_DRAFT, run.trace.decision());
+            assertEquals(3, run.searches);
+        }
     }
 
     @Test

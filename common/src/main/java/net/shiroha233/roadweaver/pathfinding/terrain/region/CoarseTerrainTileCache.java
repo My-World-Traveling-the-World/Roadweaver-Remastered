@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileFileStorage;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.TileLoadTiming.Metric;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +20,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -42,16 +42,6 @@ public final class CoarseTerrainTileCache {
         final LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = createMemoryShards();
     }
     private static volatile CacheState state = new CacheState();
-    private static final AtomicLong TIMING_MEMORY_HITS = new AtomicLong();
-    private static final AtomicLong TIMING_DISK_HITS = new AtomicLong();
-    private static final AtomicLong TIMING_SAMPLED = new AtomicLong();
-    private static final AtomicLong TIMING_IN_FLIGHT_WAITS = new AtomicLong();
-    private static final AtomicLong TIMING_IN_FLIGHT_TIMEOUTS = new AtomicLong();
-    private static final AtomicLong TIMING_IN_FLIGHT_TAKEOVERS = new AtomicLong();
-    private static final AtomicLong TIMING_DUPLICATE_LOADS = new AtomicLong();
-    private static final AtomicLong TIMING_DISK_LOAD_NANOS = new AtomicLong();
-    private static final AtomicLong TIMING_SAMPLE_NANOS = new AtomicLong();
-    private static final AtomicLong TIMING_SAVE_NANOS = new AtomicLong();
     private static final ThreadLocal<java.util.Set<CoarseTerrainTileKey>> OWNED_KEYS =
             ThreadLocal.withInitial(java.util.HashSet::new);
 
@@ -86,24 +76,24 @@ public final class CoarseTerrainTileCache {
     }
 
     public static TimingSnapshot timingSnapshot() {
-        return new TimingSnapshot(
-                TIMING_MEMORY_HITS.get(), TIMING_DISK_HITS.get(), TIMING_SAMPLED.get(),
-                TIMING_IN_FLIGHT_WAITS.get(), TIMING_IN_FLIGHT_TIMEOUTS.get(),
-                TIMING_IN_FLIGHT_TAKEOVERS.get(), TIMING_DUPLICATE_LOADS.get(),
-                TIMING_DISK_LOAD_NANOS.get(), TIMING_SAMPLE_NANOS.get(), TIMING_SAVE_NANOS.get());
+        return TileLoadTiming.TOTAL.cacheSnapshot();
     }
 
     public static CoarseTerrainTile getOrLoad(ServerLevel level, CoarseTerrainTileKey key) {
+        return getOrLoad(level, key, TileLoadTiming.TOTAL);
+    }
+
+    static CoarseTerrainTile getOrLoad(ServerLevel level, CoarseTerrainTileKey key, TileLoadTiming timing) {
         if (level == null || key == null) return null;
 
         CacheState request = state;
         CoarseTerrainTile cached = getMemory(request, key);
         if (cached != null) {
-            TIMING_MEMORY_HITS.incrementAndGet();
+            timing.increment(Metric.MEMORY_HITS);
             SamplingTelemetry.recordTileMemoryHit();
             return cached;
         }
-        return coordinateInFlight(request, key, () -> loadOrSample(request, level, key));
+        return coordinateInFlight(request, key, timing, () -> loadOrSample(request, level, key, timing));
     }
 
     /** 只读核对首轮视图。必须按本轮走廊列出所需瓦片，首轮加载不全也要重试。 */
@@ -161,11 +151,11 @@ public final class CoarseTerrainTileCache {
     /** 同键请求共享结果，轮询检查取消和世界换代，只有失去执行线程的认领才允许接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
-        return coordinateInFlight(state, key, loader);
+        return coordinateInFlight(state, key, TileLoadTiming.TOTAL, loader);
     }
 
     private static CoarseTerrainTile coordinateInFlight(CacheState request, CoarseTerrainTileKey key,
-                                                       Supplier<CoarseTerrainTile> loader) {
+            TileLoadTiming timing, Supplier<CoarseTerrainTile> loader) {
         ensureCurrentGeneration(request);
         CompletableFuture<CoarseTerrainTile> future = new CompletableFuture<>();
         PendingLoad pending = new PendingLoad(Thread.currentThread(), future);
@@ -173,14 +163,14 @@ public final class CoarseTerrainTileCache {
         while (true) {
             PendingLoad existing = request.inFlight.putIfAbsent(key, pending);
             if (existing == null) {
-                if (takeover) TIMING_IN_FLIGHT_TAKEOVERS.incrementAndGet();
+                if (takeover) timing.increment(Metric.IN_FLIGHT_TAKEOVERS);
                 break;
             }
             if (OWNED_KEYS.get().contains(key)) {
                 // 同线程递归会等待自己的future，应立即失败。
                 throw new IllegalStateException("recursive coarse tile request on the same thread: " + key);
             }
-            AwaitResult awaited = awaitExisting(request, key, existing);
+            AwaitResult awaited = awaitExisting(request, key, existing, timing);
             switch (awaited.outcome()) {
                 case COMPLETED:
                     return awaited.tile();
@@ -196,7 +186,7 @@ public final class CoarseTerrainTileCache {
         try {
             ensureCurrentGeneration(request);
             if (beginLoader(request, key) > 1) {
-                TIMING_DUPLICATE_LOADS.incrementAndGet();
+                timing.increment(Metric.DUPLICATE_LOADS);
             }
             loaderStarted = true;
             CoarseTerrainTile loaded = loader.get();
@@ -219,8 +209,8 @@ public final class CoarseTerrainTileCache {
     }
 
     private static AwaitResult awaitExisting(CacheState request, CoarseTerrainTileKey key,
-                                             PendingLoad existing) {
-        TIMING_IN_FLIGHT_WAITS.incrementAndGet();
+                                             PendingLoad existing, TileLoadTiming timing) {
+        timing.increment(Metric.IN_FLIGHT_WAITS);
         long timeoutMs = inFlightTimeoutMs();
         while (true) {
             ensureCurrentGeneration(request);
@@ -231,7 +221,7 @@ public final class CoarseTerrainTileCache {
                 ensureCurrentGeneration(request);
                 return new AwaitResult(AwaitOutcome.COMPLETED, tile);
             } catch (TimeoutException timedOut) {
-                TIMING_IN_FLIGHT_TIMEOUTS.incrementAndGet();
+                timing.increment(Metric.IN_FLIGHT_TIMEOUTS);
                 // 只结束当前连接的等待，其他连接仍共享原加载者及其结果。
                 if (ConnectionRecoveryBudget.tileWaitNanos() <= 0L) {
                     RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
@@ -293,32 +283,38 @@ public final class CoarseTerrainTileCache {
         return shards[Math.floorMod(key.hashCode(), shards.length)];
     }
 
-    private static CoarseTerrainTile loadOrSample(CacheState request, ServerLevel level, CoarseTerrainTileKey key) {
+    private static CoarseTerrainTile loadOrSample(CacheState request, ServerLevel level, CoarseTerrainTileKey key,
+                                                  TileLoadTiming timing) {
         ensureCurrentGeneration(request);
         CoarseTerrainTile cached = getMemory(request, key);
-        if (cached != null) return cached;
+        if (cached != null) {
+            // 另一请求可能恰好在本线程查内存和取得加载权的间隙发布了瓦片。
+            timing.increment(Metric.MEMORY_HITS);
+            SamplingTelemetry.recordTileMemoryHit();
+            return cached;
+        }
 
         long diskStartedAt = System.nanoTime();
         CoarseTerrainTile stored = CoarseTerrainTileFileStorage.loadTile(level, key);
-        TIMING_DISK_LOAD_NANOS.addAndGet(System.nanoTime() - diskStartedAt);
+        timing.add(Metric.DISK_LOAD_NANOS, System.nanoTime() - diskStartedAt);
         if (stored != null) {
             ensureCurrentGeneration(request);
-            TIMING_DISK_HITS.incrementAndGet();
+            timing.increment(Metric.DISK_HITS);
             SamplingTelemetry.recordTileDiskHit();
             putMemory(request, key, stored);
             return stored;
         }
 
         long sampleStartedAt = System.nanoTime();
-        CoarseTerrainTile sampled = CoarseTerrainTileSampler.sample(level, key);
-        TIMING_SAMPLE_NANOS.addAndGet(System.nanoTime() - sampleStartedAt);
+        CoarseTerrainTile sampled = CoarseTerrainTileSampler.sample(level, key, timing);
+        timing.add(Metric.SAMPLE_NANOS, System.nanoTime() - sampleStartedAt);
         if (sampled != null) {
             ensureCurrentGeneration(request);
-            TIMING_SAMPLED.incrementAndGet();
+            timing.increment(Metric.SAMPLED);
             SamplingTelemetry.recordTileSampled();
             long saveStartedAt = System.nanoTime();
             CoarseTerrainTileFileStorage.saveTile(level, sampled);
-            TIMING_SAVE_NANOS.addAndGet(System.nanoTime() - saveStartedAt);
+            timing.add(Metric.SAVE_NANOS, System.nanoTime() - saveStartedAt);
             putMemory(request, key, sampled);
         }
         return sampled;

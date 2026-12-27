@@ -101,7 +101,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
         executorMethod.setAccessible(true);
         var submit = CoarseTerrainRegionSampler.class.getDeclaredMethod("submitLoad",
                 java.util.concurrent.BlockingQueue.class, java.util.concurrent.ThreadPoolExecutor.class,
-                net.minecraft.server.level.ServerLevel.class, CoarseTerrainTileKey.class, boolean.class);
+                CoarseTerrainRegionSampler.TileRequest.class, CoarseTerrainTileKey.class);
         submit.setAccessible(true);
         var completion = new java.util.concurrent.LinkedBlockingQueue<Future<?>>();
         var started = new CountDownLatch(1);
@@ -115,7 +115,8 @@ final class CoarseTerrainTileCacheConcurrencyTest {
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            var pending = (Future<?>) submit.invoke(null, completion, executor, null, key(50), false);
+            var pending = (Future<?>) submit.invoke(null, completion, executor,
+                    new CoarseTerrainRegionSampler.TileRequest(null, false, new TileLoadTiming()), key(50));
             net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStopping();
             CoarseTerrainRegionSampler.shutdown();
             assertSame(pending, completion.poll(5, TimeUnit.SECONDS), "取消也必须唤醒等待完成队列的父任务");
@@ -149,6 +150,43 @@ final class CoarseTerrainTileCacheConcurrencyTest {
         return new CoarseTerrainTile(key, 63, 1, 1,
                 new short[]{surface}, new short[]{(short) (surface - 4)},
                 new byte[]{0});
+    }
+
+    @Test
+    void overlappingRegionsChargeOnlyTheOwnerForSamplingAndOnlyTheFollowerForWaiting() throws Exception {
+        var state = CoarseTerrainTileCache.class.getDeclaredField("state");
+        state.setAccessible(true);
+        var coordinate = CoarseTerrainTileCache.class.getDeclaredMethod("coordinateInFlight", state.getType(),
+                CoarseTerrainTileKey.class, TileLoadTiming.class, java.util.function.Supplier.class);
+        coordinate.setAccessible(true);
+        var shared = key(412);
+        var owner = new TileLoadTiming();
+        var follower = new TileLoadTiming();
+        var first = new CountDownLatch(1);
+        var before = CoarseTerrainTileCache.timingSnapshot();
+        java.util.function.Supplier<CoarseTerrainTile> loader = () -> {
+            first.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (follower.cacheSnapshot().inFlightWaits() == 0 && System.nanoTime() < deadline) {
+                java.util.concurrent.locks.LockSupport.parkNanos(100_000L);
+            }
+            owner.increment(TileLoadTiming.Metric.SAMPLED);
+            owner.add(TileLoadTiming.Metric.BIOME_NANOS, 51);
+            return tile(shared, (short) 70);
+        };
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var result = executor.submit(() -> coordinate.invoke(null, state.get(null), shared, owner, loader));
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            var other = coordinate.invoke(null, state.get(null), shared, follower, loader);
+            assertSame(result.get(5, TimeUnit.SECONDS), other);
+        }
+        assertEquals(1, owner.cacheSnapshot().sampled());
+        assertEquals(0, owner.cacheSnapshot().inFlightWaits());
+        assertEquals(1, follower.cacheSnapshot().inFlightWaits());
+        assertEquals(0, follower.cacheSnapshot().sampled());
+        assertEquals(51, owner.samplerSnapshot().biomeNanos());
+        assertEquals(0, follower.samplerSnapshot().biomeNanos());
+        assertEquals(1, CoarseTerrainTileCache.timingSnapshot().minus(before).sampled());
     }
 
     @Test

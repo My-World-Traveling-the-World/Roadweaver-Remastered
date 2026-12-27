@@ -101,6 +101,27 @@ final class InitialBandHandoffTest {
     }
 
     @Test
+    void aMissingEndpointOnRecaptureWithdrawsTheDraftBeforeLandingSelection() {
+        var tile = tile(0);
+        var bounds = CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4);
+        var terrain = new CoarseTerrainRegion(bounds, 63, Map.of(tile.key(), tile));
+        var north = tile(-1);
+        var partial = new CoarseTerrainRegion(bounds, 63, Map.of(north.key(), north));
+        var memo = new InitialBandSolveReuse();
+        assertNotNull(pass(memo, false, terrain, () -> List.of(START, END)));
+        assertNotNull(memo.capturedTerrain(List.of(EDGE), "step4"));
+        var trace = new InitialBandSolveReuse.Trace();
+        var grid = new PathfindingCostConfig().withPathGridStep(4);
+        var missing = partial.new MissingTiles(6);
+        var failed = RawPathSearch.measure(() -> memo.inPass(false, partial, partial.solveTerrain(), "step4", trace,
+                () -> RawPathSearch.find(null, EDGE, grid, null, partial)), missing);
+        assertNull(failed.path());
+        assertEquals(InitialBandSolveReuse.Decision.NO_ENDPOINT, trace.decision());
+        assertEquals(1, missing.size());
+        assertNull(pass(memo, true, terrain, () -> null));
+    }
+
+    @Test
     void replayTransfersTheSameFirstSixMissingTilesAsARerunOnAnotherWorker() {
         var tile = tile(0);
         var bounds = CoarseRegionBounds.aligned(DIMENSION, -64, -64, 96, 96, 4);
@@ -277,6 +298,11 @@ final class InitialBandHandoffTest {
             assertEquals(InitialBandSolveReuse.Decision.RECHECK_LANDINGS, replay.trace.decision());
             assertEquals(1, replay.trace.reusedLandings());
             assertEquals(List.of(gate), replay.searched);
+            var recapture = new Attempt();
+            assertEquals(result, recapture.run(false, false, 64));
+            assertEquals(0, recapture.trace.searches());
+            assertEquals(2, recapture.trace.reusedLandings());
+            assertEquals(replay.missing.keys(), recapture.missing.keys());
             var anotherWave = new Attempt();
             assertEquals(result, anotherWave.run(true, false, 64));
             assertTrue(anotherWave.searched.isEmpty(), "复核中已经完成的村口也应交给后续波次");

@@ -369,7 +369,7 @@ public final class SnapshotOrchestrator {
                 SamplingTelemetry.setPlanningStartPlan(
                         preparation.uniqueStarts().size(), "loading_road_corridor_structure_starts");
             }
-            var timing = PrepareTiming.forStructureSets(null);
+            var timing = PrepareTiming.forStructureSets(null, InitialGenManager.isActive());
             var resolution = PreparedStartResolver.resolvePreparedStartsAsync(
                     level, preparation.uniqueStarts(), trackInitialProgress, role, timing);
             return TaskFutures.compose(resolution, resolvedStarts -> {

@@ -14,6 +14,10 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.Field;
 import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.QuantizedSlope;
@@ -76,6 +80,68 @@ final class CoarseRouteHandoffTest {
         assertEquals(section, improved.path().subList(6, 11));
         assertEquals(points.subList(11, points.size()), improved.path().subList(11, points.size()));
         assertSame(route, PlannedRoute.alternativesOf(improved.path()).getFirst());
+    }
+
+    @Test void aConcentratedGradeDeficitRefinesOnlyTheAffectedStationsInBothDirections() {
+        var terrain = ridgeTerrain();
+        var config = config().withPathGridStep(4);
+        var line = IntStream.rangeClosed(0, 64)
+                .mapToObj(i -> new BlockPos(256 + i * 8, i == 32 ? 84 : 64, 512)).toList();
+        var modes = java.util.Collections.nCopies(line.size(), PlannedRoute.Mode.ROAD);
+        for (var points : List.of(line, line.reversed())) {
+            var otherGate = new PlannedRoute(List.of(points.getFirst().north(), points.getLast().north()),
+                    java.util.Collections.nCopies(2, PlannedRoute.Mode.ROAD));
+            var road = (PlannedRoute) new PlannedRoute(points, modes).withAlternatives(List.of(otherGate));
+            var edge = new StructureConnection(road.getFirst(), road.getLast());
+            var sketch = CoarseTerrainProfilePlanner.applyHeightAwareModes(road, terrain, config, null).sketch();
+            assertEquals(32, sketch.firstWorst());
+            assertEquals(32, sketch.lastWorst());
+            assertTrue(sketch.gradeDeficit() > 0 && sketch.gradeDeficit() < 12);
+            var first = new RawPathSearch.Draft(road, sketch.gradeDeficit());
+            var window = CoarseFrontierRetry.Window.grade(road, sketch, 256);
+            assertNotNull(window);
+            assertTrue(window.first() > 0 && window.last() < road.size() - 1);
+            var improved = CoarseFrontierRetry.tryGradeSplice(null, edge, config, null, first, terrain, 256);
+            assertEquals(0, improved.deficit());
+            assertEquals(road.subList(0, window.first() + 1), improved.path().subList(0, window.first() + 1));
+            int suffix = road.size() - window.last();
+            int end = improved.path().size();
+            assertEquals(road.subList(window.last(), road.size()), improved.path().subList(end - suffix, end));
+            assertEquals(List.of(road, otherGate), PlannedRoute.alternativesOf(improved.path()));
+        }
+    }
+
+    @Test void clippedOrScatteredGradeRepairsHandBackTheFirstDraftForWideSearch() {
+        var terrain = ridgeTerrain();
+        var config = config().withPathGridStep(4);
+        var line = IntStream.rangeClosed(0, 64)
+                .mapToObj(i -> new BlockPos(256 + i * 8, i == 32 ? 84 : 64, 512)).toList();
+        var road = new PlannedRoute(line, java.util.Collections.nCopies(line.size(), PlannedRoute.Mode.ROAD));
+        var edge = new StructureConnection(line.getFirst(), line.getLast());
+        var sketch = CoarseTerrainProfilePlanner.applyHeightAwareModes(road, terrain, config, null).sketch();
+        var first = new RawPathSearch.Draft(road, sketch.gradeDeficit());
+        var clipped = terrain.slice(0, 508, 1020, 516);
+        assertTrue(CoarseFrontierRetry.touchesBoundary(line, clipped, 4));
+        assertSame(first, CoarseFrontierRetry.tryGradeSplice(null, edge, config, null, first, clipped, 256));
+        var missingEnd = terrain.slice(0, 0, 640, 1020);
+        assertSame(first, CoarseFrontierRetry.tryGradeSplice(null, edge, config, null, first, missingEnd, 256));
+        var scattered = new CoarseRouteSketch(sketch.modes(), sketch.heights(), 6, null, 4, 59);
+        assertNull(CoarseFrontierRetry.Window.grade(road, scattered, 256));
+        var unchanged = new PlannedRoute(line.subList(28, 37), java.util.Collections.nCopies(9, PlannedRoute.Mode.ROAD));
+        assertSame(first, CoarseFrontierRetry.merge(first, road, new RawPathSearch.Draft(unchanged, 0),
+                new CoarseFrontierRetry.Window(28, 36), terrain, config, null));
+    }
+
+    private static CoarseTerrainRegion ridgeTerrain() {
+        var dimension = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var key = CoarseTerrainTileKey.forBlock(dimension, 0, 0, 4, 64);
+        var heights = new short[key.sampleWidth() * key.sampleHeight()];
+        java.util.Arrays.fill(heights, (short) 64);
+        heights[128 * key.sampleWidth() + 128] = 84;
+        var tile = new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(),
+                heights, heights.clone(), new byte[heights.length]);
+        return new CoarseTerrainRegion(CoarseRegionBounds.aligned(dimension, 0, 0, 1020, 1020, 4),
+                63, java.util.Map.of(key, tile));
     }
 
     @Test void shelfChecksInteriorColumnsAndKeepsTheOpenCutLimit() {

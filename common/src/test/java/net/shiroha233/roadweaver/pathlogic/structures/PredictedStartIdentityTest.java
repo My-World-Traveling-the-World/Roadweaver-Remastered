@@ -60,6 +60,36 @@ class PredictedStartIdentityTest {
                 new AvoidanceStructureCandidate(new ChunkPos(start.x + 1, start.z), candidate.structureSet()), scope));
     }
 
+    @Test void diagonalChunksStayDistinctInBothPredictionAndPreparedIndexes() {
+        var set = holder(placement(0, 0));
+        var predictions = new java.util.HashSet<Integer>();
+        var prepared = new java.util.HashSet<Integer>();
+        for (int i = -512; i < 512; i++) {
+            long chunk = ChunkPos.asLong(i, i);
+            predictions.add(new PredictedCandidateKey(chunk, set).hashCode());
+            var key = new PreparedStartKey("test:diagonal", SEED, chunk, StructureFileStorage.SOURCE_PREDICTED, set);
+            prepared.add(key.hashCode());
+            assertEquals(key, new PreparedStartKey(key.dimension(), SEED, chunk, key.source(), set));
+        }
+        assertTrue(predictions.size() > 1000);
+        assertTrue(prepared.size() > 1000);
+    }
+
+    @Test void onlyVerifiedVanillaTilePlacementsSkipTheSecondPlacementCheck() {
+        var checked = new LinkedHashSet<PreparedStartKey>();
+        var vanilla = holder(placement(0, 0));
+        var origin = new ChunkPos(8, -10);
+        var custom = new RandomSpreadStructurePlacement(32, 8, RandomSpreadType.LINEAR, 181) {};
+        PathCorridorBuilder.collectPredictedStarts("minecraft:overworld", SEED, List.of(
+                new AvoidanceStructureCandidate(origin, vanilla),
+                new AvoidanceStructureCandidate(origin, holder(custom))), checked);
+        assertEquals(List.of(true, false), checked.stream().map(PreparedStartResolver::placementCheckedInTile).toList());
+        assertFalse(PreparedStartResolver.placementCheckedInTile(new PreparedStartKey("test:manual", SEED,
+                origin.toLong(), StructureFileStorage.SOURCE_MANUAL, vanilla)));
+        assertFalse(PreparedStartResolver.placementCheckedInTile(new PreparedStartKey("test:unknown", SEED,
+                origin.toLong(), StructureFileStorage.SOURCE_PREDICTED, null)));
+    }
+
     @Test void exactLookupUsesTheTrueStartAndKeepsDifferentSetsSeparate() {
         var placement = placement(16, -16);
         var start = placement.getPotentialStructureChunk(SEED, -64, -96);

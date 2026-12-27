@@ -15,6 +15,14 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 record PredictedCandidateKey(long chunkKey, Holder<StructureSet> structureSet) {
+    static int identityHash(long chunkKey, Holder<StructureSet> set) {
+        int position = (int) it.unimi.dsi.fastutil.HashCommon.murmurHash3(chunkKey);
+        return 31 * position + java.util.Objects.hashCode(set);
+    }
+
+    @Override public int hashCode() {
+        return identityHash(chunkKey, structureSet);
+    }
 }
 
 record ChunkRequestKey(String dimension, long seed, long chunkKey, ChunkStatus status) {

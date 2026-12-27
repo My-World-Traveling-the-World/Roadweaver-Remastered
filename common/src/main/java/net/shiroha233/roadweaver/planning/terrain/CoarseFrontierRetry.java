@@ -1,4 +1,4 @@
-/* 文件职责：只替换首稿靠近新采样瓦片的路段，沿用窗口外的站位和施工模式。 */
+/* 文件职责：局部重搜首稿的缺坡段或补采瓦片附近的路段，沿用窗口外的站位和施工模式。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import java.util.ArrayList;
@@ -42,12 +42,39 @@ final class CoarseFrontierRetry {
         tiles = tiles.stream().filter(tile -> terrain.contains(tile.minBlockX(), tile.minBlockZ())).toList();
         var window = Window.near(road, tiles, margin);
         if (window == null) return draft;
+        return searchWindow(level, edge, config, cache, draft, terrain, road, window, tiles, margin,
+                StreamsReflowingCompat.openSession(level));
+    }
+
+    /** 四向已比完且没有缺片时，先使用现有瓦片加密冲突段。无法重现同一缺坡的首稿交回整路入口。 */
+    static RawPathSearch.Draft tryGradeSplice(ServerLevel level, StructureConnection edge, PathfindingCostConfig config,
+            TerrainSamplingCache cache, RawPathSearch.Draft draft, CoarseTerrainRegion terrain, int margin) {
+        if (!(draft.path() instanceof PlannedRoute road) || road.size() < 4) return draft;
+        for (var point : road) {
+            if (!terrain.contains(point.getX(), point.getZ())) return draft;
+        }
+        var rivers = StreamsReflowingCompat.openSession(level);
+        var sketch = CoarseTerrainProfilePlanner.applyHeightAwareModes(road, terrain, config, rivers).sketch();
+        if (rivers.isFailed() || sketch.gradeDeficit() != draft.deficit()) return draft;
+        var window = Window.grade(road, sketch, margin);
+        if (window == null) return draft;
+        return searchWindow(level, edge, config, cache, draft, terrain, road, window, List.of(), margin, rivers);
+    }
+
+    private static RawPathSearch.Draft searchWindow(ServerLevel level, StructureConnection edge,
+            PathfindingCostConfig config, TerrainSamplingCache cache, RawPathSearch.Draft draft,
+            CoarseTerrainRegion terrain, PlannedRoute road, Window window, List<CoarseTerrainTileKey> tiles,
+            int margin, StreamsReflowingCompat.SamplingSession rivers) {
         long started = System.nanoTime();
-        var bounds = Bounds.around(road.subList(window.first(), window.last() + 1), margin, terrain.step());
+        var from = road.get(window.first());
+        var to = road.get(window.last());
+        boolean gradeRetry = tiles.isEmpty();
+        var bounds = gradeRetry ? Bounds.around(List.of(from, to), margin, terrain.step())
+                : Bounds.around(road.subList(window.first(), window.last() + 1), margin, terrain.step());
         var clipped = terrain.slice(bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ());
         try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, edge, 0)) {
-            int step = terrain.step();
-            var local = config.forCoarseRetry(step, step, margin);
+            int step = gradeRetry ? config.effectivePathGridStep() : terrain.step();
+            var local = config.forCoarseRetry(terrain.step(), step, margin);
             var ban = local.corridorBan();
             if (ban == null) ban = CorridorBan.NONE;
             var fromVillage = ObstacleJudge.activeVillageApproachBox(edge, true);
@@ -55,26 +82,45 @@ final class CoarseFrontierRetry {
             if (fromVillage != null) ban = ban.withVillageBox(fromVillage);
             if (toVillage != null) ban = ban.withVillageBox(toVillage);
             local.setCorridorBan(ban);
-            var from = road.get(window.first());
-            var to = road.get(window.last());
             var section = new StructureConnection(from, to, edge.status());
+            // 原村口的准确标高必须参与接坡，不能搜完以后才把粗地面抬回村口。湿口沿用原水深。
+            var field = gradeRetry ? window.lockEnds(road, clipped) : clipped;
+            var missing = clipped.new MissingTiles(1);
             var replacement = RouteProfileTendency.evaluate(section, () ->
-                    RawPathSearch.measure(() -> RawPathSearch.find(level,
-                            section, local, cache, clipped, 0, edge))).result();
-            var result = merge(draft, road, replacement, window, terrain, local,
-                    StreamsReflowingCompat.openSession(level));
-            LOGGER.info("【补片后沿用首稿并局部补搜】 [ROAD-COARSE-FRONTIER] from={} to={} stations={}..{}/{} tiles={} "
-                            + "initialDeficit={} expandedDeficit={} accepted={} elapsedMs={}",
-                    edge.from(), edge.to(), window.first(), window.last(), road.size(), tiles,
+                    RawPathSearch.measure(() -> gradeRetry
+                            ? RawPathSearch.previewSplice(level, section, local, cache, field, rivers)
+                            : RawPathSearch.find(level, section, local, cache, field, 0, edge), missing)).result();
+            TaskFailures.throwIfInterrupted();
+            var result = gradeRetry && (missing.size() > 0 || touchesBoundary(replacement.path(), clipped, step))
+                    ? rejected(draft, "frontier")
+                    : merge(draft, road, replacement, window, terrain, local, rivers);
+            if (gradeRetry && result != draft && rivers.planningEvidence() == null) return rejected(draft, "water_unknown");
+            LOGGER.info("【粗稿局部补搜】 [ROAD-COARSE-FRONTIER] from={} to={} stations={}..{}/{} tiles={} "
+                            + "gridStep={} searchPadding={} initialDeficit={} expandedDeficit={} accepted={} elapsedMs={}",
+                    edge.from(), edge.to(), window.first(), window.last(), road.size(), tiles, step, margin,
                     draft.deficit(), result.deficit(), result != draft, (System.nanoTime() - started) / 1_000_000L);
             return result;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
-            LOGGER.warn("【补片局部重搜失败，保留首稿】 from={} to={}", edge.from(), edge.to(), failure);
+            LOGGER.warn("【局部重搜失败，保留首稿】 from={} to={}", edge.from(), edge.to(), failure);
             return draft;
         } finally {
             clipped.dispose();
         }
+    }
+
+    /** 留出一个网格及完整路幅，避免把贴着裁剪边或空瓦片的局部候选当成收敛结果。 */
+    static boolean touchesBoundary(List<BlockPos> path, PathTerrainField terrain, int step) {
+        if (path == null || path.size() < 2) return true;
+        int guard = Math.max(1, step) + ObstacleJudge.planningRoadRadius();
+        for (var point : path) {
+            for (int dx = -guard; dx <= guard; dx += guard) {
+                for (int dz = -guard; dz <= guard; dz += guard) {
+                    if (!terrain.contains(point.getX() + dx, point.getZ() + dz)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     static RawPathSearch.Draft merge(RawPathSearch.Draft draft, PlannedRoute road,
@@ -113,7 +159,7 @@ final class CoarseFrontierRetry {
     }
 
     private static RawPathSearch.Draft rejected(RawPathSearch.Draft draft, String reason) {
-        LOGGER.info("【补片局部草稿保留原线路】 [ROAD-COARSE-FRONTIER] reason={}", reason);
+        LOGGER.info("【局部草稿保留原线路】 [ROAD-COARSE-FRONTIER] reason={}", reason);
         return draft;
     }
 
@@ -125,6 +171,12 @@ final class CoarseFrontierRetry {
     }
 
     record Window(int first, int last) {
+        PathTerrainField lockEnds(PlannedRoute road, PathTerrainField terrain) {
+            var from = first == 0 && road.modeAt(first) == PlannedRoute.Mode.ROAD ? road.get(first) : null;
+            var to = last == road.size() - 1 && road.modeAt(last) == PlannedRoute.Mode.ROAD ? road.get(last) : null;
+            return from == null && to == null ? terrain : new ConfirmedLandingTerrain(terrain, from, to);
+        }
+
         static Window near(PlannedRoute path, List<CoarseTerrainTileKey> tiles, int margin) {
             int first = path.size(), last = -1;
             for (int i = 0; i < path.size(); i++) {
@@ -137,6 +189,35 @@ final class CoarseFrontierRetry {
                 }
             }
             if (last < 0) return null;
+            return withRoadEnds(path, first, last);
+        }
+
+        static Window grade(PlannedRoute path, CoarseRouteSketch sketch, int margin) {
+            int first = sketch.firstWorst(), last = sketch.lastWorst();
+            if (first < 0 || last < first) return null;
+            // 端点不能只修最后一个陡格，须包含限制它的低点。两侧各留出补足高差的最短行程。
+            if (sketch.climb() != null && sketch.climb().missingHeight() == sketch.gradeDeficit()) {
+                first = Math.min(first, sketch.climb().limiting());
+                last = Math.max(last, sketch.climb().limiting());
+            }
+            double run = sketch.gradeDeficit() / CoarseHeightAwarePlanner.maxGradeFraction();
+            for (double rest = run; first > 0 && rest > 0; first--) {
+                rest -= CoarseRouteSketch.gradeDistance(path.get(first - 1), path.get(first), false);
+            }
+            for (double rest = run; last + 1 < path.size() && rest > 0; last++) {
+                rest -= CoarseRouteSketch.gradeDistance(path.get(last), path.get(last + 1), false);
+            }
+            var window = withRoadEnds(path, first, last);
+            if (window == null) return null;
+            double length = 0;
+            for (int i = window.first() + 1; i <= window.last(); i++) {
+                length += CoarseRouteSketch.gradeDistance(path.get(i - 1), path.get(i), true);
+                if (length > margin) return null;
+            }
+            return window;
+        }
+
+        private static Window withRoadEnds(PlannedRoute path, int first, int last) {
             first = Math.max(0, first - 1);
             last = Math.min(path.size() - 1, last + 1);
             // 跨越接边要留在普通地表站。多片覆盖全线时交回原整路重搜入口。

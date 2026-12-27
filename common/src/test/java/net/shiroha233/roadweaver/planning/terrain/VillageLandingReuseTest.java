@@ -41,14 +41,31 @@ final class VillageLandingReuseTest {
         int searches = run.searches.get(), samples = run.samples.get();
         assertEquals(4, run.faces.size(), "四方向先参加平面质量比较");
         assertEquals(first, run.find(true));
+        assertEquals(first, run.find(false));
         assertEquals(first, run.find(true));
         assertEquals(1, run.comparisons.get());
         assertEquals(searches, run.searches.get(), "已比较的平面稿与正式恢复共用求解结果");
-        assertEquals(3 * samples, run.samples.get(), "每批核对所有参与比较的准确列");
-        assertEquals(2, run.memo.draftHits());
+        assertEquals(4 * samples, run.samples.get(), "每批核对所有参与比较的准确列");
+        assertEquals(3, run.memo.draftHits());
         assertFalse(run.memo.retainedInputsMatch(run.edge.from(), run.edge.to(), run.protection, 1,
                 ignored -> true, run.terrain),
                 "缺少村界精采入口的整批预筛不能直接跳过村口核对");
+    }
+
+    @Test void recaptureReconsidersAllEntrancesWhenAUsedColumnChanges() {
+        var run = new Run();
+        var route = run.find(false);
+        int searches = run.searches.get();
+        run.height = 68;
+        var side = run.find(false);
+        assertNotEquals(route.getFirst().atY(68), side.getFirst());
+        assertEquals(2 * searches, run.searches.get());
+        run.wet = true;
+        var drySide = run.find(false);
+        assertNotEquals(run.direct, drySide.getFirst().atY(0));
+        assertEquals(drySide, run.find(true));
+        assertEquals(3 * searches, run.searches.get());
+        assertEquals(1, run.memo.draftHits());
     }
 
     @Test void expiredRecoveryStillComparesTheOtherVillageFacesAndReusesTheSelectedDraft() throws Exception {

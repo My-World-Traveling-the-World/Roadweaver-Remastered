@@ -41,7 +41,8 @@ final class RoadRouteQualityImprover {
                 .mapToObj(index -> source.get(index).middlePos().atY(original.targetY().get(index))).toList();
         var blocked = blockedStations(original);
         var choices = shortcuts(profile, blocked);
-        var originalQuality = SawtoothMetric.measure(profile, 2);
+        if (choices.isEmpty()) return original;
+        int originalFlips = SawtoothMetric.countFlips(profile, 2);
         var seen = new HashSet<List<BlockPos>>();
         int tried = 0;
         int[] sampled = new int[MAX_WINDOW_MULTIPLE + 1];
@@ -69,26 +70,34 @@ final class RoadRouteQualityImprover {
             var frozen = List.copyOf(candidate);
             if (!seen.add(frozen)) continue;
             // 接缝也计入整路摆动，局部拉直不能让其余路段出现更多反向变化。
-            var candidateQuality = SawtoothMetric.measure(frozen, 2);
-            if (candidateQuality.flips() > originalQuality.flips()) {
+            int candidateFlips = SawtoothMetric.countFlips(frozen, 2);
+            if (candidateFlips > originalFlips) {
                 Road.LOGGER.info("【局部拉直增加整路反转，继续其它窗口】 [ROAD-QUALITY-CANDIDATE] owners={}->{} window={}..{} originalFlips={} candidateFlips={} result=quality_rejected",
                         original.ownerA2dKey(), original.ownerB2dKey(), choice.first(), choice.last(),
-                        originalQuality.flips(), candidateQuality.flips());
+                        originalFlips, candidateFlips);
                 continue;
             }
             tried++;
+            long started = System.nanoTime();
+            long rebuiltAt = 0;
             try {
                 var rebuilt = rebuild.apply(frozen);
+                rebuiltAt = System.nanoTime();
                 boolean accepted = rebuilt != null && validate.test(rebuilt);
-                Road.LOGGER.info("【局部拉直候选经施工规则复验】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} savedLength={} result={}",
+                String result = accepted ? "accepted" : "validation_rejected";
+                Road.LOGGER.info("【局部拉直候选评估】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} "
+                                + "savedLength={} result={} rebuildUs={} validationUs={}",
                         original.ownerA2dKey(), original.ownerB2dKey(), tried, choice.first(), choice.last(),
-                        choice.savedLength(), accepted ? "accepted" : "validation_rejected");
+                        choice.savedLength(), rebuilt == null ? "rebuild_rejected" : result,
+                        (rebuiltAt - started) / 1_000L, rebuilt == null ? 0 : (System.nanoTime() - rebuiltAt) / 1_000L);
                 if (accepted) return rebuilt;
             } catch (RuntimeException rejected) {
                 TaskFailures.rethrowIfCancelledOrFatal(rejected);
                 // 原定稿已通过验收，质量候选失败仍保留这份可行路线。
-                Road.LOGGER.info("【局部拉直候选评估失败，保留原定稿】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} result=evaluation_rejected cause={}",
-                        original.ownerA2dKey(), original.ownerB2dKey(), tried, choice.first(), choice.last(), rejected.toString());
+                Road.LOGGER.info("【局部拉直候选评估失败，保留原定稿】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} "
+                                + "window={}..{} result=evaluation_rejected stage={} elapsedUs={} cause={}",
+                        original.ownerA2dKey(), original.ownerB2dKey(), tried, choice.first(), choice.last(),
+                        rebuiltAt == 0 ? "rebuild" : "validation", (System.nanoTime() - started) / 1_000L, rejected.toString());
             }
         }
         return original;

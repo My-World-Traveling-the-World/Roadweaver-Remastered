@@ -79,7 +79,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var startup = session.initialBand(request.initialSolvePass());
         // 批次共用地形与配置身份，避免每条连接重扫瓦片和序列化配置。
         String replayInputs = startup == null ? null : replayInputs(request.pathfinding()) + ":" + sampled.verticalSampleStep();
-        var captured = replay && startup != null ? startup.capturedTerrain(connections, replayInputs) : null;
+        var captured = startup == null ? null : startup.capturedTerrain(connections, replayInputs);
         var terrain = captured == null ? sampled
                 : CoarseTerrainTileCache.restoreCoveringView(sampled, captured, corridors, FIRST_RADIUS);
         var terrainIdentity = startup == null ? null : terrain.solveTerrain();
@@ -141,8 +141,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             batch.failed().forEach(session::requireReview);
             batch.timedOut().forEach(session::requireReview);
             batch.finished().forEach((edge, candidate) -> {
-                if (candidate.result().needsWiderSearch()
-                        || progress.checkpoints.get(edge).trace.decision() != InitialBandSolveReuse.Decision.SAVED) {
+                if (candidate.result().needsWiderSearch() || !progress.checkpoints.get(edge).trace.completeDraft()) {
                     session.requireReview(edge);
                 }
             });
@@ -285,10 +284,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         private boolean sealed;
 
         /** 仅完整试过各方向、已有无建筑冲突的施工模式且无缺片时，扩廊才能按剩余额度收口。 */
-        void beginExpansion(RawPathSearch.Draft first, int missingTiles) {
+        boolean beginExpansion(RawPathSearch.Draft first, int missingTiles) {
             expansionBase = missingTiles == 0 && trace.comparedClearLandings()
                     && first.path() instanceof PlannedRoute route && route.size() >= 2 && Double.isFinite(first.deficit())
                     ? route : null;
+            return expansionBase != null;
         }
 
         boolean expansionExpired() {
@@ -403,11 +403,12 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     checkpoint.frontierTiles = missing.size();
                     checkpoint.offer(first, RouteProfileTendency.get(edge));
                 }
-                return capture || !first.needsWiderSearch() ? first : retryWider(first, missing);
+                return capture || !first.needsWiderSearch() ? first : retryWider(first, missing, terrain);
             }
         }
 
-        private RawPathSearch.Draft retryWider(RawPathSearch.Draft first, CoarseTerrainRegion.MissingTiles missing) {
+        private RawPathSearch.Draft retryWider(RawPathSearch.Draft first, CoarseTerrainRegion.MissingTiles missing,
+                CoarseTerrainRegion terrain) {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
             // 已有可精修草稿时，恢复预算耗尽就停止补采和重搜，精修仍可接手。
             if (first.path() != null && !ConnectionRecoveryBudget.hasTime()) return first;
@@ -443,9 +444,16 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                         edge.from(), edge.to(), first.deficit(), missing.size());
                 return first;
             }
+            // 首轮已核对全部村口时，先在原地形上只加密缺坡段。触边、缺片或未改善仍走原宽廊。
+            if (checkpoint != null && checkpoint.beginExpansion(first, missing.size())) {
+                var splice = CoarseFrontierRetry.tryGradeSplice(request.level(), edge, request.pathfinding(),
+                        cache, first, terrain, FIRST_RADIUS);
+                if (splice != first) return splice;
+                TaskFailures.throwIfInterrupted();
+                if (checkpoint.expansionExpired()) return first;
+            }
             var corridor = corridor(edge);
             int step = request.pathfinding().effectivePathGridStep();
-            if (checkpoint != null) checkpoint.beginExpansion(first, missing.size());
             started = System.nanoTime();
             var wide = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), corridor, step, RETRY_RADIUS);
             try {
@@ -481,7 +489,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                             + "expandedDeficit={} accepted={} frontierTiles={} sampling={} gridStep={} searchPadding={} elapsedMs={} diameterDisk=true",
                     edge.from(), edge.to(), first.path() != null, first.deficit(), wider.deficit(), accepted,
                     frontierTiles, sampling, gridStep, searchPadding, elapsedMillis(started));
-            if (accepted) return wider;
+            if (accepted) return checkpoint == null ? wider : checkpoint.retainFirstChoices(wider);
             RouteProfileTendency.set(edge, tendency);
             return first;
         }

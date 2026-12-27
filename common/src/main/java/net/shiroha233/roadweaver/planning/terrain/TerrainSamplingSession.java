@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
+import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 
@@ -27,6 +28,19 @@ public final class TerrainSamplingSession {
     private final AtomicReference<DeferredRouteBatch.Capture> captured = new AtomicReference<>();
     private final Set<StructureConnection> pendingReview = ConcurrentHashMap.newKeySet();
     private final ConnectionRecoveryBudget.Ledger recoveryBudgets = new ConnectionRecoveryBudget.Ledger();
+
+    private final AtomicReference<OriginalColumnReadScope.Batch> columns = new AtomicReference<>();
+
+    /** 前台和后台分批交接。异常或取消同样解绑定，晚结束的旧批次不能清掉新批次。 */
+    public AutoCloseable beginColumnBatch(int worldHeight) {
+        var batch = new OriginalColumnReadScope.Batch(worldHeight);
+        columns.set(batch);
+        return () -> columns.compareAndSet(batch, null);
+    }
+
+    public OriginalColumnReadScope.Batch columnBatch() {
+        return columns.get();
+    }
 
     /** 粗稿、重放和精修使用同一世界会话台账，停服后随采样会话释放。 */
     public ConnectionRecoveryBudget.Ledger recoveryBudgets() {

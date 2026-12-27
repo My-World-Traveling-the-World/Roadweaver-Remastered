@@ -76,6 +76,15 @@ public final class SawtoothMetric {
 
     /** 对任意 XZ 点列测量锯齿程度，横向偏移按每站前后局部弦计算。 */
     public static Result measure(List<BlockPos> points, double gridStep) {
+        return measure(points, gridStep, true);
+    }
+
+    /** 拉直候选只比较反转次数。仍按整路跟踪极值和接缝，省去振幅与腿长排序。 */
+    public static int countFlips(List<BlockPos> points, double gridStep) {
+        return measure(points, gridStep, false).flips();
+    }
+
+    private static Result measure(List<BlockPos> points, double gridStep, boolean includeDistribution) {
         if (points == null) return Result.none("null", 0, 0.0D, 0.0D);
         if (points.size() < 4) return Result.none("too-short", 0, 0.0D, 0.0D);
 
@@ -92,6 +101,7 @@ public final class SawtoothMetric {
         int halfWindow = Math.min(LOCAL_CHORD_HALF_WINDOW, Math.max(2, (n - 1) / 2));
         LateralProfile profile = measureLateralProfile(points, halfWindow);
         List<Integer> extremes = findExtremes(profile, arcPrefix, step);
+        if (!includeDistribution) return Result.none("flips-only", extremes.size(), arc, chord);
         double[] amplitudes = measureAmplitudes(profile);
         double[] legs = measureLegLengths(extremes, arcPrefix);
         return classify(n, arc, chord, step, extremes.size(), amplitudes, legs);
@@ -196,10 +206,13 @@ public final class SawtoothMetric {
 
     private static Result classify(int stationCount, double arc, double chord, double step,
                                    int flips, double[] amplitudes, double[] legs) {
-        double amplitudeP50 = percentile(amplitudes, 0.50D);
-        double amplitudeP95 = percentile(amplitudes, 0.95D);
-        double maxAmplitude = percentile(amplitudes, 1.0D);
-        double legP50 = percentile(legs, 0.50D);
+        // 两份数组均为本次测量独占，所有分位数共用同一排序结果。
+        Arrays.sort(amplitudes);
+        Arrays.sort(legs);
+        double amplitudeP50 = sortedPercentile(amplitudes, 0.50D);
+        double amplitudeP95 = sortedPercentile(amplitudes, 0.95D);
+        double maxAmplitude = sortedPercentile(amplitudes, 1.0D);
+        double legP50 = sortedPercentile(legs, 0.50D);
         double flipsPer100 = flips * 100.0D / (stationCount - 1);
         String reason;
         boolean zigzag;
@@ -221,15 +234,13 @@ public final class SawtoothMetric {
                 legP50, arc, chord, reason);
     }
 
-    private static double percentile(double[] values, double fraction) {
-        if (values == null || values.length == 0) return 0.0D;
-        double[] copy = values.clone();
-        Arrays.sort(copy);
-        double position = fraction * (copy.length - 1);
+    private static double sortedPercentile(double[] values, double fraction) {
+        if (values.length == 0) return 0.0D;
+        double position = fraction * (values.length - 1);
         int lower = (int) Math.floor(position);
         int upper = (int) Math.ceil(position);
-        if (lower == upper) return copy[lower];
+        if (lower == upper) return values[lower];
         double weight = position - lower;
-        return copy[lower] * (1.0D - weight) + copy[upper] * weight;
+        return values[lower] * (1.0D - weight) + values[upper] * weight;
     }
 }

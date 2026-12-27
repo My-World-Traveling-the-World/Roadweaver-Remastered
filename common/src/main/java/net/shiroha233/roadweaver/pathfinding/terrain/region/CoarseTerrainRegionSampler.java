@@ -66,7 +66,8 @@ public final class CoarseTerrainRegionSampler {
     /** 只加载搜索遇到的几个空瓦片，与首轮地形共享已完成的瓦片。 */
     public static CoarseTerrainRegion sampleMissing(ServerLevel level, CoarseTerrainRegion.MissingTiles missing) {
         if (missing.size() == 0) return null;
-        var extra = loadTiles(level, missing.keys(), CoarseTerrainSamplingProgress.NONE);
+        boolean initial = InitialGenManager.isActive() || RuntimeLoadPolicy.isChunkyPreflightActive();
+        var extra = loadRegionTiles(level, missing.keys(), CoarseTerrainSamplingProgress.NONE, initial);
         return extra.isEmpty() ? null : missing.join(extra);
     }
 
@@ -125,15 +126,12 @@ public final class CoarseTerrainRegionSampler {
 
     private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadRegionTiles(ServerLevel level,
             List<CoarseTerrainTileKey> keys, CoarseTerrainSamplingProgress progressSink, boolean initialGeneration) {
-        CoarseTerrainTileCache.TimingSnapshot timingBefore = CoarseTerrainTileCache.timingSnapshot();
-        CoarseTerrainTileSampler.TimingSnapshot samplerTimingBefore = CoarseTerrainTileSampler.timingSnapshot();
+        var request = new TileRequest(level, initialGeneration, new TileLoadTiming());
         long loadStartedAt = System.nanoTime();
-        Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles = loadTiles(level, keys, progressSink);
+        var tiles = loadTiles(request, keys, progressSink);
         long loadNanos = System.nanoTime() - loadStartedAt;
-        CoarseTerrainTileCache.TimingSnapshot timing =
-                CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
-        CoarseTerrainTileSampler.TimingSnapshot samplerTiming =
-                CoarseTerrainTileSampler.timingSnapshot().minus(samplerTimingBefore);
+        var timing = request.timing().cacheSnapshot();
+        var samplerTiming = request.timing().samplerSnapshot();
         LOGGER.info("【粗地形瓦片读取、计算和持久化耗时】 " + "RoadWeaver coarse terrain load timing: phase={} tiles={} resolved={} memoryHits={} diskHits={} sampled={} inFlightWaits={} inFlightTimeouts={} inFlightTakeovers={} duplicateLoads={} diskLoadWorkerMs={} sampleWorkerMs={} persistWorkerMs={} heightBatchWorkerMs={} biomeWorkerMs={} nearWaterWorkerMs={} wallMs={}",
                 initialGeneration ? "initial" : "runtime", keys.size(), tiles.size(),
                 timing.memoryHits(), timing.diskHits(), timing.sampled(),
@@ -236,15 +234,22 @@ public final class CoarseTerrainRegionSampler {
         int maxZ() { return (int) Math.ceil(z + radius); }
     }
 
-    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTiles(ServerLevel level,
+    /** 区域请求和补片各有独立计数，避免并发时把其他路线的耗时也算进来。 */
+    record TileRequest(ServerLevel level, boolean initialGeneration, TileLoadTiming timing) {
+        CoarseTerrainTile load(CoarseTerrainTileKey key) {
+            return CoarseTerrainTileCache.getOrLoad(level, key, timing);
+        }
+    }
+
+    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTiles(TileRequest request,
                                                                           List<CoarseTerrainTileKey> keys,
                                                                           CoarseTerrainSamplingProgress progress) {
         int parallelism = resolveTileLoadParallelism(keys.size());
         // 调用线程已持粗算许可时，子线程再申请同一单位会死锁；改走当前线程串行加载。
         if (parallelism <= 1 || net.shiroha233.roadweaver.runtime.BackgroundCpuWork.isHoldingCoarseUnit()) {
-            return loadTilesSequentially(level, keys, progress);
+            return loadTilesSequentially(request, keys, progress);
         }
-        return loadTilesInParallel(level, keys, parallelism, progress);
+        return loadTilesInParallel(request, keys, parallelism, progress);
     }
 
     private static void logRegionLoad(CoarseRegionBounds bounds,
@@ -316,18 +321,16 @@ public final class CoarseTerrainRegionSampler {
         return Math.multiplyExact(expandedWidth, expandedWidth);
     }
 
-    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTilesSequentially(ServerLevel level,
+    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTilesSequentially(TileRequest request,
                                                                                      List<CoarseTerrainTileKey> keys,
                                                                                      CoarseTerrainSamplingProgress progress) {
         HashMap<CoarseTerrainTileKey, CoarseTerrainTile> out = new HashMap<>();
         int completed = 0;
-        boolean initialGeneration = InitialGenManager.isActive()
-                || RuntimeLoadPolicy.isChunkyPreflightActive();
         for (CoarseTerrainTileKey key : keys) {
             TaskFailures.throwIfInterrupted();
-            RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
+            RuntimeLoadPolicy.beforeBackgroundUnit(request.initialGeneration());
             TaskFailures.throwIfInterrupted();
-            CoarseTerrainTile tile = CoarseTerrainTileCache.getOrLoad(level, key);
+            CoarseTerrainTile tile = request.load(key);
             if (tile != null) {
                 out.put(key, tile);
             }
@@ -336,7 +339,7 @@ public final class CoarseTerrainRegionSampler {
         return out;
     }
 
-    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTilesInParallel(ServerLevel level,
+    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTilesInParallel(TileRequest request,
                                                                                    List<CoarseTerrainTileKey> keys,
                                                                                    int parallelism,
                                                                                    CoarseTerrainSamplingProgress progress) {
@@ -348,13 +351,11 @@ public final class CoarseTerrainRegionSampler {
         int completed = 0;
         int window = Math.min(parallelism, keys.size());
         List<Future<TileLoadResult>> pending = new ArrayList<>(keys.size());
-        boolean initialGeneration = InitialGenManager.isActive()
-                || RuntimeLoadPolicy.isChunkyPreflightActive();
         try {
             while (submitted < window) {
-                RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
+                RuntimeLoadPolicy.beforeBackgroundUnit(request.initialGeneration());
                 TaskFailures.throwIfInterrupted();
-                pending.add(submitLoad(completion, workers, level, keys.get(submitted++), initialGeneration));
+                pending.add(submitLoad(completion, workers, request, keys.get(submitted++)));
             }
             while (completed < keys.size()) {
                 TaskFailures.throwIfInterrupted();
@@ -366,9 +367,9 @@ public final class CoarseTerrainRegionSampler {
                 completed++;
                 progress.onTileCompleted(completed, keys.size());
                 if (submitted < keys.size()) {
-                    RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
+                    RuntimeLoadPolicy.beforeBackgroundUnit(request.initialGeneration());
                     TaskFailures.throwIfInterrupted();
-                    pending.add(submitLoad(completion, workers, level, keys.get(submitted++), initialGeneration));
+                    pending.add(submitLoad(completion, workers, request, keys.get(submitted++)));
                 }
             }
             return out;
@@ -388,21 +389,20 @@ public final class CoarseTerrainRegionSampler {
 
     private static synchronized Future<TileLoadResult> submitLoad(java.util.concurrent.BlockingQueue<Future<TileLoadResult>> completion,
                                    ThreadPoolExecutor workers,
-                                   ServerLevel level,
-                                   CoarseTerrainTileKey key,
-                                   boolean initialGeneration) {
+                                   TileRequest request,
+                                   CoarseTerrainTileKey key) {
         if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
             throw new java.util.concurrent.RejectedExecutionException("道路瓦片采样池正在停止");
         }
         var originRole = ThreadPoolManager.currentTaskRole();
         var submitted = new java.util.concurrent.FutureTask<TileLoadResult>(() -> {
-            boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(initialGeneration, () -> false, originRole);
+            boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(request.initialGeneration(), () -> false, originRole);
             if (!acquired) return new TileLoadResult(key, null);
             try {
                 TaskFailures.throwIfInterrupted();
-                return new TileLoadResult(key, CoarseTerrainTileCache.getOrLoad(level, key));
+                return new TileLoadResult(key, request.load(key));
             } finally {
-                RuntimeLoadPolicy.releaseCoarseUnit(initialGeneration);
+                RuntimeLoadPolicy.releaseCoarseUnit(request.initialGeneration());
             }
         }) {
             @Override protected void done() {

@@ -113,7 +113,7 @@ final class RawPathSearch {
         BlockPos end = searchEndpoint(junction == null ? connection.to() : junction,
                 localSplice || junction != null, step, terrain);
         if (start == null || end == null) {
-            InitialBandSolveReuse.bypass(InitialBandSolveReuse.Decision.NO_ENDPOINT);
+            InitialBandSolveReuse.missingEndpoint(connection);
             return null;
         }
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
@@ -126,13 +126,8 @@ final class RawPathSearch {
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (localSplice) {
                 InitialBandSolveReuse.bypass(InitialBandSolveReuse.Decision.LOCAL_SPLICE);
-                // 短陡坡先试一条能容纳整幅路面的折返。逐格重搜保留另一条选线机会。
-                if (step > 1) {
-                    var bend = MountainApproachBend.find(start, end, terrain, config, level, rivers);
-                    if (bend != null) return restoreSpliceHeights(exportSketch(bend), start, end);
-                }
-                var path = solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
-                return restoreSpliceHeights(path, start, end);
+                return solveSplice(new CandidateSearch(level, connection, config, cache, terrain, start, end,
+                        step, pathfinder, rivers), true);
             }
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
@@ -157,6 +152,24 @@ final class RawPathSearch {
                                     evidence -> evidence.matches(rivers)), landings.boundaryInputs(),
                             () -> HugeTreeReservation.routingRevision() == trees && !rivers.isFailed()));
         }
+    }
+
+    /** 调用方已激活整路保护。局部试探只做接坡折返和平面剖面，三维恢复留给原宽廊。 */
+    static List<BlockPos> previewSplice(ServerLevel level, StructureConnection section, PathfindingCostConfig config,
+            TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession rivers) {
+        return solveSplice(new CandidateSearch(level, section, config, cache, terrain, section.from(), section.to(),
+                config.effectivePathGridStep(), PathfinderFactory.create(config.pathfindingAlgorithm()), rivers), false);
+    }
+
+    private static List<BlockPos> solveSplice(CandidateSearch search, boolean allowRecovery) {
+        // 短陡坡先试一条能容纳整幅路面的折返。逐格重搜保留另一条选线机会。
+        if (search.step > 1) {
+            var bend = MountainApproachBend.find(search.start, search.end, search.terrain, search.config,
+                    search.level, search.streams);
+            if (bend != null) return restoreSpliceHeights(exportSketch(bend), search.start, search.end);
+        }
+        var path = allowRecovery ? solve(search) : search.searchPlanarCandidate();
+        return restoreSpliceHeights(path, search.start, search.end);
     }
 
     private static BlockPos searchEndpoint(BlockPos point, boolean pinned, int step, PathTerrainField terrain) {
@@ -344,7 +357,6 @@ final class RawPathSearch {
             long started = System.nanoTime();
             long planarNanos = 0, prepareNanos = 0;
             int phase = 0;
-            if (!planarReady) InitialBandSolveReuse.countSearch();
             try {
                 var landing = new InitialBandSolveReuse.Landing(start, end,
                         terrain.isRoutingWater(start.getX(), start.getZ()),
@@ -352,6 +364,7 @@ final class RawPathSearch {
                 if (!planarReady) {
                     planarResult = InitialBandSolveReuse.planar(landing,
                         () -> {
+                            InitialBandSolveReuse.countSearch();
                             var found = searchWithHardBuildingObstacles(pathfinder, start, end, level, config, cache, terrain);
                             planarIncomplete = InitialBandSolveReuse.searchIncomplete();
                             return found;

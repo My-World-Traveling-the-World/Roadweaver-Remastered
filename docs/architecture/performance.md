@@ -6,6 +6,13 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 
 `[ROAD-LOCAL-WATER]` 补充 `newColumns`，局部拼接的成功、失败日志补充 `totalPlanMs`，最终无路异常记录实际尝试数。不同接点的拼接候选仍分别求场，累计规划耗时用于区分采样准备和求解成本。整轮预热、真实区块施工和二十倍提速尚无本批实测证据。
 
+### 2026-12-27 开局重复计算与诊断
+
+- 粗稿采集与回放共用输入复核。`ROAD-COARSE-FRONTIER` 将候选窗口、网格、首稿与新稿接坡缺额和处理时间记在一起。只在首轮各方向已经比较完、路径避开建筑、地形完整时尝试优先修复集中的缺坡。选线仍可使用整条宽走廊。
+- `ROAD-ORIGINAL-COLUMNS` 的 `unique` 是当前作用域内成功读取的不同列，`batchHits` 是首次遇到该坐标时从同批取回的列。`hits` 包含本作用域及批次命中。只交接生成器原始列，施工方块、实际水位与保护条件在使用时重新判断。
+- `ROAD-QUALITY-CANDIDATE` 用 `rebuild_rejected` 表示走廊限制或几何重建未产出候选，`validation_rejected` 表示已重建而发布复验失败。`rebuildUs`、`validationUs` 分别统计两段耗时。候选比较计算完整路线反转次数，按需生成摆幅和腿长分位数。
+- 粗地形加载日志按每次区域请求统计内存、磁盘、新采、等待和接管。补片独立统计。并行工作耗时可以超过同批墙钟，共用在途任务时等待方只记等待。
+
 ### 2026-12-23 旧版性能候选复核
 
 旧版 D2 的粗采样提交间隔已经迁移到当前实现。`CoarseTerrainTileSampler` 对同一逻辑瓦片只调用一次 `RuntimeCoarseGpuBudget.awaitTileSubmitInterval()`，分带仍分别取得预算额度并在带间检查让路。开局预热和 Chunky 预热不分带，避免为游玩期让路机制支付重复 kernel 启动开销。
@@ -76,7 +83,7 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 | --- | --- |
 | `-Droadweaver.roadFlowDiagnostics=on` | 输出全链路阶段，并记录已存路线预热排队、执行、终态及延迟施工冷却汇总。 |
 | `-Droadweaver.draftTimings=true` | 输出各路首次求解、草稿复用原因及补采统计。 |
-| `-Droadweaver.structureStartTimings=true` | 输出分结构集起点解析量与耗时。 |
+| `-Droadweaver.structureStartTimings=true` | 开局默认记录原生起点解析累计耗时最高的 5 组。开启后逐组记录候选、唯一原生区块、生成调用和耗时，工作线程耗时可叠加。 |
 | `-Droadweaver.serverTickTimings=on` | 每 200 刻及停服时输出服务端完整 Tick 的 P50/P95/P99/Max 与超 `50ms` 刻数。 |
 | `-Droadweaver.deferredChunkTimings=on` | 输出延迟区块回填及暂停/续跑耗时。 |
 | `-Droadweaver.constructionPhaseTimings=on` | 输出区块施工各事务阶段耗时与 `waitUs`。 |

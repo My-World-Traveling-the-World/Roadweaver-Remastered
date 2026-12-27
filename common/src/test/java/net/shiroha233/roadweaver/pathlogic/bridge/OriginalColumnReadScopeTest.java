@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSession;
 import java.util.HashMap;
 import java.util.List;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -91,6 +92,62 @@ final class OriginalColumnReadScopeTest {
             BridgeConstructionWater.originalColumns(null).get(0, 0);
         }
         assertEquals(101, reads.get(), "下一条道路不能继承上一条道路的列");
+    }
+
+    @Test void publicationReusesTheFinePassOnAnotherWorkerButRereadsTheChangedShoulder() throws Exception {
+        var session = new TerrainSamplingSession(null);
+        var otherWorld = new TerrainSamplingSession(null);
+        var reads = new AtomicInteger();
+        BridgeConstructionWater.OriginalColumns source = (x, z) -> {
+            reads.incrementAndGet();
+            return new NoiseColumn(0, new BlockState[]{Blocks.STONE.defaultBlockState()});
+        };
+        try (var batch = session.beginColumnBatch(2048);
+             var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            assertNull(otherWorld.columnBatch());
+            try (var fine = new OriginalColumnReadScope(null, source, session.columnBatch())) {
+                var columns = BridgeConstructionWater.originalColumns(null);
+                for (int x = 0; x < 2291; x++) columns.get(x, -x);
+                assertEquals(0, fine.batchHits());
+            }
+            var reused = executor.submit(() -> {
+                try (var publication = new OriginalColumnReadScope(null, source, session.columnBatch())) {
+                    var columns = BridgeConstructionWater.originalColumns(null);
+                    for (int x = 99; x < 2291; x++) columns.get(x, -x);
+                    columns.get(100, -99);
+                    columns.get(100, -99);
+                    return publication.batchHits();
+                }
+            });
+            assertEquals(2192L, reused.get());
+            assertEquals(2292, reads.get(), "重合的原始列只读一次，接边新增列必须重新计算");
+        }
+        assertNull(session.columnBatch());
+        try (var next = session.beginColumnBatch(2048);
+             var road = new OriginalColumnReadScope(null, source, session.columnBatch())) {
+            BridgeConstructionWater.originalColumns(null).get(100, -100);
+            assertEquals(2293, reads.get());
+        }
+    }
+
+    @Test void aFullBatchStillComputesMissingColumnsAndFailedReadsStayRetryable() {
+        var batch = new OriginalColumnReadScope.Batch(4 * 1024 * 1024);
+        var reads = new AtomicInteger();
+        BridgeConstructionWater.OriginalColumns source = (x, z) -> {
+            if (reads.incrementAndGet() == 1) throw new IllegalStateException("首次原始列读取失败");
+            return new NoiseColumn(0, new BlockState[]{Blocks.STONE.defaultBlockState()});
+        };
+        try (var first = new OriginalColumnReadScope(null, source, batch)) {
+            assertThrows(IllegalStateException.class, () -> BridgeConstructionWater.originalColumns(null).get(0, 0));
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            try (var scope = new OriginalColumnReadScope(null, source, batch)) {
+                var columns = BridgeConstructionWater.originalColumns(null);
+                for (int x = 0; x < 3; x++) assertNotNull(columns.get(x, 0));
+                assertEquals(2 * pass, scope.batchHits());
+            }
+        }
+        assertEquals(5, reads.get());
     }
 
     @Test void failureIsRetriedAndNestedScopeRestoresItsParent() {

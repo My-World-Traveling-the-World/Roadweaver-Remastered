@@ -28,10 +28,17 @@ final class PrepareTimingSplitTest {
         cost.nonempty = 1;
         cost.boxes = 3;
         cost.routesWithBoxes = 2;
+        cost.references = 6;
+        cost.recordGeneration(600_000L);
+        cost.recordGeneration(800_000L);
         cost.record(0, 3_000_000L, false);
         cost.record(net.minecraft.world.level.ChunkPos.asLong(-8, -19), 5_500_000L, true);
         assertEquals("candidates=4 nonempty=1 nonemptyPct=25.00 boxes=3 routesWithBoxes=2 "
-                + "nativeAttempts=2 nativeFailures=1 workMs=8.500 maxMs=5.500 slowestChunk=[-8, -19]", cost.describe());
+                + "nativeAttempts=2 nativeFailures=1 workMs=8.500 maxMs=5.500 slowestChunk=[-8, -19] "
+                + "references=6 nativeChunks=2 generationCalls=2 generationMs=1.400", cost.describe());
+        cost.record(0, 1_000_000L, false);
+        assertTrue(cost.describe().contains("nativeAttempts=3"));
+        assertTrue(cost.describe().contains("nativeChunks=2"), "重试增加调用量，不能增加唯一起点数");
     }
 
     @Test

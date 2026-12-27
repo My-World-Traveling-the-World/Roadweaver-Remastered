@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 一次单路终验持有自己的采样缓存和检查入口，批次存储及结果回写由调用方处理。 */
@@ -47,7 +48,8 @@ final class InitialFinalRoadProcessor {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
         try (var failure = RouteFailureScope.open();
                 var scope = ConfigService.useRouteSettings(settings);
-                var columns = level == null ? null : OriginalColumnReadScope.open(level)) {
+                var columns = level == null ? null : OriginalColumnReadScope.open(level,
+                        TerrainSamplingSessions.forLevel(level).columnBatch())) {
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
             var publication = new PublicationChecks(original);
             RoadData road = finishCandidate(connectedRoad, publication, refinedRoadFingerprints);

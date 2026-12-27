@@ -15,8 +15,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchSamplers;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.RuntimeCoarseGpuBudget;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
-
-import java.util.concurrent.atomic.AtomicLong;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.TileLoadTiming.Metric;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /**
@@ -24,11 +23,6 @@ import net.shiroha233.roadweaver.util.TaskFailures;
  */
 public final class CoarseTerrainTileSampler {
     private CoarseTerrainTileSampler() {}
-
-    private static final AtomicLong TIMING_TILES = new AtomicLong();
-    private static final AtomicLong TIMING_HEIGHT_BATCH_NANOS = new AtomicLong();
-    private static final AtomicLong TIMING_BIOME_NANOS = new AtomicLong();
-    private static final AtomicLong TIMING_NEAR_WATER_NANOS = new AtomicLong();
 
     public record TimingSnapshot(long tiles,
                                  long heightBatchNanos,
@@ -45,9 +39,7 @@ public final class CoarseTerrainTileSampler {
     }
 
     public static TimingSnapshot timingSnapshot() {
-        return new TimingSnapshot(
-                TIMING_TILES.get(), TIMING_HEIGHT_BATCH_NANOS.get(), TIMING_BIOME_NANOS.get(),
-                TIMING_NEAR_WATER_NANOS.get());
+        return TileLoadTiming.TOTAL.samplerSnapshot();
     }
 
     /** 构造一个高度采样请求（分带时 minBlockZ / sampleHeight 会不同）。 */
@@ -148,6 +140,10 @@ public final class CoarseTerrainTileSampler {
     }
 
     public static CoarseTerrainTile sample(ServerLevel level, CoarseTerrainTileKey key) {
+        return sample(level, key, TileLoadTiming.TOTAL);
+    }
+
+    static CoarseTerrainTile sample(ServerLevel level, CoarseTerrainTileKey key, TileLoadTiming timing) {
         if (level == null || key == null) {
             return null;
         }
@@ -176,7 +172,7 @@ public final class CoarseTerrainTileSampler {
             long heightStartedAt = System.nanoTime();
             int[] expandedHeights = sampleHeightsBanded(
                     heightSampler, minBlockX, minBlockZ, key.step(), expandedWidth, expandedHeight);
-            TIMING_HEIGHT_BATCH_NANOS.addAndGet(System.nanoTime() - heightStartedAt);
+            timing.add(Metric.HEIGHT_BATCH_NANOS, System.nanoTime() - heightStartedAt);
             if (expandedHeights == null) return null;
 
             long biomeStartedAt = System.nanoTime();
@@ -205,15 +201,15 @@ public final class CoarseTerrainTileSampler {
                     }
                 }
             }
-            TIMING_BIOME_NANOS.addAndGet(System.nanoTime() - biomeStartedAt);
+            timing.add(Metric.BIOME_NANOS, System.nanoTime() - biomeStartedAt);
             TerrainSamplingStats.recordCacheMisses((long) expandedWidth * expandedHeight);
 
             long nearWaterStartedAt = System.nanoTime();
             markNearWater(flags, sampleWidth, sampleHeight, expandedFlags,
                     expandedWidth, expandedHeight, haloSamples);
-            TIMING_NEAR_WATER_NANOS.addAndGet(System.nanoTime() - nearWaterStartedAt);
+            timing.add(Metric.NEAR_WATER_NANOS, System.nanoTime() - nearWaterStartedAt);
             TaskFailures.throwIfInterrupted();
-            TIMING_TILES.incrementAndGet();
+            timing.increment(Metric.TILES);
             return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags);
         }
     }

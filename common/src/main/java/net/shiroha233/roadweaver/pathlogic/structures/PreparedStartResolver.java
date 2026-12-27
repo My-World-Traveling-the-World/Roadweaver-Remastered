@@ -12,6 +12,8 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.util.Unit;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
@@ -315,7 +317,8 @@ public final class PreparedStartResolver {
                 List<OwnedStructureBox> boxes = null;
                 try {
                     ThreadPoolManager.requireCurrentEpoch(epoch);
-                    boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet(), timing);
+                    boxes = resolvePredictedStructureSetBoxes(level, pos, start.structureSet(), timing,
+                            placementCheckedInTile(start));
                     return boxes;
                 } finally {
                     if (!startupServerThreadBlocked) releaseNativeDirectLane();
@@ -353,14 +356,23 @@ public final class PreparedStartResolver {
     /** 用原生Structure.generate解析精确起点，不创建/调度实际区块，保留模组结构实现。 */
     public static List<OwnedStructureBox> resolvePredictedStructureSetBoxes(
             ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder) {
-        return resolvePredictedStructureSetBoxes(level, pos, structureSetHolder, null);
+        return resolvePredictedStructureSetBoxes(level, pos, structureSetHolder, null, false);
+    }
+
+    /** 带结构集的预测键来自瓦片枚举，已经按真实起始块执行完整放置判定。自定义放置仍逐次核对。 */
+    static boolean placementCheckedInTile(PreparedStartKey start) {
+        if (start.source() != StructureFileStorage.SOURCE_PREDICTED || start.structureSet() == null) return false;
+        var type = start.structureSet().value().placement().getClass();
+        return type == RandomSpreadStructurePlacement.class || type == ConcentricRingsStructurePlacement.class;
     }
 
     private static List<OwnedStructureBox> resolvePredictedStructureSetBoxes(
-            ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder, PrepareTiming timing) {
+            ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder, PrepareTiming timing,
+            boolean placementChecked) {
         StructureSet structureSet = structureSetHolder.value();
-        var generatorState = level.getChunkSource().getGeneratorState();
-        if (!structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
+        var chunks = level.getChunkSource();
+        var generatorState = chunks.getGeneratorState();
+        if (!placementChecked && !structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
         List<StructureSet.StructureSelectionEntry> entries = structureSet.structures();
         if (entries.isEmpty()) return List.of();
         long scanStarted = TRACE_OVERLAP ? System.nanoTime() : 0;
@@ -374,8 +386,9 @@ public final class PreparedStartResolver {
             random.setLargeFeatureSeed(seed, pos.x, pos.z);
             for (var entry : entries) totalWeight += entry.weight();
         }
-        var generator = level.getChunkSource().getGenerator();
-        var possibleBiomes = generator.getBiomeSource().possibleBiomes();
+        var generator = chunks.getGenerator();
+        var source = generator.getBiomeSource();
+        var possibleBiomes = source.possibleBiomes();
         while (true) {
             int selectedIndex = 0;
             if (candidates.size() > 1) {
@@ -392,11 +405,11 @@ public final class PreparedStartResolver {
                     possibleBiomes, allowedBiomes, allowedBiomes::contains)) {
                 long started = timing == null ? 0 : System.nanoTime();
                 try {
-                    start = structure.generate(level.registryAccess(), generator, generator.getBiomeSource(),
+                    start = structure.generate(level.registryAccess(), generator, source,
                             generatorState.randomState(), level.getStructureManager(), seed, pos, 0, level,
-                            structure.biomes()::contains);
+                            allowedBiomes::contains);
                 } finally {
-                    if (timing != null) timing.recordGeneration(System.nanoTime() - started);
+                    if (timing != null) timing.recordGeneration(structureSetHolder, System.nanoTime() - started);
                 }
             } else {
                 // 完整可能群系集合确无交集才排除。不得用有限高度探针替代此判据。

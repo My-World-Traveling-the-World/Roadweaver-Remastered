@@ -40,6 +40,7 @@ import net.shiroha233.roadweaver.pathlogic.junction.RuntimeRoadJunction;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
+import net.shiroha233.roadweaver.pathlogic.bridge.OriginalColumnReadScope;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
@@ -315,7 +316,7 @@ public final class Road {
         RoadData publishedRoad = null;
         RoadCandidateFinish finish = new RoadCandidateFinish();
         String stage = "profile_template";
-        try {
+        try (var columns = OriginalColumnReadScope.open(level, TerrainSamplingSessions.forLevel(level).columnBatch())) {
             var profileTemplate = profileTemplate(ownerA2d, ownerB2d);
             int width = profileTemplate.width();
             var pavementMode = SegmentPaver.pavementMode(profileTemplate);

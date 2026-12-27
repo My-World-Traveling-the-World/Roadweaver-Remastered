@@ -8,7 +8,8 @@ import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathfinding.ShortCrossingGeometry;
 
-record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, EndpointClimb climb) {
+record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, EndpointClimb climb,
+                         int firstWorst, int lastWorst) {
     static final byte ROAD = 0, CULVERT = 1, SHORT_CROSSING = 2, BRIDGE = 3, TUNNEL = 4;
     record EndpointClimb(int end, int limiting, double missingHeight) {}
 
@@ -18,7 +19,7 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
     record Rules(GroundRules ground, GradeRules grade, CrossingRules crossings) {}
 
     CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
-        this(modes, heights, gradeDeficit, null);
+        this(modes, heights, gradeDeficit, null, -1, -1);
     }
 
     /** 跨水高程以两岸和水位为依据；覆土段允许从山下通过，不能用地表高度评价。 */
@@ -122,8 +123,15 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
             }
         }
         double deficit = 0;
-        for (int i = 0; i < n; i++) deficit = Math.max(deficit, lower[i] - upper[i]);
-        return new CoarseRouteSketch(modes, planned, deficit, climb);
+        int firstWorst = -1, lastWorst = -1;
+        for (int i = 0; i < n; i++) {
+            double missing = lower[i] - upper[i];
+            // 同高的最差站必须一起修复，否则全线最大亏损不会下降。其他站在拼回后统一重验。
+            if (missing > deficit) firstWorst = i;
+            if (missing > 0 && missing >= deficit) lastWorst = i;
+            deficit = Math.max(deficit, missing);
+        }
+        return new CoarseRouteSketch(modes, planned, deficit, climb, firstWorst, lastWorst);
     }
 
     static double gradeDistance(BlockPos a, BlockPos b, boolean arcGrade) {

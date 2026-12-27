@@ -60,8 +60,8 @@ final class PlanningSnapshotPreparation {
     /** 服务端线程固定本批的存储视图和世界代次。开局补边共享开局线程，只有首轮规划更新全网进度。 */
     private PlanningSnapshotPreparation(ServerLevel level, PrepareTiming timing, boolean reportPlanningProgress) {
         this.level = level;
-        this.timing = PrepareTiming.forStructureSets(timing);
         boolean startup = InitialGenManager.isActive();
+        this.timing = PrepareTiming.forStructureSets(timing, startup);
         trackInitialProgress = startup && reportPlanningProgress;
         if (trackInitialProgress) {
             SamplingTelemetry.enterStage(InitialGenerationStage.PLANNING, "predicting_structure_obstacles");

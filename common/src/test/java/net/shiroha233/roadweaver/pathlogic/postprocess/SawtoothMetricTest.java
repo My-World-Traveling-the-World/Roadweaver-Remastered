@@ -61,6 +61,17 @@ final class SawtoothMetricTest {
 
     /** 正控：楼梯型锯齿必须判成 zigzag。 */
     @Test
+    void shortcutCountsMatchFullMetricsAcrossShortBendsAndLongOscillations() {
+        for (int length : new int[] {0, 3, 4, 7, 24, 32, 33, 97, 2049}) {
+            for (double step : new double[] {0, 2, 8}) {
+                for (var path : List.of(staircase(length, 2, 3), sine(length, 2, 64, 6))) {
+                    assertEquals(SawtoothMetric.measure(path, step).flips(), SawtoothMetric.countFlips(path, step));
+                }
+            }
+        }
+    }
+
+    @Test
     void staircaseIsZigzag() {
         SawtoothMetric.Result result = SawtoothMetric.measure(staircase(41, 8, 7), STEP);
 
