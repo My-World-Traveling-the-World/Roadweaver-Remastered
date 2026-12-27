@@ -57,10 +57,12 @@ final class PieceOccupancy {
             org.slf4j.LoggerFactory.getLogger("roadweaver");
     private static final int MAX_CACHED_BLOCKS = 200_000;
     private static final int MAX_LOGGED_UNSUPPORTED_CLASSES = 64;
-    private static final byte SOLID = 1;
+    private static final byte OTHER_SOLID = 1;
     private static final byte CLUTTER = 1 << 1;
     private static final byte FALLING = 1 << 2;
     private static final byte VILLAGE_PATH = 1 << 3;
+    private static final byte COARSE_DIRT = 1 << 4;
+    private static final byte SOLID = OTHER_SOLID | VILLAGE_PATH | COARSE_DIRT;
 
     // 解析次数按落位统计，模板数按实例去重，用于观察同一模板在不同位置的复用程度。
     private static final Object RESOLVE_LOCK = new Object();
@@ -261,6 +263,15 @@ final class PieceOccupancy {
         if (!available || occupied == null) return false;
         byte kind = occupied.get(BlockPos.asLong(x, y, z));
         return (kind & VILLAGE_PATH) != 0;
+    }
+
+    /** 施工有实地路面可复核时也能沿用街道模板中的砂土。规划时仍只把土径作为接驳目标。 */
+    boolean isVillagePaving(BlockPos floor) {
+        ensureResolved();
+        if (!available || occupied == null) return false;
+        byte kind = occupied.get(floor.asLong());
+        // 同一位置的候选调色板含有建筑实块时，不能单凭另一套调色板的土径放行。
+        return (kind & OTHER_SOLID) == 0 && (kind & (VILLAGE_PATH | COARSE_DIRT)) != 0;
     }
 
     Boolean intersectsSolid(int x, int z, int minY, int maxY) {
@@ -467,10 +478,11 @@ final class PieceOccupancy {
     }
 
     private static byte classify(BlockState state) {
-        if (state.getBlock() instanceof DirtPathBlock) return SOLID | VILLAGE_PATH;
+        if (state.getBlock() instanceof DirtPathBlock) return VILLAGE_PATH;
+        if (state.is(Blocks.COARSE_DIRT)) return COARSE_DIRT;
         if (AboveColumnClearer.isFallingBlock(state)) return FALLING;
         if (AboveColumnClearer.isCapClutter(state)) return CLUTTER;
-        return SOLID;
+        return OTHER_SOLID;
     }
 
     /** 计算碰撞形状的整体包围盒。空形状返回 null，保留原有空模板语义。 */

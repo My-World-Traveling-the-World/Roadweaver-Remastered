@@ -8,10 +8,13 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -23,6 +26,7 @@ import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.SegmentGrade;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.structures.VillagePathConnector;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelClearLedger;
@@ -418,6 +422,25 @@ final class SegmentPavingWork {
             boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
                     : SegmentPaver.isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
             var pavement = SegmentPaver.pavementShape(diagonalY, y, slabTransition);
+            // 原村道高一格时直接沿用现成铺面。低侧在本列原有净空内铺半砖，不跨块写入邻站。
+            BlockState villageStep = null;
+            if (spans != null && road.hasOwnerPair() && !spans.fixedGradeAt(segmentIndex)
+                    && !grade.preserveTunnelGrade() && !grade.preserveCrossingGrade()
+                    && !fieldBore && !dryCrossing && !tunnelPavement && !pavement.baseSlab()) {
+                if (columnAction == SegmentPaver.ColumnAction.PAVE_SURFACE_ONLY && raisedVillagePath(pos)) {
+                    SurfacePlacementUtil.protectPavement(world, pos.above(), clearance.height());
+                    return true;
+                }
+                if (columnAction == SegmentPaver.ColumnAction.PAVE_NORMAL && !pavement.upperSlab()
+                        && slabs != null && !slabs.isEmpty() && nextToRaisedPath(pos)) {
+                    for (var slab : slabs) {
+                        if (slab.getBlock() instanceof SlabBlock && slab.getFluidState().isEmpty()) {
+                            villageStep = slab;
+                            break;
+                        }
+                    }
+                }
+            }
             if (tunnelPavement && halfStepPaving && !pavement.baseSlab()
                     && SegmentPaver.sharesTunnelSurface(road, spans, centers, targetY,
                             segmentIndex, widthBlock, y - 1)) {
@@ -449,9 +472,9 @@ final class SegmentPavingWork {
             // 匹配的既有路基保留原位，半砖仍按定稿的同一零点放置。
             if (!baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
                 // 隧道保留逐列整数断面，只在低站自己的高度加半砖。
-                if (pavement.upperSlab()
+                if ((pavement.upperSlab() || villageStep != null)
                         && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
-                    BlockState slabState = slabs.get(random.nextInt(slabs.size()));
+                    BlockState slabState = villageStep != null ? villageStep : slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
                         slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);
                     }
@@ -464,6 +487,46 @@ final class SegmentPavingWork {
             return true;
         }
 
+        /** 邻列已经由流体预检确认可读。两条路共用村口时均看原村道，重合的本路站须在同层。 */
+        private boolean nextToRaisedPath(BlockPos pos) {
+            if (targetY == null || targetY.length != spans.size()) return false;
+            for (var side : Direction.Plane.HORIZONTAL) {
+                var neighbor = pos.relative(side);
+                if (!raisedVillagePath(neighbor)) continue;
+                var stations = SharedPavementStations.at(road, neighbor);
+                if (stations.isEmpty()) return true;
+                for (int station : stations) {
+                    if (targetY[station] == pos.getY() && !spans.fixedGradeAt(station)) return true;
+                }
+            }
+            return false;
+        }
+
+        /** 先核对原村道、土基和实际通行高度。保留高侧全部方块，低草可穿行，屋檐或积水不能当净空。 */
+        private boolean raisedVillagePath(BlockPos floor) {
+            if (!SegmentPaver.isVillageSurface(world.getBlockState(floor))) return false;
+            var base = floor.below();
+            var soil = world.getBlockState(base);
+            if (!isVillageSoil(soil) || soil.hasBlockEntity()
+                    || !soil.getFluidState().isEmpty() || !soil.isCollisionShapeFullBlock(world, base)
+                    || wallProtection.test(base) || wallProtection.test(floor)
+                    || RoadConstructionSafety.isProtectedPreparedBlock(world, floor, road)
+                    || !VillagePathConnector.hasVillageFoundation(world.getLevel(), road, base)) return false;
+            for (int dy = 1; dy <= Math.max(2, clearance.height()); dy++) {
+                var above = floor.above(dy);
+                var state = world.getBlockState(above);
+                if (wallProtection.test(above) || RoadConstructionSafety.isProtectedPreparedLocation(world, above, road)
+                        || state.hasBlockEntity() || !state.getFluidState().isEmpty()
+                        || !state.isAir() && (!(state.getBlock() instanceof BushBlock)
+                        || !state.getCollisionShape(world, above).isEmpty())) return false;
+            }
+            return true;
+        }
+
+        private static boolean isVillageSoil(BlockState state) {
+            return state.is(Blocks.DIRT) || state.is(Blocks.COARSE_DIRT) || state.is(BlockTags.DIRT);
+        }
+
         /** 既有保护铺面只核对并清理，普通列按原顺序选材与落块。 */
         private boolean paveBase(BlockPos pos, SegmentPaver.ColumnAction columnAction,
                 PavingMaterials.Selection material, SegmentPaver.PavementShape pavement,
@@ -473,7 +536,9 @@ final class SegmentPavingWork {
             if (columnAction == SegmentPaver.ColumnAction.PAVE_SURFACE_ONLY) {
                 // 既有路基必须已经是定稿铺面，另铺整砖会抬高一格，不匹配时只留缺口。
                 var existing = world.getBlockState(pos.below());
-                if (!SegmentPaver.protectedRoadbedFits(existing, baseMats, slabs, pavement.baseSlab())) {
+                // 高侧未通过接坡检查时，即使下方砂土可平接，也不能清掉上层原路和屋檐。
+                if (!SegmentPaver.protectedRoadbedFits(existing, baseMats, slabs, pavement.baseSlab())
+                        || isVillageSoil(existing) && SegmentPaver.isVillageSurface(world.getBlockState(pos))) {
                     if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:roadbed");
                     LOGGER.info("【受保护路基与定稿铺面不符，保留缺口】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} block={} above={} baseSlab={}",
                             road != null && road.hasOwnerPair()

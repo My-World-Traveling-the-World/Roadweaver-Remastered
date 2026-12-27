@@ -38,6 +38,10 @@ public final class DeferredInitialRoadConstructionService {
     public static void registerListeners() {
         RoadShardStorage.setChangeListener(DeferredInitialRoadConstructionService::onRoadStorageChanged);
         PathFeature.setPavementListener(DeferredInitialRoadConstructionService::onPavementCommitted);
+        PathFeature.setFirstChunkProbe((level, chunk) -> {
+            State state = STATES.get(level);
+            return state != null && state.coverage.awaiting(chunk.toLong());
+        });
     }
 
     public static void enqueue(ServerLevel level, Collection<Long> chunkKeys) {

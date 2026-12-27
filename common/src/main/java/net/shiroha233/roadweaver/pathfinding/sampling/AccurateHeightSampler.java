@@ -259,15 +259,24 @@ public final class AccurateHeightSampler {
 
     /** 先复用已有样本，只补请求缺列；整块全部缺失时才走整块批量入口。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
+        return sampleByChunk(positions, AccurateColumnBatch.Request.REQUIRED);
+    }
+
+    /** 探索沿岸备选时缺列保持未知。路幅一旦选定，调用方须核齐每一列。 */
+    public Map<Long, AccurateHeightSample> surveyColumns(Collection<BlockPos> positions) {
+        return sampleByChunk(positions, AccurateColumnBatch.Request.SURVEY);
+    }
+
+    private Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions, AccurateColumnBatch.Request request) {
         if (positions == null || positions.isEmpty()) return Map.of();
         var capture = RoadTerrainCapture.current(level);
         if (capture != null) capture.request(positions);
-        var result = resolveByChunk(positions);
+        var result = resolveByChunk(positions, request);
         if (capture != null) capture.received(result);
         return result;
     }
 
-    private Map<Long, AccurateHeightSample> resolveByChunk(Collection<BlockPos> positions) {
+    private Map<Long, AccurateHeightSample> resolveByChunk(Collection<BlockPos> positions, AccurateColumnBatch.Request request) {
         var batch = columnBatch.lookup(positions, false);
         var samples = batch.samples();
         if (samples.isEmpty()) return Map.of();
@@ -306,7 +315,7 @@ public final class AccurateHeightSampler {
             }
         }
         int sparseCount = sparse.size();
-        columnBatch.completeSparse(batch);
+        columnBatch.completeSparse(batch, request);
         AccurateSamplingStats.recordChunkBatch(samples.size(), wholeChunks.size(),
                 wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparseCount);
         return samples;

@@ -180,7 +180,7 @@ solverbridge -> config 4
 solverbridge -> core 3
 solverbridge -> metric 14
 solverbridge -> pathfinding 12
-solverbridge -> pathlogic 10
+solverbridge -> pathlogic 11
 solverbridge -> pipeline 3
 solverbridge -> topology 1
 solverbridge -> util 1

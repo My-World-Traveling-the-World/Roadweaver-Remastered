@@ -1,4 +1,4 @@
-/* 文件职责：在主线程长时间停留于同一刻时采集一次现场栈，区分主线程停顿与后台施工墙钟。 */
+/* 文件职责：长刻内分次采集现场栈，区分主线程停顿与后台施工墙钟。 */
 package net.shiroha233.roadweaver.runtime;
 
 import java.util.Arrays;
@@ -13,6 +13,7 @@ public final class ServerTickStallProbe implements AutoCloseable {
     private final Thread sampler;
     private volatile long started;
     private long lastSample;
+    private int samples;
 
     public ServerTickStallProbe() {
         serverThread = Thread.currentThread();
@@ -33,19 +34,30 @@ public final class ServerTickStallProbe implements AutoCloseable {
                 Thread.sleep(250);
                 long start = started;
                 long now = System.nanoTime();
-                if (!due(start, now, lastSample)) continue;
+                int ordinal = sampleNumber(start, now, lastSample, samples);
+                if (ordinal == 0) continue;
                 var stack = serverThread.getStackTrace();
                 // 采样期间已跨刻，不能将下一刻的栈归到前一次停顿。
                 if (started != start) continue;
                 lastSample = start;
+                samples = ordinal;
                 LoggerFactory.getLogger("roadweaver").warn(
-                        "【服务端长刻采样】 [ROAD-TICK-SAMPLE] elapsedMs={} thread={} stack={}",
-                        TimeUnit.NANOSECONDS.toMillis(now - start), serverThread.getName(),
+                        "【服务端长刻采样】 [ROAD-TICK-SAMPLE] elapsedMs={} thread={} tickStartNs={} sample={} stack={}",
+                        TimeUnit.NANOSECONDS.toMillis(now - start), serverThread.getName(), start, ordinal,
                         Arrays.toString(Arrays.copyOf(stack, Math.min(24, stack.length))));
             }
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** 同一长刻在 0.5、1 和 2 秒处各看一次，跳过采样线程错过的时点，避免集中补抓。 */
+    static int sampleNumber(long start, long now, long lastSample, int samples) {
+        if (start == 0 || now - start < THRESHOLD) return 0;
+        if (start != lastSample && !due(start, now, lastSample)) return 0;
+        long elapsed = now - start;
+        int ordinal = elapsed >= 4 * THRESHOLD ? 3 : elapsed >= 2 * THRESHOLD ? 2 : 1;
+        return start == lastSample && ordinal <= samples ? 0 : ordinal;
     }
 
     static boolean due(long start, long now, long lastSample) {

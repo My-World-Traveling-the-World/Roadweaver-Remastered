@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.function.IntBinaryOperator;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -19,6 +21,31 @@ public final class VillagePathConnector {
     private static final int SEARCH_DISTANCE = 16;
 
     private VillagePathConnector() {}
+
+    /** 随地形投影的村道有时比模板记录高一格。施工只认端点村庄在原标高的实块。 */
+    public static boolean hasVillageFoundation(ServerLevel level, RoadData road, BlockPos floor) {
+        if (level == null || road == null || !road.hasOwnerPair()) return false;
+        long chunk = ChunkPos.asLong(floor);
+        var owners = EndpointOwnerResolver.endpointOwnersForRoad(level, road);
+        if (owners.isEmpty()) return false;
+        var entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(chunk);
+        var snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(level, road));
+        var prepared = entry != null && entry.ready ? entry.boxes : List.<OwnedStructureBox>of();
+        var planned = snapshot == null ? List.<OwnedStructureBox>of() : snapshot.boxesByChunk().getOrDefault(chunk, List.of());
+        // 施工块和规划快照可能各持有一部分结构。任一方确认同格有建筑，都不能把它当作村道。
+        boolean found = false;
+        for (var pieces : List.of(prepared, planned)) {
+            for (var piece : pieces) {
+                if (piece.occupancy() == null || !piece.intersectsSolid(
+                        floor.getX(), floor.getZ(), floor.getY(), floor.getY())) continue;
+                if (piece.owner() == null || !owners.contains(piece.owner())
+                        || !StructureAvoidanceService.isVillageStructure(piece.owner().structureId())
+                        || !piece.occupancy().isVillagePaving(floor)) return false;
+                found = true;
+            }
+        }
+        return found;
+    }
 
     public static RoadData connect(RoadData road, StructureConnection connection, boolean fixedEnd,
                                    PlanningSnapshot snapshot, IntBinaryOperator surface, CulvertPlanner.Probe water,

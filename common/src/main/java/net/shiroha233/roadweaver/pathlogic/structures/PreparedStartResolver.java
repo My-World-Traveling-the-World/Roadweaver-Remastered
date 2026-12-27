@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -115,11 +116,19 @@ public final class PreparedStartResolver {
         return result;
     }
 
-    /** 每个起点最多尝试结构集中的全部条目。先派可能耗时的起点，避免最后一批独占尾程。
-     * 稳定排序只作用于待解析副本，集内抽签和按原起点键回收结果的顺序由原逻辑决定。 */
+    /** 多条目结构集仍先派发。同档轮流取各组的第一个、第二个起点，避免低频重型模板
+     * 排在上千个同组轻任务后面。只重排待解析副本，集内抽签及结果归属按原起点键执行。 */
     static void prioritizeLongStarts(List<PreparedStartKey> starts) {
-        starts.sort(Comparator.comparingInt((PreparedStartKey start) -> start.structureSet() == null
-                ? 1 : start.structureSet().value().structures().size()).reversed());
+        record Dispatch(PreparedStartKey start, int entries, int round) {}
+        var perSet = new IdentityHashMap<Holder<StructureSet>, Integer>();
+        var tasks = new ArrayList<Dispatch>(starts.size());
+        for (var start : starts) {
+            var set = start.structureSet();
+            int entries = set == null ? 1 : set.value().structures().size();
+            tasks.add(new Dispatch(start, entries, perSet.merge(set, 1, Integer::sum)));
+        }
+        tasks.sort(Comparator.comparingInt(Dispatch::entries).reversed().thenComparingInt(Dispatch::round));
+        for (int index = 0; index < tasks.size(); index++) starts.set(index, tasks.get(index).start());
     }
 
     public static CompletableFuture<Void> resolvePreparedStartWindow(

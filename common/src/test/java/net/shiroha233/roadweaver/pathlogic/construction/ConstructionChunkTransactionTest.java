@@ -96,7 +96,19 @@ class ConstructionChunkTransactionTest {
         assertSame(original,wrapped);
         assertTrue(new ConstructionChunkTransaction<>(wrapped).run());
     }
-    private static final class Fake implements ConstructionChunkTransaction.Access<String> {
+    @Test void firstCandidateIsTimedEvenWithGeneralTracingOff() {
+        var original = new Fake(false, false, false) {
+            @Override public String initialTimingContext() { return "overworld:1,2 source=worldgen"; }
+        };
+        var samples = new ArrayList<ConstructionPhaseTiming.Measurement>();
+        var measured = ConstructionPhaseTiming.wrap(original, "", false, System::nanoTime, samples::add);
+        assertTrue(new ConstructionTransactionCursor<>(measured).runAll());
+        assertEquals(1, samples.size());
+        assertEquals("overworld:1,2 source=worldgen", samples.getFirst().context());
+        assertEquals(1, samples.getFirst().calls().get(ConstructionPhaseTiming.Phase.LEDGER));
+    }
+
+    private static class Fake implements ConstructionChunkTransaction.Access<String> {
         final List<String> events=new ArrayList<>();final boolean empty,repair,emptyFresh;String fail;
         Fake(boolean empty,boolean repair,boolean emptyFresh){this.empty=empty;this.repair=repair;this.emptyFresh=emptyFresh;}
         void event(String event){events.add(event);if(event.equals(fail))throw new IllegalStateException("模拟事务边界故障:"+event);}

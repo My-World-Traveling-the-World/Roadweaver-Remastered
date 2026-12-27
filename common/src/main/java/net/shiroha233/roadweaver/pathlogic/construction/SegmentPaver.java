@@ -111,12 +111,17 @@ public final class SegmentPaver {
                 .pave(request.segment(), request.station(), request.grade(), request.openCut(), request.tunnelPavement());
     }
 
+    /** 村庄处理器会把原版土径替换成模组土径或砂土，两种接坡高度都使用同一判据。 */
+    static boolean isVillageSurface(BlockState state) {
+        return (state.getBlock() instanceof DirtPathBlock || state.is(Blocks.COARSE_DIRT))
+                && !state.hasBlockEntity() && state.getFluidState().isEmpty();
+    }
+
     /** 保留可平接的原村道，其他受保护底层须与定稿材质及半砖形状相符。 */
     static boolean protectedRoadbedFits(BlockState existing, List<BlockState> materials,
             List<BlockState> slabs, boolean baseSlab) {
+        if (!baseSlab && isVillageSurface(existing)) return true;
         if (!existing.getFluidState().isEmpty() || existing.hasBlockEntity()) return false;
-        // 村道处理器会把原版土径换成模组土径或砂土。平接时保留原块，半砖底层仍按定稿形状验收。
-        if (!baseSlab && (existing.getBlock() instanceof DirtPathBlock || existing.is(Blocks.COARSE_DIRT))) return true;
         boolean fullBlock = net.minecraft.world.level.block.Block.isShapeFullBlock(existing.getCollisionShape(
                 net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
         if (!baseSlab || slabs == null || slabs.isEmpty()) return fullBlock && materials.contains(existing);

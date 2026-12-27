@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -9,6 +10,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -17,7 +19,11 @@ import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -208,30 +214,7 @@ class WorldgenVillageProtectionTest {
             for (boolean halfStep : List.of(false, true)) {
                 try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState()))) {
                     var writes = new java.util.HashMap<BlockPos, BlockState>();
-                    var biome = net.minecraft.core.Holder.direct(
-                            new net.minecraft.world.level.biome.Biome.BiomeBuilder()
-                                    .hasPrecipitation(true).temperature(0.8F).downfall(0.4F)
-                                    .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
-                                            .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
-                                    .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY)
-                                    .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY).build());
-                    var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
-                            getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
-                            (proxy, method, args) -> switch (method.getName()) {
-                                case "getLevel" -> scene.level;
-                                case "getBiome" -> biome;
-                                case "getMinBuildHeight" -> -64;
-                                case "getMaxBuildHeight" -> 320;
-                                case "getSeaLevel" -> 63;
-                                case "hasChunk" -> true;
-                                case "getFluidState" -> net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
-                                case "getHeight" -> floor.getY() + 1;
-                                case "getBlockState" -> writes.getOrDefault(args[0],
-                                        floor.equals(args[0]) ? Blocks.DIRT_PATH.defaultBlockState() : Blocks.AIR.defaultBlockState());
-                                case "isEmptyBlock" -> !floor.equals(args[0]) && !writes.containsKey(args[0]);
-                                case "setBlock" -> { writes.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]); yield true; }
-                                default -> throw new AssertionError("未声明的世界访问 " + method.getName());
-                            });
+                    var world = pavingWorld(scene, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState()), writes);
                     var surface = floor.above();
                     var refusals = new java.util.HashMap<Integer, String>();
                     var segment = new net.shiroha233.roadweaver.core.model.RoadSegmentPlacement(surface, List.of(surface));
@@ -249,6 +232,154 @@ class WorldgenVillageProtectionTest {
                 }
             }
         }
+    }
+
+    @Test
+    void raisedVillageSurfaceKeepsBothBlocksAndUsesHalfStepsOnTheLowSideAcrossChunks() throws Exception {
+        var floor = new BlockPos(16, 71, 4);
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "test:village");
+        for (var surface : List.of(Blocks.DIRT_PATH, Blocks.COARSE_DIRT)) {
+            try (var scene = new Scene(owner, floor, Map.of(floor, surface.defaultBlockState()))) {
+                var initial = Map.of(floor, Blocks.DIRT.defaultBlockState(), floor.above(), surface.defaultBlockState(),
+                        floor.above(2), Blocks.SHORT_GRASS.defaultBlockState());
+                for (var order : List.of(List.of(0, 1, 2, 3, 4), List.of(4, 3, 2, 1, 0))) {
+                    var writes = new HashMap<BlockPos, BlockState>();
+                    var world = pavingWorld(scene, floor, initial, writes);
+                    for (int pass = 0; pass < 2; pass++) {
+                        for (int i : order) assertTrue(paveVillageColumn(scene, floor, world, i));
+                        assertFalse(writes.containsKey(floor));
+                        assertFalse(writes.containsKey(floor.above()));
+                        assertFalse(writes.containsKey(floor.above(2)));
+                        for (int dx : List.of(-1, 1)) {
+                            assertEquals(Blocks.STONE_BRICK_SLAB.defaultBlockState(), writes.get(floor.east(dx).above()));
+                            assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), writes.get(floor.east(dx)));
+                            assertTrue(world.isEmptyBlock(floor.east(dx * 2).above()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void savedSalemStreetAllowsProcessorReplacementButRejectsOverlappingBuildings() throws Exception {
+        var floor = new BlockPos(-1604, 71, 253);
+        var owner = new StructureOwnerKey(ChunkPos.asLong(-100, 16), "biomeswevegone:village/salem");
+        var initial = Map.of(floor, Blocks.DIRT.defaultBlockState(), floor.above(), Blocks.COARSE_DIRT.defaultBlockState());
+        try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState()))) {
+            // 原村庄由规划快照确认，施工区块的证据可能分批到达。
+            StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(scene.chunk);
+            var writes = new HashMap<BlockPos, BlockState>();
+            var world = pavingWorld(scene, floor, initial, writes);
+            assertTrue(paveVillageColumn(scene, floor, world, 2));
+            assertTrue(writes.isEmpty());
+            for (var reserved : List.of(floor, floor.above(), floor.above(3))) {
+                var building = new OwnedStructureBox(owner, BoundingBox.fromCorners(reserved, reserved),
+                        Map.of(reserved, Blocks.OAK_PLANKS.defaultBlockState()));
+                StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(scene.chunk, new ChunkEntry(Set.of(building), true));
+                writes.clear();
+                assertFalse(paveVillageColumn(scene, floor, world, 2), reserved::toString);
+                assertTrue(writes.isEmpty());
+                assertTrue(paveVillageColumn(scene, floor, world, 1));
+                assertTrue(world.isEmptyBlock(floor.west().above()), reserved::toString);
+            }
+        }
+    }
+
+    @Test
+    void anObstructedUpperPathCannotBeClearedToReuseCoarseDirtUnderneath() throws Exception {
+        var floor = new BlockPos(16, 71, 4);
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "test:village");
+        try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.COARSE_DIRT.defaultBlockState()))) {
+            var initial = Map.of(floor, Blocks.COARSE_DIRT.defaultBlockState(),
+                    floor.above(), Blocks.DIRT_PATH.defaultBlockState(), floor.above(3), Blocks.OAK_PLANKS.defaultBlockState());
+            var writes = new HashMap<BlockPos, BlockState>();
+            assertFalse(paveVillageColumn(scene, floor, pavingWorld(scene, floor, initial, writes), 2));
+            assertTrue(writes.isEmpty());
+        }
+    }
+
+    @Test
+    void aProtectedGapAtTheVillageCannotRaiseTheAdjoiningOrdinaryStation() throws Exception {
+        var floor = new BlockPos(16, 71, 4);
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "test:village");
+        try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState()))) {
+            var initial = Map.of(floor, Blocks.DIRT.defaultBlockState(), floor.above(), Blocks.DIRT_PATH.defaultBlockState());
+            var writes = new HashMap<BlockPos, BlockState>();
+            var world = pavingWorld(scene, floor, initial, writes);
+            var gap = new RoadSpan(floor.above(), floor.above(), SpanType.PROTECTED_GAP);
+            assertTrue(paveVillageColumn(scene, floor, world, 1, gap));
+            assertTrue(world.isEmptyBlock(floor.west().above()));
+            assertFalse(writes.containsKey(floor));
+            assertFalse(writes.containsKey(floor.above()));
+        }
+    }
+
+    @Test
+    void soilAloneAHouseOrAnObstructedVillagePathCannotAuthorizeRaisingThePavement() throws Exception {
+        var floor = new BlockPos(16, 71, 4);
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "test:village");
+        for (var template : List.of(Blocks.DIRT_PATH, Blocks.STONE_BRICKS)) {
+            try (var scene = new Scene(owner, floor, Map.of(floor, template.defaultBlockState()))) {
+                for (var top : List.of(Blocks.AIR, Blocks.CHEST, Blocks.STONE_BRICKS, Blocks.COARSE_DIRT)) {
+                    var initial = new HashMap<BlockPos, BlockState>();
+                    initial.put(floor, Blocks.DIRT.defaultBlockState());
+                    initial.put(floor.above(), top.defaultBlockState());
+                    if (template == Blocks.DIRT_PATH && top == Blocks.COARSE_DIRT)
+                        initial.put(floor.above(3), Blocks.OAK_PLANKS.defaultBlockState());
+                    var writes = new HashMap<BlockPos, BlockState>();
+                    var world = pavingWorld(scene, floor, initial, writes);
+                    assertFalse(paveVillageColumn(scene, floor, world, 2));
+                    assertTrue(writes.isEmpty());
+                    assertTrue(paveVillageColumn(scene, floor, world, 1));
+                    assertTrue(world.isEmptyBlock(floor.west().above()));
+                }
+            }
+        }
+    }
+
+    private static boolean paveVillageColumn(Scene scene, BlockPos floor, WorldGenLevel world, int index,
+                                             RoadSpan... spans) {
+        var centers = List.of(-2, -1, 0, 1, 2).stream().map(i -> floor.east(i).above()).toList();
+        var segments = centers.stream().map(pos -> new RoadSegmentPlacement(pos, List.of(pos))).toList();
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var road = new RoadData(1, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), segments, List.of(spans), heights,
+                scene.road.ownerA2dKey(), scene.road.ownerB2dKey());
+        int[] profile = heights.stream().mapToInt(Integer::intValue).toArray();
+        var chunk = new ChunkPos(centers.get(index));
+        var segment = segments.get(index);
+        var grade = SegmentPaver.planGrade(world, segment, index, centers, profile, false, false, chunk);
+        return SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, segment, index, centers, profile,
+                grade, 0, road.materials(), road.slabMaterials(), net.minecraft.util.RandomSource.create(1),
+                new net.shiroha233.roadweaver.config.ModConfig(), new HashMap<>(), false, false, chunk));
+    }
+
+    private static WorldGenLevel pavingWorld(Scene scene, BlockPos floor, Map<BlockPos, BlockState> initial,
+                                              Map<BlockPos, BlockState> writes) {
+        var biome = net.minecraft.core.Holder.direct(new net.minecraft.world.level.biome.Biome.BiomeBuilder()
+                .hasPrecipitation(true).temperature(0.8F).downfall(0.4F)
+                .specialEffects(new net.minecraft.world.level.biome.BiomeSpecialEffects.Builder()
+                        .fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
+                .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY)
+                .generationSettings(net.minecraft.world.level.biome.BiomeGenerationSettings.EMPTY).build());
+        java.util.function.Function<BlockPos, BlockState> state = pos -> writes.getOrDefault(pos,
+                initial.getOrDefault(pos, (pos.getY() <= floor.getY() ? Blocks.STONE : Blocks.AIR).defaultBlockState()));
+        return (WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getLevel" -> scene.level;
+                    case "getBiome" -> biome;
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 320;
+                    case "getSeaLevel" -> 63;
+                    case "hasChunk" -> true;
+                    case "getFluidState" -> state.apply((BlockPos) args[0]).getFluidState();
+                    case "getHeight" -> floor.getY() + 1;
+                    case "getBlockState" -> state.apply((BlockPos) args[0]);
+                    case "isEmptyBlock" -> state.apply((BlockPos) args[0]).isAir();
+                    case "setBlock" -> { writes.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]); yield true; }
+                    default -> throw new AssertionError("未声明的世界访问 " + method.getName());
+                });
     }
 
     @Test

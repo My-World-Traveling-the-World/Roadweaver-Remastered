@@ -30,6 +30,11 @@ final class InitialRoadCoverageTiming {
         return !awaitingFirst.isEmpty();
     }
 
+    boolean awaiting(long chunkKey) {
+        var pending = awaitingFirst;
+        return !pending.isEmpty() && pending.contains(chunkKey);
+    }
+
     boolean active() {
         return queuedAtNanos != 0L;
     }

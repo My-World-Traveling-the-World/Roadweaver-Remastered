@@ -34,6 +34,24 @@ import org.junit.jupiter.api.Test;
 class PredictedStartIdentityTest {
     private static final long SEED = 544010L;
 
+    @Test void rareStructuresRunBeforeTheTailOfACommonSingleEntrySet() {
+        var entries = List.of(new StructureSet.StructureSelectionEntry(null, 1));
+        var common = Holder.direct(new StructureSet(entries, placement(0, 0)));
+        var rare = Holder.direct(new StructureSet(entries, placement(16, 0)));
+        var starts = new java.util.ArrayList<PreparedStartKey>();
+        for (int i = 0; i < 1_737; i++) {
+            starts.add(new PreparedStartKey("test:overworld", SEED, i, StructureFileStorage.SOURCE_PREDICTED,
+                    i < 1_731 ? common : rare));
+        }
+        var original = List.copyOf(starts);
+        PreparedStartResolver.prioritizeLongStarts(starts);
+        for (int i = 0; i < 6; i++) {
+            assertSame(original.get(i), starts.get(2 * i));
+            assertSame(original.get(1_731 + i), starts.get(2 * i + 1));
+        }
+        assertEquals(original.subList(6, 1_731), starts.subList(12, starts.size()));
+    }
+
     @Test void expensiveStartsMoveAheadWithoutChangingIdentityOrOrderOfTies() {
         var placement = placement(16, 0);
         var light = new PreparedStartKey("test:window", SEED, 0, StructureFileStorage.SOURCE_PREDICTED, null);

@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursor;
 import java.lang.ref.WeakReference;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -28,6 +29,15 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     }
 
     private static volatile PavementListener pavementListener = (level, chunk, backfill, started) -> {};
+    private static volatile BiPredicate<ServerLevel, ChunkPos> firstChunkProbe = (level, chunk) -> false;
+
+    public static void setFirstChunkProbe(BiPredicate<ServerLevel, ChunkPos> probe) {
+        firstChunkProbe = probe;
+    }
+
+    static boolean awaitingFirstChunk(ServerLevel level, ChunkPos chunk) {
+        return level != null && firstChunkProbe.test(level, chunk);
+    }
 
     public static void setPavementListener(PavementListener listener) {
         pavementListener = listener;
@@ -59,7 +69,10 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         if (world == null || server == null || currentChunk == null || random == null
                 || !Level.OVERWORLD.equals(server.dimension())) return false;
 
-        ModConfig cfg = ConfigService.get().snapshot();
+        var settings = ConfigService.get();
+        if (!settings.roadAppearance().roadsEnabled()) return false;
+        if (RoadChunkConstruction.consumeCachedEmpty(server, currentChunk, settings)) return false;
+        ModConfig cfg = settings.snapshot();
         if (!cfg.roadAppearance().roadsEnabled()) return false;
         try { return placeChunk(world, server, currentChunk, random, cfg, null); }
         catch (RoadChunkPlan.Deferred unavailable) { return false; }

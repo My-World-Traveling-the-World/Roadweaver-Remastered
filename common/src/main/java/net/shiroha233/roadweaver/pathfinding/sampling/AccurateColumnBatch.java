@@ -177,7 +177,7 @@ final class AccurateColumnBatch {
         if (!unresolved.isEmpty()) {
             // 网格已经查过内存和磁盘；沿用首次观察点，只有并发发布或等待后才需重查。
             var sampled = new Long2ObjectOpenHashMap<AccurateHeightSample>(unresolved.size());
-            resolveMisses(unresolved, sampled, observedVersion, sink, acceleratedOnly);
+            resolveMisses(unresolved, sampled, observedVersion, sink, acceleratedOnly ? Request.ACCELERATED : Request.REQUIRED);
             for (int offset = 0; offset < unresolvedIndexes.size(); offset++) {
                 int index = unresolvedIndexes.getInt(offset);
                 long key = AccurateHeightSample.key(request.blockX(index), request.blockZ(index));
@@ -203,7 +203,7 @@ final class AccurateColumnBatch {
         if (cacheOnly) {
             for (long key : batch.missing().keySet()) batch.samples().remove(key);
         } else {
-            resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), progress, false);
+            resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), progress, Request.REQUIRED);
         }
         return Collections.unmodifiableMap(batch.samples());
     }
@@ -239,17 +239,24 @@ final class AccurateColumnBatch {
 
     /** 调用方已处理整块并从缺列中移除。若期间同瓦片发生发布，认领后仍按首次观察点重查。 */
     void completeSparse(Lookup batch) {
+        completeSparse(batch, Request.REQUIRED);
+    }
+
+    /** 可选调查只发布后端本次确实返回的列。精修、终验和加速网格仍要求完整结果。 */
+    enum Request { REQUIRED, ACCELERATED, SURVEY }
+
+    void completeSparse(Lookup batch, Request request) {
         if (batch.missing().isEmpty()) return;
         cache.ensureOpen();
         AccurateSamplingStats.recordTransientColumns(batch.missing().size());
-        resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), AccurateSamplingProgress.NONE, false);
+        resolveMisses(batch.missing(), batch.samples(), batch.observedVersion(), AccurateSamplingProgress.NONE, request);
     }
 
     private void resolveMisses(Map<Long, BlockPos> unresolved, Map<Long, AccurateHeightSample> result,
-                               long observedVersion, AccurateSamplingProgress progress, boolean acceleratedOnly) {
+                               long observedVersion, AccurateSamplingProgress progress, Request request) {
         while (!unresolved.isEmpty()) {
             var byTile = SamplerStatics.groupColumnsByTile(unresolved);
-            try (AccurateTileClaims.Lease lease = claims.claim(byTile.keySet(), acceleratedOnly)) {
+            try (AccurateTileClaims.Lease lease = claims.claim(byTile.keySet(), request == Request.ACCELERATED)) {
                 if (lease.isOwner()) {
                     try {
                         // 只重查本次认领涉及的发布槽，冷批次不会无条件二次扫描全部列。
@@ -260,7 +267,7 @@ final class AccurateColumnBatch {
                         }
                         // 瓦片整批认领，重查后只会减少缺列。全命中时直接唤醒等待者。
                         if (!unresolved.isEmpty()) {
-                            sampleOwnedColumns(byTile, unresolved.size(), result, progress, acceleratedOnly);
+                            sampleOwnedColumns(byTile, unresolved.size(), result, progress, request);
                         }
                         lease.succeed();
                         return;
@@ -285,11 +292,11 @@ final class AccurateColumnBatch {
             int columnCount,
             Map<Long, AccurateHeightSample> result,
             AccurateSamplingProgress progress,
-            boolean acceleratedOnly) {
+            Request request) {
         var requested = new ArrayList<BlockPos>(columnCount);
         for (var columns : positionsByTile.values()) requested.addAll(columns);
         AccurateSamplingProgress sink = progress == null ? AccurateSamplingProgress.NONE : progress;
-        Map<Long, AccurateHeightSample> sampled = acceleratedOnly
+        Map<Long, AccurateHeightSample> sampled = request == Request.ACCELERATED
                 ? backend.sampleAcceleratedPositions(requested, sink)
                 : backend.samplePositions(requested, sink);
         var verified = new Long2ObjectLinkedOpenHashMap<AccurateHeightSample>(columnCount);
@@ -297,11 +304,16 @@ final class AccurateColumnBatch {
             long key = AccurateHeightSample.key(position.getX(), position.getZ());
             AccurateHeightSample sample = sampled.get(key);
             if (sample == null) {
+                if (request == Request.SURVEY) {
+                    result.remove(key);
+                    continue;
+                }
                 throw new IllegalStateException("Missing accurate height column " + position.getX() + "," + position.getZ());
             }
             verified.put(key, sample);
         }
         cache.ensureOpen();
+        if (verified.isEmpty()) return;
         store.saveSamples(verified);
         // 保存可能与关闭交错；持久化已进入也不能在关闭后重新发布内存样本。
         cache.ensureOpen();

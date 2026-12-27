@@ -14,8 +14,11 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservationTest;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.pathlogic.structures.OwnedStructureBox;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureOwnerKey;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -253,6 +256,45 @@ final class InitialBandSolveReuseTest {
     }
 
     @Test
+    void draftIgnoresDistantPiecesButTracksRejectedApproachAndGroupChanges() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var owner = new StructureOwnerKey(42L, "test:group");
+        var far = new OwnedStructureBox(owner, new BoundingBox(800, 60, 90, 810, 78, 100), null);
+        var across = new OwnedStructureBox(owner, new BoundingBox(-500, 60, 90, -490, 78, 100), null);
+        var shoulder = new OwnedStructureBox(owner, new BoundingBox(80, 60, 99, 81, 70, 100), null);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var line = List.of(START, END);
+        class Run {
+            void use(Set<OwnedStructureBox> pieces) {
+                var plan = snapshot(pieces, LongSet.of(1));
+                memo.inPass(calls.get() > 0, terrain, terrain.solveTerrain(), "rough", () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, plan, 1L, () -> {
+                            calls.incrementAndGet();
+                            // 两个端点之外，未入选的村口也影响比较结果。第一次这里是空桶。
+                            StructureAvoidanceService.shouldAvoidPlanning(START, 3);
+                            StructureAvoidanceService.shouldAvoidPlanning(END, 3);
+                            StructureAvoidanceService.shouldAvoidPlanning(new BlockPos(80, 64, 96), 3);
+                            return line;
+                        }, () -> () -> {}, new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, w -> true),
+                                () -> true));
+            }
+        }
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var run = new Run();
+            run.use(Set.of());
+            run.use(Set.of(far));
+            assertEquals(1, calls.get());
+            run.use(Set.of(far, across));
+            assertEquals(2, calls.get(), "建筑片分列两侧，整组包围盒横穿窗口");
+            run.use(Set.of());
+            assertEquals(3, calls.get(), "删掉横穿窗口的群盒也会改动绕行");
+            run.use(Set.of(shoulder));
+            assertEquals(4, calls.get(), "落选村口的路肩新增建筑时重新比较");
+        }
+    }
+
+    @Test
     void changedPlanningProtectionGridOrTerrainNeverUsesOldSolve() {
         var firstTile = tile();
         var first = region(firstTile, 64);
@@ -263,7 +305,11 @@ final class InitialBandSolveReuseTest {
         var config = new PathfindingCostConfig();
         assertTrue(run(memo, false, first, solver, START, END, config).success());
         assertTrue(run(memo, true, first, solver, START, END, config).success());
-        // 路由等价判据必须区分新增盒，即使两个批次的扫描范围没有变化。
+        // 扫描范围相同。远端新增建筑不会改变本窗口的路径，走廊内新增建筑必须重搜。
+        structures.set(snapshot(Set.of(new OwnedStructureBox(null,
+                new BoundingBox(8_000, 60, 60, 8_010, 70, 68), null)), LongSet.of(1)));
+        assertTrue(run(memo, true, first, solver, START, END, config).success());
+        assertEquals(2, memo.hits());
         structures.set(snapshot(Set.of(new OwnedStructureBox(null,
                 new BoundingBox(80, 60, 60, 112, 70, 68), null)), LongSet.of(1)));
         assertTrue(run(memo, true, first, solver, START, END, config).success());
@@ -271,7 +317,7 @@ final class InitialBandSolveReuseTest {
         assertTrue(run(memo, true, first, solver, START, END, config.withPathGridStep(2)).success());
         assertTrue(run(memo, true, region(tile(), 64), solver, START, END, config).success());
         assertTrue(run(memo, true, region(firstTile, 80), solver, START, END, config).success());
-        assertEquals(1, memo.hits());
+        assertEquals(2, memo.hits());
         assertEquals(4, memo.misses());
     }
 

@@ -148,7 +148,12 @@ class ConstructionBudgetWiringTest {
         // 临时不可用先拒绝，再沿用冻结入口的空计划判据。
         same.accept("isEmpty","{plan.requireAvailable();return "+((ParenthesizedTree)empty.getCondition()).getExpression()+";}");
         var emptyBody=((BlockTree)empty.getThenStatement()).getStatements();
-        same.accept("emptyPlan","{"+join(emptyBody.subList(0,emptyBody.size()-1))+"}");
+        same.accept("emptyPlan","{recordEmptyPlan(server,currentChunk);}");
+        same.accept("recordEmptyPlan","{"+join(emptyBody.subList(0,emptyBody.size()-1))+"}");
+        same.accept("consumeCachedEmpty","{if(ConstructionChunkTransaction.timingsEnabled())return false;"
+                +"RoadChunkPlan cached=RoadWorldgenPlanCache.peek(server,currentChunk,settings);"
+                +"if(cached==null||cached.outcome()!=RoadChunkPlan.Outcome.EMPTY_CONFIRMED)return false;"
+                +"recordEmptyPlan(server,currentChunk);return true;}");
         // 邻块准备有意改为逐块可让出，循环次序仍与冻结入口的dx外层、dz内层一致。
         same.accept("prepare","{while(!prepareSlice(plan)){}}");
         var prepareSlice = compact(live.get("prepareSlice").getFirst());

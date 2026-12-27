@@ -1,4 +1,4 @@
-/* 文件职责：在显式诊断时量真实施工事务各阶段，诊断关闭时直接使用原端口。 */
+/* 文件职责：量取开局首块候选或显式诊断事务的各阶段耗时，其他区块直接使用原端口。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
 import java.util.EnumMap;
@@ -18,7 +18,7 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
                        long totalNanos, long waitNanos) {}
     private static final Logger LOGGER=LoggerFactory.getLogger("roadweaver");
     static final long OVER_BUDGET_NANOS=4_000_000L;
-    private static final boolean ENABLED = RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(
+    static final boolean ENABLED = RoadFlowDiagnostics.enabled() || "on".equalsIgnoreCase(
             System.getProperty("roadweaver.constructionPhaseTimings","off"));
     private final ConstructionChunkTransaction.Access<P> delegate;
     private final String context;
@@ -39,8 +39,9 @@ final class ConstructionPhaseTiming<P> implements ConstructionChunkTransaction.A
 
     static <P> ConstructionChunkTransaction.Access<P> wrap(ConstructionChunkTransaction.Access<P> access,String context,
             boolean enabled,LongSupplier clock,Consumer<Measurement> sink) {
-        // 关闭时不分配计数表，也不调用时钟或构造逐阶段lambda。
-        return enabled?new ConstructionPhaseTiming<>(access,context,clock,sink):access;
+        String initial = access.initialTimingContext();
+        if (initial == null && !enabled) return access;
+        return new ConstructionPhaseTiming<>(access, initial == null ? context : initial, clock, sink);
     }
 
     private ConstructionPhaseTiming(ConstructionChunkTransaction.Access<P> delegate,String context,

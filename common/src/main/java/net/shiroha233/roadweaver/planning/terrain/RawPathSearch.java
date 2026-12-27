@@ -323,6 +323,7 @@ final class RawPathSearch {
         private PathResult planarResult;
         private boolean planarReady;
         private boolean planarIncomplete;
+        private boolean recoveryAttempted;
         private Runnable planarFrontier;
         private Draft preparedDraft;
 
@@ -352,6 +353,15 @@ final class RawPathSearch {
         }
 
         boolean hasStructureProblem() { return structureProblem; }
+        boolean recoveryAttempted() { return recoveryAttempted; }
+
+        /** 接坡、洞线和山腰备选都要原位接回已精采的村口。固定端点撞建筑时，整线无碰撞的分支必然失败。 */
+        private boolean blockedLanding() {
+            if (!(terrain instanceof ConfirmedLandingTerrain pins)) return false;
+            int radius = ObstacleJudge.planningRoadRadius();
+            return start.equals(pins.entry()) && ObstacleJudge.blocksVerifiedBuilding(start, radius)
+                    || end.equals(pins.exit()) && ObstacleJudge.blocksVerifiedBuilding(end, radius);
+        }
 
         private List<BlockPos> searchCandidate(boolean allowRecovery) {
             long started = System.nanoTime();
@@ -387,6 +397,7 @@ final class RawPathSearch {
                 if (routeProfile == null || allowRecovery
                         && !Double.isFinite(routeProfile.sketch().gradeDeficit())) prepareProfile(result.rawPath());
                 if (allowRecovery && !readySurface() && SearchBudgetPolicy.hasRecoveryTime()) {
+                    recoveryAttempted = true;
                     var rerouted = keepAllowedReplacement(config, result.rawPath(),
                             MountainSwitchbackPlanner.replaceIfSafer(result.rawPath(),
                                     start, end, terrain, config, true));
@@ -410,7 +421,9 @@ final class RawPathSearch {
                             connection.from(), connection.to(), start, end, routeProfile.sketch().gradeDeficit());
                     return routeChoices.publish(routeProfile, exportSketch(routeProfile));
                 }
-                if (mountain && config.coarseDetourDisk()) {
+                // 保留能改善坡度并交给精修留局部缺口的搜索，只省去必须整线无碰撞的重复尝试。
+                boolean blockedPin = structureProblem && blockedLanding();
+                if (!blockedPin && mountain && config.coarseDetourDisk()) {
                     offerSlopeShelf(routeProfile, terrain, config, streams, step, planning.surfaceFillMaxBlocks(), routeChoices);
                 }
                 // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
@@ -419,12 +432,13 @@ final class RawPathSearch {
                 if (!selectSurfaceProfile()) {
                     // 有实际洞深提示时先比较穿山走廊，成功接坡即可省掉后面的整路多层搜索。
                     boolean earlyTunnel = config.coarseDetourDisk() && step >= 8 && routeProfile.needsTunnel();
-                    if (earlyTunnel) offerTunnelProfile();
+                    if (!blockedPin && earlyTunnel) offerTunnelProfile();
                     if (routeProfile.sketch().gradeDeficit() > 0.0D || structureProblem) {
-                        selectClimbProfile();
+                        heightAwareStates = planning.heightAwareStateLimit();
+                        if (!blockedPin) selectClimbProfile();
                         selectHeightAwareProfile();
                     }
-                    if (!earlyTunnel) offerTunnelProfile();
+                    if (!blockedPin && !earlyTunnel) offerTunnelProfile();
                 }
                 RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
                 return routeChoices.publish(routeProfile, exportSketch(routeProfile));
@@ -504,7 +518,6 @@ final class RawPathSearch {
 
         private void selectClimbProfile() {
             double currentDeficit = routeProfile.sketch().gradeDeficit();
-            heightAwareStates = planning.heightAwareStateLimit();
             var climb = config.coarseDetourDisk() && planning.coarseHeightAwareEnabled()
                     && !sharedCrossing
                     ? CoarseClimbSplice.findWindow(routeProfile) : null;
@@ -563,6 +576,7 @@ final class RawPathSearch {
                         LOGGER.info("【高度感知的粗规划绕行已接受】 " + "RoadWeaver accepted height-aware coarse reroute: originalNodes={} reroutedNodes={} forced={} step={}",
                                 routeProfile.stations().size(), heightAware.size(), preferSafer, step);
                         routeProfile = candidateProfile;
+                        structureProblem = !candidateClear;
                     }
                 }
             }
@@ -679,6 +693,8 @@ final class RawPathSearch {
             // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。
             var sharedCrossing = config.corridorAttract();
             if (sharedCrossing != null && !sharedCrossing.isEmpty()) return null;
+            if (blockedLanding()) return null;
+            recoveryAttempted = true;
             var path = CoarseHeightAwarePlanner.findAfterPlanarMiss(level, start, end, terrain, config, planning.heightAwareStateLimit());
             if (path == null || path.size() < 2 || !allowedByCorridor(config, path)) return null;
             var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(path, terrain, config, streams);

@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation.PlanningMask;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
+import net.shiroha233.roadweaver.pathlogic.structures.RoutingObstacleArea;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -99,7 +100,7 @@ public final class InitialBandSolveReuse {
                 && draft.complete() != null && draft.trees() == trees
                 // 整批筛选没有精采入口，村界及接坡证据仍须交给路线入口逐列核对。
                 && (draft.villages() == null || draft.villages().isEmpty())
-                && draft.structures().sameRoutingObstacles(snapshot) && waterMatches.test(draft.water());
+                && draft.matchesProtection(snapshot) && waterMatches.test(draft.water());
     }
 
     /** 每次只记录第一个需要重算的原因。首轮未存稿与复核输入变化分开统计。 */
@@ -191,12 +192,16 @@ public final class InitialBandSolveReuse {
     }
     private record SavedPlanar(PathResult result, Runnable restoreFrontier) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
-                         PlanningSnapshot structures, long trees, Object water,
+                         PlanningSnapshot structures, RoutingObstacleArea area, long trees, Object water,
                          Map<BlockPos, VillageColumn> villages, boolean comparedClearLandings,
                          SavedPath complete, Map<Landing, SavedPath> landings, Map<Landing, SavedPlanar> planar) {
         Draft onTerrain(CoarseTerrainRegion.SolveTerrain current) {
-            return new Draft(current, config, structures, trees, water, villages, comparedClearLandings,
+            return new Draft(current, config, structures, area, trees, water, villages, comparedClearLandings,
                     complete, landings, planar);
+        }
+
+        boolean matchesProtection(PlanningSnapshot current) {
+            return area == null ? structures.sameRoutingObstacles(current) : area.unchanged(structures, current);
         }
     }
 
@@ -276,9 +281,10 @@ public final class InitialBandSolveReuse {
         }
         trace.stableInputs = checks.stable();
         trace.landingsUsed = false;
-        try {
+        var inherited = trace.decision == Decision.RECHECK_LANDINGS ? draft.area() : null;
+        try (var survey = new RoutingObstacleArea.Survey(inherited)) {
             List<BlockPos> path = search.get();
-            var saved = pass.save(endpoints, structures, trees, path, captureProfile, checks);
+            var saved = pass.save(endpoints, structures, trees, path, captureProfile, checks, survey.bounds());
             if (!pass.replay() || saved == Decision.SAVED) trace.decision = saved;
             return path;
         } finally {
@@ -379,14 +385,23 @@ public final class InitialBandSolveReuse {
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
     // 搜索窗口也决定解是否可复用，同一圆形地形上用不同边界求出的路径不能混用。
     record Parameters(int width, int clearance, int step, int paddingX, int paddingZ, double water, double land,
-                      double gradeWeight, double obstacleWeight, double stiffness) {}
+                      double gradeWeight, double obstacleWeight, double stiffness) {
+        RoutingObstacleArea window(Key key) {
+            int x = paddingX + clearance + step;
+            int z = paddingZ + clearance + step;
+            return new RoutingObstacleArea(Math.min(key.start().getX(), key.end().getX()) - x,
+                    Math.min(key.start().getZ(), key.end().getZ()) - z,
+                    Math.max(key.start().getX(), key.end().getX()) + x,
+                    Math.max(key.start().getZ(), key.end().getZ()) + z);
+        }
+    }
     private record Entry(CoarseTerrainRegion.SolveTerrain terrain, Parameters parameters,
                          PlanningSnapshot structures, PlanningMask trees, PathResult result) {}
 
     record Pass(InitialBandSolveReuse owner, boolean replay, CoarseTerrainRegion activeTerrain,
                 CoarseTerrainRegion.SolveTerrain terrain, String config, Trace trace) {
         Decision save(Endpoints endpoints, PlanningSnapshot structures, long trees, List<BlockPos> path,
-                      Supplier<Runnable> captureProfile, DraftChecks checks) {
+                      Supplier<Runnable> captureProfile, DraftChecks checks, RoutingObstacleArea area) {
             TaskFailures.throwIfInterrupted();
             if (path == null || path.size() < 2) return Decision.NO_ROUTE;
             if (trace.incomplete && trace.landings.isEmpty() && trace.planar.isEmpty()) return Decision.INCOMPLETE;
@@ -403,7 +418,7 @@ public final class InitialBandSolveReuse {
             boolean partial = trace.incomplete || villages == null && (trace.landingsUsed || checks.villages() != null);
             if (villages == null && checks.villages() != null) villages = checks.villages().knownColumns();
             var complete = partial ? null : new SavedPath(PlannedRoute.freeze(path), profile);
-            return owner.captureDraft(endpoints, new Draft(terrain, config, structures, trees, evidence, villages,
+            return owner.captureDraft(endpoints, new Draft(terrain, config, structures, area, trees, evidence, villages,
                     trace.comparedClearLandings, complete, partial ? Map.copyOf(trace.landings) : Map.of(),
                     partial ? Map.copyOf(trace.planar) : Map.of()));
         }
@@ -417,7 +432,7 @@ public final class InitialBandSolveReuse {
             if (!draft.config().equals(config)) return Decision.CONFIG_CHANGED;
             if (draft.trees() != trees) return Decision.TREES_CHANGED;
             if (!owner.sameTerrain(draft.terrain(), terrain)) return Decision.TERRAIN_CHANGED;
-            if (!structures.sameRoutingObstacles(draft.structures())) return Decision.PROTECTION_CHANGED;
+            if (!draft.matchesProtection(structures)) return Decision.PROTECTION_CHANGED;
             if (!checks.water().unchanged(draft.water())) return Decision.WATER_CHANGED;
             if (draft.villages() != null && !draft.villages().isEmpty()
                     && (checks.villages() == null || !checks.villages().unchanged(draft.villages())))
@@ -436,10 +451,12 @@ public final class InitialBandSolveReuse {
             }
             if (replay) {
                 Entry saved = owner.entries.get(key);
+                var window = parameters.window(key);
                 if (saved != null && owner.sameTerrain(saved.terrain(), terrain)
                         && parameters.equals(saved.parameters())
-                        && structures.sameRoutingObstacles(saved.structures())
+                        && window.unchanged(saved.structures(), structures)
                         && trees.sameColumns(saved.trees())) {
+                    RoutingObstacleArea.include(window);
                     owner.hits.increment();
                     return saved.result();
                 }

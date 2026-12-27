@@ -30,8 +30,11 @@ class InitialRoadCoverageTimingTest {
 
         assertEquals(-1, timing.recordFirstPlacement(0, 2_000_000L));
         assertTrue(timing.waitingForPavement());
+        assertFalse(timing.awaiting(0));
+        assertTrue(timing.awaiting(2));
         assertEquals(4, timing.recordFirstPlacement(1, 5_000_000L));
         assertFalse(timing.waitingForPavement());
+        assertFalse(timing.awaiting(2));
         assertEquals(-1, timing.recordFirstPlacement(2, 8_000_000L));
         assertEquals(4, timing.firstChunkMillis());
     }

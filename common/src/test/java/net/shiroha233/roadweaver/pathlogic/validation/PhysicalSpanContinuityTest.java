@@ -93,6 +93,60 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void shiftedTurnsCanReopenTogetherWhileFixedTurnsStayBlocked() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var gaps = new ArrayList<RoadSpan>();
+        var fixed = new ArrayList<RoadSpan>();
+        var heights = new ArrayList<Integer>();
+        var profile = List.of(64, 64, 64, 64, 65, 65, 65, 66, 66, 66);
+        // 每组局部索引 7 可向外挪一级，1 与 9 均位于平台中间，仍需停铺。
+        for (int group = 0; group < 16; group++) {
+            int start = stations.size();
+            for (int i = 0; i < centers.size(); i++) {
+                var center = centers.get(i).offset(start, 0, 0);
+                var footprint = switch (i) {
+                    case 7 -> List.of(center, centers.get(2).offset(start, 0, 0));
+                    case 9 -> List.of(center, centers.get(1).offset(start, 0, 0));
+                    default -> List.of(center);
+                };
+                stations.add(new RoadSegmentPlacement(center, footprint));
+                heights.add(profile.get(i) + group * 2);
+                if (i != 1 && i != 7) continue;
+                var gap = new RoadSpan(center, center, SpanType.PROTECTED_GAP, "profile-conflict");
+                gaps.add(gap);
+                if (i == 1) fixed.add(gap);
+            }
+        }
+        var input = new RoadData(3, 0, List.of(), List.of(), stations, gaps, heights, 1, 2);
+        var supports = new java.util.concurrent.atomic.AtomicInteger();
+        var verified = new java.util.concurrent.atomic.AtomicInteger();
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+            supports.incrementAndGet();
+            return candidate.spans();
+        }, candidate -> {
+            verified.incrementAndGet();
+            return true;
+        });
+        assertEquals(fixed, result.spans());
+        for (int i = 0; i < heights.size(); i++) {
+            assertEquals(heights.get(i) - (i % 10 == 7 ? 1 : 0), result.targetY().get(i));
+        }
+        assertTrue(RoadDataValidator.validateForPublication(result).valid());
+        assertTrue(supports.get() <= 3, "同批折返不得按断点数量重复展开整路承托");
+        assertEquals(1, verified.get());
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> false));
+
+        var free = centers.get(4);
+        var extra = new ArrayList<>(gaps);
+        extra.add(new RoadSpan(free, free, SpanType.PROTECTED_GAP, "profile-conflict"));
+        var mixed = new RoadData(3, 0, List.of(), List.of(), stations, extra, heights, 1, 2);
+        var unshifted = RoadPlanConsistencyService.restoreConnectedProfiles(mixed, RoadData::spans,
+                candidate -> candidate.targetY().equals(heights));
+        assertEquals(heights, unshifted.targetY());
+        assertEquals(gaps, unshifted.spans(), "移阶复核未通过时，仍可按原高程接回独立断点");
+    }
+
+    @Test
     void tunnelTurnKeepsCoverAndAFixedHigherExitMovesOnlyTheEarlierStep() {
         var shared = new RoadDataValidator.FootprintClash(centers.get(5), 2, 6);
         var heights = List.of(64, 64, 64, 65, 65, 65, 66, 66, 66, 66);

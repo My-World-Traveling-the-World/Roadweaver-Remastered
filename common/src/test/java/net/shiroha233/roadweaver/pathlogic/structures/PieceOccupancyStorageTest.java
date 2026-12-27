@@ -95,6 +95,7 @@ class PieceOccupancyStorageTest {
                 Mirror.NONE, Rotation.NONE, BlockPos.ZERO, false);
 
         assertTrue(occupancy.isVillagePath(0, 0, 0));
+        assertFalse(occupancy.isVillagePaving(BlockPos.ZERO), "候选调色板中的栅栏不能被土径掩盖");
         assertTrue(occupancy.intersectsSolid(0, 0, 0, 0));
         assertEquals(FallingCapOccupancy.REMOVABLE, occupancy.fallingCapOccupancyAt(0, 0, 0));
         assertTrue(occupancy.intersects(0, 0, 1, 1, 0));

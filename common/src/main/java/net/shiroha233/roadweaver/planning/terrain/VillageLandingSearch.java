@@ -181,7 +181,7 @@ final class VillageLandingSearch {
             // 首轮、缺片或尚无可交接路线时始终比完所有方向。可选扩廊只在入口之间检查预算。
             if (!previews.isEmpty() && checkpoint != null && checkpoint.expansionExpired()) break;
             var preview = searchLanding(first, last, approach, fixedEnd,
-                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), true);
+                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), null);
             previews.add(preview);
             if (checkpoint != null) checkpoint.offerLanding(preview.draft(), preview.tendency(), preview.blocked());
         }
@@ -194,15 +194,14 @@ final class VillageLandingSearch {
         var previewPath = best.draft().path();
         var reviewed = reviewShore(previewPath, first, last, fixedEnd);
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
-        // 能完整接坡的候选直接交给精采。否则只对首选走廊做整路恢复。
-        // 其他入口的有效草稿继续可用，由精采判断是否需要换口。
+        // 已接坡的入口只交接草稿。首选无路、仍撞建筑或缺少证据时，按质量顺序继续换口。
         for (var preview : previews) {
             TaskFailures.throwIfInterrupted();
             if (!SearchBudgetPolicy.hasRecoveryTime()) break;
             var approach = preview.approach();
-            recoveryAttempts++;
             var candidate = searchLanding(first, last, approach, fixedEnd,
-                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), false);
+                    entries.isWet(approach.entry()), exits.isWet(approach.exit()), preview);
+            if (!approach.sameColumn() && candidates.get(approach).recoveryAttempted()) recoveryAttempts++;
             if (LANDING_ORDER.compare(candidate, best) <= 0) best = candidate;
             if (best.draft().path() instanceof PlannedRoute && !best.blocked()
                     && Double.isFinite(best.deficit())
@@ -214,7 +213,7 @@ final class VillageLandingSearch {
                         var gate = other.approach();
                         if (other.buildable() && candidates.get(gate).readySurface()) {
                             searchLanding(first, last, gate, fixedEnd,
-                                    entries.isWet(gate.entry()), exits.isWet(gate.exit()), false);
+                                    entries.isWet(gate.entry()), exits.isWet(gate.exit()), other);
                         }
                     }
                 }
@@ -332,7 +331,7 @@ final class VillageLandingSearch {
     }
 
     private LandingDraft searchLanding(BoundingBox first, BoundingBox last,
-            VillageApproach approach, boolean fixedEnd, boolean wetEntry, boolean wetExit, boolean preview) {
+            VillageApproach approach, boolean fixedEnd, boolean wetEntry, boolean wetExit, LandingDraft preview) {
         var entry = approach.entry();
         var exit = approach.exit();
         var tendency = RouteProfileTendency.get(connection);
@@ -340,6 +339,9 @@ final class VillageLandingSearch {
             return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency, true,
                     PathQuality.of(null, terrain, false));
 
+        if (preview != null && candidates.get(approach).readySurface() && !InitialBandSolveReuse.trackingLandings()) {
+            return preview;
+        }
         var villageBan = CorridorBan.villageBoxes(first, last);
         long started = System.nanoTime();
         try {
@@ -360,8 +362,10 @@ final class VillageLandingSearch {
                 return new RawPathSearch.CandidateSearch(level, connection, routeConfig, cache, routeTerrain,
                         entry, exit, step, pathfinder, rivers);
             });
-            var draft = preview ? RawPathSearch.measurePlanarLanding(candidate::searchPlanarCandidate)
+            var draft = preview == null ? RawPathSearch.measurePlanarLanding(candidate::searchPlanarCandidate)
                     : RawPathSearch.measureLanding(connection, key, candidate::searchCandidate);
+            // 交接仍登记每个入口的缺片和倾向。同一份平面稿已验过村界、桥段和水列，换稿才重算。
+            if (preview != null && draft.path() != null && draft.path() == preview.draft().path()) return preview;
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new RawPathSearch.Draft(null, 0);
             if (draft.path() != null && (wetEntry || wetExit) && draft.deficit() == 0.0D) {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。

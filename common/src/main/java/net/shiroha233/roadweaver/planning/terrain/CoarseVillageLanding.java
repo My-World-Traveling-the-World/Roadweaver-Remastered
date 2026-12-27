@@ -39,13 +39,13 @@ final class CoarseVillageLanding {
     /** 只补采两套岸线控制点和路肩，复用本轮已查过的世界生成列。 */
     static Map<BlockPos, Column> sampleShore(List<BlockPos> positions, AccurateHeightSampler accurate,
             StreamsReflowingCompat.SamplingSession streams) {
-        var samples = accurate.sampleByChunk(positions);
+        var samples = accurate.surveyColumns(positions);
         var result = new LinkedHashMap<BlockPos, Column>();
         for (var point : positions) {
             var sample = samples.get(AccurateHeightSample.key(point.getX(), point.getZ()));
             var value = column(point, accurate, sample, streams);
-            if (value == null || streams.isFailed()) return Map.of();
-            result.put(point, value);
+            if (streams.isFailed()) return Map.of();
+            if (value != null) result.put(point, value);
         }
         return result;
     }

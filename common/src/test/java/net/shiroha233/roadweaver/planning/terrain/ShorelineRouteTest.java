@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,8 +15,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
@@ -160,6 +166,62 @@ class ShorelineRouteTest {
             assertEquals(original.getFirst(), result.getFirst());
             assertEquals(original.getLast(), result.getLast());
         }
+    }
+
+    @Test void aMissingPeripheralColumnOnlyBlocksFootprintsThatActuallyNeedIt() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var field = new Terrain((x, z) -> false, true);
+            var wet = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 14);
+            var original = field.draft();
+            ShorelineRoute.Search fallback = (a, b, terrain, grid) -> List.of();
+            var baseline = field.review().compare(original, fallback, wet::columns);
+            assertNotSame(original, baseline);
+            // 粗网中心和细网点各缺一列，均位于可行岸线的另一侧。
+            int otherBank = baseline.stream().filter(p -> p.getX() == 0).findFirst().orElseThrow().getZ() > 0 ? -1 : 1;
+            for (var absent : List.of(new BlockPos(0, 0, 28 * otherBank), new BlockPos(-51, 0, 7 * otherBank),
+                    new BlockPos(-52, 0, 0), new BlockPos(-52, 0, 1))) {
+                var requested = new java.util.HashSet<BlockPos>();
+                var inputs = new VillageLandingInputs(p -> fail(), probes -> {
+                    requested.addAll(probes);
+                    var samples = wet.columns(probes);
+                    samples.remove(absent);
+                    return samples;
+                });
+                var result = field.review().compare(original, fallback, inputs::survey);
+                assertTrue(requested.contains(absent), "缺列须实际参与调查 " + absent);
+                assertNull(inputs.capture(), "缺列后不能将整稿当作证据齐全的结果复用");
+                if (Math.abs(absent.getZ()) <= 2) assertSame(original, result, "端点和路肩需有完整证据");
+                else assertEquals(baseline, result, "外围缺列不影响两岸间的路线");
+            }
+        }
+    }
+
+    @Test void incompleteBackendShoreBatchStillProvidesKnownColumns() {
+        var missing = new BlockPos(5, 0, 1);
+        var points = List.of(missing.east(), missing, missing.west(), missing.north());
+        var requests = new ArrayList<List<BlockPos>>();
+        var sampler = AccurateSamplerFixture.create(new AccurateHeightBackend() {
+            public String backendName() { return "shoreline"; }
+            public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) { return fail(); }
+            public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> probes) {
+                requests.add(List.copyOf(probes));
+                var known = new HashMap<Long, AccurateHeightSample>();
+                for (var p : probes) {
+                    if (!p.equals(missing)) known.put(AccurateHeightSample.key(p.getX(), p.getZ()),
+                            new AccurateHeightSample(65, 65, 65));
+                }
+                return known;
+            }
+        });
+        var inputs = new VillageLandingInputs(p -> fail(), probes -> CoarseVillageLanding.sampleShore(
+                probes, sampler, StreamsReflowingCompat.openSession(null)));
+        var sampled = inputs.survey(points);
+        assertEquals(3, sampled.size());
+        assertFalse(sampled.containsKey(missing));
+        assertEquals(1, requests.size(), "外围缺列不能带动整批重复求解");
+        assertNull(inputs.capture());
+        assertThrows(IllegalStateException.class, () -> sampler.samplePositions(points), "精修采样仍需完整数据");
+        assertEquals(List.of(missing), requests.getLast(), "精修只重查未知列");
     }
 
     @Test void shortCoastalRoadAcceptsShallowShoulderButRejectsDeepFillAndExcessCut() {

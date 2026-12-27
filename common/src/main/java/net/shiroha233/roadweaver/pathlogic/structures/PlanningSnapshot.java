@@ -300,6 +300,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     /** 村庄群聚合盒判定（端点结构豁免）。 */
     boolean blocksCluster(int x, int z, int minY, int maxY, int horizontalRadius) {
+        RoutingObstacleArea.include(x, z, horizontalRadius);
         Map<StructureOwnerKey, BoundingBox> clusters = ObstacleJudge.clusterBoxes(this);
         if (clusters.isEmpty()) return false;
         int radius = Math.max(0, horizontalRadius);
@@ -367,6 +368,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     private OwnedStructureBox findCollision(int x, int z, int minY, int maxY, int horizontalRadius,
                                             boolean construction, int villageMinY) {
+        RoutingObstacleArea.include(x, z, horizontalRadius);
         if (boxesByChunk.isEmpty()) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
@@ -395,6 +397,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     OwnedStructureBox findBuildingCollision(int x, int z, int minY, int maxY,
                                                      int horizontalRadius) {
+        RoutingObstacleArea.include(x, z, horizontalRadius);
         if (boxesByChunk.isEmpty()) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
@@ -425,6 +428,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     private OwnedStructureBox endpointObstacle(int x, int z, int surfaceY) {
+        RoutingObstacleArea.include(x, z, 0);
         if (boxesByChunk.isEmpty()) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
@@ -489,6 +493,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     /** 仅作包围盒排除，不解析模板，也不把端点豁免误当成没有实物。 */
     public boolean insideAnyStructureBox(int x, int z, int minY, int maxY) {
+        RoutingObstacleArea.include(x, z, 0);
         if (boxesByChunk.isEmpty()) return false;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return false;
@@ -507,6 +512,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
      * 同一点落在多个村庄聚合盒内时返回 null（歧义，不参与过滤）。
      */
     StructureOwnerKey villageOwnerAt(int x, int z) {
+        RoutingObstacleArea.include(x, z, 0);
         // 村庄广场可能没有建筑片盒，归属判断使用同村全部片盒的聚合范围。
         var aggregate = aggregateByOwner(boxes, owner -> isVillageStructure(owner.structureId()));
         StructureOwnerKey unique = null;

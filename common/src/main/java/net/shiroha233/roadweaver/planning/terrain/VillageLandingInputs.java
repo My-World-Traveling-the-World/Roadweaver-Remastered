@@ -43,15 +43,13 @@ final class VillageLandingInputs implements VillageInputs {
         return active == null || active.batch == null ? Map.of() : active.survey(points);
     }
 
-    /** 岸线按区块合批读取。整稿重放也要确认当时比较过的两条路线。 */
+    /** 岸线按区块合批读取。搜索可绕开未知列，整稿复用和最终路幅比较仍需完整证据。 */
     Map<BlockPos, CoarseVillageLanding.Column> survey(List<BlockPos> points) {
         TaskFailures.throwIfInterrupted();
         var missing = points.stream().filter(point -> !columns.containsKey(point)).toList();
         if (!missing.isEmpty()) {
             try {
-                var sampled = batch.apply(missing);
-                columns.putAll(sampled);
-                if (sampled.size() != missing.size()) allQueriesKnown = false;
+                columns.putAll(batch.apply(missing));
             } catch (RuntimeException failure) {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
                 LOGGER.debug("【沿岸列复核失败，沿用原稿】 columns={}", missing.size(), failure);
@@ -62,8 +60,8 @@ final class VillageLandingInputs implements VillageInputs {
         var result = new LinkedHashMap<BlockPos, CoarseVillageLanding.Column>();
         for (var point : points) {
             var column = columns.get(point);
-            if (column == null) return Map.of();
-            result.put(point, column);
+            if (column == null) allQueriesKnown = false;
+            else result.put(point, column);
         }
         return result;
     }

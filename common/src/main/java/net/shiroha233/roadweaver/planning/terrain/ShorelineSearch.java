@@ -16,7 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.planning.terrain.CoarseVillageLanding.Column;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
-/** 两岸高程相近才试水平路基。急坡、深水和缺列仍由原有桥隧及纵坡求解器处理。 */
+/** 两岸高程相近才试水平路基。外围缺列只排除使用该列的落脚点，入选路幅逐格确认。 */
 record ShorelineSearch(ShorelineRoute route, Function<List<BlockPos>, Map<BlockPos, Column>> sample) {
     private static final int GRID = 4;
     private static final int MAX_PROBES = 4096;
@@ -39,10 +39,9 @@ record ShorelineSearch(ShorelineRoute route, Function<List<BlockPos>, Map<BlockP
         probes.add(goal);
         if (!probes.contains(start) || !available(goal) || probes.size() > MAX_PROBES / 2) return List.of();
         var sparse = sample.apply(List.copyOf(probes));
-        if (sparse.size() != probes.size()) return List.of();
         var a = sparse.get(start);
         var b = sparse.get(goal);
-        if (!a.dry() || !b.dry() || Math.abs(a.height() - b.height()) > 3) return List.of();
+        if (a == null || b == null || !a.dry() || !b.dry() || Math.abs(a.height() - b.height()) > 3) return List.of();
         int deck = Math.max(a.height(), b.height());
         var coarse = search(start, goal, sparse, GRID, deck);
         if (coarse.isEmpty() || !SearchBudgetPolicy.hasRecoveryTime()) return List.of();
@@ -54,13 +53,13 @@ record ShorelineSearch(ShorelineRoute route, Function<List<BlockPos>, Map<BlockP
             for (int dx = -reach; dx <= reach; dx++) {
                 for (int dz = -reach; dz <= reach; dz++) {
                     var q = p.offset(dx, 0, dz);
-                    if (route.terrain().contains(q.getX(), q.getZ())) corridor.add(q);
+                    // 粗网已经请求过的列只计一次。细网仍需它们核对路肩。
+                    if (route.terrain().contains(q.getX(), q.getZ()) && corridor.add(q)) probes.remove(q);
                 }
             }
             if (corridor.size() + probes.size() > MAX_PROBES) return List.of();
         }
         var dense = sample.apply(List.copyOf(corridor));
-        if (dense.size() != corridor.size()) return List.of();
         return search(start, goal, dense, 1, deck);
     }
 

@@ -85,7 +85,7 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
     /** 维度与区块共同标识耗时样本，事务统一负责单次修复、结案和预留释放。 */
     boolean run() {
         boolean trace = RoadFlowDiagnostics.enabled();
-        String scope = trace
+        String scope = trace || ConstructionChunkTransaction.timingsEnabled()
                 ? server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z : "";
         long startedAt = System.nanoTime();
         String outcome = "exception";
@@ -103,6 +103,12 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
                                 + " duration_us=" + (System.nanoTime() - startedAt) / 1_000L);
             }
         }
+    }
+
+    @Override public String initialTimingContext() {
+        if (!PathFeature.awaitingFirstChunk(server, currentChunk)) return null;
+        return server.dimension().location() + ":" + currentChunk.x + "," + currentChunk.z
+                + (incremental ? " source=backfill" : " source=worldgen") + " initialCandidate=true";
     }
 
     ConstructionTransactionCursor<RoadChunkPlan> loadedCursor() {
@@ -145,6 +151,19 @@ final class RoadChunkConstruction implements ConstructionChunkTransaction.Access
         return plan.slices().isEmpty();
     }
     @Override public void emptyPlan() {
+        recordEmptyPlan(server, currentChunk);
+    }
+
+    /** 已编译且版本仍匹配的空块可以省去配置复制和施工游标。暂缓或未命中时由完整事务重试。 */
+    static boolean consumeCachedEmpty(ServerLevel server, ChunkPos currentChunk, ModConfig settings) {
+        if (ConstructionChunkTransaction.timingsEnabled()) return false;
+        RoadChunkPlan cached = RoadWorldgenPlanCache.peek(server, currentChunk, settings);
+        if (cached == null || cached.outcome() != RoadChunkPlan.Outcome.EMPTY_CONFIRMED) return false;
+        recordEmptyPlan(server, currentChunk);
+        return true;
+    }
+
+    private static void recordEmptyPlan(ServerLevel server, ChunkPos currentChunk) {
         // 分片仍有道路而计划为空时记录指纹和跨度供核对。占地圆盘擦边或改线后也可能合法为空，实际缺站还须对照编译器的本地索引和掩码命中记录。
 
         var shards = RoadShardStorage.queryChunk(server, currentChunk);

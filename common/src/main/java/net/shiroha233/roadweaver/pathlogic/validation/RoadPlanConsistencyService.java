@@ -175,18 +175,35 @@ public final class RoadPlanConsistencyService {
         // 原桥涵和保护范围先锁高，移阶后再按新高程展开承托，整幅及现场条件全部通过才接回。
         var adjusted = RoadDataValidator.shiftTurnSteps(candidate, turns);
         if (adjusted != candidate) {
-            adjusted = withSpans(adjusted, spans);
-            adjusted = withSpans(adjusted, supports.apply(adjusted));
-            if (RoadDataValidator.validateForPublication(adjusted).valid() && verify.test(adjusted)) return adjusted;
+            var shifted = withSpans(adjusted, spans);
+            var rebuilt = withSpans(shifted, supports.apply(shifted));
+            var check = RoadDataValidator.validateForPublication(rebuilt);
+            if (check.valid()) {
+                if (verify.test(rebuilt)) return rebuilt;
+            } else if (blocked.cardinality() > 1 && "full-width-clearance-conflict".equals(check.reason())) {
+                // 多个折返共用一次移阶。只退回移阶后仍冲突的原断点，避免一处险弯连带撤销其余接坡。
+                var remaining = RoadDataValidator.footprintGapStations(rebuilt, SegmentPaver.pavementMode(rebuilt), singles);
+                if (!remaining.isEmpty() && remaining.cardinality() < blocked.cardinality()
+                        && remaining.stream().allMatch(blocked::get)) {
+                    var repaired = reconnectSubset(shifted, remaining, supports, verify);
+                    if (repaired != null) return repaired;
+                }
+            }
         }
-        var partial = new ArrayList<>(spans);
+        if (spans.size() + blocked.cardinality() == road.spans().size()) return null;
+        return reconnectSubset(open, blocked, supports, verify);
+    }
+
+    /** 回填待停铺站后重新按当前高程展开短跨，避免沿用跨过缺口的临时承托。 */
+    private static RoadData reconnectSubset(RoadData road, BitSet blocked, Function<RoadData, List<RoadSpan>> supports,
+                                            Predicate<RoadData> verify) {
+        var partial = new ArrayList<>(road.spans());
         for (int i = blocked.nextSetBit(0); i >= 0; i = blocked.nextSetBit(i + 1)) {
             var center = road.roadSegmentList().get(i).middlePos();
             partial.add(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "profile-conflict"));
         }
-        if (partial.size() == road.spans().size()) return null;
-        open = withSpans(road, partial);
-        candidate = withSpans(open, supports.apply(open));
+        var open = withSpans(road, partial);
+        var candidate = withSpans(open, supports.apply(open));
         return RoadDataValidator.validateForPublication(candidate).valid() && verify.test(candidate) ? candidate : null;
     }
 

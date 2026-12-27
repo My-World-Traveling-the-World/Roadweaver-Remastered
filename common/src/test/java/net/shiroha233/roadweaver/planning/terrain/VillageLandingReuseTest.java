@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.junit.jupiter.api.BeforeAll;
@@ -83,6 +84,53 @@ final class VillageLandingReuseTest {
         assertNotEquals(run.direct, selected.getFirst().atY(0));
         assertTrue(selected.stream().noneMatch(p -> run.field.isRoutingWater(p.getX(), p.getZ())));
         assertEquals(selected, run.find(true));
+    }
+
+    @Test void readyVillagePreviewsOnlyScoreWaterOnceEvenWhenTrackingAlternatives() {
+        var run = new Run();
+        var scored = new AtomicInteger();
+        run.field = new FlatField() {
+            @Override public boolean isRoutingWater(int x, int z) {
+                if (x == 56) scored.incrementAndGet();
+                return false;
+            }
+        };
+        run.planar = (from, to) -> {
+            int z = from.getZ() < 0 ? -14 : 14;
+            return List.of(from, new BlockPos(from.getX(), 64, z), new BlockPos(56, 64, z), to);
+        };
+        var selected = run.find(false);
+        assertEquals(4, run.faces.size());
+        assertNotNull(selected);
+        assertEquals(run.searches.get(), scored.get(), "每条首稿的中间水列只在四向比较中计分一次");
+        assertEquals(selected, run.find(true));
+        assertEquals(run.searches.get(), scored.get());
+    }
+
+    @Test void aMissingPlanarRouteOnlySkipsHardRecoveryWhenTheLockedLandingItselfIsBlocked() {
+        var entry = new BlockPos(8, 64, 0);
+        var exit = new BlockPos(96, 64, 0);
+        var edge = new StructureConnection(entry, exit);
+        var visited = new AtomicInteger();
+        var field = new FlatField() {
+            @Override public boolean contains(int x, int z) {
+                visited.incrementAndGet();
+                return super.contains(x, z);
+            }
+        };
+        try {
+            for (var obstacle : List.of(entry, exit, new BlockPos(52, 64, 0))) {
+                var candidate = new RawPathSearch.CandidateSearch(null, edge, new PathfindingCostConfig(), null,
+                        new ConfirmedLandingTerrain(field, entry, exit), entry, exit, 4,
+                        (from, to, width, level, cache, sampled, settings) -> null, StreamsReflowingCompat.openSession(null));
+                visited.set(0);
+                FootprintStructureFixture.withSnapshot(FootprintStructureFixture.snapshot(obstacle), candidate::searchCandidate);
+                assertEquals(obstacle.getX() == 52, candidate.recoveryAttempted());
+                assertEquals(obstacle.getX() == 52, visited.get() > 0, "仅中段受阻仍须尝试三维绕行 " + obstacle);
+            }
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
     }
 
     @Test void expiredRecoveryStillComparesTheOtherVillageFacesAndReusesTheSelectedDraft() throws Exception {

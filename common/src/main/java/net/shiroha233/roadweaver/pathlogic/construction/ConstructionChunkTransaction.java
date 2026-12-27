@@ -8,6 +8,8 @@ public final class ConstructionChunkTransaction<P> {
     /** 增量施工等待后台提交时保留修复阶段，提交完成后才允许刷新或结案。 */
     public enum RepairStep { PENDING, UNCHANGED, APPLIED }
     public interface Access<P> {
+        /** 只对开局入队且可能成为首个铺装回执的区块启用阶段计时。 */
+        default String initialTimingContext() { return null; }
         P loadInitial();
         boolean isEmpty(P plan);
         void emptyPlan();
@@ -40,7 +42,9 @@ public final class ConstructionChunkTransaction<P> {
     public boolean run() {
         return run(null);
     }
-    /** 显式诊断才包装真实端口；保留未开启计时的原事务次序。 */
+    public static boolean timingsEnabled() { return ConstructionPhaseTiming.ENABLED; }
+
+    /** 开局首块候选和显式诊断共用同一套阶段计时。 */
     public boolean run(String context) {
         return execute(ConstructionPhaseTiming.wrap(access,context));
     }
