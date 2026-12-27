@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.band.FlatRouteFit;
 import net.shiroha233.roadweaver.metric.ArrivalTimeField;
 import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
+import net.shiroha233.roadweaver.metric.WaterExposure;
 import net.shiroha233.roadweaver.topology.RoadNode;
 
 /**
@@ -26,6 +27,7 @@ public final class BandRouteSolver implements RouteSolver {
     private final FinslerMetric metric;
     private final ElasticBandSolver bandSolver;
     private final ElasticBandSolver.BlockedCheck excludeFromFit;
+    private final ElasticBandSolver.BlockedCheck water;
 
     public BandRouteSolver(FinslerMetric metric, ElasticBandSolver bandSolver) {
         this(metric, bandSolver, null);
@@ -34,10 +36,17 @@ public final class BandRouteSolver implements RouteSolver {
     /** 生产入口可用原地形补查粗格之间的水域、高差和建筑，限制直连范围。 */
     public BandRouteSolver(FinslerMetric metric, ElasticBandSolver bandSolver,
                            ElasticBandSolver.BlockedCheck excludeFromFit) {
+        this(metric, bandSolver, excludeFromFit, null);
+    }
+
+    /** 过水复核仅比较两条已有曲线，不能把可达的桥位变成禁行边。 */
+    public BandRouteSolver(FinslerMetric metric, ElasticBandSolver bandSolver,
+                           ElasticBandSolver.BlockedCheck excludeFromFit, ElasticBandSolver.BlockedCheck water) {
         if (metric == null) throw new IllegalArgumentException("metric 不能为 null");
         this.metric = metric;
         this.bandSolver = bandSolver == null ? ElasticBandSolver.defaults() : bandSolver;
         this.excludeFromFit = excludeFromFit;
+        this.water = water;
     }
 
     @Override
@@ -205,12 +214,41 @@ public final class BandRouteSolver implements RouteSolver {
         ElasticBandSolver.BlockedCheck projectionBlock = (x, z) -> !metric.isPassable(x, z)
                 || metric.blocksEdge(x, z, x, z) || exactBlock != null && exactBlock.blocked(x, z);
         BandResult band = bandSolver.smooth(grid, projectionBlock);
-        if (crossesBlockedEdge(band.points(), metric, exactBlock)) {
+        if (crossesBlockedEdge(band.points(), metric, exactBlock) || cutsAcrossWater(grid, band.points())) {
             // 平滑可能切过窄禁带，回退到同次传播的网格路径并重置平滑诊断。
             double rawCurvature = ElasticBandSolver.discreteCurvature(grid);
             band = new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature);
         }
         return attach(band, start, end, exactBlock);
+    }
+
+    private boolean cutsAcrossWater(List<BandResult.Point> grid, List<BandResult.Point> smoothed) {
+        if (water == null || grid.equals(smoothed)) return false;
+        var after = exposure(smoothed);
+        if (after.wet() == 0) return false;
+        var before = exposure(grid);
+        double tolerance = metric.terrain().step() * 0.5;
+        return after.wet() > before.wet() + tolerance || after.longest() > before.longest() + tolerance
+                || after.penalty() > before.penalty() + 3 * tolerance;
+    }
+
+    private WaterExposure exposure(List<BandResult.Point> points) {
+        var result = new WaterExposure();
+        var start = points.getFirst();
+        result.add(0, water.blocked(start.x(), start.z()));
+        for (int i = 1; i < points.size(); i++) {
+            var a = points.get(i - 1);
+            var b = points.get(i);
+            int dx = b.x() - a.x(), dz = b.z() - a.z();
+            int divisions = Math.max(1, (int) Math.ceil(2.0 * Math.max(Math.abs(dx), Math.abs(dz))
+                    / metric.terrain().step()));
+            double distance = Math.hypot(dx, dz) / divisions;
+            for (int j = 1; j <= divisions; j++) {
+                double t = (double) j / divisions;
+                result.add(distance, water.blocked((int) Math.round(a.x() + dx * t), (int) Math.round(a.z() + dz * t)));
+            }
+        }
+        return result;
     }
 
     private List<BandResult.Point> fitFlatRoute(List<BandResult.Point> grid, BandResult.Point start,

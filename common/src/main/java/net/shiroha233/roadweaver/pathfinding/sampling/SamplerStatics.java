@@ -21,6 +21,14 @@ import java.util.function.BiConsumer;
 
 /** 共享采样器的生命周期、在途等待和坐标分组。瓦片键沿用区块坐标的低位 X、高位 Z。 */
 public final class SamplerStatics {
+    public static void evictCachedSamples(ServerLevel level) {
+        AccurateHeightSampler sampler;
+        synchronized (AccurateHeightSampler.SHARED_SAMPLERS) {
+            sampler = AccurateHeightSampler.SHARED_SAMPLERS.get(level);
+        }
+        if (sampler != null) sampler.evictCachedSamples();
+    }
+
     public static void clearForLevel(ServerLevel level) {
         if (level == null) {
             return;

@@ -24,6 +24,8 @@ public final class RoadJUnitRegressionSuite {
         var request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.architecture.RegressionSuiteReportTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseShoreWaterTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.ShorelineRouteTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.render.MapRoadDashPhaseTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapRoadSurfaceTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapTerrainOcclusionTest"),

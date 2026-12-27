@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -31,6 +32,8 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidato
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
@@ -53,6 +56,30 @@ final class RoadStructureFinalizer {
         return ProtectedGapEvaluator.repairableGapMetrics(fallback)
                 .leavesFewerGapsThan(ProtectedGapEvaluator.repairableGapMetrics(repaired))
                 ? fallback : repaired;
+    }
+
+    /** 末轮旁路也可能碰到另一座建筑。按当前站序收口，停铺后再验邻站的涉水及挖填。 */
+    static RoadData recoverGaps(ServerLevel level, StructureConnection connection, RoadData candidate,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        // 留缺口入口按实际站序取得覆盖全线的快照，缺失时由它统一补齐。
+        RoadData gapped = FinalRoadStructureValidator.retainConstructionGaps(level, connection, candidate, cache, streams);
+        if (gapped == null || ConnectionDeletionService.shouldAbort(level, connection)) return null;
+        var water = FinalRoadWaterValidator.validate(level, gapped, cache, streams);
+        if (!water.safe()) {
+            if (!FinalRoadWaterValidator.canRetainProtectedGap(water)) return null;
+            gapped = FinalRoadWaterValidator.retainProtectedGaps(level, gapped, cache, streams);
+            // 新增水域缺口会改变邻站对角铺面，结构占地也按同一候选复验。
+            if (gapped == null || !FinalRoadStructureValidator.validate(level, connection, gapped, cache, streams).safe())
+                return null;
+        }
+        return RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache) ? gapped : null;
+    }
+
+    static void ensureSnapshot(ServerLevel level, StructureConnection connection, RoadData candidate) {
+        var path = candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (StructureAvoidanceService.findCoveredPlanningSnapshot(level, connection, path) == null) {
+            PathFinalizeOps.refreshPlanningSnapshot(level, connection, path);
+        }
     }
 
     /** 一条道路的结构重试共享原稿、采样输入及当前规划快照。 */
@@ -105,10 +132,18 @@ final class RoadStructureFinalizer {
                 // 先按真实楼层绕行。高楼檐口的投影可能封住低处的村口，只在实物绕行失败后扩大避让。
                 boolean repeated = !attemptedOwners.add(collision.owner());
                 if (repeated) StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
-                var rebuilt = repairCandidate(attempt);
-                if (rebuilt == null && !repeated && !ConnectionDeletionService.shouldAbort(level, connection)
-                        && StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner())) {
+                RoadData rebuilt;
+                try {
                     rebuilt = repairCandidate(attempt);
+                    if (rebuilt == null && !repeated && !ConnectionDeletionService.shouldAbort(level, connection)
+                            && StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner())) {
+                        rebuilt = repairCandidate(attempt);
+                    }
+                } catch (RoadPlanningTimeoutException expired) {
+                    TaskFailures.throwIfInterrupted();
+                    LOGGER.warn("【结构绕行超时，回到已有走廊复验实际占地】 connection={}->{} station={}",
+                            rawStart, rawEnd, collision.segmentIndex());
+                    break;
                 }
                 if (rebuilt == null) break;
                 rd = rebuilt;
@@ -136,7 +171,7 @@ final class RoadStructureFinalizer {
         }
 
         private void logCollision(int attempt, FinalRoadStructureValidator.Collision collision) {
-            LOGGER.error("【最终施工体积与保护区域相交，拒绝当前产物】 " + "RoadWeaver rejected finalized construction volume {} -> {} reason={} "
+            LOGGER.info("【施工候选与保护区域相交，转入绕行或局部留空】 [ROAD-STRUCTURE-CANDIDATE] {} -> {} reason={} "
                             + "attempt={} segment={} kind={} pos={} y={}..{} owner={} box={}",
                     rawStart, rawEnd, structureValidation.reason(), attempt + 1,
                     collision == null ? -1 : collision.segmentIndex(),
@@ -149,7 +184,8 @@ final class RoadStructureFinalizer {
         }
 
         private boolean canRetry(int attempt, FinalRoadStructureValidator.Collision collision) {
-            if (collision != null && collision.owner() != null && attempt < 3) return true;
+            if (collision != null && collision.owner() != null && attempt < 3
+                    && PathMetricsOps.canDetour(collision.segmentIndex(), rd.roadSegmentList().size())) return true;
             LOGGER.warn("【不再具备局部修复条件，结束结构修复循环】 " + "RoadWeaver structure repair loop exiting: no further local attempt possible "
                             + "reason={} attempt={} hasCollision={} hasOwner={} connection={}->{}",
                     structureValidation.reason(), attempt + 1,
@@ -197,8 +233,7 @@ final class RoadStructureFinalizer {
                 return null;
             }
             // 结构绕行重建了全线剖面，后续水域和保护判断使用将要写盘的路线。
-            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    rebuilt.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+            ensureSnapshot(level, connection, rebuilt);
             rebuilt = owner.reconcileSpans(rebuilt, cache, terrain, streams);
             if (rebuilt == null) return null;
             rebuilt = buildIntent.apply(rebuilt);
@@ -271,30 +306,13 @@ final class RoadStructureFinalizer {
         }
 
         private RoadData recoverGaps(RoadData candidate) {
-            refreshPlanningSnapshot(candidate);
-            RoadData gapped = FinalRoadStructureValidator.retainConstructionGaps(
-                    level, connection, candidate, cache, streams);
-            if (gapped == null || ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            var water = FinalRoadWaterValidator.validate(level, gapped, cache, streams);
-            if (!water.safe()) {
-                if (!FinalRoadWaterValidator.canRetainProtectedGap(water)) return null;
-                gapped = FinalRoadWaterValidator.retainProtectedGaps(level, gapped, cache, streams);
-                // 新增水域缺口会改变邻站对角铺面，结构占地也按同一候选复验。
-                if (gapped == null || !FinalRoadStructureValidator.validate(level, connection, gapped, cache, streams).safe())
-                    return null;
-            }
-            return RoadPathCalculator.hasBuildableConstructionHeight(gapped, level, cache) ? gapped : null;
+            return RoadStructureFinalizer.recoverGaps(level, connection, candidate, cache, streams);
         }
 
         private void refreshPlanningSnapshotIfNeeded() {
             if (rd == beforeStructureDetour && structureValidation.collision() == null) return;
             // 失败绕行和原稿缺口尝试都可能替换快照，交回的道路必须对应当前走廊。
-            refreshPlanningSnapshot(rd);
-        }
-
-        private void refreshPlanningSnapshot(RoadData candidate) {
-            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+            ensureSnapshot(level, connection, rd);
         }
 
         private void recordValidation() {

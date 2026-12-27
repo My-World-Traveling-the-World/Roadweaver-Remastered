@@ -190,10 +190,19 @@ public final class RoadConstructionSafety {
     /** 完整横断面保留中心挖填分类，落块只交给当前区块，避免侧列换块后改变施工上限。 */
     public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
             BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk) {
-        return prepareRoadGrade(world, road, center, positions, profile, terrain, currentChunk,
-                currentChunk == null ? null : (x, z) ->
+        return prepareRoadGrade(world, road, center, positions, profile, terrain, currentChunk, false);
+    }
+
+    /** 现场浅埋洞由铺装器逐格开孔。路基和填方仍验实地，不按山顶高度开挖。 */
+    public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
+            BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
+            boolean bore) {
+        var context = new GradePreparationContext(world, road, center, positions, profile, terrain,
+                currentChunk, currentChunk == null ? null : (x, z) ->
                         net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain
                                 .heightAt(world.getLevel(), x, z));
+        context.bore = bore;
+        return context.prepare();
     }
 
     /** 原始中心列决定既有5/8格侧填许可，实地逐列预检和当前块写入仍按现状执行。 */
@@ -227,6 +236,7 @@ public final class RoadConstructionSafety {
         private int centerIndex;
         private boolean[] skipEarthwork;
         private int fillLimit;
+        private boolean bore;
 
         private GradePreparationContext(WorldGenLevel world, RoadData road, BlockPos center,
                 List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
@@ -288,7 +298,7 @@ public final class RoadConstructionSafety {
         private GradePreparation validateCenterGrade() {
             if (skipEarthwork[centerIndex]) return null;
             int centerCutDepth = terrain[centerIndex] - profile[centerIndex];
-            if (centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
+            if (!bore && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("cut-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
@@ -334,7 +344,7 @@ public final class RoadConstructionSafety {
             if (!PlacementRules.placeAllowedCheck(predictedRoadbed.getBlock())) {
                 return GradePreparation.failure("placement-rule-rejected-roadbed", roadBlock, 0);
             }
-            if (original > target) return validateCut(column, construction, target, original);
+            if (original > target && !bore) return validateCut(column, construction, target, original);
             if (original < target) return validateFill(column, construction, original, target);
             return null;
         }
@@ -392,7 +402,7 @@ public final class RoadConstructionSafety {
                 if (protectedBlock(new BlockPos(column.getX(), target, column.getZ()).below())) {
                     continue;
                 }
-                if (original > target) {
+                if (original > target && !bore) {
                     clearColumn(column, target, original - 1);
                 } else if (original < target) {
                     fillColumn(column, original, target, fillLimit);

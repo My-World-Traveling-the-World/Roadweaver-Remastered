@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 public final class SavedRoadChunks {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
@@ -48,6 +49,15 @@ public final class SavedRoadChunks {
 
     /** 使用服务器的区块存储队列，读取待写缓存和磁盘，不申请加载或生成区块。 */
     public static Map<Long, Snapshot> read(ServerLevel level, Collection<Long> keys) {
+        return read(level, keys, ChunkStatus.FULL);
+    }
+
+    /** 雕刻结束的已有区块可以提前识别岩体，建筑和功能方块的快照仍须等到完整区块。 */
+    static Map<Long, Snapshot> readGround(ServerLevel level, Collection<Long> keys) {
+        return read(level, keys, ChunkStatus.CARVERS);
+    }
+
+    private static Map<Long, Snapshot> read(ServerLevel level, Collection<Long> keys, ChunkStatus minimum) {
         // CSV离线世界只提供地形端口，没有区块存储，继续使用调用方的原始精采。
         if (level.getChunkSource().chunkMap == null) return Map.of();
         var pending = new LinkedHashMap<Long, CompletableFuture<Optional<CompoundTag>>>();
@@ -56,14 +66,18 @@ public final class SavedRoadChunks {
         var result = new HashMap<Long, Snapshot>();
         for (var entry : pending.entrySet()) {
             var tag = entry.getValue().join();
-            if (tag.isPresent() && ("minecraft:full".equals(tag.get().getString("Status"))
-                    || "full".equals(tag.get().getString("Status")))) {
+            if (tag.isPresent() && supportsRead(tag.get(), minimum)) {
                 result.put(entry.getKey(), new Snapshot(tag.get(), level.getMinBuildHeight(), level.getHeight()));
             }
         }
-        if (!result.isEmpty()) LOGGER.info("【规划已读取存档现状，未加载区块】 [ROAD-SAVED-CHUNKS] requested={} full={}",
-                pending.size(), result.size());
+        if (!result.isEmpty()) LOGGER.info("【规划已读取存档现状，未加载区块】 [ROAD-SAVED-CHUNKS] requested={} minimum={} found={}",
+                pending.size(), minimum, result.size());
         return result;
+    }
+
+    static boolean supportsRead(CompoundTag tag, ChunkStatus minimum) {
+        var status = ChunkStatus.byName(tag.getString("Status"));
+        return status != null && status.isOrAfter(minimum);
     }
 
     /** 本次读取独占解码缓存，不能把施工前的区块长期留给后续改稿。 */

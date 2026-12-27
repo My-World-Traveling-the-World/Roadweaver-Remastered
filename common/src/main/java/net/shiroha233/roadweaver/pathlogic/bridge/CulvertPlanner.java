@@ -83,6 +83,7 @@ public final class CulvertPlanner {
         }
         int[] required = heights.clone();
         int pair = Math.clamp(perTwo, 1, 2);
+        var approach = new Approach(road, masks, heights, required, blocked, pair);
         List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
 
         int runs = 0;
@@ -119,7 +120,6 @@ public final class CulvertPlanner {
                 required[i] = Math.max(heights[i], deck);
                 rise = Math.max(rise, required[i] - heights[i]);
             }
-            var approach = new Approach(road, heights, required, blocked, pair);
             if (!approach.raise(start, end, rise, 0)) continue;
             BlockPos from = road.roadSegmentList().get(spanStart).middlePos();
             BlockPos to = road.roadSegmentList().get(spanEnd).middlePos();
@@ -158,7 +158,7 @@ public final class CulvertPlanner {
         return crossWater(road, limits, perTwo, bridgeRamp, probe, true);
     }
 
-    /** 仅在未设跨度的水带补跨，沿用原有涵洞、桥隧及接点高度。 */
+    /** 空白水带补跨，既有短跨和涵洞只修复确实入水的路面，桥面不按预测水位重定。 */
     public static Result crossSampled(RoadData road, CrossingLimits limits, int perTwo, int bridgeRamp, Probe probe) {
         return crossWater(road, limits, perTwo, bridgeRamp, probe, false);
     }
@@ -184,12 +184,14 @@ public final class CulvertPlanner {
                 java.util.Arrays.fill(bridge, Math.min(start, end), Math.max(start, end) + 1, true);
         }
         boolean[] hardLocked = new boolean[size];
+        boolean[] rampLocks = new boolean[size];
         var masks = ConstructionSpanMasks.of(road, 0);
         for (int i = 0; i < size; i++) {
-            hardLocked[i] = i == 0 || i == size - 1 || masks.tunnelAt(i) || masks.protectedGapAt(i)
-                    || masks.junctionAt(i) || masks.networkReuseAt(i) || (!observed && masks.preserveGradeAt(i));
+            rampLocks[i] = i == 0 || i == size - 1 || masks.tunnelAt(i) || masks.protectedGapAt(i)
+                    || masks.junctionAt(i) || masks.networkReuseAt(i);
+            hardLocked[i] = rampLocks[i] || (!observed && masks.preserveGradeAt(i));
             required[i] = heights[i];
-            if (hardLocked[i]) continue;
+            if (rampLocks[i] || !observed && bridge[i]) continue;
             for (var column : road.roadSegmentList().get(i).positions()) {
                 var water = probe.at(column.getX(), heights[i], column.getZ());
                 if (water.water()) waterSurface[i] = Math.max(waterSurface[i], water.surfaceY());
@@ -201,6 +203,25 @@ public final class CulvertPlanner {
         var spans = new ArrayList<>(road.spans());
         int runs = 0, stations = 0;
         int pair = Math.clamp(perTwo, 1, 2);
+        // 整路求坡后既有涵洞可能重新贴水。只抬必要的接坡，不在原涵洞上叠一座桥。
+        // 允许高差向相邻桥头平滑传递，隧道、借道、路口、端点及既有缺口仍是固定边界。
+        var ramp = new Approach(road, masks, heights, required, rampLocks, pair);
+        for (int i = 1; i < size - 1; i++) {
+            if (!masks.directCrossingAt(i) || bridge[i] || required[i] <= heights[i]) continue;
+            int start = i;
+            int rise = required[i] - heights[i];
+            while (i + 1 < size - 1 && masks.directCrossingAt(i + 1) && !bridge[i + 1]
+                    && required[i + 1] > heights[i + 1]) {
+                i++;
+                rise = Math.max(rise, required[i] - heights[i]);
+            }
+            if (ramp.raise(start, i, rise, bridgeRamp)) {
+                runs++;
+                stations += i - start + 1;
+            }
+            for (int j = start; j <= i; j++) required[j] = heights[j];
+        }
+        var approach = new Approach(road, masks, heights, required, hardLocked, pair);
         for (int first = 1; first < size - 1; ) {
             if (required[first] <= heights[first]) {
                 first++;
@@ -235,7 +256,6 @@ public final class CulvertPlanner {
                 }
             }
             // 山溪水面沿坡变化，逐站设下界，避免把整条斜向水带压成最高处的水平桥。
-            var approach = new Approach(road, heights, required, hardLocked, pair);
             if (!approach.raise(start, end, rise, bridgeRamp)) {
                 org.slf4j.LoggerFactory.getLogger("roadweaver").info(
                         "【地表水带接坡空间不足】 [ROAD-SURFACE-WATER] owners={}->{} run={}..{} rise={} perTwo={}",
@@ -288,16 +308,21 @@ public final class CulvertPlanner {
     }
 
     /** 涵洞和实测水带共用接坡窗口。外沿保留一整段坡窗，避免把高差推到窗口外。 */
-    private record Approach(RoadData road, int[] heights, int[] required, boolean[] fixed, int pair) {
+    private record Approach(RoadData road, ConstructionSpanMasks.Masks masks,
+                            int[] heights, int[] required, boolean[] fixed, int pair) {
         boolean raise(int start, int end, int rise, int bridgeRamp) {
             int run = GradeCap.riseStations(GradeCap.current());
             int padding = Math.max(16, bridgeRamp + (rise + 1) * run);
-            int from = Math.max(0, start - padding), to = Math.min(heights.length - 1, end + padding);
+            // 缺口两侧各自接坡。跨过缺口取窗会把对岸的断崖高差当成本岸必须消化的坡度。
+            int from = start, to = end;
+            while (from > 0 && start - from < padding && !masks.protectedGapAt(from - 1)) from--;
+            while (to + 1 < heights.length && to - end < padding && !masks.protectedGapAt(to + 1)) to++;
+            int first = from + (from == 0 || masks.protectedGapAt(from - 1) ? 1 : run);
+            int last = to - (to + 1 == heights.length || masks.protectedGapAt(to + 1) ? 1 : run);
+            if (start < first || end > last) return false;
             int[] preferred = java.util.Arrays.copyOfRange(heights, from, to + 1);
             int[] lower = preferred.clone(), upper = preferred.clone();
             int ceiling = java.util.Arrays.stream(required, start, end + 1).max().orElseThrow();
-            int first = from == 0 ? 1 : from + run;
-            int last = to == heights.length - 1 ? to - 1 : to - run;
             for (int i = first; i <= last; i++) {
                 int slot = i - from;
                 if (fixed[i]) continue;

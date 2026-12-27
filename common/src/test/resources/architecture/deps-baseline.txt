@@ -1,4 +1,6 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-27：入口交还只回收地形缓存，移除运行期对兼容层的清理调用。纵坡恢复共用坡限、超时及中断分类。
+# 2026-12-27：平面选线和村口排序共用过水里程，沿岸复核读取路幅、粗稿、地形并检查任务取消。
 # 2026-12-27：施工队列通过 PathFeature 接收区块生成和补建的首块回执，复用 generation → worldgen 方向。
 # 2026-12-27：合路复核取本世界的天然列批次，沿用统一任务异常传播。pathlogic → planning、pathlogic → util 各增加一次既有方向的导入。
 # 2026-12-27：开局定稿向世界采样会话取天然列批次，会话持有原始列批次类型。generation → planning、planning → pathlogic 各增加一次既有方向的导入。
@@ -111,7 +113,7 @@ pathfinding -> runtime 15
 pathfinding -> util 5
 pathlogic -> compat 26
 pathlogic -> config 92
-pathlogic -> core 380
+pathlogic -> core 381
 pathlogic -> decoration 31
 pathlogic -> generation 19
 pathlogic -> pathfinding 95
@@ -121,7 +123,7 @@ pathlogic -> runtime 27
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 55
+pathlogic -> util 58
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 41
@@ -133,18 +135,18 @@ persistence -> structures 3
 persistence -> util 10
 persistence -> worldgen 4
 pipeline -> band 4
-pipeline -> metric 5
+pipeline -> metric 6
 pipeline -> topology 8
 planning -> compat 14
-planning -> config 73
-planning -> core 102
+planning -> config 74
+planning -> core 103
 planning -> decoration 1
 planning -> generation 15
 planning -> map 2
-planning -> metric 3
+planning -> metric 5
 planning -> network 1
-planning -> pathfinding 74
-planning -> pathlogic 65
+planning -> pathfinding 75
+planning -> pathlogic 66
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
@@ -152,14 +154,13 @@ planning -> runtime 31
 planning -> search 1
 planning -> solverbridge 12
 planning -> topology 2
-planning -> util 28
+planning -> util 29
 route -> core 16
 route -> generation 1
 route -> pathfinding 2
 route -> pathlogic 1
 route -> persistence 3
 route -> planning 1
-runtime -> compat 1
 runtime -> config 5
 runtime -> core 9
 runtime -> decoration 1

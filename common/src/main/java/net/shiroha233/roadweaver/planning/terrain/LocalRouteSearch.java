@@ -640,9 +640,8 @@ final class LocalRouteSearch {
                 } else if (!allowTunnel) {
                     offerHeight(current, direction, nextX, terrainY, nextZ, terrainY);
                 } else {
-                    int[] candidateYs = SearchBudgetPolicy.reachableTunnelHeights(terrainY,
-                            profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
-                            (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())));
+                    int[] candidateYs = SearchBudgetPolicy.reachableTunnelHeights(current, nextX, nextZ, terrainY,
+                            tunnelFloorY, step, profilePerTwo);
                     if (trace != null && candidateYs.length == 0) trace.noTunnelLayer++;
                     for (int nextY : candidateYs) {
                         offerHeight(current, direction, nextX, nextY, nextZ, terrainY);

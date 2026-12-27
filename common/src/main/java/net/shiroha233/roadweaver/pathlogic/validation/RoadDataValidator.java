@@ -14,8 +14,10 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.HashSet;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 
 import org.slf4j.Logger;
@@ -100,6 +102,28 @@ public final class RoadDataValidator {
     /** 草稿尚未携带材料时也要按本次真实铺面模式验几何，不能用空材料跳过共列冲突。 */
     public static FootprintClash findFootprintClash(RoadData candidate, List<RoadSegmentPlacement> before,
             java.util.function.IntPredicate heightChanged, SegmentPaver.PavementMode pavementMode) {
+        return scanFootprint(candidate, before, heightChanged, pavementMode, null);
+    }
+
+    /** 折返路的一站可能同时和对侧数站相撞。整幅只扫一次，比较两侧实际相撞的站数。 */
+    public static BitSet footprintGapStations(RoadData road, SegmentPaver.PavementMode mode, BitSet eligible) {
+        var earlier = new BitSet();
+        var later = new BitSet();
+        scanFootprint(road, List.of(), i -> false, mode, clash -> {
+            int first = clash.earlier(), last = clash.later();
+            // 终验接平只可重新停铺原来就是缺口的站，不能把缺口挪到已通的另一侧。
+            boolean mayStopFirst = eligible == null || eligible.get(first);
+            boolean mayStopLast = eligible == null || eligible.get(last);
+            if (!mayStopFirst && !mayStopLast) return;
+            earlier.set(mayStopFirst ? first : last);
+            later.set(mayStopLast ? last : first);
+        });
+        return earlier.cardinality() < later.cardinality() ? earlier : later;
+    }
+
+    private static FootprintClash scanFootprint(RoadData candidate, List<RoadSegmentPlacement> before,
+            java.util.function.IntPredicate heightChanged, SegmentPaver.PavementMode pavementMode,
+            Consumer<FootprintClash> collect) {
         var centers = candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
         // 坡道范围只影响桥头保高位，隧道和保护缺口可与铺面净空共用同一份索引。
@@ -138,11 +162,18 @@ public final class RoadDataValidator {
                     int sectionWidth = tunnel[i] || tunnel[earlier] ? candidate.width() + 4 : candidate.width();
                     if (separation >= 2 && !stackedTunnel
                             && !sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
-                        return new FootprintClash(column, earlier, i);
+                        var clash = new FootprintClash(column, earlier, i);
+                        if (collect == null) return clash;
+                        collect.accept(clash);
+                        continue;
                     }
                     // 连续的中心坡不代表宽路面能同时存在，高处铺面也不能落进低站必需净空。
                     var conflict = pavement.conflict(column, earlier, i);
-                    if (conflict != null) return new FootprintClash(column, earlier, i, conflict);
+                    if (conflict != null) {
+                        var clash = new FootprintClash(column, earlier, i, conflict);
+                        if (collect == null) return clash;
+                        collect.accept(clash);
+                    }
                 }
                 stations.add(i);
             }

@@ -120,7 +120,7 @@ public final class PathMetricsOps {
             BlockPos hinted = RoadPathCalculator.consumeConstructionConflictHint(connection);
             if (hinted != null && path != null && path.size() >= 3) {
                 int segment = nearestSegmentIndex(path, hinted);
-                if (segment >= 0) {
+                if (canDetour(segment, path.size())) {
                     RoadPathCalculator.LOGGER.info("【已读取局部修复的持久冲突提示】 " + "RoadWeaver local-repair conflict-hint consumed connection={}->{} hint={},{} segment={} nodes={}",
                             connection == null ? "?" : connection.from(),
                             connection == null ? "?" : connection.to(),
@@ -155,6 +155,11 @@ public final class PathMetricsOps {
         } finally {
             DetailedRoadGenerationStats.recordGradeRepair(System.nanoTime() - startedAt);
         }
+    }
+
+    /** 局部改线固定两端。命中首尾站时留给正式锁高和施工体积核验，避免沿草稿端高重搜同一站。 */
+    public static boolean canDetour(int station, int size) {
+        return station > 0 && station < size - 1;
     }
 
     public static int nearestSegmentIndex(List<BlockPos> path, BlockPos target) {

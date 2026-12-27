@@ -39,7 +39,7 @@ public final class BackgroundCpuWork {
         FutureTask<T> future = new FutureTask<>(() -> {
             workerStarted.set(true);
             return callUnit(scope, () -> {
-                searchStarted.set(System.nanoTime());
+                searchStarted.set(RuntimeLoadPolicy.backgroundTimeNanos());
                 return action.call();
             });
         });
@@ -130,7 +130,7 @@ public final class BackgroundCpuWork {
 
         public T getForExecution(long timeout, TimeUnit unit)
                 throws InterruptedException, ExecutionException, TimeoutException {
-            long budget = unit.toNanos(timeout), waitingSince = System.nanoTime();
+            long budget = unit.toNanos(timeout), waitingSince = RuntimeLoadPolicy.backgroundTimeNanos();
             while (true) {
                 if (cancelled(scope)) {
                     future.cancel(true);
@@ -141,8 +141,9 @@ public final class BackgroundCpuWork {
                 if (timeout > 0) {
                     long started = searchStarted.get();
                     // 物理队列仍有原来的等待看门狗；取得 worker 后等许可则只响应取消，不超时重试。
-                    long elapsed = started != 0 ? System.nanoTime() - started
-                            : workerStarted.get() ? 0 : System.nanoTime() - waitingSince;
+                    long now = RuntimeLoadPolicy.backgroundTimeNanos();
+                    long elapsed = started != 0 ? now - started
+                            : workerStarted.get() ? 0 : now - waitingSince;
                     long remaining = budget - elapsed;
                     if (remaining <= 0) throw new TimeoutException("background CPU execution/queue timeout");
                     slice = Math.min(slice, remaining);

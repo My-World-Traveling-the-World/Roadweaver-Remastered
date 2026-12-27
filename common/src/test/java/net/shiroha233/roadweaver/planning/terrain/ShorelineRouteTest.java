@@ -1,0 +1,150 @@
+package net.shiroha233.roadweaver.planning.terrain;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.function.BiPredicate;
+import java.util.stream.IntStream;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
+import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class ShorelineRouteTest {
+    private static final Terrain RIVER = new Terrain((x, z) -> Math.abs(x) <= (z >= 48 ? 6 : 64));
+
+    @BeforeAll static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test void wideBridgeMovesToNarrowWaterAndKeepsTheOriginalDraftAvailable() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var alternative = new Terrain((x, z) -> false).draft();
+            var original = (PlannedRoute) RIVER.draft().withAlternatives(List.of(alternative));
+            var result = RIVER.review().compare(original, ShorelineRouteTest::search, RIVER::columns);
+            assertNotSame(result, original);
+            assertEquals(original.getFirst(), result.getFirst());
+            assertEquals(original.getLast(), result.getLast());
+            var wet = result.stream().filter(p -> RIVER.isColumnWater(p.getX(), p.getZ())).toList();
+            assertFalse(wet.isEmpty(), "两岸之间仍有必须经过的水口");
+            assertTrue(wet.stream().allMatch(p -> p.getZ() >= 48));
+            assertSame(original, PlannedRoute.alternativesOf(result).getFirst());
+            assertSame(alternative, PlannedRoute.alternativesOf(result).getLast());
+        }
+    }
+
+    @Test void dryRoadAndShortCrossingSkipBothTheSearchAndTheSurvey() {
+        for (int radius : new int[]{-1, 8}) {
+            var field = new Terrain((x, z) -> Math.abs(x) <= radius);
+            var original = field.draft();
+            assertSame(original, field.review().compare(original,
+                    (a, b, terrain, grid) -> fail("不应另启选线"), probes -> fail("不应精采")));
+        }
+    }
+
+    @Test void changedDepthOrMissingSurveyColumnPreventsWholeDraftReuse() {
+        var point = new BlockPos(8, 0, 12);
+        var first = new VillageLandingInputs(p -> fail("沿岸列已经合批查过"),
+                probes -> Map.of(point, new CoarseVillageLanding.Column(63, 2)));
+        first.survey(List.of(point));
+        var saved = first.capture();
+        assertTrue(first.unchanged(saved));
+        var next = new VillageLandingInputs(p -> new CoarseVillageLanding.Column(63, 8), probes -> Map.of());
+        assertFalse(next.unchanged(saved));
+        next.survey(List.of(point.east()));
+        assertNull(next.capture());
+        var stopped = new VillageLandingInputs(p -> fail(), probes -> { throw new CancellationException(); });
+        assertThrows(CancellationException.class, () -> stopped.survey(List.of(point)));
+    }
+
+    @Test void exactApproachesRemoveAFalseCliffWhereALowCoarseColumnWasStillInTheRiver() {
+        var field = new Terrain((x, z) -> Math.abs(x) <= 28, true);
+        var actual = new Terrain((x, z) -> Math.abs(x) <= 40);
+        var path = field.draft();
+        var config = new PathfindingCostConfig().withPathGridStep(4).forCoarseDetourDisk();
+        var rough = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(path, field, config, null);
+        assertTrue(rough.sketch().gradeDeficit() > 0);
+        var inputs = new VillageLandingInputs(p -> fail("必须合批确认岸线"), actual::columns);
+        var checked = inputs.inScope(() ->
+                CoarseTerrainProfilePlanner.applyCoarseTerrainModes(path, field, config, null));
+        assertEquals(0, checked.sketch().gradeDeficit());
+        assertEquals(CoarseRouteSketch.BRIDGE, checked.sketch().modes()[48 + 10]);
+        assertFalse(inputs.capture().isEmpty());
+        var unavailable = new VillageLandingInputs(p -> fail(), probes -> { throw new IllegalStateException(); });
+        var fallback = unavailable.inScope(() ->
+                CoarseTerrainProfilePlanner.applyCoarseTerrainModes(path, field, config, null));
+        assertEquals(rough.sketch().gradeDeficit(), fallback.sketch().gradeDeficit());
+        assertNull(unavailable.capture());
+    }
+
+    @Test void missingColumnsSteepShouldersAndAnUnavoidableWideSpanRetainTheBridge() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var original = RIVER.draft();
+            var review = RIVER.review();
+            assertSame(original, review.compare(original, ShorelineRouteTest::search, probes -> Map.of()));
+            assertSame(original, review.compare(original, ShorelineRouteTest::search, probes -> {
+                var samples = RIVER.columns(probes);
+                // 在绕岸线路中部布置陡坎，路中心和横向两格不能同时落在同一高程。
+                samples.replaceAll((p, column) -> p.getZ() > 32 && column.dry() && Math.floorMod(p.getX(), 4) >= 2
+                        ? new CoarseVillageLanding.Column(94, true) : column);
+                return samples;
+            }));
+            var wide = new Terrain((x, z) -> Math.abs(x) <= 64);
+            assertSame(original, review.compare(original, ShorelineRouteTest::search, wide::columns));
+            assertSame(original, review.compare(original, (a, b, field, grid) -> List.of(),
+                    probes -> fail("没有候选时无需精采")));
+        }
+    }
+
+    private static List<BlockPos> search(BlockPos from, BlockPos to, PathTerrainField field, int grid) {
+        var config = new PathfindingCostConfig().withPathGridStep(grid).forCoarseDetourDisk();
+        var path = new BandPathfinder().findRawPath(from, to, null, null, field, config);
+        assertTrue(path.success());
+        return path.rawPath();
+    }
+
+    private record Terrain(BiPredicate<Integer, Integer> wet, boolean coarse) implements PathTerrainField {
+        Terrain(BiPredicate<Integer, Integer> wet) { this(wet, false); }
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) {
+            if (isColumnWater(x, z)) return 63;
+            return coarse && Math.abs(x) <= 48 ? 48 : 65;
+        }
+        public int oceanFloor(int x, int z) { return isColumnWater(x, z) ? 55 : height(x, z); }
+        public int verticalSampleStep() { return coarse ? 4 : 1; }
+        public boolean isColumnWater(int x, int z) { return wet.test(x, z); }
+        public boolean isNearWater(int x, int z, int distance) { return isColumnWater(x, z); }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return Math.abs(x) <= 320 && Math.abs(z) <= 192; }
+        public int step() { return 4; }
+
+        ShorelineRoute review() { return new ShorelineRoute(this, 5, 1.6, 20); }
+
+        PlannedRoute draft() {
+            var path = IntStream.rangeClosed(-48, 48).mapToObj(i -> new BlockPos(i * 4, 65, 0)).toList();
+            return new PlannedRoute(path, path.stream().map(p -> isColumnWater(p.getX(), p.getZ())
+                    ? PlannedRoute.Mode.BRIDGE : PlannedRoute.Mode.ROAD).toList());
+        }
+
+        Map<BlockPos, CoarseVillageLanding.Column> columns(List<BlockPos> probes) {
+            var result = new HashMap<BlockPos, CoarseVillageLanding.Column>();
+            for (var p : probes) {
+                int x = p.getX(), z = p.getZ();
+                result.put(p, new CoarseVillageLanding.Column(height(x, z), height(x, z) - oceanFloor(x, z)));
+            }
+            return result;
+        }
+    }
+}

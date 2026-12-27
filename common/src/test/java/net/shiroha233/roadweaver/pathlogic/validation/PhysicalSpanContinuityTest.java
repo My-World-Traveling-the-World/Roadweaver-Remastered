@@ -70,6 +70,24 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void oneSharedShoulderCannotPreventAnotherStationFromReopening() {
+        var shared = new RoadSpan(centers.get(1), centers.get(1), SpanType.PROTECTED_GAP, "profile-conflict");
+        var independent = new RoadSpan(centers.get(4), centers.get(4), SpanType.PROTECTED_GAP, "profile-conflict");
+        var stations = new ArrayList<>(road(List.of()).roadSegmentList());
+        for (int i : List.of(7, 8)) {
+            stations.set(i, new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i), centers.get(1))));
+        }
+        var elevations = List.of(64, 64, 65, 65, 66, 66, 67, 67, 67, 67);
+        var open = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), elevations, 1, 2);
+        var mode = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.pavementMode(open);
+        assertEquals(List.of(1), RoadDataValidator.footprintGapStations(open, mode, null).stream().boxed().toList());
+        var original = new RoadData(3, 0, List.of(), List.of(), stations, List.of(shared, independent), elevations, 1, 2);
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(original, RoadData::spans,
+                candidate -> RoadDataValidator.validateForPublication(candidate).valid());
+        assertEquals(List.of(shared), result.spans());
+    }
+
+    @Test
     void stillBrokenSlopeDoesNotPreventAnIndependentLevelGapFromClosing() {
         var broken = new RoadSpan(centers.get(2), centers.get(2), SpanType.PROTECTED_GAP, "profile-conflict");
         var level = new RoadSpan(centers.get(7), centers.get(7), SpanType.PROTECTED_GAP, "profile-conflict");

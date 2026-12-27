@@ -9,7 +9,9 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -21,23 +23,47 @@ final class CoarseVillageLanding {
         boolean isWet(BlockPos point) { return wetBoundary && preferred.equals(point); }
     }
 
-    record Column(int height, boolean dry) {}
+    record Column(int height, int depth) {
+        Column(int height, boolean dry) { this(height, dry ? 0 : 1); }
+        boolean dry() { return depth == 0; }
+    }
 
     static Column sampleBoundary(BlockPos point, AccurateHeightSampler accurate,
             StreamsReflowingCompat.SamplingSession streams) {
+        long key = AccurateHeightSample.key(point.getX(), point.getZ());
+        // 村口只请求当前列，即使日后把多个候选合批也不能提升为整块精采。
+        var sample = accurate.samplePositions(List.of(point)).get(key);
+        return column(point, accurate, sample, streams);
+    }
+
+    /** 只补采两套岸线控制点和路肩，复用本轮已查过的世界生成列。 */
+    static Map<BlockPos, Column> sampleShore(List<BlockPos> positions, AccurateHeightSampler accurate,
+            StreamsReflowingCompat.SamplingSession streams) {
+        var samples = accurate.sampleByChunk(positions);
+        var result = new LinkedHashMap<BlockPos, Column>();
+        for (var point : positions) {
+            var sample = samples.get(AccurateHeightSample.key(point.getX(), point.getZ()));
+            var value = column(point, accurate, sample, streams);
+            if (value == null || streams.isFailed()) return Map.of();
+            result.put(point, value);
+        }
+        return result;
+    }
+
+    private static Column column(BlockPos point, AccurateHeightSampler accurate, AccurateHeightSample sample,
+            StreamsReflowingCompat.SamplingSession streams) {
+        if (sample == null) return null;
         boolean wet = false;
         if (streams.isAvailable()) {
             var river = streams.sample(point.getX(), point.getZ());
             var lake = streams.sampleLake(point.getX(), point.getZ());
+            if (!lake.isUnknown() && lake.present()) return new Column(lake.surfaceY() + 1, Math.max(1, lake.depth()));
+            if (river.isConfirmedChannel()) return new Column(river.waterSurfaceY() + 1, Math.max(1, river.depth()));
             // 扩展数据缺失时使用下面的原版精采确认干湿，已确认的水域仍参与判定。
-            wet = !river.isUnknown() && river.inChannel() || !lake.isUnknown() && lake.present();
+            wet = !river.isUnknown() && river.inChannel();
         }
-        long key = AccurateHeightSample.key(point.getX(), point.getZ());
-        // 村口只请求当前列，即使日后把多个候选合批也不能提升为整块精采。
-        var sample = accurate.samplePositions(List.of(point)).get(key);
-        // 海滩的粗高度可能来自海床。只在候选入口读取精采确认干湿。
-        return sample == null ? null : new Column(accurate.surfaceHeight(sample),
-                !wet && sample.worldSurfaceWg() <= sample.oceanFloorWg());
+        return new Column(accurate.surfaceHeight(sample),
+                Math.max(wet ? 1 : 0, sample.worldSurfaceWg() - sample.oceanFloorWg()));
     }
 
     static Candidates candidates(BoundingBox box, BlockPos original, BlockPos other,

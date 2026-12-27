@@ -3,8 +3,11 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -15,8 +18,11 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGapProjection;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 仅消费本次正式求解冻结的地形和硬界；切断冲突处后，两侧重新独立求坡。 */
@@ -25,6 +31,12 @@ final class ProfileGapRecovery {
 
     static RoadProfileRecovery.Profile solve(List<RoadSegmentPlacement> segments, int width, PavementMode mode,
             Supplier<RoadProfileRecovery.Profile> solve) {
+        return solve(segments, width, mode, solve, false, null);
+    }
+
+    static RoadProfileRecovery.Profile solve(List<RoadSegmentPlacement> segments, int width, PavementMode mode,
+            Supplier<RoadProfileRecovery.Profile> solve, boolean allowSteepApproach,
+            BiFunction<List<RoadSpan>, List<Integer>, List<RoadSpan>> tunnels) {
         ProfileCandidateScope.beginProfile(segments);
         try {
             return solve.get();
@@ -42,7 +54,7 @@ final class ProfileGapRecovery {
             var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             var source = ProfileCandidateScope.failedProfile(centers);
             if (source == null) throw failure;
-            var result = retain(segments, width, mode, source);
+            var result = retain(segments, width, mode, source, allowSteepApproach, tunnels);
             if (result == null) throw failure;
             Road.LOGGER.warn("【局修无解保留独立路段】 [ROAD-PROFILE-GAP] source=profile_partition stations={} gaps={} conflict={}",
                     segments.size(), result.spans().stream().filter(span -> span.type() == SpanType.PROTECTED_GAP).count(),
@@ -56,7 +68,11 @@ final class ProfileGapRecovery {
         var saved = ProfileCandidateScope.verifiedPlatform();
         if (saved != null && ProfileCandidateGeometry.sameGeometry(original.roadSegmentList(), saved.profile().segments())) {
             var candidate = RoadProfileRecovery.withProfile(original, saved.profile());
-            var result = RoadProfileRecovery.retainFootprintGaps(candidate, mode);
+            // 平台在首个未解争用之前已通过全幅核验，不能为减少停铺数回头拆掉已通过的路腿。
+            var clash = RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false, mode);
+            var eligible = new BitSet();
+            if (clash != null) eligible.set(clash.later(), candidate.targetY().size());
+            var result = clash == null ? candidate : RoadProfileRecovery.retainFootprintGaps(candidate, mode, eligible);
             if (hasPublishableSection(result)) {
                 ProfileCandidateScope.restoreGrades(saved.grades());
                 return result;
@@ -66,14 +82,14 @@ final class ProfileGapRecovery {
     }
 
     static RoadProfileRecovery.Profile retain(List<RoadSegmentPlacement> segments, int width, PavementMode mode,
-            ProfileCandidateScope.FailedProfile source) {
+            ProfileCandidateScope.FailedProfile source, boolean allowSteepApproach,
+            BiFunction<List<RoadSpan>, List<Integer>, List<RoadSpan>> tunnels) {
         var input = source.snapshot();
         int[] terrain = input.terrain();
         int size = terrain.length;
         int[] preferred = input.projection() == null ? terrain.clone() : input.projection().preferredY();
         if (preferred.length != size) preferred = terrain.clone();
-        var constraints = new ProfileDpSource.Constraints(input.pin(), input.mustBeCovered(), input.minCover(),
-                input.deckFloor(), input.pinnedStations(), input.gradeWindow(), input.ceilingY());
+        var constraints = input.constraints();
         var bounds = ProfileDpSource.prepareBounds(terrain, input.crossing(),
                 Math.min(input.cut(), RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH), input.fill(),
                 input.step(), input.perTwo(), constraints);
@@ -84,7 +100,7 @@ final class ProfileGapRecovery {
             upper[i] = Math.min(upper[i], bounds.pin()[i]);
             preferred[i] = bounds.pin()[i];
         }
-        var spans = new ArrayList<>(source.spans());
+        List<RoadSpan> spans = new ArrayList<>(source.spans());
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
         var indices = RoadSpanStationIndex.firstMatch(centers);
         boolean[] gaps = new boolean[size];
@@ -93,17 +109,104 @@ final class ProfileGapRecovery {
             Integer first = indices.find(span.start()), last = indices.find(span.end());
             if (first != null && last != null) Arrays.fill(gaps, Math.min(first, last), Math.max(first, last) + 1, true);
         }
-        var partition = ProfileGapProjection.project(preferred, lower, upper, input.step(), input.perTwo(),
-                input.gradeWindow(), gaps);
+        var gradeCrossing = input.projection() == null ? null : input.projection().gradeCrossing();
+        if (gradeCrossing == null || gradeCrossing.length == 0) gradeCrossing = input.crossing();
+        var pairs = input.projection() == null ? null : input.projection().wholeStepPairs();
+        if (pairs != null && pairs.length == 0) pairs = null;
+        if (allowSteepApproach && input.step() == 1 && input.perTwo() == 1 && size >= 3) {
+            // 一端桥面与锁高同站冲突时，首个失败见证可能遮住另一端真正的高山接坡。
+            for (int entry : new int[]{0, size - 1}) {
+                if (!constraints.pinned(entry) || gaps[entry] || lower[entry] > upper[entry]) continue;
+                var slopes = new ProfileSlopeLimits(size, input.step(), input.perTwo(), pairs, input.gradeWindow());
+                int reachable = slopes.upperEnvelope(upper)[entry];
+                if (reachable >= lower[entry]) continue;
+                int limiter = slopes.limitingStation(entry, upper, reachable);
+                var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, entry, limiter, lower[entry], reachable);
+                if (!TargetProfileRepair.mountainEndpoint(conflict, size)) continue;
+                if (pairs == null) pairs = new boolean[size - 2];
+                TargetProfileRepair.permitApproach(pairs, Math.min(entry, limiter), Math.max(entry, limiter),
+                        gradeCrossing, constraints);
+                preferred = TargetProfileRepair.approachPreference(centers, entry, limiter, bounds.pin()[entry],
+                        terrain, input.fill(), preferred);
+            }
+        }
+        // 固定入口在选洞之前就可能被拒。先按原坡限、填方、桥面和锁高求参考线，
+        // 只有整幅断面确认的洞身才能使用深挖下界。
+        var projection = new Projection(input, centers, upper, gaps, pairs);
+        var partition = tunnels == null ? null : projection.tunnelPartition(preferred, lower, gradeCrossing, spans, tunnels);
+        if (partition == null) partition = projection.project(preferred, lower);
         int[] heights = partition.heights();
         for (int i = 0; i < size; i++) {
             if (partition.gaps()[i] && !gaps[i]) spans.add(new RoadSpan(centers.get(i), centers.get(i),
                     SpanType.PROTECTED_GAP, "profile-conflict"));
         }
-        var profile = new RoadProfileRecovery.Profile(segments, spans, Arrays.stream(heights).boxed().toList(), mode);
+        var targetY = Arrays.stream(heights).boxed().toList();
+        if (pairs != null) {
+            for (int i = 0; i < pairs.length; i++) {
+                if (partition.gaps()[i] || partition.gaps()[i + 1] || partition.gaps()[i + 2]) pairs[i] = false;
+            }
+            segments = ProfileCandidateGeometry.markSteepStations(segments, targetY, true, pairs);
+        }
+        var profile = new RoadProfileRecovery.Profile(segments, spans, targetY, mode);
         var result = RoadProfileRecovery.retainFootprintGaps(profile.geometry(width), mode);
-        return hasPublishableSection(result) ? new RoadProfileRecovery.Profile(
-                result.roadSegmentList(), result.spans(), result.targetY(), mode) : null;
+        if (!hasPublishableSection(result)) return null;
+        ProfileCandidateScope.rememberGradePermissions(centers, pairs);
+        return new RoadProfileRecovery.Profile(result.roadSegmentList(), result.spans(), result.targetY(), mode);
+    }
+
+    private record Projection(ProfileFailureSnapshot input, List<BlockPos> centers, int[] upper, boolean[] gaps,
+                              boolean[] pairs) {
+        ProfileGapProjection.Result project(int[] preferred, int[] lower) {
+            return ProfileGapProjection.project(preferred, lower, upper, input.step(), input.perTwo(),
+                    input.gradeWindow(), gaps, pairs, null);
+        }
+
+        ProfileGapProjection.Result tunnelPartition(int[] preferred, int[] lower, boolean[] gradeCrossing,
+                List<RoadSpan> spans, BiFunction<List<RoadSpan>, List<Integer>, List<RoadSpan>> tunnels) {
+            var pinned = input.pinnedStations();
+            var crossing = input.crossing();
+            var deck = input.deckFloor();
+            var floor = lower.clone();
+            int bottom = Arrays.stream(lower).min().orElseThrow();
+            for (int i = 0; i < floor.length; i++) {
+                if (pinned[i] || lower[i] >= upper[i] || crossing[i] || gradeCrossing[i]
+                        || deck[i] != Integer.MIN_VALUE) continue;
+                floor[i] = bottom;
+            }
+            var trial = project(preferred, floor);
+            var heights = trial.heights();
+            boolean needsTunnel = false;
+            for (int i = 0; i < heights.length; i++) {
+                if (!trial.gaps()[i] && heights[i] < lower[i]) needsTunnel = true;
+            }
+            if (!needsTunnel) return trial;
+            List<RoadSpan> physical;
+            try {
+                physical = tunnels.apply(List.copyOf(spans), Arrays.stream(heights).boxed().toList());
+            } catch (RoadPlanningTimeoutException expired) {
+                TaskFailures.throwIfInterrupted();
+                // 补验未完成时仅使用原施工窗口，不能把试算的深挖标高直接交给施工。
+                return null;
+            }
+            var approved = RoadSpanProfileOps.excavationMask(centers, physical);
+            int[] localCutFloor = lower.clone();
+            int[] terrain = input.terrain();
+            boolean projectAgain = false;
+            for (int i = 0; i < heights.length; i++) {
+                if (trial.gaps()[i]) continue;
+                if (approved[i] && heights[i] < lower[i]) {
+                    // 只在本次已核实的标高使用这段隧道，余下路基按原施工窗口重排。
+                    lower[i] = upper[i] = heights[i];
+                } else if (heights[i] < lower[i]) {
+                    projectAgain = true;
+                    if (input.cut() > 0) localCutFloor[i] = terrain[i] - RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
+                }
+            }
+            spans.clear();
+            spans.addAll(physical);
+            return projectAgain ? ProfileGapProjection.project(heights, lower, upper, input.step(), input.perTwo(),
+                    input.gradeWindow(), trial.gaps(), pairs, localCutFloor) : trial;
+        }
     }
 
     private static boolean hasPublishableSection(RoadData result) {

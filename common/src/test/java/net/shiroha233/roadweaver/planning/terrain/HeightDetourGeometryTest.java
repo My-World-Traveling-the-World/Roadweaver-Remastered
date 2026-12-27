@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -194,6 +195,23 @@ final class HeightDetourGeometryTest {
         assertTrue(LocalRouteSearch.profileGradeAllowed(flat, 70, 1, 1));
         assertFalse(LocalRouteSearch.profileGradeAllowed(flat, 71, 2, 1),
                 "两格边逐格落站后仍不能连续升两格");
+    }
+
+    @Test void gradeBoundKeepsEveryReachableLayerAndItsSearchOrder() {
+        for (int incoming = -1; incoming <= 1; incoming++) {
+            var parent = new AccurateGradeRepairPlanner.Node(-1, 79 - incoming, 0, 0, 0, 0, 0, 0, null);
+            var node = new AccurateGradeRepairPlanner.Node(0, 79, 0, 0, 1, 2, 0, 1, parent, incoming);
+            for (int dx = 1; dx <= 12; dx++) for (int dz = 0; dz <= 12; dz++) {
+                int parts = Math.max(dx, dz);
+                for (int terrain : new int[]{75, 79, 131}) {
+                    var previous = SearchBudgetPolicy.reachableTunnelHeights(terrain, 1, 74, 79,
+                            (int) Math.floor(Math.hypot(dx, dz)));
+                    int[] accepted = java.util.Arrays.stream(previous)
+                            .filter(y -> LocalRouteSearch.profileGradeAllowed(node, y, parts, 1)).toArray();
+                    assertArrayEquals(accepted, SearchBudgetPolicy.reachableTunnelHeights(node, dx, dz, terrain, 74, 2, 1));
+                }
+            }
+        }
     }
 
     @Test void terrainProfileDeferralRequiresTheExplicitSurfaceContract() throws ReflectiveOperationException {

@@ -138,7 +138,7 @@ public final class LoadedRoadFluids {
         }
         if (allGround) {
             var missing = requests.stream().map(Map.Entry::getKey).filter(key -> !found.containsKey(key)).toList();
-            var saved = SavedRoadChunks.read(level, missing);
+            var saved = SavedRoadChunks.readGround(level, missing);
             for (var request : requests) {
                 var chunk = saved.get(request.getKey());
                 if (chunk == null) continue;

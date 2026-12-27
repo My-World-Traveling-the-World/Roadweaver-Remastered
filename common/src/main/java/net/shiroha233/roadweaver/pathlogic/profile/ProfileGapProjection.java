@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.profile;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 只在正常修坡和绕行结束后使用；每次切分至少移除一站，不再发起地形搜索。 */
@@ -15,6 +16,11 @@ public final class ProfileGapProjection {
 
     public static Result project(int[] preferred, int[] lower, int[] upper, int step, int perTwo,
             ProfileGradeWindow window, boolean[] existingGaps) {
+        return project(preferred, lower, upper, step, perTwo, window, existingGaps, null, null);
+    }
+
+    public static Result project(int[] preferred, int[] lower, int[] upper, int step, int perTwo,
+            ProfileGradeWindow window, boolean[] existingGaps, boolean[] wholeStepPairs, int[] localCutFloor) {
         int[] heights = preferred.clone();
         boolean[] gaps = existingGaps.clone();
         var pending = new ArrayDeque<Range>();
@@ -30,13 +36,27 @@ public final class ProfileGapProjection {
             var range = pending.removeFirst();
             int first = range.first(), end = range.end();
             int[] floor = Arrays.copyOfRange(lower, first, end), roof = Arrays.copyOfRange(upper, first, end);
-            var slopes = new ProfileSlopeLimits(end - first, step, perTwo, null, slice(window, first, end));
+            // 局部整格许可绑定原来连续的三站，不能跨过已切断的站或平移到下一段。
+            var pairs = wholeStepPairs == null || end - first < 3 ? null
+                    : Arrays.copyOfRange(wholeStepPairs, first, end - 2);
+            var slopes = new ProfileSlopeLimits(end - first, step, perTwo, pairs, slice(window, first, end));
+            // 与整路求解相同，只在当前可通行段的最高合规包络低于原明挖窗口时，补到所需切深。
+            int[] reachable = null;
+            if (localCutFloor != null) {
+                reachable = slopes.upperEnvelope(roof);
+                for (int i = 0; i < floor.length; i++) {
+                    if (reachable[i] < floor[i] && reachable[i] >= localCutFloor[first + i]) floor[i] = reachable[i];
+                }
+            }
             var profile = slopes.project(Arrays.copyOfRange(preferred, first, end), floor, roof);
             if (profile.isPresent()) {
-                System.arraycopy(profile.get(), 0, heights, first, end - first);
+                int[] feasible = profile.get();
+                if (pairs != null) feasible = slopes.smoothApproach(feasible, floor, roof, pairs,
+                        GradeCap.riseStations(GradeCap.current()));
+                System.arraycopy(feasible, 0, heights, first, end - first);
                 continue;
             }
-            int[] reachable = slopes.upperEnvelope(roof);
+            if (reachable == null) reachable = slopes.upperEnvelope(roof);
             int station = 0;
             while (station + 1 < floor.length && floor[station] <= reachable[station]) station++;
             int limiter = slopes.limitingStation(station, roof, reachable[station]);

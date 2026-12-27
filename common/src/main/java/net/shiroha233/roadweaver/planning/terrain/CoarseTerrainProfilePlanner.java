@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 final class CoarseTerrainProfilePlanner {
@@ -42,27 +43,15 @@ final class CoarseTerrainProfilePlanner {
             int surfaceFrom, int surfaceTo, boolean useSearchedGrade) {
         try {
             double grade = CoarseHeightAwarePlanner.maxGradeFraction();
-            var cfg = ConfigService.routeSettings();
-            var planning = cfg.planning();
-            var appearance = cfg.roadAppearance();
-            boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
-            double draftGrade = appearance.slopeLimitEnabled()
-                    ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
-            int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
             int step = config.effectivePathGridStep();
             var samples = samplePath(path, terrain, streams, surfaceFrom, surfaceTo, useSearchedGrade);
-            int[] allowances = step == 1 ? stationAllowances(path, draftGrade, byArc, perTwo) : null;
-            var slope = new CoarseRouteSketch.GradeRules(draftGrade, byArc, allowances);
+            var rules = rules(path, grade, step);
+            List<Integer> banks = !useSearchedGrade && config.coarseDetourDisk() && samples.hasWater()
+                    && terrain.verticalSampleStep() > 1 ? samples.confirmBanks(path, terrain) : List.of();
             int[] profile = useSearchedGrade ? samples.searchedGrade(path)
-                    : samples.planGrade(path, terrain, slope, grade, surfaceFrom, surfaceTo);
-            var rules = new CoarseRouteSketch.Rules(
-                    new CoarseRouteSketch.GroundRules(planning.surfaceCutMaxBlocks(),
-                            planning.surfaceFillMaxBlocks(), planning.mountainOverburdenBlocks(),
-                            planning.dryDepressionBridgeDepth()),
-                    slope,
-                    new CoarseRouteSketch.CrossingRules(planning.shortCrossingMaxWidthBlocks(),
-                            appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0,
-                            appearance.culvertMaxWaterDepth(), Math.max(1, cfg.bridgeDeckClearance())));
+                    : samples.planGrade(path, terrain, rules.grade(), grade, surfaceFrom, surfaceTo);
+            // 岸外的粗密度常偏低，不能把实测岸高压成洞底。草图仍用同一接坡包络检查两侧高差。
+            for (int bank : banks) profile[bank] = samples.ground()[bank];
             return samples.build(path, profile, rules, step);
         } catch (RuntimeException failure) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -71,6 +60,25 @@ final class CoarseTerrainProfilePlanner {
             return new CoarseProfile(path, path, false, false,
                     new CoarseRouteSketch(new byte[0], new int[0], Double.POSITIVE_INFINITY));
         }
+    }
+
+    /** 原稿与岸线候选共用挖填、桥头净空和短跨判据。 */
+    static CoarseRouteSketch.Rules rules(List<BlockPos> path, double grade, int step) {
+        var cfg = ConfigService.routeSettings();
+        var planning = cfg.planning();
+        var appearance = cfg.roadAppearance();
+        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
+        double draftGrade = appearance.slopeLimitEnabled() ? Math.min(grade, Math.max(1, perTwo) / 2.0D) : grade;
+        int[] allowances = step == 1 ? stationAllowances(path, draftGrade, byArc, perTwo) : null;
+        return new CoarseRouteSketch.Rules(
+                new CoarseRouteSketch.GroundRules(planning.surfaceCutMaxBlocks(),
+                        planning.surfaceFillMaxBlocks(), planning.mountainOverburdenBlocks(),
+                        planning.dryDepressionBridgeDepth()),
+                new CoarseRouteSketch.GradeRules(draftGrade, byArc, allowances),
+                new CoarseRouteSketch.CrossingRules(planning.shortCrossingMaxWidthBlocks(),
+                        appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0,
+                        appearance.culvertMaxWaterDepth(), Math.max(1, cfg.bridgeDeckClearance())));
     }
 
     /** 短线也要保留水域模式，已确认的河槽优先于粗采样水深。 */
@@ -123,6 +131,40 @@ final class CoarseTerrainProfilePlanner {
     }
 
     private record Samples(int[] ground, boolean[] crossings, int[] waterTop, int[] depth, boolean hasWater) {
+        /** 粗水口两侧仍可能读到海床。只补查紧邻水口、低于海面的粗列，避免虚构上桥陡坎。 */
+        List<Integer> confirmBanks(List<BlockPos> path, PathTerrainField terrain) {
+            var probes = new LinkedHashSet<BlockPos>();
+            for (int i = 1; i < path.size(); i++) {
+                if (crossings[i] == crossings[i - 1]) continue;
+                int direction = crossings[i] ? -1 : 1;
+                int bank = crossings[i] ? i - 1 : i;
+                for (int j = bank; j >= 0 && j < path.size() && !crossings[j]; j += direction) {
+                    var point = path.get(j);
+                    if (CoarseRouteSketch.gradeDistance(path.get(bank), point, true) > ShorelineRoute.APPROACH) break;
+                    if (ground[j] < terrain.seaLevel() && !terrain.hasAccurateSample(point.getX(), point.getZ())) {
+                        probes.add(point.atY(0));
+                    }
+                }
+            }
+            if (probes.isEmpty()) return List.of();
+            var samples = VillageLandingInputs.sampleBanks(List.copyOf(probes));
+            if (samples.size() != probes.size()) return List.of();
+            var banks = new ArrayList<Integer>();
+            for (int i = 0; i < path.size(); i++) {
+                var column = samples.get(path.get(i).atY(0));
+                if (column == null) continue;
+                ground[i] = column.height();
+                if (column.dry()) {
+                    banks.add(i);
+                    continue;
+                }
+                crossings[i] = true;
+                waterTop[i] = column.height();
+                depth[i] = column.depth();
+            }
+            return banks;
+        }
+
         /** 保留多层搜索给出的洞内折返和洞口爬升。水面接岸交由草图统一处理。 */
         int[] searchedGrade(List<BlockPos> path) {
             int[] profile = new int[path.size()];

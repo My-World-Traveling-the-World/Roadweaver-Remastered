@@ -15,6 +15,8 @@ public final class CoarseTerrainTile {
     private static final byte FLAG_COLUMN_WATER = 1;
     private static final byte FLAG_WATER_BIOME = 1 << 1;
     private static final byte FLAG_NEAR_WATER = 1 << 2;
+    // 初始密度面常比旱地实际地表低一到两个噪声单元。只给紧邻已知水体的深低地加选线代价。
+    private static final int LOW_BANK_DROP = 12;
 
     private final CoarseTerrainTileKey key;
     private final int seaLevel;
@@ -84,7 +86,13 @@ public final class CoarseTerrainTile {
     }
 
     public int height(int x, int z) {
-        return heights[indexOfNearest(x, z)];
+        return surface(indexOfNearest(x, z));
+    }
+
+    private int surface(int index) {
+        // 旧瓦片两张图都存了密度面。按原有河海湿列标记恢复水面，保留已有的独立高度图。
+        return heights[index] == oceanFloors[index] && hasFlag(index, FLAG_COLUMN_WATER)
+                && hasFlag(index, FLAG_WATER_BIOME) ? Math.max(heights[index], seaLevel) : heights[index];
     }
 
     public int oceanFloor(int x, int z) {
@@ -99,9 +107,11 @@ public final class CoarseTerrainTile {
         return hasFlag(indexOfNearest(x, z), FLAG_WATER_BIOME);
     }
 
-    // 选线只需要水列或河海任一标记，一次吸附即可。
+    // 岸侧低地只用于平面选线。桥涵、实际水深和施工继续按水列证据判定。
     boolean isRoutingWater(int x, int z) {
-        return hasFlag(indexOfNearest(x, z), (byte) (FLAG_COLUMN_WATER | FLAG_WATER_BIOME));
+        int index = indexOfNearest(x, z);
+        return hasFlag(index, (byte) (FLAG_COLUMN_WATER | FLAG_WATER_BIOME))
+                || hasFlag(index, FLAG_NEAR_WATER) && heights[index] <= seaLevel - LOW_BANK_DROP;
     }
 
     public boolean isNearWater(int x, int z) {
@@ -113,7 +123,7 @@ public final class CoarseTerrainTile {
         int ocean = oceanFloors[index];
         boolean columnWater = hasFlag(index, FLAG_COLUMN_WATER);
         boolean waterBiome = hasFlag(index, FLAG_WATER_BIOME);
-        int height = heights[index];
+        int height = surface(index);
         int depth = SurfaceWaterClassifier.waterDepth(height, ocean, waterBiome, seaLevel, columnWater);
         return new PathTerrainField.SampleBundle(height, ocean, columnWater, waterBiome, depth);
     }

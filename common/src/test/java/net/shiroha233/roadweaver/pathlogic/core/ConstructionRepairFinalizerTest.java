@@ -9,11 +9,22 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionRepairFinalizerTest {
+    @Test
+    void aProtectedFixedEndpointGoesStraightToVolumeRecovery() {
+        var route = List.of(new BlockPos(-1888, 79, 1160), new BlockPos(-1895, 78, 1154), new BlockPos(-1923, 74, 1124));
+        int station = PathMetricsOps.nearestSegmentIndex(route, new BlockPos(-1890, 131, 1161));
+        assertFalse(PathMetricsOps.canDetour(station, route.size()));
+        assertFalse(PathMetricsOps.canDetour(1699, 1700));
+        assertTrue(PathMetricsOps.canDetour(1698, 1700));
+        assertTrue(PathMetricsOps.canDetour(1, 1526));
+    }
+
     @Test
     void failingAtTheSecondTowerDoesNotReopenTheGapAtTheFirst() {
         var original = road();

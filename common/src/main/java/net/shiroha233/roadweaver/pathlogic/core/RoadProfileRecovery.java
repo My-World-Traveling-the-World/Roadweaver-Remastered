@@ -2,10 +2,12 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.BiConsumer;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
 import java.util.concurrent.atomic.AtomicReference;
@@ -18,7 +20,6 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
@@ -434,24 +435,52 @@ final class RoadProfileRecovery {
     }
 
     static RoadData retainFootprintGaps(RoadData road, PavementMode mode) {
+        return retainFootprintGaps(road, mode, null);
+    }
+
+    static RoadData retainFootprintGaps(RoadData road, PavementMode mode, BitSet eligible) {
         var current = road;
-        int radius = PathMetricsOps.localFoldTail(road.width());
-        // 留缺口不再领取搜索轮次。最多逐站隔离一次，避免多处独立冲突再次触发整路拒收。
-        for (int attempt = 0; attempt < road.roadSegmentList().size(); attempt++) {
-            var profile = new Profile(current.roadSegmentList(), current.spans(), current.targetY(), mode);
-            var clash = clashAtNewFootprint(List.of(), profile, current.width());
-            if (clash == null) return current;
-            int first = Math.max(0, clash.later() - radius);
-            int last = Math.min(current.roadSegmentList().size() - 1, clash.later() + radius);
+        var stopped = new BitSet();
+        // 局修搜索半径包含重栅格需要的缓冲站。实际停铺只隔离相撞站，再验邻站的半砖与净空。
+        while (true) {
+            TaskFailures.throwIfInterrupted();
+            var hits = RoadDataValidator.footprintGapStations(current, mode, eligible);
+            TaskFailures.throwIfInterrupted();
+            if (hits.isEmpty()) return current;
+            if (hits.intersects(stopped) || cutsJunction(current, hits)) return null;
+            stopped.or(hits);
             var spans = new ArrayList<>(current.spans());
-            spans.add(new RoadSpan(current.roadSegmentList().get(first).middlePos(),
-                    current.roadSegmentList().get(last).middlePos(), SpanType.PROTECTED_GAP, "profile-conflict"));
+            for (int station = hits.nextSetBit(0); station >= 0; station = hits.nextSetBit(station + 1)) {
+                var center = current.roadSegmentList().get(station).middlePos();
+                spans.add(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "profile-conflict"));
+            }
             current = new RoadData(current.width(), current.roadType(), current.materials(), current.slabMaterials(),
                     current.roadSegmentList(), spans, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
-            Road.LOGGER.warn("【局修未解路幅保留局部缺口，其余路段继续】 [ROAD-PROFILE-GAP] stations={}..{} conflict={}/{} pos={}",
-                    first, last, clash.earlier(), clash.later(), clash.column());
+            Road.LOGGER.warn("【局修未解路幅保留局部缺口，其余路段继续】 [ROAD-PROFILE-GAP] stations={} first={} last={}",
+                    hits.cardinality(), hits.nextSetBit(0), hits.length() - 1);
         }
-        return null;
+    }
+
+    /** 单点锚可被两条同层路腿共用，跨度索引只能标记其中一站。保留两侧实际交汇的铺面。 */
+    private static boolean cutsJunction(RoadData road, BitSet hits) {
+        var masks = ConstructionSpanMasks.of(road, 0);
+        var segments = road.roadSegmentList();
+        var pointAnchors = new HashSet<BlockPos>();
+        for (var span : road.spans()) {
+            if (span.type() == SpanType.JUNCTION_ANCHOR && span.start().equals(span.end())) pointAnchors.add(span.start());
+        }
+        for (int i = hits.nextSetBit(0); i >= 0; i = hits.nextSetBit(i + 1)) {
+            if (masks.junctionAt(i)) return true;
+        }
+        if (pointAnchors.isEmpty()) return false;
+        for (int i = 0; i < segments.size(); i++) {
+            if (!pointAnchors.contains(segments.get(i).middlePos())) continue;
+            // 路口的每条腿至少要连续铺至本路半幅之外，否则仍保留的接驳元数据会错误宣告贯通。
+            int radius = road.width() / 2;
+            int gap = hits.nextSetBit(Math.max(0, i - radius));
+            if (gap >= 0 && gap <= i + radius) return true;
+        }
+        return false;
     }
 
     static Profile checkedProfile(Profile profile, int width) {

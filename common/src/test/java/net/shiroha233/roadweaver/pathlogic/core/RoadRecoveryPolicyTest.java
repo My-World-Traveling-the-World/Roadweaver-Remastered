@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.util.RouteFailureScope.Reason;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
@@ -17,10 +18,15 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGapProjection;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
 
@@ -93,6 +99,122 @@ final class RoadRecoveryPolicyTest {
             assertFalse(masks.protectedGapAt(0));
             assertFalse(masks.protectedGapAt(size - 1));
         }
+    }
+
+    @Test
+    void crossingPreviewCannotSupplyTheWrongDeckOrDiscardTheFirstRealSpans() {
+        var centers = java.util.stream.IntStream.range(0, 24).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var bridge = new RoadSpan(centers.get(2), centers.get(4), SpanType.BRIDGE);
+        var actual = mountainFailure(true);
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            assertThrows(ProfileConflict.Rejected.class, () -> ProfileCandidateScope.previewCrossings(() -> {
+                ProfileCandidateScope.rememberProfileFailure(mountainFailure(false));
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 4, 64, 62));
+            }));
+            assertNull(ProfileCandidateScope.failedProfile(centers));
+            ProfileCandidateScope.rememberProfileFailure(actual);
+            ProfileCandidateScope.rememberFailedSpans(centers, List.of(bridge));
+            ProfileCandidateScope.rememberProfileFailure(mountainFailure(false));
+            ProfileCandidateScope.rememberFailedSpans(centers, List.of());
+            assertSame(actual, ProfileCandidateScope.failedProfile(centers).snapshot());
+            assertEquals(List.of(bridge), ProfileCandidateScope.failedProfile(centers).spans());
+            return null;
+        });
+    }
+
+    @Test
+    void lockedEntranceStillChecksPhysicalTunnelBeforeSplittingTheMountain() {
+        var input = mountainFailure(true);
+        var terrain = input.terrain();
+        var centers = java.util.stream.IntStream.range(0, terrain.length).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var bridge = new RoadSpan(centers.get(2), centers.get(4), SpanType.BRIDGE);
+        var tunnel = new RoadSpan(centers.get(7), centers.get(18), SpanType.TUNNEL);
+        var mode = new PavementMode(false, false, false);
+        var source = new ProfileCandidateScope.FailedProfile(input, List.of(bridge));
+        var open = ProfileGapRecovery.retain(segments, 1, mode, source, false, (spans, heights) -> {
+            assertEquals(List.of(bridge), spans);
+            assertEquals(64, heights.getFirst());
+            assertEquals(64, heights.getLast());
+            return List.of(bridge, tunnel);
+        }).geometry(1);
+        assertEquals(List.of(bridge, tunnel), open.spans());
+        assertTrue(open.targetY().stream().allMatch(y -> y == 64));
+        assertTrue(RoadDataValidator.validateForPublication(open).valid());
+
+        var rejected = ProfileGapRecovery.retain(segments, 1, mode, source, false,
+                (spans, heights) -> spans).geometry(1);
+        assertTrue(rejected.hasProtectedGap());
+        var masks = ConstructionSpanMasks.of(rejected, 0);
+        for (int i = 7; i <= 18; i++) {
+            if (!masks.protectedGapAt(i)) assertTrue(terrain[i] - rejected.targetY().get(i) <= 10);
+        }
+        var expired = ProfileGapRecovery.retain(segments, 1, mode, source, false,
+                (spans, heights) -> { throw new RoadPlanningTimeoutException("tunnel"); });
+        assertEquals(ProfileGapRecovery.retain(segments, 1, mode, source, false, null), expired);
+        assertThrows(CancellationException.class, () -> ProfileGapRecovery.retain(segments, 1, mode,
+                source, false, (spans, heights) -> { throw new CancellationException(); }));
+    }
+
+    @Test
+    void aLockedDeckAtOneEndCannotHideTheOtherMountainApproach() {
+        int n = 33;
+        int[] terrain = java.util.stream.IntStream.range(0, n).map(i -> 64 + Math.max(0, i - 4)).toArray();
+        int[] deck = new int[n];
+        Arrays.fill(deck, Integer.MIN_VALUE);
+        deck[0] = deck[1] = 65;
+        boolean[] crossing = new boolean[n], pinned = new boolean[n];
+        crossing[0] = crossing[1] = pinned[0] = pinned[n - 1] = true;
+        var input = new ProfileFailureSnapshot(1, "minecraft:overworld", "two-ends",
+                java.util.stream.LongStream.range(0, n).map(i -> i << 32).toArray(),
+                terrain, crossing, terrain, pinned, new boolean[n], 8, deck, 1, 0, 1, 1,
+                new ProfileFailureSnapshot.Conflict("LOCKED_HEIGHT", 0, 0, 65, 64));
+        var centers = java.util.stream.IntStream.range(0, n).mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var source = new ProfileCandidateScope.FailedProfile(input,
+                List.of(new RoadSpan(centers.getFirst(), centers.get(1), SpanType.BRIDGE)));
+        var mode = new PavementMode(false, false, false);
+        var road = ProfileGapRecovery.retain(segments, 1, mode, source, true, null).geometry(1);
+        var masks = ConstructionSpanMasks.of(road, 0);
+        assertTrue(masks.protectedGapAt(0));
+        assertFalse(road.roadSegmentList().getFirst().steepGrade());
+        for (int i = 1; i < n; i++) assertFalse(masks.protectedGapAt(i), "station=" + i);
+        assertEquals(terrain[n - 1], road.targetY().getLast());
+        assertTrue(RoadDataValidator.validateForPublication(road).valid());
+    }
+
+    private static ProfileFailureSnapshot mountainFailure(boolean bridge) {
+        int n = 24;
+        int[] terrain = new int[n], preferred = new int[n], deck = new int[n];
+        Arrays.fill(preferred, 64);
+        Arrays.fill(terrain, 64);
+        Arrays.fill(terrain, 7, 19, 142);
+        Arrays.fill(deck, Integer.MIN_VALUE);
+        boolean[] crossing = new boolean[n], pinned = new boolean[n];
+        if (bridge) {
+            Arrays.fill(crossing, 2, 5, true);
+            Arrays.fill(deck, 2, 5, 64);
+        }
+        pinned[0] = pinned[n - 1] = true;
+        return new ProfileFailureSnapshot(2, "minecraft:overworld", "mountain",
+                java.util.stream.LongStream.range(0, n).map(i -> i << 32).toArray(),
+                terrain, crossing, preferred, pinned, new boolean[n], 8, deck, 5, 4, 1, 1,
+                new ProfileFailureSnapshot.Conflict("LOCKED_HEIGHT", 0, 4, 64, 62), null, null,
+                new ProfileFailureSnapshot.Projection("legacy_final", preferred, new boolean[0], crossing, new boolean[0]));
+    }
+
+    @Test
+    void localCutsReachOnlyTheNecessaryHeightAndWholeStepsCannotCrossAGap() {
+        var projected = ProfileGapProjection.project(new int[]{64, 60, 64}, new int[]{64, 67, 64},
+                new int[]{64, 75, 64}, 1, 1, null, new boolean[3], null, new int[]{64, 62, 64});
+        assertArrayEquals(new int[]{64, 65, 64}, projected.heights());
+        assertArrayEquals(new boolean[3], projected.gaps());
+
+        int[] fixed = {64, 65, 66, 0, 64, 65, 66};
+        var divided = ProfileGapProjection.project(fixed, fixed, fixed, 1, 1, null,
+                new boolean[]{false, false, false, true, false, false, false},
+                new boolean[]{true, false, true, false, false}, null);
+        assertArrayEquals(new boolean[]{false, false, false, true, false, true, false}, divided.gaps());
     }
 
     @Test
@@ -380,6 +502,10 @@ final class RoadRecoveryPolicyTest {
         assertEquals(road.targetY(), result.targetY());
         assertEquals(road.roadSegmentList(), result.roadSegmentList());
         assertNull(RoadDataValidator.findFootprintClash(result, List.of(), i -> false));
+        var conflicts = result.spans().stream().filter(span -> "profile-conflict".equals(span.reason())).toList();
+        assertFalse(conflicts.isEmpty());
+        assertTrue(conflicts.stream().allMatch(span -> span.start().equals(span.end())),
+                "局修的搜索半径不能成为无冲突邻站的停铺范围");
     }
 
     @Test

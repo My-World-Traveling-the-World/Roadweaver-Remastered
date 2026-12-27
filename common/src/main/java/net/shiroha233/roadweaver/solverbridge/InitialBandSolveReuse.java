@@ -207,8 +207,11 @@ public final class InitialBandSolveReuse {
         }
     }
 
-    /** 村界及接坡只消费实际地表高程与干湿，证据不持有旧世界或采样器。 */
-    public record VillageColumn(int height, boolean dry) {}
+    /** 村界和接坡用地表高程与干湿，沿岸短跨还需要水深。证据不持有世界或采样器。 */
+    public record VillageColumn(int height, int depth) {
+        public VillageColumn(int height, boolean dry) { this(height, dry ? 0 : 1); }
+        public boolean dry() { return depth == 0; }
+    }
 
     public interface VillageInputs {
         /** 出现未知列时返回空引用，已完成的其他候选仍可单独交接。 */

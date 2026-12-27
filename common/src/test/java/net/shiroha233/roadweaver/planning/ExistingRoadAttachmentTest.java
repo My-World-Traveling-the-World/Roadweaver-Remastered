@@ -33,6 +33,35 @@ class ExistingRoadAttachmentTest {
     }
 
     @Test
+    void aNearSideSpurCannotReplaceTheFarVillage() {
+        var start = new BlockPos(-2400, 0, 2048);
+        var far = new BlockPos(-3264, 0, 2848);
+        var junction = new BlockPos(-2400, 308, 2042);
+        var roads = List.of(road(List.of(junction, junction.north(12)), List.of()));
+        assertEquals(new StructureConnection(junction, far, ConnectionStatus.PLANNED),
+                ExistingRoadAttachment.find(connection(start, far), 256, roads));
+        assertEquals(new StructureConnection(far, junction, ConnectionStatus.PLANNED),
+                ExistingRoadAttachment.find(connection(far, start), 256, roads));
+        var separate = List.of(roads.getFirst(), road(List.of(far.east(11), far.east(15)), List.of()));
+        assertEquals(new StructureConnection(junction, far, ConnectionStatus.PLANNED),
+                ExistingRoadAttachment.find(connection(start, far), 256, separate));
+    }
+
+    @Test
+    void oneRoadInsideBothSearchCirclesCanStillBeOnTheSameBank() {
+        var village = new BlockPos(672, 0, -3584);
+        var far = new BlockPos(432, 0, -3840);
+        var near = new BlockPos(680, 107, -3585);
+        var roads = List.of(road(List.of(near, near.east(1)), List.of()));
+        for (int radius : new int[]{128, 256, 512}) {
+            assertEquals(new StructureConnection(near, far, ConnectionStatus.PLANNED),
+                    ExistingRoadAttachment.find(connection(village, far), radius, roads));
+            assertEquals(new StructureConnection(far, near, ConnectionStatus.PLANNED),
+                    ExistingRoadAttachment.find(connection(far, village), radius, roads));
+        }
+    }
+
+    @Test
     void twoIsolatedEndpointsKeepTheEndpointWithTheShorterUsableAccess() {
         var from = new BlockPos(0, 64, 80);
         var to = new BlockPos(256, 64, 48);

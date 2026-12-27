@@ -344,6 +344,31 @@ class CoarsePathTasksTest {
         } finally { waiter.shutdownNow(); assertTrue(waiter.awaitTermination(3, TimeUnit.SECONDS)); }
     }
 
+    @Test void anAlreadyStartedSearchKeepsItsRemainingTimeAcrossChunkyHandoff() throws Exception {
+        var paused = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var result = new CoarsePathTasks(workers).submit(() -> {
+            RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+            paused.countDown();
+            await(resume);
+            return PATH;
+        });
+        try (var waiter = Executors.newSingleThreadExecutor()) {
+            try {
+                assertTrue(paused.await(3, TimeUnit.SECONDS));
+                var pending = waiter.submit(() -> CoarsePathTasks.await(result, 100));
+                RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+                assertThrows(TimeoutException.class, () -> pending.get(200, TimeUnit.MILLISECONDS));
+                RuntimeLoadPolicy.setChunkyExclusiveActive(false);
+                resume.countDown();
+                assertSame(PATH, pending.get(3, TimeUnit.SECONDS));
+            } finally {
+                RuntimeLoadPolicy.setChunkyExclusiveActive(false);
+                resume.countDown();
+            }
+        }
+    }
+
     @Test void actualSearchStillHasATimeout() throws Exception {
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         var result = new CoarsePathTasks(workers).submit(() -> { entered.countDown(); await(release); return PATH; });

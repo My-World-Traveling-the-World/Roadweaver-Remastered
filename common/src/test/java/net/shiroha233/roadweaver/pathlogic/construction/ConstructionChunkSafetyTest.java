@@ -273,6 +273,48 @@ class ConstructionChunkSafetyTest {
                 config, new HashMap<>(), false, false, site.current), wall);
     }
 
+    @Test void newCliffAfterPlanningOpensOnlyTheDryBoreAndPreservesTheRoof() {
+        var road = dryRoute();
+        var config = new ModConfig();
+        config.roadAppearance().setTunnelClearHeight(5);
+        for (boolean shoulderOnly : List.of(false, true)) {
+            var station = road.roadSegmentList().get(3);
+            var center = station.middlePos();
+            var site = new Site(shoulderOnly ? 64 : 92);
+            site.current = new ChunkPos(center);
+            site.initialGround.put(columnKey(center.north()), 92);
+            for (int pass = 0; pass < 2; pass++) {
+                assertTrue(paveDry(site, road, 3, config, p -> false));
+                for (var column : station.positions()) {
+                    assertTrue(site.state(column.atY(63)).is(Blocks.STONE_BRICKS));
+                    for (int y = 64; y < 69; y++) assertTrue(site.state(column.atY(y)).isAir());
+                }
+                assertTrue(site.state(center.north().above(5)).is(Blocks.STONE));
+                assertTrue(site.writes.stream().noneMatch(p -> p.getY() >= 69));
+            }
+        }
+    }
+
+    @Test void fieldBoreChecksTheWholeSectionBeforeWriting() {
+        var road = dryRoute();
+        var center = road.roadSegmentList().get(3).middlePos();
+        for (String reason : List.of("disabled", "chest", "lava", "water", "wall", "sand")) {
+            var config = new ModConfig();
+            var site = new Site(92);
+            site.current = new ChunkPos(center);
+            var edge = center.south().above(config.tunnelClearHeight() - 1);
+            switch (reason) {
+                case "disabled" -> config.roadAppearance().setLandTunnelEnabled(false);
+                case "chest" -> site.blocks.put(edge, Blocks.CHEST.defaultBlockState());
+                case "lava" -> site.blocks.put(edge, Blocks.LAVA.defaultBlockState());
+                case "water" -> site.blocks.put(edge, Blocks.WATER.defaultBlockState());
+                case "sand" -> site.blocks.put(edge.above(), Blocks.SAND.defaultBlockState());
+            }
+            assertFalse(paveDry(site, road, 3, config, p -> reason.equals("wall") && p.getZ() == edge.getZ()), reason);
+            assertTrue(site.writes.isEmpty(), reason);
+        }
+    }
+
     @Test void fullCrossSectionCutOnlyChangesTheCurrentChunk() {
         var site = new Site(70);
         site.current = new ChunkPos(1, 0);

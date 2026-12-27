@@ -85,6 +85,7 @@ final class SegmentPavingWork {
         private final int[] diagonal;
         private final boolean halfStepPaving;
         private final AboveColumnClearer.PavingClearance clearance;
+        private final boolean fieldBore;
         private BitSet unsafeShoulders;
         private boolean dryCrossing;
         private TunnelClearLedger.Scope tunnelScope;
@@ -105,16 +106,28 @@ final class SegmentPavingWork {
             this.diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
                     targetY, spans, grade.preserveTunnelGrade(), tunnelPavement);
             this.halfStepPaving = (!grade.preserveTunnelGrade() || tunnelPavement) && materials.halfSteps();
-            boolean tunnel = grade.preserveTunnelGrade();
-            this.clearance = new AboveColumnClearer.PavingClearance(cfg, road,
-                    tunnel ? cfg.tunnelClearHeight() : cfg.roadClearHeight(), !tunnel,
-                    SegmentPaver.tunnelBodyStation(tunnel, openCutStation));
             if (diagonal != null && !grade.preserveTunnelGrade()) {
                 // 沿用原数组回写普通路逐列定高，隧道继续使用原整数断面。
                 for (int i = 0; i < heights.length; i++) {
                     if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
                 }
             }
+            fieldBore = needsFieldBore();
+            boolean tunnel = grade.preserveTunnelGrade() || fieldBore;
+            this.clearance = new AboveColumnClearer.PavingClearance(cfg, road,
+                    tunnel ? cfg.tunnelClearHeight() : cfg.roadClearHeight(), !tunnel,
+                    SegmentPaver.tunnelBodyStation(tunnel, openCutStation));
+        }
+
+        /** 精采之后新生成的山体或悬檐。定稿高程沿用原站，仅将现场超限断面改为干洞。 */
+        private boolean needsFieldBore() {
+            if (spans == null || directCrossing || grade.preserveTunnelGrade() || spans.fixedGradeAt(segmentIndex)
+                    || !cfg.roadAppearance().landTunnelEnabled()) return false;
+            for (int i = 0; i < heights.length; i++) {
+                if (grade.terrain()[i] - heights[i] > RoadConstructionSafety.MAX_OPEN_CROSS_SECTION_CUT_DEPTH)
+                    return true;
+            }
+            return false;
         }
 
         /** 全站流体和挖填检查先完成，再按输入列序铺装，最后报告本段洞身台账。 */
@@ -123,10 +136,12 @@ final class SegmentPavingWork {
             int[] tunnelSpan = grade.preserveTunnelGrade()
                     ? PlannedSectionBuilder.tunnelScope(road, centers, segmentIndex) : null;
             tunnelScope = tunnelSpan == null ? null : new TunnelClearLedger.Scope(tunnelSpan[0], tunnelSpan[1]);
-            if (clearance.tunnelBody()) TunnelClearLedger.noteBodyStation(tunnelScope);
+            if (tunnelScope != null && clearance.tunnelBody()) TunnelClearLedger.noteBodyStation(tunnelScope);
             if (!grade.preserveTunnelGrade() && !directCrossing
                     && (road != null || !grade.preserveCrossingGrade())
                     && !prepareDryRoadbed()) return false;
+            if (fieldBore) LOGGER.info("【现场深挖转干洞】 [ROAD-FIELD-BORE] station={} pos={} height={} chunk={}",
+                    segmentIndex, segment.middlePos(), clearance.height(), currentChunk);
             boolean protectedColumnsSkipped = unsafeShoulders != null;
             for (int i = 0; i < positions.size(); i++) {
                 if (unsafeShoulders != null && unsafeShoulders.get(i)) continue;
@@ -199,11 +214,25 @@ final class SegmentPavingWork {
         private boolean prepareRoadbed(RoadSegmentPlacement seg, int[] profile, int[] terrain) {
             for (int i = 0; i < seg.positions().size(); i++) {
                 BlockPos surface = seg.positions().get(i).atY(profile[i]);
+                if (fieldBore) {
+                    // 现场增补的洞身没有预先编译的洞壳，不允许打穿流体、落砂或建筑。
+                    if (wallProtection.test(surface) || wallProtection.test(surface.below())
+                            || RoadConstructionSafety.isProtectedPreparedBlock(world, surface.below(), road)
+                            || world.getBlockState(surface.above(clearance.height())).getBlock() instanceof FallingBlock
+                            || terrain[i] >= profile[i] && !ConstructionGround.isGround(world.getBlockState(surface.below()))) {
+                        if (refusalOut != null) refusalOut.put(segmentIndex, "unsafe-field-bore");
+                        return false;
+                    }
+                }
                 if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface, road)
                         || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface.below(), road)) {
-                    continue;
+                    if (!fieldBore) continue;
+                    if (refusalOut != null) refusalOut.put(segmentIndex, "protected-tunnel-volume");
+                    return false;
                 }
-                var check = AboveColumnClearer.checkAboveColumn(world, surface, road, cfg.roadClearHeight(), true);
+                var check = fieldBore
+                        ? AboveColumnClearer.checkAboveColumnExact(world, surface, road, clearance.height(), false)
+                        : AboveColumnClearer.checkAboveColumn(world, surface, road, cfg.roadClearHeight(), true);
                 if (!check.ready()) {
                     logSkippedStation(road, segmentIndex, check.reason(), check.position(), 0);
                     if (refusalOut != null) refusalOut.put(segmentIndex, check.reason());
@@ -211,7 +240,7 @@ final class SegmentPavingWork {
                 }
             }
             var preparation = RoadConstructionSafety.prepareRoadGrade(
-                    world, road, seg.middlePos(), seg.positions(), profile, terrain, currentChunk);
+                    world, road, seg.middlePos(), seg.positions(), profile, terrain, currentChunk, fieldBore);
             if (preparation.ready()) return true;
             if ("fill-too-deep".equals(preparation.reason()) || "fill-too-deep-center".equals(preparation.reason())) {
                 // 实际地形可能晚于精采开出短沟。整站预检未写块，此时才能换用同高短跨。

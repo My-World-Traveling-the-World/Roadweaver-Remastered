@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.metric.WaterExposure;
 import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -53,8 +54,9 @@ final class VillageLandingSearch {
         this.step = step;
         this.pathfinder = pathfinder;
         this.rivers = rivers;
-        this.boundaryInputs = new VillageLandingInputs(point ->
-                CoarseVillageLanding.sampleBoundary(point, cache.getAccurateSampler(level), rivers));
+        this.boundaryInputs = new VillageLandingInputs(
+                point -> CoarseVillageLanding.sampleBoundary(point, cache.getAccurateSampler(level), rivers),
+                points -> CoarseVillageLanding.sampleShore(points, cache.getAccurateSampler(level), rivers));
     }
 
     VillageLandingInputs boundaryInputs() { return boundaryInputs; }
@@ -63,10 +65,36 @@ final class VillageLandingSearch {
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
         var first = ObstacleJudge.activeVillageApproachBox(connection, true);
         var last = ObstacleJudge.activeVillageApproachBox(connection, false);
-        if (first == null && last == null) {
-            return RawPathSearch.solve(new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
+        var path = first == null && last == null
+                ? RawPathSearch.solve(new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain,
+                        start, end, step, pathfinder, rivers))
+                : find(start, end, first, last, boundaryInputs::sample, checkpoint, fixedEnd);
+        if (!(path instanceof PlannedRoute draft) || fixedEnd || !preferLand() || level == null || rivers.isFailed()) {
+            return path;
         }
-        return find(start, end, first, last, boundaryInputs::sample, checkpoint, fixedEnd);
+        try {
+            var settings = ConfigService.routeSettings();
+            var review = new ShorelineRoute(terrain, settings.roadAppearance().roadWidth(),
+                    settings.planning().landDetourFactor(), settings.planning().narrowWaterMaxWidth());
+            return review.compare(draft, (from, to, field, grid) -> {
+                if (!SearchBudgetPolicy.hasRecoveryTime()) {
+                    InitialBandSolveReuse.skipDraftCapture();
+                    return List.of();
+                }
+                var local = config.withPathGridStep(grid);
+                local.setCoarseSearchPadding(128);
+                local.setCorridorBan(CorridorBan.villageBoxes(first, last));
+                var solved = RawPathSearch.searchWithHardBuildingObstacles(
+                        pathfinder, from, to, level, local, cache, field);
+                if (solved == null || !solved.success() || !solved.hasRawPath()) return List.of();
+                return solved.rawPath();
+            }, boundaryInputs::survey);
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            InitialBandSolveReuse.skipDraftCapture();
+            LOGGER.warn("【沿岸候选复核失败，交接原稿】 from={} to={}", start, end, failure);
+            return path;
+        }
     }
 
     /** 注入村界采样时仍走正式入口的换口、禁入、候选比较与草稿交接。 */
@@ -223,16 +251,21 @@ final class VillageLandingSearch {
             .comparing((LandingDraft value) -> value.draft().path() == null)
             .thenComparing(LandingDraft::blocked)
             .thenComparingDouble(LandingDraft::deficit)
+            .thenComparingDouble(value -> value.quality().crossingCost())
             .thenComparingDouble(value -> value.quality().maxGrade())
             .thenComparingDouble(value -> value.quality().gradeEnergy())
             .thenComparingDouble(value -> value.quality().detour())
             .thenComparingDouble(value -> value.quality().length());
 
-    private record PathQuality(double maxGrade, double gradeEnergy, double detour, double length) {
-        static PathQuality of(List<BlockPos> path) {
+    private record PathQuality(double maxGrade, double gradeEnergy, double detour, double length,
+                               WaterExposure water, double crossingCost) {
+        static PathQuality of(List<BlockPos> path, PathTerrainField terrain, boolean preferLand) {
+            var water = new WaterExposure();
             if (path == null || path.size() < 2)
-                return new PathQuality(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 0);
-            double max = 0, energy = 0, length = 0;
+                return new PathQuality(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                        0, water, Double.POSITIVE_INFINITY);
+            double max = 0, energy = 0;
+            water.add(0, preferLand && wet(path, 0, terrain));
             for (int i = 1; i < path.size(); i++) {
                 var a = path.get(i - 1);
                 var b = path.get(i);
@@ -240,12 +273,22 @@ final class VillageLandingSearch {
                 double rise = Math.abs((double) b.getY() - a.getY());
                 max = Math.max(max, run == 0 ? (rise == 0 ? 0 : Double.POSITIVE_INFINITY) : rise / run);
                 energy += run == 0 ? rise : rise * rise / run;
-                length += run;
+                water.add(run, preferLand && wet(path, i, terrain));
             }
             var a = path.getFirst();
             var b = path.getLast();
             double chord = Math.hypot((double) b.getX() - a.getX(), (double) b.getZ() - a.getZ());
-            return new PathQuality(max, energy, length / Math.max(1, chord), length);
+            // 坡度亏损和建筑先行。陆路在绕行余量内仍按坡况排序，过远或过陡时允许保留短桥。
+            double length = water.length();
+            double crossingCost = preferLand ? water.penalty() + Math.max(0, length - 1.35 * chord)
+                    + 120 * Math.max(0, max - 0.5) + 4 * Math.max(0, energy - length * 0.04) : 0;
+            return new PathQuality(max, energy, length / Math.max(1, chord), length, water, crossingCost);
+        }
+
+        private static boolean wet(List<BlockPos> path, int index, PathTerrainField terrain) {
+            var point = path.get(index);
+            return path instanceof PlannedRoute route && route.modeAt(index) == PlannedRoute.Mode.BRIDGE
+                    || terrain.isRoutingWater(point.getX(), point.getZ());
         }
     }
 
@@ -261,7 +304,8 @@ final class VillageLandingSearch {
         var exit = approach.exit();
         var tendency = RouteProfileTendency.get(connection);
         if (approach.sameColumn())
-            return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency, true, PathQuality.of(null));
+            return new LandingDraft(approach, new RawPathSearch.Draft(null, 0), tendency, true,
+                    PathQuality.of(null, terrain, false));
 
         var villageBan = CorridorBan.villageBoxes(first, last);
         long started = System.nanoTime();
@@ -290,16 +334,23 @@ final class VillageLandingSearch {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。
                 draft = new RawPathSearch.Draft(draft.path(), 2.0D);
             }
-            LOGGER.info("【村界入口候选比较】 [ROAD-LANDING-CANDIDATE] from={} to={} entry={} exit={} entrySide={} exitSide={} elapsedMs={} result={} deficit={}",
+            var quality = PathQuality.of(draft.path(), terrain, preferLand());
+            LOGGER.info("【村界入口候选比较】 [ROAD-LANDING-CANDIDATE] from={} to={} entry={} exit={} entrySide={} exitSide={} elapsedMs={} result={} deficit={} wetBlocks={} longestWet={} crossings={}",
                     connection.from(), connection.to(), entry, exit, face(entry, first), face(exit, fixedEnd ? null : last),
                     (System.nanoTime() - started) / 1_000_000L,
-                    draft.path() == null ? "no_path" : draft.deficit() == 0.0D ? "ready" : "needs_profile", draft.deficit());
+                    draft.path() == null ? "no_path" : draft.deficit() == 0.0D ? "ready" : "needs_profile", draft.deficit(),
+                    Math.round(quality.water().wet()), Math.round(quality.water().longest()), quality.water().crossings());
             return new LandingDraft(approach, draft, RouteProfileTendency.get(connection),
-                    candidate.hasStructureProblem(), PathQuality.of(draft.path()));
+                    candidate.hasStructureProblem(), quality);
         } finally {
             // 未入选的路线不能把桥隧倾向留给后续精修。
             RouteProfileTendency.set(connection, tendency);
         }
+    }
+
+    private boolean preferLand() {
+        return config.biomeWeight() > 0 && config.biomeCostWater() > config.biomeCostOther()
+                && (config.corridorAttract() == null || config.corridorAttract().isEmpty());
     }
 
     private void logLandingHeight(BlockPos point, String side) {

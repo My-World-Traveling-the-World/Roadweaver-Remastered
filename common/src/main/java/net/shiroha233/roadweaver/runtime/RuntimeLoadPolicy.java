@@ -274,11 +274,26 @@ public final class RuntimeLoadPolicy {
         }
     }
 
+    private static long exclusiveStartedNanos;
+    private static long exclusiveElapsedNanos;
+
+    /** 粗搜和物理排队共享这只钟，选区预检照常计时，正式独占期间暂停。
+     * 任务可能在移交前已启动，也可能在归还后才开始等待它。 */
+    static synchronized long backgroundTimeNanos() {
+        return (chunkyExclusiveActive ? exclusiveStartedNanos : System.nanoTime()) - exclusiveElapsedNanos;
+    }
+
     /** 道路/河流预检后由Chunky拥有世界生成预算，道路只遵守协作限制。 */
     public static void setChunkyExclusiveActive(boolean active) {
-        chunkyExclusiveActive = active;
-        chunkyExclusiveSinceMs = active ? System.currentTimeMillis() : 0L;
-        exclusiveWarnedAtMs = 0L;
+        synchronized (RuntimeLoadPolicy.class) {
+            if (active != chunkyExclusiveActive) {
+                if (active) exclusiveStartedNanos = System.nanoTime();
+                else exclusiveElapsedNanos += System.nanoTime() - exclusiveStartedNanos;
+                chunkyExclusiveSinceMs = active ? System.currentTimeMillis() : 0L;
+                exclusiveWarnedAtMs = 0L;
+                chunkyExclusiveActive = active;
+            }
+        }
         STREAMS_CHUNKY_EXCLUSIVE.invoke(active);
         cachedCoordinator = active ? PauseReason.CHUNKY : PauseReason.NONE;
         LOGGER.info("【运行期负载阶段已切换】 " + "RoadWeaver runtime phase={}",

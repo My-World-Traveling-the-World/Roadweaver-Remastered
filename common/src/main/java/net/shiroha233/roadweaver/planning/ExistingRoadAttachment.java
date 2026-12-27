@@ -50,8 +50,10 @@ public final class ExistingRoadAttachment {
         BlockPos to = original.to();
 
         BlockPos bestFrom = null;
+        RoadData fromRoad = null;
         int bestFromDist = Integer.MAX_VALUE;
         BlockPos bestTo = null;
+        RoadData toRoad = null;
         int bestToDist = Integer.MAX_VALUE;
 
         for (RoadData road : roads) {
@@ -72,23 +74,33 @@ public final class ExistingRoadAttachment {
                 if (distFrom <= maxRadius && distFrom < bestFromDist) {
                     bestFromDist = distFrom;
                     bestFrom = station;
+                    fromRoad = road;
                 }
                 int distTo = accessDistance(segment, station, to);
                 if (distTo <= maxRadius && distTo < bestToDist) {
                     bestToDist = distTo;
                     bestTo = station;
+                    toRoad = road;
                 }
             }
         }
 
-        // 直连已经失败，只对可接入的候选比远近。避免把原连接原样送回生成器。
+        // 搜索半径可能覆盖整个村间距。只有同一条旧路的两个接点各在一侧，才算已有跨村通道。
+        boolean spansBothEnds = fromRoad != null && fromRoad == toRoad
+                && bestFromDist < horizontalDistance(bestFrom, to)
+                && bestToDist < horizontalDistance(bestTo, from);
+        int approach = ExistingRoadEndpointReuse.APPROACH_THRESHOLD;
+        boolean keepRemote = horizontalDistance(from, to) > 2 * approach && !spansBothEnds
+                && bestFromDist > 0 && bestToDist > 0 && Math.min(bestFromDist, bestToDist) <= approach;
         StructureConnection attached = null;
         if (bestFrom != null && bestFromDist > 0 && horizontalDistance(bestFrom, to) != 0) {
-            attached = new StructureConnection(from, bestFrom, ConnectionStatus.PLANNED);
+            attached = keepRemote ? new StructureConnection(bestFrom, to, ConnectionStatus.PLANNED)
+                    : new StructureConnection(from, bestFrom, ConnectionStatus.PLANNED);
         }
         if (bestTo != null && bestToDist > 0 && horizontalDistance(bestTo, from) != 0
                 && (attached == null || bestToDist < bestFromDist)) {
-            attached = new StructureConnection(bestTo, to, ConnectionStatus.PLANNED);
+            attached = keepRemote ? new StructureConnection(from, bestTo, ConnectionStatus.PLANNED)
+                    : new StructureConnection(bestTo, to, ConnectionStatus.PLANNED);
         }
         if (attached == null) return null;
         int attachLength = horizontalDistance(attached.from(), attached.to());

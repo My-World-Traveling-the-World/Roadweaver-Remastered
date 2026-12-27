@@ -92,7 +92,19 @@ public final class PathPostProcessor {
 
         // 样条按控制点序号均匀参数化，密化沿原折线补点以减轻疏密不均造成的切向外冲。
         // 插入点取整到方块坐标，桥岸边界不插点，由密化方法同步维护桥掩码。
-        boolean dryUnitPath = gridStep == 1 && !hasBridge(bridgeMask);
+        boolean mixed = hasBridge(bridgeMask);
+        if (mixed) {
+            try {
+                if (BridgeMaskTool.movesIntoWater(straightened, controlPoints, terrain, sampler)) {
+                    controlPoints = straightened;
+                }
+            } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                LOGGER.warn("【沿岸松弛复核失败，保留原陆地控制点】", failure);
+                controlPoints = straightened;
+            }
+        }
+        boolean dryUnitPath = gridStep == 1 && !mixed;
         boolean keepGrade = dryUnitPath && dropsOffSlope(straightened, controlPoints, terrain);
         var produced = keepGrade
                 ? processUnrelaxedLinear(rawPath, width, level, cache, terrain, bridgeMinWaterDepth, sampler)

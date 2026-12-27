@@ -190,7 +190,8 @@ public final class BandPathfinder implements Pathfinder {
     }
 
     /** 同一份列高及标记传入障碍补样和度量，避免阶段之间重复采地形。 */
-    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface, int[] shoulderFloor) {}
+    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface,
+                                  int[] shoulderFloor, boolean hasWater) {}
 
     /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
     private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
@@ -277,13 +278,15 @@ public final class BandPathfinder implements Pathfinder {
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
                     || terrain.isRoutingWater(x, z) || occupied.hit(x, start.getY(), z)
                     || shoulderRisk(x, z, start.getY(), null, 0) != DRY;
-            var solution = new BandRouteSolver(metric, smoother, excludeFromFit).solve(from, to, exactBlock);
+            ElasticBandSolver.BlockedCheck wet = samples.hasWater() && waterCost.wet() > waterCost.dry()
+                    ? (x, z) -> samples.surface()[terrainField.indexAt(x, z)] == WATER : null;
+            var solution = new BandRouteSolver(metric, smoother, excludeFromFit, wet).solve(from, to, exactBlock);
             // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
             if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
                 FinslerMetric.EdgeBlock strict = (x0, z0, x1, z1) -> edgeBlock.blocks(x0, z0, x1, z1)
                         || BandEdgeClearance.blocked(x0, z0, x1, z1, exactBlock);
                 var refined = metric(terrainField, obstacles, costScale, strict, crossingCost);
-                solution = new BandRouteSolver(refined, smoother, excludeFromFit).solve(from, to, exactBlock);
+                solution = new BandRouteSolver(refined, smoother, excludeFromFit, wet).solve(from, to, exactBlock);
             }
             if (!solution.reachable()) {
                 return PathResult.failure();
@@ -314,6 +317,8 @@ public final class BandPathfinder implements Pathfinder {
             var settings = ConfigService.routeSettings();
             double grade = GradeCap.gradePercent(GradeCap.current()) / 100.0;
             int clearance = Math.max(1, settings.bridgeDeckClearance());
+            int quantization = Math.max(0, terrain.verticalSampleStep() - 1);
+            double approach = 4 * Math.max(0, waterCost.wet() - waterCost.dry());
             return (x0, z0, x1, z1, length) -> {
                 int from = field.indexAt(x0, z0), to = field.indexAt(x1, z1);
                 int first = samples.heights()[from], last = samples.heights()[to];
@@ -323,7 +328,10 @@ public final class BandPathfinder implements Pathfinder {
                 // 把水上桥面标高计入接岸代价，防止先按水位选中陡岸再反复换桥位。
                 double rise = Math.abs((double) first + (firstWet ? clearance : 0)
                         - last - (lastWet ? clearance : 0));
-                return coarseGradePenalty(rise, length, grade);
+                if (firstWet == lastWet) return coarseGradePenalty(rise, length, grade);
+                // 水位已知，岸边密度面仍按噪声单元向下取整。避免把量化台阶当作悬崖，
+                // 同时对每个桥头单独计价，减少沿岸反复进出水。
+                return approach + coarseGradePenalty(Math.max(0, rise - quantization), length, grade);
             };
         }
 
@@ -377,7 +385,9 @@ public final class BandPathfinder implements Pathfinder {
             int minZ = grid.minZ();
             int[] heights = new int[columns * rows];
             boolean[] outOfTerrain = new boolean[columns * rows];
-            byte[] surface = waterCost.active() ? new byte[heights.length] : null;
+            byte[] surface = null;
+            boolean hasWater = false;
+            boolean coarse = terrain.verticalSampleStep() > 1;
             // 半幅超出浅挖范围时，沿一比一侧坡向内移线需要单独估算外缘支承。
             int[] floors = config.gradeGuide() == PathfindingCostConfig.GradeGuide.FOOTPRINT
                     && footprint.width() / 2 > SHALLOW_CUT ? new int[heights.length] : null;
@@ -390,9 +400,11 @@ public final class BandPathfinder implements Pathfinder {
                     if (terrain.contains(x, z)) {
                         heights[index] = terrain.height(x, z);
                         if (floors != null) floors[index] = heights[index];
-                        byte kind = waterCost.active() && terrain.isRoutingWater(x, z)
-                                ? WATER : shoulderRisk(x, z, heights[index], floors, index);
+                        boolean water = waterCost.active() && terrain.isRoutingWater(x, z);
+                        byte kind = water ? WATER : shoulderRisk(x, z, heights[index], floors, index);
+                        if (water && coarse) heights[index] = Math.max(heights[index], terrain.seaLevel());
                         if (kind != DRY) {
+                            if (kind == WATER) hasWater = true;
                             if (surface == null) surface = new byte[heights.length];
                             surface[index] = kind;
                         }
@@ -401,7 +413,7 @@ public final class BandPathfinder implements Pathfinder {
                     }
                 }
             }
-            return new TerrainSamples(heights, outOfTerrain, surface, floors);
+            return new TerrainSamples(heights, outOfTerrain, surface, floors, hasWater);
         }
 
         /** 复用精采路肩提示绕行，超过明挖上限的走廊仍可交给隧道规划。 */
@@ -486,8 +498,8 @@ public final class BandPathfinder implements Pathfinder {
             if (weight <= 0 || delta == 0.0 || Double.isNaN(delta)) return new WaterCost(1.0, 1.0);
             double amount = Math.abs(delta) * weight;
             double strength = 1.0 / (1.0 + HALF_SCALE_COST / amount);
-            // 默认每格水面按三格平地计价，鼓励沿岸绕行或在窄处过河。唯一桥位仍可通行。
-            if (delta > 0) return new WaterCost(1.0 + 4.0 * strength, 1.0);
+            // 默认每格水面按五格平地计价，宽水绕岸的收益随跨度增加，必要的桥仍可通行。
+            if (delta > 0) return new WaterCost(1.0 + 8.0 * strength, 1.0);
             // 显式偏好水路的配置沿用原来的陆地代价。
             return new WaterCost(1.0, 1.0 + strength);
         }

@@ -28,6 +28,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 验证慢瓦片共享结果、等待取消和世界换代，正常工作的加载者不会被轮询超时抢占。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
     @Test
+    void chunkyOwnershipLeavesTheInFlightTileInTheSameWorld() throws Exception {
+        var key = key(12);
+        var tile = tile(key, (short) 73);
+        var entered = new CountDownLatch(1);
+        var release = new java.util.concurrent.CompletableFuture<Void>();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var loading = pool.submit(() -> CoarseTerrainTileCache.coordinateInFlight(key, () -> {
+                entered.countDown();
+                release.join();
+                return tile;
+            }));
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                CoarseTerrainTileCache.evictCachedTiles();
+            } finally {
+                release.complete(null);
+            }
+            assertSame(tile, loading.get(3, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void splitReplayCanRestoreOnlyTheUnchangedCompleteParentWindow() throws Exception {
         var first = new CoarseTerrainRegionSampler.Corridor(0, 0, -1376, 96);
         var second = new CoarseTerrainRegionSampler.Corridor(-1600, 256, -1888, 1184);

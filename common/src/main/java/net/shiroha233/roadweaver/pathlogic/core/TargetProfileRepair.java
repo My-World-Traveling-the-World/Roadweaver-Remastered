@@ -242,6 +242,17 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
         return false;
     }
 
+    static int permitApproach(boolean[] pairs, int first, int last, boolean[] crossing,
+            ProfileDpSource.Constraints constraints) {
+        int eligible = 0;
+        for (int i = first; i + 2 <= last; i++) {
+            if (pairs[i] || crossesDeck(i, crossing, constraints)) continue;
+            pairs[i] = true;
+            eligible++;
+        }
+        return eligible;
+    }
+
     /** 本次修复共享的地形、施工预算和固定约束，走廊回退与接坡只交接变化的策略。 */
     private record RepairWindow(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
                                 ProfileDpSource.Constraints constraints, Options options, TargetProfileRepair owner) {
@@ -324,12 +335,7 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                 if (!ProfileCandidateScope.hasRecoveryTime() || !minor && !mountainEnd) throw failure;
                 if (minor && ++minorCount > ProfileCandidateScope.remainingMinorGradeExceptions()) throw failure;
                 int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
-                int eligible = 0;
-                for (int i = first; i + 2 <= last; i++) {
-                    if (wholeStepPairs[i] || crossesDeck(i, gradeCrossing, constraints)) continue;
-                    wholeStepPairs[i] = true;
-                    eligible++;
-                }
+                int eligible = permitApproach(wholeStepPairs, first, last, gradeCrossing, constraints);
                 if (eligible == 0) throw failure;
                 var rejected = new ProfileConflict[1];
                 var preferred = mountainEnd ? approachPreference(centers, entry, limiter,

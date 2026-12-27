@@ -252,6 +252,15 @@ public final class CoarseTerrainTileCache {
         }
     }
 
+    /** 同一世界临时让出内存，持有本代瓦片的调用方和同键在途请求仍能完成。 */
+    public static void evictCachedTiles() {
+        for (var shard : state.shards) {
+            synchronized (shard) {
+                shard.clear();
+            }
+        }
+    }
+
     /**
      * 释放所有缓存。用新实例替换而非 clear()，确保内部 table 数组被 GC 回收；
      * 换代后旧代任务通过 ensureCurrentGeneration 直接取消。

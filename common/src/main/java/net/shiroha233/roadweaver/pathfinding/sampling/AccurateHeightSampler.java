@@ -458,16 +458,21 @@ public final class AccurateHeightSampler {
         closeInternal();
     }
 
-    void closeInternal() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
+    /** 只逐出可重建的结果。已认领的列、持久化队列和后端仍属于当前世界。 */
+    void evictCachedSamples() {
         for (Shard<AccurateHeightChunk> shard : chunkShards) {
             shard.clear();
         }
         for (Shard<AccurateHeightSample> shard : columnShards) {
             shard.clear();
         }
+    }
+
+    void closeInternal() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        evictCachedSamples();
         IllegalStateException failure = new IllegalStateException("Accurate height sampler is closed");
         chunkBatch.close(failure);
         columnBatch.close(failure);

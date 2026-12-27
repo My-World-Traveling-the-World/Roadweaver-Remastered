@@ -155,12 +155,32 @@ final class SearchBudgetPolicy {
         return result;
     }
 
+    /** 两站只许变一格时，先按实际站数和上一格的来坡裁掉必定无解的洞层。 */
+    static int[] reachableTunnelHeights(AccurateGradeRepairPlanner.Node current, int nextX, int nextZ, int terrainY,
+            int tunnelFloorY, int step, int perTwo) {
+        int dx = Math.abs(nextX - current.x()), dz = Math.abs(nextZ - current.z());
+        if (perTwo != 1) {
+            return reachableTunnelHeights(terrainY, perTwo >= 0 ? 1 : step, tunnelFloorY,
+                    current.y(), (int) Math.floor(Math.hypot(dx, dz)));
+        }
+        int parts = Math.max(dx, dz);
+        int incoming = current.parent() == null ? 0 : current.incomingRise();
+        // 与逐站 Math.round 一致，+0.5 在第一站上升，-0.5 到下一站才下降。
+        int rise = incoming > 0 ? (parts - 1) / 2 : (parts + 1) / 2;
+        int drop = incoming < 0 ? parts / 2 : (parts + 1) / 2;
+        return tunnelHeightsBetween(terrainY, 1, tunnelFloorY, current.y() - drop, current.y() + rise);
+    }
+
     /** 先与上一站可达高程相交，深洞只枚举真正能走到的层，保留原序列奇偶和顺序。 */
     static int[] reachableTunnelHeights(int terrainY, int horizontalStep, int tunnelFloorY, int currentY, int rise) {
+        return tunnelHeightsBetween(terrainY, horizontalStep, tunnelFloorY, currentY - rise, currentY + rise);
+    }
+
+    private static int[] tunnelHeightsBetween(int terrainY, int horizontalStep, int tunnelFloorY, int minimum, int maximum) {
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
         int floor = tunnelFloorY == Integer.MIN_VALUE ? terrainY - AccurateGradeRepairPlanner.tunnelDepthBlocks() : tunnelFloorY;
-        int low = Math.max(floor, currentY - rise);
-        int high = Math.min(terrainY, currentY + rise);
+        int low = Math.max(floor, minimum);
+        int high = Math.min(terrainY, maximum);
         int first = terrainY - Math.ceilDiv(terrainY - high, verticalStep) * verticalStep;
         if (first < low) return new int[0];
         int[] result = new int[(first - low) / verticalStep + 1];

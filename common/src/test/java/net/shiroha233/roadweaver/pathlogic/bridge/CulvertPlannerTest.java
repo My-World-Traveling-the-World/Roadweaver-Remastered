@@ -113,6 +113,51 @@ final class CulvertPlannerTest {
                 "精采只能补缺失的跨度，不能用预测水面改写已有桥面");
     }
 
+    @Test void aLowCulvertCanClimbFromTheBridgeWithoutCreatingOverlappingSpans() {
+        var base = straightRoad(150, 63);
+        var segments = base.roadSegmentList();
+        var bridge = new RoadSpan(segments.get(10).middlePos(), segments.get(70).middlePos(), SpanType.BRIDGE);
+        var culvert = new RoadSpan(segments.get(71).middlePos(), segments.get(72).middlePos(), SpanType.CULVERT);
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                segments, List.of(bridge, culvert), base.targetY(), 1, 2);
+        var limits = new CulvertPlanner.CrossingLimits(12, 0, 4);
+        var water = waterBetween(15, 71, 63, 60);
+        var raised = CulvertPlanner.crossSampled(road, limits, 1, 8, water).road();
+        assertEquals(65, raised.targetY().get(71));
+        assertEquals(63, raised.targetY().get(30));
+        assertEquals(road.spans(), raised.spans());
+        assertSame(raised, CulvertPlanner.crossSampled(raised, limits, 1, 8, water).road());
+        for (var type : List.of(SpanType.NETWORK_REUSE, SpanType.JUNCTION_ANCHOR, SpanType.PROTECTED_GAP,
+                SpanType.TUNNEL)) {
+            var anchor = new RoadSpan(segments.get(69).middlePos(), segments.get(70).middlePos(), type);
+            var fixed = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                    segments, List.of(bridge, culvert, anchor), base.targetY(), 1, 2);
+            assertSame(fixed, CulvertPlanner.crossSampled(fixed, limits, 1, 8, water).road(), type.name());
+        }
+    }
+
+    @Test void aCliffBeyondProtectedGapsDoesNotBlockTheMiddleWaterCrossing() {
+        var base = straightRoad(72, 64);
+        var segments = base.roadSegmentList();
+        var heights = new ArrayList<>(base.targetY());
+        java.util.Collections.fill(heights.subList(0, 18), 90);
+        java.util.Collections.fill(heights.subList(51, 72), 75);
+        var spans = List.of(
+                new RoadSpan(segments.get(17).middlePos(), segments.get(17).middlePos(), SpanType.PROTECTED_GAP),
+                new RoadSpan(segments.get(31).middlePos(), segments.get(42).middlePos(), SpanType.ROAD_CROSSING),
+                new RoadSpan(segments.get(51).middlePos(), segments.get(51).middlePos(), SpanType.PROTECTED_GAP));
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                segments, spans, heights, 1, 2);
+        var limits = new CulvertPlanner.CrossingLimits(12, 0, 4);
+        var result = CulvertPlanner.crossSampled(road, limits, 1, 8, waterBetween(33, 35, 63, 62));
+
+        assertEquals(1, result.runs());
+        assertEquals(List.of(65, 65, 65), result.road().targetY().subList(33, 36));
+        assertEquals(heights.subList(0, 19), result.road().targetY().subList(0, 19));
+        assertEquals(heights.subList(50, 72), result.road().targetY().subList(50, 72));
+        assertEquals(spans, result.road().spans());
+    }
+
     @Test void sampledWaterCompletesAWideCrossingBesideACulvertWithinTheLengthLimit() {
         var base = straightRoad(201, 64);
         CulvertPlanner.Probe water = (x, z) -> (x >= 38 && x <= 42) || (x >= 100 && x <= 120)

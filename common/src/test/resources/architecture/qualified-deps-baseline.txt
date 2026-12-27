@@ -68,7 +68,7 @@ runtime -> generation 1
 runtime -> pathfinding 1
 runtime -> pathlogic 1
 runtime -> route 5
-runtime -> util 5
+runtime -> util 4
 search -> util 3
 solverbridge -> util 3
 structures -> core 1

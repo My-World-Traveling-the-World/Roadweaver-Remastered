@@ -181,11 +181,13 @@ public final class CoarseTerrainTileSampler {
                 int sampleZ = key.minBlockZ() + (ez - haloSamples) * key.step();
                 for (int ex = 0; ex < expandedWidth; ex++) {
                     int sampleX = key.minBlockX() + (ex - haloSamples) * key.step();
-                    int height = expandedHeights[ez * expandedWidth + ex];
-                    int oceanFloor = height;
+                    // CPU 和 GPU 都返回初始密度的固体面。河海内低于水位的列另存水面，
+                    // 不把海床的高低起伏当成桥面的纵坡。
+                    int oceanFloor = expandedHeights[ez * expandedWidth + ex];
                     Holder<Biome> biome = biomeSource.getNoiseBiome(
-                            sampleX >> 2, 16, sampleZ >> 2, climateSampler);
+                            sampleX >> 2, Math.ceilDiv(seaLevel, 4), sampleZ >> 2, climateSampler);
                     boolean waterBiome = isWaterBiome(biome);
+                    int height = waterBiome ? Math.max(seaLevel, oceanFloor) : oceanFloor;
                     boolean columnWater = SurfaceWaterClassifier.isWaterColumn(
                             height, oceanFloor, waterBiome, seaLevel);
                     byte rawFlags = CoarseTerrainTile.flags(columnWater, waterBiome, false);

@@ -140,7 +140,7 @@ public final class ServerPlanningHooks {
                 }
                 SignTextService.tick(overworld);
                 // 独占开始时释放一次可重建缓存。
-                boolean chunkyNow = RuntimeLoadPolicy.isChunkyActive();
+                boolean chunkyNow = RuntimeLoadPolicy.isChunkyRunning();
                 if (chunkyNow && !chunkyCacheReleased) {
                     chunkyCacheReleased = true;
                     RuntimeLoadPolicy.onChunkyOwnershipStarted(overworld);

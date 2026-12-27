@@ -84,7 +84,25 @@ public final class ProfileCandidateScope {
         if (route == null) return;
         var recovery = route.recovery;
         if (matches(recovery.failedProfile, centers)) recovery.failedProfile = new FailedProfile(recovery.failedProfile.snapshot(), List.copyOf(spans));
-        if (matches(recovery.firstFailedProfile, centers)) recovery.firstFailedProfile = new FailedProfile(recovery.firstFailedProfile.snapshot(), List.copyOf(spans));
+        if (recovery.firstFailedProfile != null && recovery.failedProfile != null
+                && recovery.firstFailedProfile.snapshot() == recovery.failedProfile.snapshot()) {
+            recovery.firstFailedProfile = recovery.failedProfile;
+        }
+    }
+
+    /** 无桥预览只比较上下层关系。其失败证据没有桥面下界，不能覆盖正式走廊的剖面。 */
+    static <T> T previewCrossings(Supplier<T> action) {
+        var route = ROUTE.get();
+        if (route == null) return action.get();
+        var recovery = route.recovery;
+        var first = recovery.firstFailedProfile;
+        var last = recovery.failedProfile;
+        try {
+            return gradeTrial(action, ignored -> false);
+        } finally {
+            recovery.firstFailedProfile = first;
+            recovery.failedProfile = last;
+        }
     }
 
     static void rememberUsableProfile(RoadProfileRecovery.Profile profile) {

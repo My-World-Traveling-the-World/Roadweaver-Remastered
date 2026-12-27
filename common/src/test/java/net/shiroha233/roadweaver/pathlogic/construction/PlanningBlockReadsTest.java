@@ -48,6 +48,22 @@ final class PlanningBlockReadsTest {
     private static final long KEY = AccurateHeightSample.key(-1, 16);
 
     @Test
+    void carvedStoneCanGuideTunnelSelectionBeforeBuildingsAreComplete() {
+        var tag = new net.minecraft.nbt.CompoundTag();
+        for (var name : List.of("minecraft:noise", "surface", "missing")) {
+            tag.putString("Status", name);
+            assertFalse(SavedRoadChunks.supportsRead(tag, ChunkStatus.CARVERS));
+        }
+        for (var name : List.of("minecraft:carvers", "features", "minecraft:light")) {
+            tag.putString("Status", name);
+            assertTrue(SavedRoadChunks.supportsRead(tag, ChunkStatus.CARVERS));
+            assertFalse(SavedRoadChunks.supportsRead(tag, ChunkStatus.FULL));
+        }
+        tag.putString("Status", "minecraft:full");
+        assertTrue(SavedRoadChunks.supportsRead(tag, ChunkStatus.FULL));
+    }
+
+    @Test
     void missingCandidateSampleDoesNotReadLoadedOrNativeWorld() {
         var reads = new AtomicInteger();
         var blocks = new PlanningBlockReads(Set.of(), position -> { reads.incrementAndGet(); return null; },

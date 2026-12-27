@@ -831,13 +831,13 @@ final class RawPathSearch {
     }
 
     /** 先绕开建筑硬障碍，无解后在外层障碍模式下重搜一次，保留真实软势代价。 */
-    private static PathResult searchWithHardBuildingObstacles(Pathfinder pathfinder,
-                                                              BlockPos start,
-                                                              BlockPos end,
-                                                              ServerLevel level,
-                                                              PathfindingCostConfig config,
-                                                              TerrainSamplingCache cache,
-                                                              PathTerrainField terrain) {
+    static PathResult searchWithHardBuildingObstacles(Pathfinder pathfinder,
+                                                     BlockPos start,
+                                                     BlockPos end,
+                                                     ServerLevel level,
+                                                     PathfindingCostConfig config,
+                                                     TerrainSamplingCache cache,
+                                                     PathTerrainField terrain) {
         long started = System.nanoTime();
         var search = BandPathfinder.prepareRawSearch(pathfinder, start, end, level, cache, terrain, config);
         PathResult hard;

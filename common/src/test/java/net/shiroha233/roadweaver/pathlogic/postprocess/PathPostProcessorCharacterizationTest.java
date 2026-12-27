@@ -38,6 +38,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ul>
  */
 class PathPostProcessorCharacterizationTest {
+    @Test void movedLandControlPointCannotCutBackIntoWater(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
+        var terrain = new RealTerrainField(shoulderTerrain(directory, 0, true), 1);
+        var left = new BlockPos(0, 84, 0);
+        var right = new BlockPos(96, 84, 0);
+        var bank = List.of(left, new BlockPos(48, 84, 2), right);
+        var wet = List.of(left, new BlockPos(48, 84, 3), right);
+        assertTrue(BridgeMaskTool.movesIntoWater(bank, wet, terrain, null));
+        assertFalse(BridgeMaskTool.movesIntoWater(wet, bank, terrain, null));
+        assertFalse(BridgeMaskTool.movesIntoWater(wet, wet, terrain, null));
+    }
+
     @Test
     void wideRoadKeepsTheInwardShiftOnlyForAnExposedDryShoulder(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {

@@ -421,8 +421,13 @@ public final class Road {
                 rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
                 rd = ProtectedGapEvaluator.retainWallBiomeGaps(rd);
                 if (rd == null) return finish.reject("postprocessed_footprint_rejected");
-                if (!RoadDataValidator.validateForPublication(rd).valid()
-                        || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()) {
+                boolean valid = RoadDataValidator.validateForPublication(rd).valid();
+                if (valid && !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()) {
+                    var recovered = RoadStructureFinalizer.recoverGaps(level, connection, rd, cache, streams);
+                    valid = recovered != null && RoadDataValidator.validateForPublication(recovered).valid();
+                    if (valid) rd = recovered;
+                }
+                if (!valid) {
                     LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
                             rawStart, rawEnd);
                     RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
@@ -632,7 +637,9 @@ public final class Road {
                 allowsSteepApproach()
                         ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, true, pavementMode, profileTemplate)) : null,
                 ProfileFailureFiles.footprintSink(this, width, profileTemplate.roadType(),
-                        profileTemplate.materials(), profileTemplate.slabMaterials())));
+                        profileTemplate.materials(), profileTemplate.slabMaterials())),
+                allowsSteepApproach(), automatic ? (spans, heights) -> PathSpanExtractor.refineTunnelSpans(
+                        spans, sourceSegments, heights, level, cache) : null);
         if (preparation.segments() != segments) {
             boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
                     .equals(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
@@ -740,8 +747,7 @@ public final class Road {
         var physical = RoadSpanProfileOps.applySpanWriteback(repaired.spans(), prepared.ownerA2dKey(), prepared.ownerB2dKey(), "post-footprint");
         repaired = RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
                 repaired.roadSegmentList(), physical, repaired.targetY(), SegmentPaver.pavementMode(repaired)));
-        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                repaired.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+        RoadStructureFinalizer.ensureSnapshot(level, connection, repaired);
         var fitted = RoadPathCalculator.repairFinalHeightConflict(repaired, level, cache, connection);
         if (fitted == null) throw new ProfileConflict.Rejected(new ProfileConflict(
                 ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));

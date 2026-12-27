@@ -16,6 +16,30 @@ import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWat
  * 长桥弯曲由后续桥面几何生成。正式跨度在落站后按完整路幅重新提取，施工读取定稿跨度。
  */
 public final class BridgeMaskTool {
+    /** 桥位已被冻结。只在混合走廊补查松弛移动的陆地控制点，避免沿岸弯道切回水中。 */
+    static boolean movesIntoWater(List<BlockPos> original, List<BlockPos> relaxed,
+            PathTerrainField terrain, AccurateHeightSampler sampler) {
+        var missing = new ArrayList<BlockPos>();
+        for (int i = 1; i < relaxed.size() - 1; i++) {
+            var point = relaxed.get(i);
+            if (original.get(i).equals(point)) continue;
+            int x = point.getX(), z = point.getZ();
+            if (terrain != null && terrain.contains(x, z)
+                    && (terrain.step() == 1 || terrain.hasAccurateSample(x, z))) {
+                if (terrain.isColumnWater(x, z)) return true;
+            } else {
+                missing.add(point);
+            }
+        }
+        if (missing.isEmpty()) return false;
+        var samples = sampler.samplePositions(missing);
+        for (var point : missing) {
+            var sample = samples.get(AccurateHeightSample.key(point.getX(), point.getZ()));
+            if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return true;
+        }
+        return false;
+    }
+
     static boolean[] detectBridgeMask(List<BlockPos> nodes, ServerLevel level,
                                       TerrainSamplingCache cache, PathTerrainField terrain,
                                       int bridgeMinWaterDepth,

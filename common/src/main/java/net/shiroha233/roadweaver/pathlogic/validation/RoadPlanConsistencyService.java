@@ -16,9 +16,11 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
@@ -124,11 +126,13 @@ public final class RoadPlanConsistencyService {
             var index = RoadSpanStationIndex.firstMatch(centersOf(road.roadSegmentList()));
             var retained = new ArrayList<RoadSpan>();
             var withWindows = new ArrayList<RoadSpan>();
+            var singles = new BitSet();
             for (var span : road.spans()) {
                 if (profileGap(span)) {
                     Integer a = index.findExact(span.start()), b = index.findExact(span.end());
                     if (a != null && b != null && continuousGrade(road.targetY(), Math.min(a, b), Math.max(a, b))) {
-                        if (!a.equals(b)) withWindows.add(span);
+                        if (a.equals(b)) singles.set(a);
+                        else withWindows.add(span);
                         continue;
                     }
                 }
@@ -136,15 +140,18 @@ public final class RoadPlanConsistencyService {
                 withWindows.add(span);
             }
             if (retained.size() == road.spans().size()) return road;
-            var candidate = reconnect(road, retained, supports);
+            var candidate = reconnect(road, retained, supports, singles);
             // 整幅冲突会留下多站窗口。窗口仍相撞时仅重试独立断点，避免每个断点各扫一次整路。
             if (candidate == null && retained.size() < withWindows.size() && withWindows.size() < road.spans().size()) {
                 retained = withWindows;
-                candidate = reconnect(road, retained, supports);
+                candidate = reconnect(road, retained, supports, singles);
             }
-            if (candidate == null || !verify.test(candidate)) return road;
+            if (candidate == null) return road;
+            long restored = road.spans().stream().filter(RoadPlanConsistencyService::profileGap).count()
+                    - candidate.spans().stream().filter(RoadPlanConsistencyService::profileGap).count();
+            if (restored <= 0 || !verify.test(candidate)) return road;
             LOGGER.info("【定稿接平原纵坡缺口】 [ROAD-PROFILE-GAP] owners={}->{} restored={}",
-                    road.ownerA2dKey(), road.ownerB2dKey(), road.spans().size() - retained.size());
+                    road.ownerA2dKey(), road.ownerB2dKey(), restored);
             return candidate;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -153,9 +160,24 @@ public final class RoadPlanConsistencyService {
         }
     }
 
-    private static RoadData reconnect(RoadData road, List<RoadSpan> spans, Function<RoadData, List<RoadSpan>> supports) {
+    private static RoadData reconnect(RoadData road, List<RoadSpan> spans, Function<RoadData, List<RoadSpan>> supports,
+            BitSet singles) {
         var open = withSpans(road, spans);
         var candidate = withSpans(open, supports.apply(open));
+        var validation = RoadDataValidator.validateForPublication(candidate);
+        if (validation.valid()) return candidate;
+        if (singles.isEmpty() || !"full-width-clearance-conflict".equals(validation.reason())) return null;
+        // 独立断点已接平时，只退回复验仍相撞的原停铺站。重新展开短跨后再验完整路幅。
+        var blocked = RoadDataValidator.footprintGapStations(candidate, SegmentPaver.pavementMode(candidate), singles);
+        if (blocked.isEmpty()) return null;
+        var partial = new ArrayList<>(spans);
+        for (int i = blocked.nextSetBit(0); i >= 0; i = blocked.nextSetBit(i + 1)) {
+            var center = road.roadSegmentList().get(i).middlePos();
+            partial.add(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "profile-conflict"));
+        }
+        if (partial.size() == road.spans().size()) return null;
+        open = withSpans(road, partial);
+        candidate = withSpans(open, supports.apply(open));
         return RoadDataValidator.validateForPublication(candidate).valid() ? candidate : null;
     }
 

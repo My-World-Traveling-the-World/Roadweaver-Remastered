@@ -17,6 +17,43 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 同一世界内共享计算，但线程取消和世界关闭必须各自结案，不能跨调用者传播。 */
 final class AccurateHeightSamplerLifecycleTest {
     @Test
+    void chunkyEvictionDuringSamplingKeepsTheBackendAndClaimsUsable() throws Exception {
+        var entered = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var calls = new AtomicInteger();
+        var backend = new AccurateHeightBackend() {
+            @Override public String backendName() { return "chunky-handoff"; }
+            @Override public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) {
+                calls.incrementAndGet();
+                entered.complete(null);
+                resume.join();
+                int[] values = new int[AccurateHeightChunk.COLUMN_COUNT];
+                var chunk = new AccurateHeightChunk(0, 0, values, values.clone(), values.clone());
+                return Map.of(chunk.chunkKey(), chunk);
+            }
+        };
+        var sampler = new AccurateHeightSampler(null, backend);
+        var keys = java.util.List.of(0L);
+        var loading = CompletableFuture.supplyAsync(() -> sampler.sampleChunks(keys));
+        try {
+            entered.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            sampler.evictCachedSamples();
+            resume.complete(null);
+            var result = loading.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertSame(result.get(0L), sampler.sampleChunks(keys).get(0L));
+            assertEquals(1, calls.get());
+            sampler.evictCachedSamples();
+            assertEquals(0, sampler.cachedChunkCount());
+            assertEquals(1, sampler.sampleChunks(keys).size());
+            assertEquals(2, calls.get());
+        } finally {
+            resume.complete(null);
+            sampler.clear();
+        }
+        assertThrows(IllegalStateException.class, () -> sampler.sampleChunks(keys));
+    }
+
+    @Test
     void tileWaiterInterruptionLeavesSharedFutureUsable() throws Exception {
         CompletableFuture<Void> owner = new CompletableFuture<>();
         ConcurrentHashMap<Long, CompletableFuture<Void>> claims = new ConcurrentHashMap<>();

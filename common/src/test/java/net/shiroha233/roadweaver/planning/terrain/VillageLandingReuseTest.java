@@ -68,6 +68,23 @@ final class VillageLandingReuseTest {
         assertEquals(1, run.memo.draftHits());
     }
 
+    @Test void dryVillageExitOutranksAFlatDirectApproachThroughWideWater() {
+        var run = new Run();
+        run.field = new FlatField() {
+            @Override public boolean isRoutingWater(int x, int z) {
+                return x >= 48 && x <= 72 && z == 0;
+            }
+        };
+        run.planar = (from, to) -> {
+            int bank = from.atY(0).equals(run.direct) ? 0 : 8;
+            return List.of(from, new BlockPos(48, 64, bank), new BlockPos(72, 64, bank), to);
+        };
+        var selected = run.find(false);
+        assertNotEquals(run.direct, selected.getFirst().atY(0));
+        assertTrue(selected.stream().noneMatch(p -> run.field.isRoutingWater(p.getX(), p.getZ())));
+        assertEquals(selected, run.find(true));
+    }
+
     @Test void expiredRecoveryStillComparesTheOtherVillageFacesAndReusesTheSelectedDraft() throws Exception {
         var now = new java.util.concurrent.atomic.AtomicLong(1_000);
         var constructor = net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget.Ledger.class
@@ -385,6 +402,7 @@ final class VillageLandingReuseTest {
         java.util.function.BiFunction<BlockPos, BlockPos, List<BlockPos>> planar = List::of;
         final Set<Integer> faces = new java.util.HashSet<>();
         boolean wet, unavailable;
+        FlatField field = new FlatField();
         String config = "step4";
 
         List<BlockPos> find(boolean replay) {
@@ -396,7 +414,6 @@ final class VillageLandingReuseTest {
             });
             var grid = new PathfindingCostConfig();
             grid.setPathGridStep(4);
-            var field = new FlatField();
             try {
                 return RawPathSearch.measure(() -> memo.inPass(replay, null, terrain, config, () ->
                         InitialBandSolveReuse.wholeDraft(edge.from(), edge.to(), protection, 1, () -> {

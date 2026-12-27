@@ -188,9 +188,8 @@ final class EarlyTunnelProfileRecovery {
         if (previewBridges && spans.stream().anyMatch(EarlyTunnelProfileRecovery::isWaterCrossing)) {
             try {
                 var nonCrossings = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
-                var preview = ProfileCandidateScope.gradeTrial(() -> owner.computeTargetY(segments,
-                        new ArrayList<>(nonCrossings), context.cache(), context.terrain(), context.streams(), false, filter),
-                        ignored -> false);
+                var preview = ProfileCandidateScope.previewCrossings(() -> owner.computeTargetY(segments,
+                        new ArrayList<>(nonCrossings), context.cache(), context.terrain(), context.streams(), false, filter));
                 var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(nonCrossings, segments, preview, context.level(), context.cache()));
                 var candidate = new SpanConflictResolver.TunnelPreview(tunnels, segments, preview, owner.genConfig.tunnelClearHeight());
                 var retained = new ArrayList<>(nonCrossings);

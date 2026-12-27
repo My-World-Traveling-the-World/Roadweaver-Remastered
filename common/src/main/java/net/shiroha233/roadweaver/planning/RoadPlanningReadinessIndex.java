@@ -141,12 +141,14 @@ public final class RoadPlanningReadinessIndex {
         WorldKey worldKey = worldKey(level);
         // 进度与调度读取同一口径，避免两个独立扫描在并发转换间互相矛盾。
         Snapshot supply = supplySnapshot(worldKey);
+        boolean yielding = RuntimeLoadPolicy.isChunkyRunning();
         return "ready=" + worldState(level).size()
                 + ", queued=" + supply.queued()
                 + ", planning=" + supply.planning()
                 + ", readyAhead=" + supply.readyAhead()
-                + ", lanes=" + currentSupplyLanes
-                + ", streams=" + currentStreamsThreads
+                + ", yielding=" + yielding
+                + ", lanes=" + (yielding ? 0 : currentSupplyLanes)
+                + ", streams=" + (yielding ? 0 : currentStreamsThreads)
                 + ", failed=" + supply.failed();
     }
 
