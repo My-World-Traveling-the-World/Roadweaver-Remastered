@@ -121,7 +121,7 @@ public final class BridgeSegmentPlannerNew {
         if (line.roadDeckJoins(segment.positions()).stream().anyMatch(
                 column -> ChunkPos.asLong(column) == currentChunk.toLong())) return PlacementResult.NO_DECK;
         double bridgeLength = line.getTotalLength();
-        BridgeTemplate bridge = access.template(stableBridgeSeed(line));
+        BridgeTemplate bridge = access.template(line.bridgeTemplateSeed());
         if (bridge == null) {
             return PlacementResult.NO_DECK;
         }
@@ -428,7 +428,7 @@ public final class BridgeSegmentPlannerNew {
         if (access == null || line == null || segment == null || middle == null || previous == null) {
             return PlannedBridge.none();
         }
-        BridgeTemplate bridge = access.template(stableBridgeSeed(line));
+        BridgeTemplate bridge = access.template(line.bridgeTemplateSeed());
         if (bridge == null) return PlannedBridge.none();
         var footprint = deckFootprint(line, segment);
         var projection = projectColumns(bridge, line, footprint.columns(), deckY, ProjectionBounds.around(previous, middle));
@@ -674,18 +674,5 @@ public final class BridgeSegmentPlannerNew {
     static boolean ownsTarget(ChunkPos chunk, BlockPos pos) {
         return pos.getX() >= chunk.getMinBlockX() && pos.getX() <= chunk.getMaxBlockX()
                 && pos.getZ() >= chunk.getMinBlockZ() && pos.getZ() <= chunk.getMaxBlockZ();
-    }
-
-    /** 由桥端点生成稳定模板种子，避免各区块观察到的局部长度不同而选出不同桥体。 */
-    private static int stableBridgeSeed(Line line) {
-        if (line == null) return 0;
-        Vec3 start = line.pointAt(0.0D);
-        Vec3 end = line.pointAt(1.0D);
-        long minX = Math.round(Math.min(start.x, end.x));
-        long minZ = Math.round(Math.min(start.z, end.z));
-        long maxX = Math.round(Math.max(start.x, end.x));
-        long maxZ = Math.round(Math.max(start.z, end.z));
-        long h = minX * 3129871L ^ minZ * 116129781L ^ maxX * 42319L ^ maxZ * 97L;
-        return (int) (h ^ (h >>> 32));
     }
 }

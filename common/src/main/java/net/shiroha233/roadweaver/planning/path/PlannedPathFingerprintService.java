@@ -17,8 +17,8 @@ import java.util.Objects;
  * 待生成路径的配置身份计算服务。
  */
 public final class PlannedPathFingerprintService {
-    // 旧草稿可能以菜单新配置登记已按旧配置求出的路径，仅让待施工的草稿重新计算。
-    private static final String DOMAIN = "roadweaver:planned_path:v24";
+    // 过水倍率的换算方式已更新，即使配置值未变也要让旧的待施工草稿失效。
+    private static final String DOMAIN = "roadweaver:planned_path:v25";
 
     private PlannedPathFingerprintService() {}
 

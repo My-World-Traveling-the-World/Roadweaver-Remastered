@@ -29,12 +29,28 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionChunkSafetyTest {
+    @Test
+    void fullRoadWidthChecksEachLiveChunkOnceBeforeReadingDisk() {
+        var columns = new ArrayList<Long>();
+        for (int x = -16; x < 32; x++) {
+            for (int z = -5; z < 0; z++) columns.add(AccurateHeightSample.key(x, z));
+        }
+        var queried = new ArrayList<Long>();
+        var missing = SavedRoadChunks.missingChunks(columns, key -> {
+            queried.add(key);
+            return key == ChunkPos.asLong(0, -1);
+        });
+        assertEquals(List.of(ChunkPos.asLong(-1, -1), ChunkPos.asLong(0, -1), ChunkPos.asLong(1, -1)), queried);
+        assertEquals(List.of(ChunkPos.asLong(-1, -1), ChunkPos.asLong(1, -1)), List.copyOf(missing));
+    }
+
     private static final BlockPos CENTER = new BlockPos(15, 64, 4);
     private static final BlockPos SIDE = CENTER.east();
     private static final List<BlockPos> COLUMNS = List.of(CENTER, SIDE);
@@ -142,6 +158,119 @@ class ConstructionChunkSafetyTest {
         assertFalse(result.ready());
         assertEquals("fill-too-deep", result.reason());
         assertTrue(site.writes.isEmpty());
+    }
+
+    @Test void lateDryNotchCarriesTheDeckBetweenRealBanksInEitherChunkOrder() {
+        for (boolean reverse : List.of(false, true)) {
+            var road = dryRoute();
+            var site = notch(13, 8);
+            var order = reverse ? List.of(1, 0, 1) : List.of(0, 1, 0);
+            for (int x : order) {
+                site.current = new ChunkPos(x, 0);
+                for (int station = 1; station <= 8; station++) {
+                    assertTrue(paveDry(site, road, station, new ModConfig(), p -> false));
+                }
+            }
+            for (int station = 1; station <= 8; station++) {
+                for (var column : road.roadSegmentList().get(station).positions()) {
+                    assertTrue(site.state(column.atY(63)).is(Blocks.STONE_BRICKS));
+                    assertTrue(site.state(column.atY(62)).is(Blocks.STONE_BRICKS));
+                    assertTrue(site.state(column.atY(61)).isAir(), "短跨下面须保留沟槽");
+                }
+            }
+        }
+    }
+
+    @Test void sixBlockSidePocketCanBridgeWithoutRaisingItsOrdinaryFillLimit() {
+        var site = new Site(64);
+        var road = dryRoute();
+        var side = road.roadSegmentList().get(3).middlePos().north();
+        site.initialGround.put(columnKey(side), 58);
+        assertTrue(paveDry(site, road, 3, new ModConfig(), p -> false));
+        assertTrue(site.state(side.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(side.below(2)).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(side.below(3)).isAir());
+    }
+
+    @Test void loosePavementGetsSolidSupportBeforeTheFirstGravelBlock() {
+        var route = dryRoute();
+        var road = new RoadData(3, 0, List.of(Blocks.GRAVEL.defaultBlockState()), List.of(),
+                route.roadSegmentList(), List.of(), route.targetY(), 1, 2);
+        var site = notch(13, 8);
+        assertTrue(paveDry(site, road, 3, new ModConfig(), p -> false));
+        var center = road.roadSegmentList().get(3).middlePos();
+        assertTrue(site.state(center.below(2)).is(Blocks.STONE));
+        assertTrue(site.state(center.below()).is(Blocks.GRAVEL));
+        assertTrue(site.writes.indexOf(center.below(2)) < site.writes.indexOf(center.below()));
+    }
+
+    @Test void lateNotchRequiresLoadedBanksAndRejectsLongDeepOrProtectedCuts() {
+        var road = dryRoute();
+        var center = road.roadSegmentList().get(2).middlePos();
+        var missing = notch(13, 8);
+        missing.current = new ChunkPos(center);
+        missing.missing = new ChunkPos(1, 0);
+        assertThrows(RoadChunkPlan.Deferred.class, () -> paveDry(missing, road, 2, new ModConfig(), p -> false));
+        assertTrue(missing.writes.isEmpty());
+        for (String reason : List.of("wide", "deep", "end", "wet", "wall", "chest", "cut", "gap",
+                "deep-neighbor", "wet-neighbor", "wet-support", "unsupported-deck")) {
+            var site = notch(reason.equals("deep") ? 16 : 13, reason.equals("end") ? 11 : 8);
+            var config = new ModConfig();
+            var candidate = road;
+            switch (reason) {
+                case "wide" -> config.planning().setShortCrossingMaxWidthBlocks(7);
+                case "wet" -> site.blocks.put(center.below(8), Blocks.WATER.defaultBlockState());
+                case "wet-neighbor" -> site.blocks.put(center.east().below(8), Blocks.WATER.defaultBlockState());
+                case "wet-support" -> {
+                    site.initialGround.put(columnKey(center.north()), 64);
+                    site.blocks.put(center.north().below(2), Blocks.WATER.defaultBlockState());
+                }
+                case "deep-neighbor" -> site.initialGround.put(columnKey(center.east()), 48);
+                case "unsupported-deck" -> {
+                    site.initialGround.put(columnKey(center.east()), 47);
+                    site.blocks.put(center.east().below(), Blocks.STONE_BRICKS.defaultBlockState());
+                    site.blocks.put(center.east().below(2), Blocks.STONE_BRICKS.defaultBlockState());
+                }
+                case "chest" -> site.blocks.put(center.north().below(2), Blocks.CHEST.defaultBlockState());
+                case "cut" -> site.initialGround.put(columnKey(center.north()), 75);
+                case "gap" -> candidate = new RoadData(3, 0, road.materials(), road.slabMaterials(),
+                        road.roadSegmentList(), List.of(new RoadSpan(center.east(), center.east(),
+                        SpanType.PROTECTED_GAP, "building")), road.targetY(), 1, 2);
+            }
+            assertFalse(paveDry(site, candidate, 2, config,
+                    p -> reason.equals("wall") && p.getZ() == center.north().getZ()), reason);
+            assertTrue(site.writes.isEmpty(), reason);
+        }
+    }
+
+    private static RoadData dryRoute() {
+        var stations = java.util.stream.IntStream.range(0, 12).mapToObj(i -> {
+            var point = new BlockPos(11 + i, 64, 4);
+            return new RoadSegmentPlacement(point, List.of(point.atY(0), point.north().atY(0), point.south().atY(0)));
+        }).toList();
+        return new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(), java.util.Collections.nCopies(stations.size(), 64), 1, 2);
+    }
+
+    private static Site notch(int depth, int width) {
+        var site = new Site(64);
+        for (int station = 1; station <= width; station++) {
+            for (int z = 3; z <= 5; z++) {
+                site.initialGround.put(columnKey(new BlockPos(11 + station, 64, z)), 64 - depth);
+            }
+        }
+        return site;
+    }
+
+    private static boolean paveDry(Site site, RoadData road, int index, ModConfig config,
+                                   java.util.function.Predicate<BlockPos> wall) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var station = road.roadSegmentList().get(index);
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var grade = SegmentPaver.planGrade(site.world(), station, index, centers, profile, false, false, site.current);
+        return SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, station, index,
+                centers, profile, grade, 0, road.materials(), road.slabMaterials(), RandomSource.create(309),
+                config, new HashMap<>(), false, false, site.current), wall);
     }
 
     @Test void fullCrossSectionCutOnlyChangesTheCurrentChunk() {

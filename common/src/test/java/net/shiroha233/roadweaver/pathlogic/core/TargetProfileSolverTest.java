@@ -49,6 +49,35 @@ class TargetProfileSolverTest {
     }
 
     @Test
+    void mountainDescentUsesTheWholeAvailableApproachBeforeAnEarlySteepBend() {
+        var centers = new ArrayList<BlockPos>();
+        int[] terrain = new int[246];
+        int[] seed = new int[terrain.length];
+        for (int i = 0; i < terrain.length; i++) {
+            centers.add(new BlockPos(-1888 - i / 2, 0, 1160 - (i + 1) / 2));
+            terrain[i] = 131 - (int) Math.round(74.0 * i / 244);
+            seed[i] = Math.max(57, 131 - (i + 1) / 2);
+        }
+        var forward = TargetProfileRepair.approachPreference(centers, 0, 244, 131, terrain, 2, seed);
+        assertEquals(131, forward[0]);
+        assertEquals(58, forward[244]);
+        assertEquals(seed[245], forward[245], "限制站外的原走廊偏好继续保留");
+        assertEquals(2, seed[9] - seed[13]);
+        assertTrue(forward[9] - forward[13] <= 1, "入口急弯共列不可沿用两格陡坎");
+        for (int i = 2; i <= 244; i++) assertTrue(forward[i - 2] - forward[i] <= 1);
+        int[] reversedTerrain = new int[terrain.length], reversedSeed = new int[terrain.length];
+        for (int i = 0; i < terrain.length; i++) {
+            reversedTerrain[245 - i] = terrain[i];
+            reversedSeed[245 - i] = seed[i];
+        }
+        var reverse = TargetProfileRepair.approachPreference(centers.reversed(), 245, 1, 131,
+                reversedTerrain, 2, reversedSeed);
+        for (int i = 0; i < terrain.length; i++) assertEquals(forward[i], reverse[245 - i]);
+        assertSame(forward, TargetProfileRepair.approachPreference(centers, 0, 244, 131, terrain, 2, forward),
+                "已经平缓的入口不需要再次调坡");
+    }
+
+    @Test
     void closeParallelArmsOfAVillageHairpinShareTheLanding() {
         int[] terrain = new int[100];
         Arrays.fill(terrain, 80);

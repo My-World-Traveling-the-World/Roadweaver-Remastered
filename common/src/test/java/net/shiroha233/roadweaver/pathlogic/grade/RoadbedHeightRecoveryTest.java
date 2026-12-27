@@ -166,4 +166,26 @@ class RoadbedHeightRecoveryTest {
         assertTrue(reads.stream().allMatch(p -> p.getY() >= 103 && p.getY() <= 144),
                 "异常高度复核只读取允许挖填附近的有限高度窗口");
     }
+
+    @Test void leavesAtTheCutLimitDoNotTurnAnOpenLowerRoadIntoADeepCut() {
+        var cap = List.of(Blocks.OAK_LEAVES.defaultBlockState(), Blocks.STONE.defaultBlockState(),
+                Blocks.WATER.defaultBlockState(), Blocks.CHEST.defaultBlockState(),
+                Blocks.OAK_LEAVES.defaultBlockState().setValue(
+                        net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true));
+        var world = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getHeight" -> 99;
+                    case "getMinBuildHeight" -> -64;
+                    case "getBlockState" -> {
+                        var pos = (BlockPos) args[0];
+                        if (pos.getY() == 82) yield cap.get(pos.getX());
+                        yield (pos.getY() == 98 || pos.getY() <= 71 ? Blocks.STONE : Blocks.AIR).defaultBlockState();
+                    }
+                    default -> throw new AssertionError(method.getName());
+                });
+        var columns = java.util.stream.IntStream.range(0, cap.size()).mapToObj(x -> new BlockPos(x, 0, 0)).toList();
+        assertArrayEquals(new int[]{72, 99, 99, 99, 99},
+                RoadConstructionSafety.sampleRoadbed(world, columns, new int[]{72, 72, 72, 72, 72}),
+                "只允许干树叶和空气下方的敞开路基回落，实岩、流体和方块实体仍受明挖上限约束");
+    }
 }

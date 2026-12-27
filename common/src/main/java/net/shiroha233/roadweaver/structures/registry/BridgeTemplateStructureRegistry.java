@@ -34,7 +34,9 @@ public final class BridgeTemplateStructureRegistry {
     private BridgeTemplateStructureRegistry() {
     }
 
-    private static volatile List<BridgeTemplate> cache;
+    private record Templates(List<BridgeTemplate> all, List<BridgeTemplate> originals) {}
+    private static final Templates EMPTY = new Templates(List.of(), List.of());
+    private static volatile Templates cache;
 
     public static class BridgeTemplate {
         private final ResourceLocation id;
@@ -189,11 +191,23 @@ public final class BridgeTemplateStructureRegistry {
     }
 
     public static List<BridgeTemplate> getAll(ServerLevel level) {
-        if (level == null || !net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())) return List.of();
-        List<BridgeTemplate> current = cache;
+        return templates(level).all();
+    }
+
+    /** 原始桥每站预测和施工都会选材，注册表刷新时只筛选、排序一次。 */
+    private static Templates templates(ServerLevel level) {
+        if (level == null || !net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())) return EMPTY;
+        Templates current = cache;
         if (current != null) return current;
         synchronized (BridgeTemplateStructureRegistry.class) {
-            if (cache == null) cache = List.copyOf(loadFromRegistry(level));
+            if (cache == null) {
+                var all = List.copyOf(loadFromRegistry(level));
+                var originals = all.stream().filter(template -> {
+                    String path = template.id.getPath();
+                    return path.equals("bridge_bridge_0") || path.equals("bridge_bridge_1");
+                }).sorted(Comparator.comparing(template -> template.id.toString())).toList();
+                cache = new Templates(all, originals);
+            }
             return cache;
         }
     }
@@ -204,14 +218,8 @@ public final class BridgeTemplateStructureRegistry {
 
     /** 只选择内置两种通用桥模板，避免任意结构模板进入桥体投影。 */
     public static BridgeTemplate chooseOriginal(ServerLevel level, int seed) {
-        List<BridgeTemplate> originals = new ArrayList<>();
-        for (BridgeTemplate template : getAll(level)) {
-            String path = template.id.getPath();
-            if (path.equals("bridge_bridge_0") || path.equals("bridge_bridge_1")) {
-                originals.add(template);
-            }
-        }
-        return originals.isEmpty() ? null : chooseFromList(originals, seed);
+        var originals = templates(level).originals();
+        return originals.isEmpty() ? null : chooseOrdered(originals, seed);
     }
 
     public static BridgeTemplate choose(ServerLevel level, int seed, Holder<Biome> biome) {
@@ -244,6 +252,10 @@ public final class BridgeTemplateStructureRegistry {
     static BridgeTemplate chooseFromList(List<BridgeTemplate> candidates, int seed) {
         List<BridgeTemplate> ordered = new ArrayList<>(candidates);
         ordered.sort(Comparator.comparing(template -> template.id.toString()));
+        return chooseOrdered(ordered, seed);
+    }
+
+    private static BridgeTemplate chooseOrdered(List<BridgeTemplate> ordered, int seed) {
         Random random = new Random(seed * 10000L + 2025 + 1225);
         return ordered.get(random.nextInt(ordered.size()));
     }
@@ -267,7 +279,7 @@ public final class BridgeTemplateStructureRegistry {
         return result;
     }
 
-    public static void clearCache() {
+    public static synchronized void clearCache() {
         cache = null;
     }
 }

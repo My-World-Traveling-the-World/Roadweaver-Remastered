@@ -485,9 +485,11 @@ public final class BandPathfinder implements Pathfinder {
             int weight = config.biomeWeight();
             if (weight <= 0 || delta == 0.0 || Double.isNaN(delta)) return new WaterCost(1.0, 1.0);
             double amount = Math.abs(delta) * weight;
-            // 倍率保持在 [1, 2]，极端配置也不能把唯一过水通路变成硬障碍。
-            double expensive = 1.0 + 1.0 / (1.0 + HALF_SCALE_COST / amount);
-            return delta > 0 ? new WaterCost(expensive, 1.0) : new WaterCost(1.0, expensive);
+            double strength = 1.0 / (1.0 + HALF_SCALE_COST / amount);
+            // 默认每格水面按三格平地计价，鼓励沿岸绕行或在窄处过河。唯一桥位仍可通行。
+            if (delta > 0) return new WaterCost(1.0 + 4.0 * strength, 1.0);
+            // 显式偏好水路的配置沿用原来的陆地代价。
+            return new WaterCost(1.0, 1.0 + strength);
         }
 
         boolean active() { return wet != dry; }

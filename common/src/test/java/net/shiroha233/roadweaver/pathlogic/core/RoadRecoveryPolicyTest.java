@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
@@ -211,6 +212,23 @@ final class RoadRecoveryPolicyTest {
             assertNotNull(result);
             assertEquals(2, ProfileCandidateScope.remainingMinorGradeExceptions());
             assertFalse(ProfileCandidateScope.gradeState().permissions().isEmpty());
+            return null;
+        });
+    }
+
+    @Test
+    void ordinarySamplingAndSpanExtractionDoNotStartTheRecoveryWindow() {
+        long duration = Math.clamp(ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis(),
+                1_000L, 600_000L) * 1_000_000L;
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            ProfileCandidateScope.inRoute(() -> false, () -> null);
+            long firstCheck = System.nanoTime();
+            long deadline = ProfileCandidateScope.inRoute(ProfileCandidateScope::recoveryDeadlineNanos);
+            assertTrue(deadline >= firstCheck + duration && deadline <= System.nanoTime() + duration,
+                    "首稿采样与跨度提取结束后，第一次实际局修才开始计时");
+            assertEquals(deadline, ProfileCandidateScope.recoveryDeadlineNanos());
+            assertEquals(deadline, ProfileCandidateScope.inRoute(ProfileCandidateScope::recoveryDeadlineNanos),
+                    "同一候选后面的平台求坡必须共用第一次局修的截止时间");
             return null;
         });
     }

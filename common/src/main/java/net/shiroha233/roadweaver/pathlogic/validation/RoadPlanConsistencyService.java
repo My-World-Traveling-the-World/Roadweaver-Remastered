@@ -1,6 +1,7 @@
 /* 文件职责：按定稿高程重整物理跨度，统一桥隧方案与施工角色。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
@@ -28,6 +29,14 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 public final class RoadPlanConsistencyService {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
     private RoadPlanConsistencyService() {
+    }
+
+    /** 施工时出现的干沟与精采短沟共用水平格距，只计算两处有实地的岸之间的空档。 */
+    public static int dryNotchDepthLimit(List<BlockPos> centers, int[] targetY,
+            int leftBank, int rightBank, int maxWidth) {
+        if (leftBank < 0 || rightBank <= leftBank + 1 || rightBank >= centers.size()
+                || PathSpanExtractor.crossingWidthBlocks(centers, leftBank + 1, rightBank - 1) > maxWidth) return -1;
+        return FillBridgeExtender.dryCrossingDepthLimit(Math.abs(targetY[leftBank] - targetY[rightBank]));
     }
 
     /** 选择复验通过的施工方案并准备隧道站点角色，由调用方接收返回的道路。 */

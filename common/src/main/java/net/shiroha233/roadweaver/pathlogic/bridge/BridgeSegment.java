@@ -39,12 +39,22 @@ public class BridgeSegment {
         landing = new boolean[segments.size()];
         List<List<BlockPos>> footprints = null;
         List<BlockPos> centers = null;
+        var nearby = new ArrayList<Line>();
+        int previousEnd = -1;
         for (int i = 0; i < segments.size();) {
             if (!isBridge[i]) { i++; continue; }
             int first = i;
             while (i < segments.size() && isBridge[i]) i++;
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
+            // 两段桥台之间只隔一段短引道时共享木色。稀疏站还需核实两桥头的真实距离。
+            if (previousEnd >= 0 && (first - previousEnd - 1 > LANDING_TREAD_STATIONS
+                    || center(segments, targetY, previousEnd).distanceTo(line.pointAt(0)) > 12)) {
+                matchNearbyStyles(nearby);
+                nearby.clear();
+            }
+            nearby.add(line);
+            previousEnd = last;
             if (approachVolume != null) line.setApproachVolume(approachVolume);
             if (footprints == null) {
                 footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
@@ -73,6 +83,14 @@ public class BridgeSegment {
                 }
             }
         }
+        matchNearbyStyles(nearby);
+    }
+
+    private static void matchNearbyStyles(List<Line> lines) {
+        if (lines.size() < 2) return;
+        var anchor = Collections.max(lines, Comparator.comparingDouble(Line::getTotalLength)
+                .thenComparingInt(Line::bridgeTemplateSeed));
+        for (var line : lines) line.matchBridgeStyle(anchor);
     }
 
     private void addApproachPavement(List<RoadSegmentPlacement> segments, int[] heights, Line line,

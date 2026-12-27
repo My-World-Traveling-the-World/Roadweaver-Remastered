@@ -6,6 +6,30 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class BridgeSegmentIndexTest {
+    @Test void adjacentSpansKeepTheirOwnLandingsAndUseTheLongestSpanStyleInBothDirections() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        boolean[] mask = new boolean[632];
+        for (int i = 0; i < mask.length; i++) {
+            var point = new BlockPos(i, 64, 0);
+            stations.add(new RoadSegmentPlacement(point, List.of(point)));
+        }
+        Arrays.fill(mask, 116, 539, true);
+        int main = new BridgeSegment(mask, stations).getLine(116).bridgeTemplateSeed();
+        Arrays.fill(mask, 543, 592, true);
+        Arrays.fill(mask, 610, 632, true);
+        var bridge = new BridgeSegment(mask, stations);
+        assertEquals(main, bridge.getLine(543).bridgeTemplateSeed());
+        assertNotEquals(main, bridge.getLine(610).bridgeTemplateSeed());
+        assertNotSame(bridge.getLine(538), bridge.getLine(543));
+        assertTrue(bridge.isLanding(538) && bridge.isLanding(543));
+        for (int i = 539; i < 543; i++) assertNull(bridge.getLine(i));
+        var reverse = new boolean[mask.length];
+        for (int i = 0; i < mask.length; i++) reverse[mask.length - 1 - i] = mask[i];
+        var back = new BridgeSegment(reverse, stations.reversed());
+        assertEquals(main, back.getLine(40).bridgeTemplateSeed());
+        assertEquals(main, back.getLine(515).bridgeTemplateSeed());
+    }
+
     @Test void randomMasksAndTargetProfilesMatchFrozenCurves() {
         Random r=new Random(501);int hits=0;
         for(int trial=0;trial<80;trial++) {

@@ -29,6 +29,7 @@ final class DeferredChunkQueue {
     private final LongOpenHashSet emptyPlans = new LongOpenHashSet();
     private long sequence;
     private boolean sweepFirst;
+    private boolean loadedSinceProbe;
 
     synchronized boolean add(long key) {
         emptyPlans.remove(key);
@@ -70,6 +71,20 @@ final class DeferredChunkQueue {
 
     synchronized void hint(long key) {
         if (pending.containsKey(key)) hinted.add(key);
+    }
+
+    /** 只有正式加载事件能唤醒等块的队列，距离提示和施工重试仍遵循原有预算。 */
+    synchronized boolean onLoaded(long key) {
+        if (!pending.containsKey(key)) return false;
+        hinted.add(key);
+        loadedSinceProbe = true;
+        return true;
+    }
+
+    synchronized boolean takeLoadSignal() {
+        boolean signalled = loadedSinceProbe;
+        loadedSinceProbe = false;
+        return signalled;
     }
 
     /** 玩家检查撞上别的入口时，把附近的已有待办移到提示前列，中心块最先处理。 */

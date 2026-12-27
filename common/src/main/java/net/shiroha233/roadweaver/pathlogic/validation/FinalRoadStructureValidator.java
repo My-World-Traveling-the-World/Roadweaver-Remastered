@@ -189,15 +189,19 @@ public final class FinalRoadStructureValidator {
             RoadData road, AccurateHeightSampler sampler, TerrainSamplingCache cache, ServerLevel level) {
         SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         if (road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return Map.of();
+        long started = System.nanoTime();
         List<BlockPos> positions = validationColumns(
                 RoadConstructionVolumePlanner.terrainSamplePositions(road), road.roadSegmentList());
         if (positions.isEmpty()) return Map.of();
+        long enumerated = System.nanoTime();
+        long[] lookupDone = {enumerated};
         // 从首轮查盘结果直接补缺列，补采失败时仍记录缺口量，成功后才结算来源。
         var timing = DetailedRoadGenerationStats.routeTiming();
         SamplingTelemetry.reportRoadTaskWaiting("final_structure_terrain_columns");
         AccurateHeightSampler.ValidationColumns batch;
         try {
             java.util.function.IntConsumer reportLookup = missing -> {
+                lookupDone[0] = System.nanoTime();
                 if (missing > 0) {
                     LOGGER.info("【最终校验正在补齐缺失地形列】 " + "RoadWeaver final validation filling missing terrain columns: roadId={} totalColumns={} missingColumns={} backend={} device={}",
                             roadId(road), positions.size(), missing, sampler.backendName(), sampler.deviceName());
@@ -211,6 +215,13 @@ public final class FinalRoadStructureValidator {
             throw failure;
         }
         SamplingTelemetry.reportRoadTaskOperation("road_structure_scan");
+        long finished = System.nanoTime();
+        if (finished - started >= 250_000_000L) {
+            LOGGER.info("【终验地形列慢批次】 [ROAD-VALIDATION-COLUMNS] roadId={} columns={} missing={} "
+                            + "enumerateUs={} lookupAndWaitUs={} completeUs={}",
+                    roadId(road), positions.size(), batch.missing(), (enumerated - started) / 1_000L,
+                    (lookupDone[0] - enumerated) / 1_000L, (finished - lookupDone[0]) / 1_000L);
+        }
         if (timing != null) timing.addColumnSource(positions.size() - batch.missing(), 0, batch.missing());
         return batch.samples();
     }

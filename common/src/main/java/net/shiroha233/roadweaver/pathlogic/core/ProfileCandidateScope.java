@@ -47,12 +47,21 @@ public final class ProfileCandidateScope {
     }
     private static final class Recovery {
         private long firstDeadline = Long.MAX_VALUE;
+        private long windowNanos;
         private int gradeExceptions;
         private FailedProfile failedProfile;
         private FailedProfile firstFailedProfile;
         private RoadProfileRecovery.Profile usableProfile;
         private List<RoadSegmentPlacement> original;
         private VerifiedPlatform platform;
+
+        /** 采样、跨度提取和首稿求坡可能比整个恢复窗口还慢。只在首次局修检查时启动候选计时。 */
+        private long deadline() {
+            if (firstDeadline == Long.MAX_VALUE && windowNanos > 0) {
+                firstDeadline = System.nanoTime() + windowNanos;
+            }
+            return firstDeadline;
+        }
     }
     record FailedProfile(ProfileFailureSnapshot snapshot, List<RoadSpan> spans) {}
     record VerifiedPlatform(RoadProfileRecovery.Profile profile, GradeState grades, int station) {}
@@ -131,18 +140,24 @@ public final class ProfileCandidateScope {
 
     static <T> T inRoute(BooleanSupplier recoveryTrial, Supplier<T> action) {
         long millis = Math.clamp(ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis(), 1_000L, 600_000L);
-        return inRoute(recoveryTrial, System.nanoTime() + millis * 1_000_000L, action);
+        return inRoute(recoveryTrial, Long.MAX_VALUE, millis * 1_000_000L, action);
     }
 
     /** 多窗口、断面枚举和嵌套验收共用本条候选首次恢复的截止时间。 */
     static <T> T inRoute(BooleanSupplier recoveryTrial, long deadline, Supplier<T> action) {
+        return inRoute(recoveryTrial, deadline, 0L, action);
+    }
+
+    private static <T> T inRoute(BooleanSupplier recoveryTrial, long deadline, long windowNanos, Supplier<T> action) {
         var enclosing = ROUTE.get();
         var recovery = enclosing == null ? new Recovery() : enclosing.recovery;
         long inherited = enclosing == null ? Long.MAX_VALUE : enclosing.deadline;
-        // 常规定高和提取跨度本身不领取连接余额，首次恢复检查再叠加连接截止时间。
         long limit = Math.min(inherited, deadline);
-        // 连续恢复共享首次总时限。内部窗口只缩短本作用域，退出后继续使用外层余额。
-        if (recovery.firstDeadline == Long.MAX_VALUE) recovery.firstDeadline = limit;
+        // 显式截止时间立即生效。内部窗口只缩短本作用域，退出后继续使用外层余额。
+        if (recovery.firstDeadline == Long.MAX_VALUE && recovery.windowNanos == 0) {
+            recovery.firstDeadline = limit;
+            recovery.windowNanos = windowNanos;
+        }
         return withRoute(new Route(recoveryTrial,
                 enclosing == null ? new LinkedHashMap<>() : enclosing.approvedGrades, recovery, limit), action);
     }
@@ -150,7 +165,7 @@ public final class ProfileCandidateScope {
     public static long recoveryDeadlineNanos() {
         var route = ROUTE.get();
         long candidateDeadline = route == null ? Long.MAX_VALUE
-                : Math.min(route.deadline, route.recovery.firstDeadline);
+                : Math.min(route.deadline, route.recovery.deadline());
         return Math.min(candidateDeadline, ConnectionRecoveryBudget.deadlineNanos());
     }
 

@@ -11,6 +11,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -24,6 +26,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelClearLedger;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -83,6 +86,7 @@ final class SegmentPavingWork {
         private final boolean halfStepPaving;
         private final AboveColumnClearer.PavingClearance clearance;
         private BitSet unsafeShoulders;
+        private boolean dryCrossing;
         private TunnelClearLedger.Scope tunnelScope;
         private int tunnelTransitions;
         private int firstTunnelTransition = -1;
@@ -177,7 +181,7 @@ final class SegmentPavingWork {
 
         /** 挖填也须避开隔挡列，保留原列对应的定高和地形，铺面仍按原索引选材。 */
         private boolean prepareDryRoadbed() {
-            if (unsafeShoulders == null) return prepareRoadbed(segment, segmentIndex, heights, grade.terrain());
+            if (unsafeShoulders == null) return prepareRoadbed(segment, heights, grade.terrain());
             int size = positions.size() - unsafeShoulders.cardinality();
             var dry = new ArrayList<BlockPos>(size);
             int[] dryHeights = new int[size];
@@ -188,7 +192,93 @@ final class SegmentPavingWork {
                 dryTerrain[dry.size()] = grade.terrain()[i];
                 dry.add(positions.get(i));
             }
-            return prepareRoadbed(new RoadSegmentPlacement(segment.middlePos(), dry), segmentIndex, dryHeights, dryTerrain);
+            return prepareRoadbed(new RoadSegmentPlacement(segment.middlePos(), dry), dryHeights, dryTerrain);
+        }
+
+        /** 普通路幅先确认净空，再按同一份逐列高程准备挖填。 */
+        private boolean prepareRoadbed(RoadSegmentPlacement seg, int[] profile, int[] terrain) {
+            for (int i = 0; i < seg.positions().size(); i++) {
+                BlockPos surface = seg.positions().get(i).atY(profile[i]);
+                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface, road)
+                        || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface.below(), road)) {
+                    continue;
+                }
+                var check = AboveColumnClearer.checkAboveColumn(world, surface, road, cfg.roadClearHeight(), true);
+                if (!check.ready()) {
+                    logSkippedStation(road, segmentIndex, check.reason(), check.position(), 0);
+                    if (refusalOut != null) refusalOut.put(segmentIndex, check.reason());
+                    return false;
+                }
+            }
+            var preparation = RoadConstructionSafety.prepareRoadGrade(
+                    world, road, seg.middlePos(), seg.positions(), profile, terrain, currentChunk);
+            if (preparation.ready()) return true;
+            if ("fill-too-deep".equals(preparation.reason()) || "fill-too-deep-center".equals(preparation.reason())) {
+                // 实际地形可能晚于精采开出短沟。整站预检未写块，此时才能换用同高短跨。
+                if (canSpanDryNotch()) {
+                    dryCrossing = true;
+                    return true;
+                }
+                LOGGER.warn("【地形施工深度不安全，拒绝该缺口】 RoadWeaver rejected terrain construction gap road={} segment={} pos={} depth={}",
+                        road != null && road.hasOwnerPair()
+                                ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
+                        segmentIndex, preparation.position(), preparation.depth());
+            }
+            logSkippedStation(road, segmentIndex, preparation.reason(), preparation.position(), preparation.depth());
+            if (refusalOut != null) refusalOut.put(segmentIndex, preparation.reason());
+            return false;
+        }
+
+        /** 复核全幅和两岸。临时缺列仍交回事务等待，已定桥隧、借道和保护缺口都不能充当岸。 */
+        private boolean canSpanDryNotch() {
+            if (spans == null || unsafeShoulders != null || spans.unmatchedCount() != 0
+                    || spans.fixedGradeAt(segmentIndex) || targetY == null || targetY.length != centers.size()
+                    || spans.size() != centers.size()) return false;
+            int depth = 0;
+            for (int i = 0; i < positions.size(); i++) {
+                if (grade.terrain()[i] > heights[i]) return false;
+                depth = Math.max(depth, heights[i] - grade.terrain()[i]);
+            }
+            if (depth < cfg.planning().dryDepressionBridgeDepth()) return false;
+            int width = cfg.planning().shortCrossingMaxWidthBlocks();
+            int left = dryBank(-1, width);
+            if (left < 0) return false;
+            int right = dryBank(1, width - (segmentIndex - left - 1));
+            int limit = RoadPlanConsistencyService.dryNotchDepthLimit(centers, targetY, left, right, width);
+            if (depth > limit) return false;
+            // 两侧找岸时已逐站核实区块可读，复查中间每站，避免只靠当前断面判断整条沟。
+            for (int i = left + 1; i < right; i++) {
+                if (!RoadConstructionSafety.hasDryFloorBelowDeck(world, centers.get(i).atY(targetY[i]), limit)) return false;
+            }
+            for (int i = 0; i < positions.size(); i++) {
+                BlockPos surface = positions.get(i).atY(heights[i]);
+                if (wallProtection.test(surface) || wallProtection.test(surface.below()) || wallProtection.test(surface.below(2))
+                        || !RoadConstructionSafety.canLayDryDeck(world, road, surface, grade.terrain()[i])
+                        || materials.at(world, surface).base().isEmpty()) return false;
+            }
+            return true;
+        }
+
+        /** 铺面和单层承托不能自证为岸，继续检查承托下方是否仍有实地。 */
+        private int dryBank(int direction, int limit) {
+            int previous = segmentIndex;
+            for (int step = 1; step <= limit; step++) {
+                int index = previous + direction;
+                if (index < 0 || index >= centers.size() || spans.fixedGradeAt(index)
+                        || Math.abs(targetY[index] - targetY[previous]) > 1) return -1;
+                var bank = centers.get(index).atY(targetY[index]);
+                var prior = centers.get(previous);
+                if (Math.abs(bank.getX() - prior.getX()) > 1 || Math.abs(bank.getZ() - prior.getZ()) > 1
+                        || wallProtection.test(bank)) return -1;
+                ConstructionChunkBounds.requireAvailable(world, currentChunk, bank, segmentIndex);
+                if (RoadConstructionSafety.isProtectedPreparedBlock(world, bank, road)
+                        || RoadConstructionSafety.isProtectedPreparedBlock(world, bank.below(), road)
+                        || !world.getFluidState(bank).isEmpty() || !world.getFluidState(bank.below()).isEmpty()) return -1;
+                if (ConstructionGround.isGround(world.getBlockState(bank.below(2)))
+                        && ConstructionGround.isGround(world.getBlockState(bank.below(3)))) return index;
+                previous = index;
+            }
+            return -1;
         }
 
         /** 先判保护，再选择本列材料与形状，支撑和上层半砖沿用相同的随机序列。 */
@@ -238,8 +328,19 @@ final class SegmentPavingWork {
                 pavement = new SegmentPaver.PavementShape(true, pavement.upperSlab());
             }
             if (!baseMats.isEmpty()) {
+                if (dryCrossing) {
+                    // 先落承托，砂砾等会下坠的铺面才有落脚处。承托只占普通路已预检的下层格。
+                    BlockPos beam = pos.below(2);
+                    if (world.getBlockState(beam).canBeReplaced()) {
+                        BlockState support = baseMats.getFirst();
+                        if (support.getBlock() instanceof FallingBlock || !support.isCollisionShapeFullBlock(world, beam)) {
+                            support = Blocks.STONE.defaultBlockState();
+                        }
+                        if (!world.setBlock(beam, support, 3)) return false;
+                    }
+                }
                 if (!paveBase(pos, columnAction, material, pavement)) return false;
-                supportLip(pos, columnAction, baseMats);
+                if (!dryCrossing) supportLip(pos, columnAction, baseMats);
             }
 
             // 匹配的既有路基保留原位，半砖仍按定稿的同一零点放置。
@@ -312,44 +413,6 @@ final class SegmentPavingWork {
                 }
             }
         }
-    }
-
-    /** 普通路幅先确认净空，再按同一份逐列高程准备挖填。 */
-    private boolean prepareRoadbed(RoadSegmentPlacement seg, int segmentIndex, int[] heights, int[] terrain) {
-        int clearHeight = cfg.roadClearHeight();
-        for (int i = 0; i < seg.positions().size(); i++) {
-            BlockPos widthBlock = seg.positions().get(i);
-            BlockPos surface = new BlockPos(widthBlock.getX(), heights[i], widthBlock.getZ());
-            if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface, road)
-                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface.below(), road)) {
-                continue;
-            }
-            AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumn(
-                    world, surface, road, clearHeight, true);
-            if (!clearance.ready()) {
-                logSkippedStation(road, segmentIndex, clearance.reason(), clearance.position(), 0);
-                if (refusalOut != null) refusalOut.put(segmentIndex, clearance.reason());
-                return false;
-            }
-        }
-        RoadConstructionSafety.GradePreparation preparation =
-                RoadConstructionSafety.prepareRoadGrade(
-                        world, road, seg.middlePos(), seg.positions(), heights, terrain, currentChunk);
-        if (!preparation.ready()) {
-            logSkippedStation(road, segmentIndex, preparation.reason(),
-                    preparation.position(), preparation.depth());
-            if (refusalOut != null) refusalOut.put(segmentIndex, preparation.reason());
-            // 规划后地形变化若仍造成过深填方，应返回真实施工失败，保证完工账与实际铺面一致。
-            if ("fill-too-deep".equals(preparation.reason())
-                    || "fill-too-deep-center".equals(preparation.reason())) {
-                LOGGER.warn("【地形施工深度不安全，拒绝该缺口】 " + "RoadWeaver rejected terrain construction gap road={} segment={} pos={} depth={}",
-                        road != null && road.hasOwnerPair()
-                                ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                        segmentIndex, preparation.position(), preparation.depth());
-            }
-            return false;
-        }
-        return true;
     }
 
     /** 累计洞身受限清理与洞口向上清理的列数。 */

@@ -5,9 +5,12 @@ import com.mojang.serialization.Codec;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.LongPredicate;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
@@ -27,12 +30,20 @@ public final class SavedRoadChunks {
     /** 精采列键与区块键的布局不同，只在此处转换并剔除已有实时区块。 */
     public static Map<Long, Snapshot> readMissingColumns(ServerLevel level, Collection<Long> columns) {
         if (level.getChunkSource().chunkMap == null) return Map.of();
-        var keys = new java.util.LinkedHashSet<Long>();
+        var source = level.getChunkSource();
+        return read(level, missingChunks(columns,
+                key -> source.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)) != null));
+    }
+
+    /** 同一路幅常有数十列落在一个区块，先归并再按首次出现顺序各查一次。 */
+    static Set<Long> missingChunks(Collection<Long> columns, LongPredicate loaded) {
+        var keys = new LinkedHashSet<Long>();
         for (long column : columns) {
             int cx = (int) (column >> 32) >> 4, cz = (int) column >> 4;
-            if (level.getChunkSource().getChunkNow(cx, cz) == null) keys.add(ChunkPos.asLong(cx, cz));
+            keys.add(ChunkPos.asLong(cx, cz));
         }
-        return read(level, keys);
+        keys.removeIf(loaded::test);
+        return keys;
     }
 
     /** 使用服务器的区块存储队列，读取待写缓存和磁盘，不申请加载或生成区块。 */
@@ -40,7 +51,8 @@ public final class SavedRoadChunks {
         // CSV离线世界只提供地形端口，没有区块存储，继续使用调用方的原始精采。
         if (level.getChunkSource().chunkMap == null) return Map.of();
         var pending = new LinkedHashMap<Long, CompletableFuture<Optional<CompoundTag>>>();
-        for (long key : keys) pending.put(key, level.getChunkSource().chunkMap.read(new ChunkPos(key)));
+        var storage = level.getChunkSource().chunkMap;
+        for (long key : keys) pending.computeIfAbsent(key, k -> storage.read(new ChunkPos(k)));
         var result = new HashMap<Long, Snapshot>();
         for (var entry : pending.entrySet()) {
             var tag = entry.getValue().join();
@@ -62,6 +74,7 @@ public final class SavedRoadChunks {
         private final CompoundTag tag;
         private final int minY;
         private final int bits;
+        private SimpleBitStorage heights;
         private final Map<Integer, PalettedContainer<BlockState>> sections = new HashMap<>();
 
         public Snapshot(CompoundTag tag, int minY, int height) {
@@ -73,12 +86,16 @@ public final class SavedRoadChunks {
         public net.minecraft.nbt.ListTag blockEntities() { return tag.getList("block_entities", Tag.TAG_COMPOUND); }
 
         public int ground(int x, int z) {
-            var maps = tag.getCompound("Heightmaps");
-            String name = maps.contains("MOTION_BLOCKING_NO_LEAVES", Tag.TAG_LONG_ARRAY)
-                    ? "MOTION_BLOCKING_NO_LEAVES" : "WORLD_SURFACE";
-            if (!maps.contains(name, Tag.TAG_LONG_ARRAY)) return Integer.MIN_VALUE;
+            // 只查功能方块的调用不会解码高度图。跨站共享只限这份只读快照。
+            if (heights == null) {
+                var maps = tag.getCompound("Heightmaps");
+                String name = maps.contains("MOTION_BLOCKING_NO_LEAVES", Tag.TAG_LONG_ARRAY)
+                        ? "MOTION_BLOCKING_NO_LEAVES" : "WORLD_SURFACE";
+                if (!maps.contains(name, Tag.TAG_LONG_ARRAY)) return Integer.MIN_VALUE;
+                heights = new SimpleBitStorage(bits, 256, maps.getLongArray(name));
+            }
             int index = (x & 15) + ((z & 15) << 4);
-            int top = minY + new SimpleBitStorage(bits, 256, maps.getLongArray(name)).get(index) - 1;
+            int top = minY + heights.get(index) - 1;
             if (!state(x, top, z).getFluidState().isEmpty()) return top + 1;
             for (int y = top; y >= Math.max(minY, top - 128); y--) {
                 if (ConstructionGround.isGround(state(x, y, z))) return y + 1;

@@ -24,6 +24,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
     @Test
+    void savedChunksWaitForLoadsThenRejoinTheBudgetedQueue() {
+        var queue = pending(632);
+        var loaded = new HashSet<Long>();
+        for (int pass = 0; pass < 6; pass++) {
+            assertTrue(queue.select(key -> WAITING).build().isEmpty());
+        }
+        assertEquals(632, queue.size());
+        queue.hint(1);
+        assertFalse(queue.onLoaded(999));
+        assertFalse(queue.takeLoadSignal());
+        for (long key = 580; key < 609; key++) {
+            loaded.add(key);
+            assertTrue(queue.onLoaded(key));
+        }
+        assertTrue(queue.takeLoadSignal());
+        assertFalse(queue.takeLoadSignal());
+        // 收到提示以后卸载，不能把这块当成已完成。
+        loaded.remove(582L);
+        for (int pass = 0; pass < 5 && !loaded.isEmpty(); pass++) {
+            var selected = queue.select(key -> loaded.contains(key) ? BUILDABLE : WAITING);
+            assertTrue(selected.build().size() <= DeferredChunkQueue.BUILD_LIMIT);
+            assertEquals(selected.build().size(), queue.settle(selected.build(), loaded,
+                    key -> true, selected.revision()));
+            loaded.removeAll(selected.build());
+        }
+        assertTrue(loaded.isEmpty());
+        assertEquals(604, queue.size());
+        assertTrue(queue.onLoaded(582));
+        assertEquals(List.of(582L), queue.select(key -> key == 582 ? BUILDABLE : WAITING).build());
+    }
+
+    @Test
     void replacementDuringInspectionKeepsTheNewQueueEntryAndHint() {
         var queue = pending(3);
         var selection = queue.select(key -> {

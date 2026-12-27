@@ -25,6 +25,7 @@ public class Line {
     private java.util.function.Predicate<BlockPos> approachVolume = pos -> false;
     private Long2IntOpenHashMap roadDeckHeights;
     private volatile double measuredLength = -1.0D;
+    private int bridgeTemplateSeed;
 
     public Line(Vec3 start, Vec3 end) {
         this(start, end, 0.0D);
@@ -34,6 +35,21 @@ public class Line {
         this.start = start;
         this.end = end;
         this.horizontalBend = horizontalBend;
+        // 沿用单跨原有选材，交换桥头方向也得到同一结果。
+        long hash = Math.round(Math.min(start.x, end.x)) * 3129871L
+                ^ Math.round(Math.min(start.z, end.z)) * 116129781L
+                ^ Math.round(Math.max(start.x, end.x)) * 42319L
+                ^ Math.round(Math.max(start.z, end.z)) * 97L;
+        bridgeTemplateSeed = (int) (hash ^ (hash >>> 32));
+    }
+
+    public int bridgeTemplateSeed() {
+        return bridgeTemplateSeed;
+    }
+
+    /** 仅在整路桥段装配期间统一相邻跨选材，桥面和落脚仍由本跨确定。 */
+    public void matchBridgeStyle(Line anchor) {
+        bridgeTemplateSeed = anchor.bridgeTemplateSeed;
     }
 
     public static Line withHorizontalBend(Vec3 start, Vec3 end, double offset) {

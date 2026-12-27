@@ -274,8 +274,7 @@ public final class FillBridgeExtender {
             int bankHeightDelta = Math.abs(targetY.get(bridgeStart) - targetY.get(bridgeEnd));
             SpanType type = PathSpanExtractor.crossingTypeForWidth(widthBlocks);
             // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理。
-            if (maximumDepth >= PathSpanExtractor.DRY_DEPRESSION_FORCE_BRIDGE_DEPTH
-                    || bankHeightDelta > PathSpanExtractor.MAX_DRY_CROSSING_ENDPOINT_DELTA) {
+            if (maximumDepth > dryCrossingDepthLimit(bankHeightDelta)) {
                 type = SpanType.BRIDGE;
             }
             PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, bridgeStart, bridgeEnd, type);
@@ -284,6 +283,12 @@ public final class FillBridgeExtender {
                     type, widthBlocks, unsafeStart, unsafeEnd, bridgeStart, bridgeEnd,
                     maximumDepth, bankHeightDelta);
         }
+    }
+
+    /** 定稿和现场复核共用干沟的深度限制。两岸高差超限时，任何深度都要按桥处理。 */
+    public static int dryCrossingDepthLimit(int bankHeightDelta) {
+        return bankHeightDelta > PathSpanExtractor.MAX_DRY_CROSSING_ENDPOINT_DELTA
+                ? -1 : PathSpanExtractor.DRY_DEPRESSION_FORCE_BRIDGE_DEPTH - 1;
     }
 
     private static boolean canJoinCrossings(List<RoadSpan> spans, List<BlockPos> centers,

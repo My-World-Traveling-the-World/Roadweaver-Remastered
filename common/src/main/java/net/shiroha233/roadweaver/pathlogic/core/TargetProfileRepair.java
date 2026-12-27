@@ -52,9 +52,15 @@ final class TargetProfileRepair implements TargetProfileSolver.Solver {
                 }
             }
         }
-        if (platform == 0) return seed;
         int target = terrain[limiter] + fill / 2;
         if (target >= pinY || pinY - target > length - platform) return seed;
+        if (platform == 0) {
+            // 普通弯道也可能共用路肩。入口两个坡窗已比均匀下坡多降至少两格时，
+            // 把落差分摊至实际限制站，避免相距数站的两块铺面互相占用净空。
+            if (seed == null || seed[entry] != pinY || length <= shoulder) return seed;
+            int expected = pinY + (int) Math.round((double) (target - pinY) * shoulder / length);
+            if (expected - seed[entry + direction * shoulder] < 2) return seed;
+        }
         int[] preferred = (seed == null ? terrain : seed).clone();
         for (int i = 0; i <= length; i++) {
             double fraction = (double) Math.max(0, i - platform) / (length - platform);

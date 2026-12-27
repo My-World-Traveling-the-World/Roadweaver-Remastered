@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
 
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -104,8 +105,10 @@ public final class RoadConstructionSafety {
             int cap = plannedY[i] + MAX_LOCAL_CENTER_CUT_DEPTH;
             int bottom = Math.max(world.getMinBuildHeight(), plannedY[i] - MAX_LOCAL_CENTER_GRADE_DEPTH - 1);
             var cursor = new BlockPos.MutableBlockPos(column.getX(), cap, column.getZ());
-            // 真山体与湿列不能走此分支。只在可挖上界本身是空气时查找下层路基。
-            if (!world.getBlockState(cursor).isAir()) continue;
+            // 空隙里的干树叶不连接上方悬岩和下层路基。上界有实岩、流体或保护方块时仍拒绝回落。
+            var atCap = world.getBlockState(cursor);
+            if (!atCap.isAir() && (!atCap.getFluidState().isEmpty() || isProtectedState(atCap)
+                    || !(atCap.is(BlockTags.LEAVES) || atCap.getBlock() instanceof LeavesBlock))) continue;
             for (int y = cap - 1; y >= bottom; y--) {
                 cursor.setY(y);
                 var state = world.getBlockState(cursor);
@@ -151,6 +154,31 @@ public final class RoadConstructionSafety {
         return (sorted.length & 1) == 0
                 ? (int) Math.round((sorted[middle - 1] + sorted[middle]) / 2.0D)
                 : sorted[middle];
+    }
+
+    /** 跳过既有铺面和单层承托，从其下方重新确认槽底，避免邻站先铺后掩盖过深或有水的沟槽。 */
+    public static boolean hasDryFloorBelowDeck(WorldGenLevel world, BlockPos surface, int depthLimit) {
+        for (int offset = 1; offset <= depthLimit + 1; offset++) {
+            var state = world.getBlockState(surface.below(offset));
+            if (!state.getFluidState().isEmpty()) return false;
+            if (offset >= 3 && ConstructionGround.isGround(state)) return true;
+        }
+        return false;
+    }
+
+    /** 短跨只装铺面和下方一层承托。逐列核实实底、干槽和占用体积，不能借跨越绕过挖方或保护。 */
+    public static boolean canLayDryDeck(WorldGenLevel world, RoadData road, BlockPos surface, int groundY) {
+        if (groundY > surface.getY() || groundY <= world.getMinBuildHeight()
+                || !ConstructionGround.isGround(world.getBlockState(surface.atY(groundY - 1)))) return false;
+        for (int y = groundY; y < surface.getY(); y++) {
+            var state = world.getBlockState(surface.atY(y));
+            if (!state.getFluidState().isEmpty() || !state.canBeReplaced()) return false;
+        }
+        for (int offset = 0; offset <= 2; offset++) {
+            BlockPos cell = surface.below(offset);
+            if (isProtectedPreparedBlock(world, cell, road) || !world.getFluidState(cell).isEmpty()) return false;
+        }
+        return PlacementRules.placeAllowedCheck(world.getBlockState(surface.below()).getBlock());
     }
 
     /** 原始中心列决定既有5/8格侧填许可，实地逐列预检和当前块写入仍按现状执行。 */

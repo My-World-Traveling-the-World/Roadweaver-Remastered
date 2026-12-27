@@ -62,6 +62,22 @@ class BandPathfinderWaterCostTest {
     }
 
     @Test
+    void defaultCostsFollowTheBankAroundALake() {
+        var lake = new Terrain(96, false, (x, z) -> Math.abs(x) <= 24 && Math.abs(z) <= 48);
+        var path = route(lake, config(2, 36, 0));
+        assertEquals(0, wetStations(path, lake), "岸上有平缓绕路时，应避开连续水面");
+    }
+
+    @Test
+    void defaultCostsReachTheNarrowCrossingWhenBothBanksAreSeparated() {
+        var river = new Terrain(96, false, (x, z) -> Math.abs(x) <= (z > 24 ? 8 : 32));
+        var path = route(river, config(2, 36, 0));
+        var wet = path.stream().filter(p -> river.water.test(p.getX(), p.getZ())).toList();
+        assertFalse(wet.isEmpty(), "贯穿走廊的河流仍可跨越");
+        assertTrue(wet.stream().allMatch(p -> p.getZ() > 24), "桥位应选到较窄的河段");
+    }
+
+    @Test
     void cheaperWaterCanAttractRouteAndEqualCostsSkipAllWaterReads() {
         var terrain = new Terrain(32, false, (x, z) -> Math.abs(x) <= 56 && z >= 8 && z <= 24);
         var equal = route(terrain, config(2, 36, 36));
