@@ -1,4 +1,4 @@
-/* 文件职责：按建筑占地、过路村庄与长城群系路幅生成持久保护缺口。 */
+/* 文件职责：按建筑占地、过路村庄、双巨构和长城群系路幅生成持久保护缺口。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.minecraft.core.BlockPos;
@@ -41,15 +41,17 @@ public final class ProtectedGapEvaluator {
                                                   StructureConnection connection,
                                                   List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.isEmpty()) return false;
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
-        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        var sanctuary = SanctuaryPlanningMask.forLevel(level);
+        var snapshot = ConfigService.routeSettings().structureAvoidanceEnabled()
+                ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : null;
         for (RoadSegmentPlacement segment : segments) {
-            if (snapshot.blocksSegmentFootprint(segment)) return true;
+            if (sanctuary != null && sanctuary.hits(segment)) return true;
+            if (snapshot != null && snapshot.blocksSegmentFootprint(segment)) return true;
         }
         return false;
     }
 
-    /** 长城群系独立于建筑避让开关；逐列核对整幅道路并保留墙外两侧站点。 */
+    /** 巨构和长城独立于建筑开关，分别留存依据，避免刷新长城缺口时擦掉巨构保护。 */
     public static List<RoadSpan> protectedGapSpans(ServerLevel level,
                                                     StructureConnection connection,
                                                     List<RoadSegmentPlacement> segments) {
@@ -57,7 +59,20 @@ public final class ProtectedGapEvaluator {
         boolean buildings = ConfigService.routeSettings().structureAvoidanceEnabled();
         PlanningSnapshot snapshot = buildings
                 ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : PlanningSnapshot.EMPTY;
-        return protectedGapSpans(segments, snapshot, buildings, GreatWallRoadGuard::biomeExcludesRoad);
+        var existing = protectedGapSpans(segments, snapshot, buildings, GreatWallRoadGuard::biomeExcludesRoad);
+        var sanctuary = SanctuaryPlanningMask.forLevel(level);
+        if (sanctuary == null) return existing;
+        boolean[] hits = new boolean[segments.size()];
+        boolean found = false;
+        for (int i = 0; i < hits.length; i++) {
+            hits[i] = sanctuary.hits(segments.get(i));
+            found |= hits[i];
+        }
+        if (!found) return existing;
+        var centers = segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList();
+        var gaps = new ArrayList<>(existing);
+        gaps.addAll(protectedGapSpans(centers, hits, "sanctuary", true));
+        return List.copyOf(gaps);
     }
 
     /** 保护查询只读取已发布索引；路肩进入群系时整站停铺，避免留下半幅路面。 */
@@ -213,13 +228,17 @@ public final class ProtectedGapEvaluator {
     public static boolean intersectsPreparedPath(ServerLevel level,
             StructureConnection connection, List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.isEmpty()) return false;
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
-        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+        var sanctuary = SanctuaryPlanningMask.forLevel(level);
+        var snapshot = ConfigService.routeSettings().structureAvoidanceEnabled()
+                ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : null;
+        if (sanctuary == null && (snapshot == null || snapshot.boxes().isEmpty())) return false;
+        int radius = snapshot == null ? ObstacleJudge.planningRoadRadius() : snapshot.roadRadius();
         BlockPos previous = null;
         for (BlockPos current : path) {
             if (current == null) continue;
             if (previous == null) {
-                if (snapshot.blocks(current)) return true;
+                if (sanctuary != null && sanctuary.intersects(current, radius)) return true;
+                if (snapshot != null && snapshot.blocks(current)) return true;
             } else {
                 double distance = Math.hypot(current.getX() - previous.getX(), current.getZ() - previous.getZ());
                 int samples = Math.max(1, (int) Math.ceil(distance));
@@ -229,7 +248,8 @@ public final class ProtectedGapEvaluator {
                             (int) Math.round(previous.getX() + (current.getX() - previous.getX()) * t),
                             (int) Math.round(previous.getY() + (current.getY() - previous.getY()) * t),
                             (int) Math.round(previous.getZ() + (current.getZ() - previous.getZ()) * t));
-                    if (snapshot.blocks(sample)) return true;
+                    if (sanctuary != null && sanctuary.intersects(sample, radius)) return true;
+                    if (snapshot != null && snapshot.blocks(sample)) return true;
                 }
             }
             previous = current;

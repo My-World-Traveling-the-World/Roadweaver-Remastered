@@ -1,5 +1,17 @@
 # RoadWeaver 当前交接
 
+## 2026-12-28　X04　道路避让圣名之城与黄金树
+
+`SanctuaryRoadGuard` 从 Fabric ObjectShare 读取 `ac_nailong_1:bounds_v1` 和 `plaincraft_erdtree_sanctuary:bounds_v1`。提供者以 `ServerLevel` 返回 `[中心X, 中心Z, 半径]`，两仓当前外沿分别为 1,024 和 2,600 格。接口返回空值时跳过该座并在下次重新读取，异常或格式错误交回输入重试。缺接口的旧版沿用群系判据，仍可能漏掉尚未改写群系的普通快照列。
+
+每座巨构按闭圆保护全部高度。仅当第四项为 `16` 时，再保护区块中心落入该圆的整块 MCA 注入范围。以圣名之城中心为原点，`(-544, -880)` 在圆外，区块中心 `(-536, -872)` 在圆内，因此该角受保护。西邻 `(-545, -880)` 和北邻 `(-544, -881)` 均可施工。东侧 `(1024, 0)` 所在区块中心在圆外，边界列仍由闭圆保护。路幅和桥体粗筛查询矩形内离圆心最近的列与该列所在的区块中心，已用 12,000 个边缘矩形逐列对照。
+
+`SanctuaryPlanningMask` 在选线时检查路幅，`ProtectedGapEvaluator` 对旧粗稿逐格复查并核对定稿路肩。终验将桥面、模板投影、洞壁和净空展开后再判命中，普通建筑避让关闭时同样生效。仅相交的站标 `PROTECTED_GAP`，原因 `sanctuary`。施工挖填按方块列缓存，直接铺装、浮标、洞身清障和旋转路边模板也检查真实落点。
+
+离线夹具用 Fabric ObjectShare 注册测试提供者，配合普通平原群系和模拟世界写入记录核对规划与施工。JDK 21.0.5、Gradle 8.8 加 `--offline` 执行 `verify.ps1` 对应任务及 `:fabric:check`、`:fabric:remapJar`。道路 4,162 项（X04 新增 20 项）、Fabric 7 项全部通过，GameTest 源码编译和独立 API 检查通过。源码规模检查 1,533 份，Python 28 + 5 项、旧版契约 25 份 API 和 82 项资源全部通过。详见 `common/build/reports/road-junit/summary.json` 和 `build/x04-snapshot.log`。
+
+`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为本轮离线构建产物，8,787,181 字节，SHA-256 `540B2641D288C0F56D2F2A99F880B22694CBF2FB1A19CFAD1A9983146B7D0BBB`。此轮仅在源码仓构建，实机联装与旧存档复测待安排，隔离服暂停。
+
 ## 2026-12-28　Q35～Q38、Q43 道路离线复核
 
 [本轮总表](docs/Q33-Q44.md)记录跨仓分工和下一轮对照项。开局依次等待河流完成、长城提交并发布保护，再由道路保存整网并提交施工队列。隔离服暂停。

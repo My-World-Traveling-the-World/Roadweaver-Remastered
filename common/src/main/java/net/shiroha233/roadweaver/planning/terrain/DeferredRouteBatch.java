@@ -132,8 +132,9 @@ public final class DeferredRouteBatch {
             TaskFailures.throwIfInterrupted();
             var snapshot = snapshot(level, edge);
             if (PlannedJunctionPins.end(level, edge) != null || session.needsReview(edge, snapshot, trees, rivers)) return;
-            if (ConfigService.routeSettings().structureAvoidanceEnabled() && (snapshot == PlanningSnapshot.EMPTY
-                    || !snapshot.boxes().isEmpty() && ProtectedGapEvaluator.intersectsPreparedPath(level, edge, draft.path()))) return;
+            if (ConfigService.routeSettings().structureAvoidanceEnabled() && snapshot == PlanningSnapshot.EMPTY) return;
+            // 已有粗稿可能早于本世界的巨构保护，空建筑快照也要复核实际走线。
+            if (ProtectedGapEvaluator.intersectsPreparedPath(level, edge, draft.path())) return;
             if (blockedByTrees(level, edge, draft.path())) return;
             protection.put(edge, snapshot);
             ready.put(edge, draft.path());

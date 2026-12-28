@@ -15,6 +15,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -137,7 +138,8 @@ public final class RoadConstructionVolumePlanner {
                           TemplateBridgeProvider templateBridgeProvider,
                           ServerLevel level,
                           TunnelStationRoles.Ground originalTunnelGround,
-                          TunnelConstructionVolumes.BlockLookup blockAt) {
+                          TunnelConstructionVolumes.BlockLookup blockAt,
+                          SanctuaryRoadGuard sanctuaries) {
         private static final TunnelConstructionVolumes.BlockLookup HEIGHT_ONLY_BLOCKS =
                 position -> Blocks.STONE.defaultBlockState();
 
@@ -164,6 +166,13 @@ public final class RoadConstructionVolumePlanner {
             this(config, terrain, foundation, watercourse, templateBridgeProvider, level, originalTunnelGround, null);
         }
 
+        public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
+                       WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider, ServerLevel level,
+                       TunnelStationRoles.Ground originalTunnelGround, TunnelConstructionVolumes.BlockLookup blockAt) {
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, level, originalTunnelGround, blockAt,
+                    SanctuaryRoadGuard.forLevel(level));
+        }
+
         public Context {
             // 世界入口传入本轮配置快照。这里只补缺省输入，校正配置应由创建快照的一侧完成。
             config = config == null ? new ModConfig() : config;
@@ -174,6 +183,13 @@ public final class RoadConstructionVolumePlanner {
                     ? (ProjectedTemplates) station -> TemplateBridgePlan.none() : templateBridgeProvider;
             // 旧的纯高度夹具保持干燥几何语义，真实世界入口始终提供受候选精采范围约束的方块读取。
             blockAt = blockAt == null ? HEIGHT_ONLY_BLOCKS : blockAt;
+            java.util.Objects.requireNonNull(sanctuaries);
+        }
+
+        /** 建筑索引只覆盖已解码结构，快照巨构在所有高度独立参与桥隧粗筛。 */
+        boolean mayIntersect(PlanningSnapshot snapshot, BlockPos column, int minY, int maxY) {
+            return sanctuaries.contains(column.getX(), column.getZ())
+                    || snapshot.mayIntersectConstruction(column, minY, maxY);
         }
 
         /** 纯高度输入的默认岩石只用于几何推导，不能据此证明某层天然岩盖实际存在。 */
@@ -465,7 +481,8 @@ public final class RoadConstructionVolumePlanner {
             // 普通路的挖填和浮沙清理都在铺面列内，整幅所有列均远离建筑才省去定高和体积展开。
             if (snapshot != null && segment.positions() != null && segment.positions().stream()
                     .filter(java.util.Objects::nonNull)
-                    .noneMatch(pos -> snapshot.insideAnyStructureBox(pos.getX(), pos.getZ()))) continue;
+                    .noneMatch(pos -> context.sanctuaries().contains(pos.getX(), pos.getZ())
+                            || snapshot.insideAnyStructureBox(pos.getX(), pos.getZ()))) continue;
             if (!visitOrdinaryRoad(context, visitor, centers, profile, pavementMasks, segment, index)) return false;
         }
         return true;
@@ -545,7 +562,7 @@ public final class RoadConstructionVolumePlanner {
                     + Math.max(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, roof + 2);
             top = AboveColumnClearer.fallingCapEndY(top, 1);
             final int highest = top;
-            if (envelopeColumns.stream().noneMatch(pos -> snapshot.mayIntersectConstruction(pos, bottom, highest))) return true;
+            if (envelopeColumns.stream().noneMatch(pos -> context.mayIntersect(snapshot, pos, bottom, highest))) return true;
         }
         boolean portal = !junction && (context.level() == null
                 ? !halfOpen && TunnelStationRoles.isPortal(section,
@@ -556,7 +573,7 @@ public final class RoadConstructionVolumePlanner {
         if (!halfOpen && !portal && !junction && snapshot != null) {
             // 密封洞身不作洞口明挖或高空落块扫描，实际最高写入为观景玻璃顶冠。
             int highest = highestColumn + roof + 2;
-            if (envelopeColumns.stream().noneMatch(pos -> snapshot.mayIntersectConstruction(pos, bottom, highest))) return true;
+            if (envelopeColumns.stream().noneMatch(pos -> context.mayIntersect(snapshot, pos, bottom, highest))) return true;
         }
         boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
         if (halfOpen && scenic) return false;

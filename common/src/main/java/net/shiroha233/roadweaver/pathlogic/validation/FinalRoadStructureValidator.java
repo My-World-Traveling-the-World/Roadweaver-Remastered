@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.OwnedStructureBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -74,7 +75,8 @@ public final class FinalRoadStructureValidator {
     private static ValidationResult validate(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
             boolean merging) {
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return ValidationResult.success();
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()
+                && !SanctuaryRoadGuard.forLevel(level).hasBounds()) return ValidationResult.success();
         if (level == null || road == null || cache == null) {
             return ValidationResult.failure("missing-final-validation-input", null);
         }
@@ -100,7 +102,8 @@ public final class FinalRoadStructureValidator {
     public static RoadData retainConstructionGaps(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
         if (level == null || road == null || cache == null) return null;
-        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return road;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()
+                && !SanctuaryRoadGuard.forLevel(level).hasBounds()) return road;
         return checkWorld(level, connection, road, cache, streams, "retain_gaps",
                 (snapshot, context) -> retainConstructionGaps(snapshot, road, context));
     }
@@ -111,7 +114,8 @@ public final class FinalRoadStructureValidator {
             BiFunction<PlanningSnapshot, RoadConstructionVolumePlanner.Context, T> check) {
         long started = System.nanoTime();
         SamplingTelemetry.reportRoadTaskOperation("road_structure_snapshot");
-        var snapshot = snapshotForRoad(level, connection, road);
+        var snapshot = ConfigService.routeSettings().structureAvoidanceEnabled()
+                ? snapshotForRoad(level, connection, road) : PlanningSnapshot.EMPTY;
         long snapshotDone = System.nanoTime();
         SamplingTelemetry.reportRoadTaskOperation("road_structure_terrain");
         var sampler = cache.getAccurateSampler(level);
@@ -140,9 +144,13 @@ public final class FinalRoadStructureValidator {
         var stopped = new BitSet();
         while (true) {
             var hits = new BitSet();
+            var sanctuaryHits = new BitSet();
             boolean complete = RoadConstructionVolumePlanner.visitForStructures(current, context, snapshot, volume -> {
                 if (isRoadBodyVolume(volume.kind()) && !hits.get(volume.segmentIndex())
-                        && checks.find(volume) != null) hits.set(volume.segmentIndex());
+                        && checks.find(volume) != null) {
+                    hits.set(volume.segmentIndex());
+                    if (context.sanctuaries().contains(volume.x(), volume.z())) sanctuaryHits.set(volume.segmentIndex());
+                }
                 return true;
             }, null);
             // 旧档可能重复同一坐标。跨度若无法命中实际碰撞站，重复留缺口也不会推进。
@@ -152,7 +160,7 @@ public final class FinalRoadStructureValidator {
             if (!hasRemainingConstruction(spans, hits)) return null;
             stopped.or(hits);
             // 停铺后重新展开剩余站的实际路肩、桥体和洞壳。接坡改高时也在同一快照上复查。
-            current = smoothProtectedGapApproaches(withProtectedGaps(current, hits));
+            current = smoothProtectedGapApproaches(withProtectedGaps(current, hits, sanctuaryHits));
             if (!RoadDataValidator.validateFinalRoad(current).valid()) return null;
         }
     }
@@ -257,7 +265,8 @@ public final class FinalRoadStructureValidator {
 
     static ValidationResult validate(PlanningSnapshot snapshot, RoadData road,
                                      RoadConstructionVolumePlanner.Context context, FootprintAudit audit) {
-        if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) {
+        if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
+                && (context == null || context.config().structureAvoidanceEnabled() || !context.sanctuaries().hasBounds())) {
             throw new PlanningSnapshotUnavailableException(
                     "Final road validation requires a complete structure snapshot");
         }
@@ -289,6 +298,11 @@ public final class FinalRoadStructureValidator {
     /** 端点归属允许普通路与既有村道平接。重建路幅后仍要复核路面上方的真实建筑。 */
     private static Collision findCollision(PlanningSnapshot snapshot,
             RoadConstructionVolumePlanner.ColumnVolume volume, RoadConstructionVolumePlanner.Context context) {
+        // 只以展开后的实际列判冲突，矩形粗筛和可在边界截停的桥墩不决定整站停铺。
+        if (context != null && context.sanctuaries().contains(volume.x(), volume.z())) {
+            return new Collision(volume.segmentIndex(), volume.kind(), volume.representativePos(),
+                    volume.minY(), volume.maxY(), null, null);
+        }
         OwnedStructureBox owned = switch (volume.kind()) {
             case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP, TUNNEL_FALLING_CAP ->
                     findFallingCollision(snapshot, volume, context);
@@ -548,13 +562,16 @@ public final class FinalRoadStructureValidator {
         return steps;
     }
 
-    private static RoadData withProtectedGaps(RoadData road, BitSet additions) {
+    private static RoadData withProtectedGaps(RoadData road, BitSet additions, BitSet sanctuaryHits) {
         List<RoadSpan> spans = new ArrayList<>(road.spans());
-        // 连续命中的站合为一个缺口，接坡只处理真正保留的两端。
+        // 连续命中的同类站合为一个缺口，保留建筑与巨构各自的停铺原因。
         for (int start = additions.nextSetBit(0); start >= 0; ) {
-            int end = additions.nextClearBit(start);
+            boolean sanctuary = sanctuaryHits.get(start);
+            int end = start + 1;
+            while (additions.get(end) && sanctuaryHits.get(end) == sanctuary) end++;
             spans.add(new RoadSpan(road.roadSegmentList().get(start).middlePos(),
-                    road.roadSegmentList().get(end - 1).middlePos(), SpanType.PROTECTED_GAP, "building-protection"));
+                    road.roadSegmentList().get(end - 1).middlePos(), SpanType.PROTECTED_GAP,
+                    sanctuary ? "sanctuary" : "building-protection"));
             start = additions.nextSetBit(end);
         }
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),

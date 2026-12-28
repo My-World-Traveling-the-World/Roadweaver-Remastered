@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-28：双巨构范围从兼容层交给规划、施工、清障和路边模板。路幅检查共用道路站点，异常复用输入未就绪类型。
 # 2026-12-28：局修圆窗和纵坡候选复用 RuntimeLoadPolicy 的后台时钟，独占后将剩余额度换回局搜的墙钟期限。
 # 2026-12-28：结构快照按后台执行时钟等待，沿岸复核从当前求解波次读取已选陆路。两处均复用已有的单向依赖。
 # 2026-12-28：结构瓦片共用计算时由 ThreadPoolManager 校验世界代次，TaskFailures 传播等待中断和致命异常。沿用 pathlogic 到 runtime 和 util 的依赖方向。
@@ -57,11 +58,11 @@ client -> util 1
 command -> map 3
 compat -> api 1
 compat -> core 1
-compat -> util 2
+compat -> util 4
 compat -> worldgen 2
 config -> core 19
 config -> util 3
-decoration -> compat 2
+decoration -> compat 4
 decoration -> config 4
 decoration -> core 10
 decoration -> pathlogic 4
@@ -114,9 +115,9 @@ pathfinding -> pathlogic 14
 pathfinding -> persistence 3
 pathfinding -> runtime 15
 pathfinding -> util 5
-pathlogic -> compat 26
+pathlogic -> compat 32
 pathlogic -> config 92
-pathlogic -> core 382
+pathlogic -> core 383
 pathlogic -> decoration 31
 pathlogic -> generation 19
 pathlogic -> pathfinding 97
@@ -188,7 +189,7 @@ solverbridge -> pipeline 3
 solverbridge -> topology 1
 solverbridge -> util 1
 spec -> core 4
-structures -> compat 1
+structures -> compat 2
 structures -> config 5
 structures -> core 11
 structures -> pathfinding 6

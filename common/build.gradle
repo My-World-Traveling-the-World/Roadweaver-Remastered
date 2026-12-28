@@ -7,6 +7,8 @@ dependencies {
     // Architectury API（作为 mod 依赖以启用 Loom 重映射）
     modImplementation("dev.architectury:architectury:${project.architectury_version}")
     compileOnly("net.fabricmc:fabric-loader:${project.loader_version}")
+    // 双巨构离线回归通过真实 ObjectShare 登记和撤销世界范围提供方。
+    testCompileOnly("net.fabricmc:fabric-loader:${project.loader_version}")
     // 独立前置提供运行时接口；离线回归仍使用同一份 Mojang named 契约，避免错误映射。
     def apiContract = rootProject.worldgenApiArtifact("api/build/contract/roadweaver-api-contract-named.jar")
     compileOnly files(apiContract)

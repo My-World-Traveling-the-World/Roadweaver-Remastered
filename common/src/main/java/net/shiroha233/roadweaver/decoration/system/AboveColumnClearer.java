@@ -14,6 +14,7 @@ import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.WorldGenLevel;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
@@ -241,7 +242,9 @@ public final class AboveColumnClearer {
 
     /** 把 {@link ClearExtent} 描述的那一串格子清成空气；洞身段与地表路径共用这一个循环。 */
     private static int clearNetCells(WorldGenLevel world, BlockPos surfacePos, ClearExtent extent) {
-        return clearNetCells(world, surfacePos, extent, AboveColumnClearer::wallBlocks);
+        // 洞身可直接清净空，未必经过地表预检。保护按实际写入格复核。
+        return clearNetCells(world, surfacePos, extent,
+                pos -> wallBlocks(pos) || SanctuaryRoadGuard.protects(world, pos));
     }
 
     /** 保护按实际写入高度逐格查询，未受保护的相邻净空继续清理。 */

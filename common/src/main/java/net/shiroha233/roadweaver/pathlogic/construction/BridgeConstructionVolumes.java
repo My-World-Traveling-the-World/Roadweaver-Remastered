@@ -102,9 +102,11 @@ final class BridgeConstructionVolumes {
     /** 模板沿原弦投影。程序桥、玻璃外壳及桥墩随弯线偏移，桥口补板还有自己的落脚列。 */
     private boolean nearStructure(PlanningSnapshot snapshot, int index, Line line, BlockPos previous,
                                   BlockPos middle, RoadSegmentPlacement segment) {
-        if (snapshot.boxesByChunk().isEmpty()) return false;
+        var sanctuaries = context.sanctuaries();
+        if (snapshot.boxesByChunk().isEmpty() && !sanctuaries.hasBounds()) return false;
         var bounds = BridgeSegmentPlannerNew.ProjectionBounds.around(previous, middle);
         // 长弯桥的模板按原弦投影，甲板和玻璃按弯线展开。二者间的空地不属于桥站。
+        if (sanctuaries.intersects(bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ())) return true;
         if (snapshot.mayIntersectConstruction(bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(),
                 Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         var pier = line == null ? middle : line.mapRoadPosition(middle);
@@ -118,9 +120,10 @@ final class BridgeConstructionVolumes {
             maxX = Math.max(maxX, column.getX() + ScenicBridgeShell.SIDE_REACH);
             maxZ = Math.max(maxZ, column.getZ() + ScenicBridgeShell.SIDE_REACH);
         }
-        if (snapshot.mayIntersectConstruction(minX, minZ, maxX, maxZ, Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
+        if (sanctuaries.intersects(minX, minZ, maxX, maxZ)
+                || snapshot.mayIntersectConstruction(minX, minZ, maxX, maxZ, Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         for (var pavement : geometry.bridge().gradePavements(index)) {
-            if (snapshot.mayIntersectConstruction(pavement.deck(), Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
+            if (context.mayIntersect(snapshot, pavement.deck(), Integer.MIN_VALUE, Integer.MAX_VALUE)) return true;
         }
         return false;
     }

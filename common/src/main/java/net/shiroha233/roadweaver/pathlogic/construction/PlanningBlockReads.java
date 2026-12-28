@@ -14,6 +14,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
@@ -57,6 +58,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
             StreamsReflowingCompat.SamplingSession streams, PlanningSnapshot prepared,
             Map<Long, SavedRoadChunks.Snapshot> saved, boolean avoidBuildings) {
         var snapshots = new IdentityHashMap<RoadData, PlanningSnapshot>();
+        var sanctuaries = SanctuaryRoadGuard.forLevel(level);
         return new PlanningBlockReads(prefetched.keySet(), position -> {
             var chunk = level.getChunkSource().getChunkNow(position.getX() >> 4, position.getZ() >> 4);
             if (chunk != null) return chunk.getBlockState(position);
@@ -64,7 +66,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
             return stored == null ? null : stored.state(position.getX(), position.getY(), position.getZ());
         }, BridgeConstructionWater.originalColumns(level), (x, z) -> confirmedWater(streams, x, z), (road, position) -> {
             // 普通建筑避让可配置，独立硬保护始终查询；关闭后也不申请本来就未准备的建筑快照。
-            if (HugeTreeReservation.isReserved(level, position)
+            if (sanctuaries.contains(position.getX(), position.getZ()) || HugeTreeReservation.isReserved(level, position)
                     || GreatWallRoadGuard.blocks(position.getX(), position.getY(), position.getZ())) return true;
             if (!avoidBuildings) return false;
             var snapshot = prepared != null && prepared != PlanningSnapshot.EMPTY ? prepared

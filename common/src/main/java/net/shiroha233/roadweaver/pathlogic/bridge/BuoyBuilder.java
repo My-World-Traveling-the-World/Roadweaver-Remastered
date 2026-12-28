@@ -8,6 +8,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 
 /**
@@ -32,6 +33,7 @@ public final class BuoyBuilder {
 
         // 浮标实际在海平面落块，不能拿采样中心的 Y 代替三层构件的保护范围。
         for (BlockPos position : java.util.List.of(basePos, postPos, lightPos)) {
+            if (SanctuaryRoadGuard.protects(world, position)) return;
             if (GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.BUOY,
                     position.getX(), position.getY(), position.getZ())) return;
         }

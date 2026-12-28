@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 
@@ -82,6 +83,7 @@ public final class RoadBlockPlacer {
         if (!PlacementRules.placeAllowedCheck(blockBelow.getBlock())) return false;
         BlockState chosen = materials.get(random.nextInt(materials.size()));
         BlockPos base = surfacePos.below();
+        if (SanctuaryRoadGuard.protects(world, base)) return false;
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE,
                 base.getX(), base.getY(), base.getZ())) return false;
@@ -91,7 +93,7 @@ public final class RoadBlockPlacer {
 
     private static void replaceGrassBelow(WorldGenLevel world, BlockPos surfacePos) {
         BlockPos below = surfacePos.below(2);
-        if (world.getBlockState(below).is(Blocks.GRASS_BLOCK)) {
+        if (world.getBlockState(below).is(Blocks.GRASS_BLOCK) && !SanctuaryRoadGuard.protects(world, below)) {
             world.setBlock(below, Blocks.DIRT.defaultBlockState(), 3);
         }
     }

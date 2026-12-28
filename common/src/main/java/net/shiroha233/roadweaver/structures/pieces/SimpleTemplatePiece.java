@@ -34,6 +34,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.structures.data.LootConfig;
 import net.shiroha233.roadweaver.structures.data.MobSpawnRule;
 import net.shiroha233.roadweaver.util.RoadInputUnavailableException;
@@ -130,16 +131,21 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                            BoundingBox box,
                            ChunkPos chunkPos,
                            BlockPos pivot) {
+        SanctuaryRoadGuard sanctuaries;
         try {
             if (overlapsWallGuard()) {
                 LOGGER.warn("【模板占地与长城保护范围重叠，跳过模板】 " + "RoadWeaver template skipped: wall guard overlap template={} at {}",
                         templateId, templatePosition);
                 return;
             }
+            // 模板会分区块放置，所有区块均按旋转后的完整占地判断，以免只建半座房。
+            sanctuaries = SanctuaryRoadGuard.forLevel(level.getLevel());
+            if (sanctuaries.intersects(boundingBox.minX(), boundingBox.minZ(),
+                    boundingBox.maxX(), boundingBox.maxZ())) return;
         } catch (RoadInputUnavailableException unavailable) {
             // 路边建筑属于可选装饰，保护输入未知时跳过模板，不中断区块生成。
-            LOGGER.warn("【长城保护暂未确认，跳过本次路边模板】 template={} at {} reason=wall_input_unavailable",
-                    templateId, templatePosition);
+            LOGGER.warn("【保护范围暂未确认，跳过本次路边模板】 template={} at {} reason={}",
+                    templateId, templatePosition, unavailable.getMessage());
             return;
         }
         super.postProcess(level, structureManager, generator, random, box, chunkPos, pivot);
@@ -160,6 +166,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             try {
                 BlockPos rotatedOffset = transformOffset(lootConfig.offset(), rotation);
                 BlockPos containerPos = anchorPos.offset(rotatedOffset);
+                if (sanctuaries.contains(containerPos.getX(), containerPos.getZ())) continue;
 
                 lootApplyAttempts[i]++;
                 boolean applied = applyLootTable(level, containerPos, lootConfig, random);
@@ -183,6 +190,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                 try {
                     BlockPos rotatedOffset = transformOffset(spawnRule.offset(), rotation);
                     BlockPos spawnPos = anchorPos.offset(rotatedOffset);
+                    if (sanctuaries.contains(spawnPos.getX(), spawnPos.getZ())) continue;
                     spawnMob(level, spawnPos, spawnRule, random);
                 } catch (Exception e) {
                     LOGGER.warn("生成生物失败 at {}: {}", anchorPos, e.getMessage());

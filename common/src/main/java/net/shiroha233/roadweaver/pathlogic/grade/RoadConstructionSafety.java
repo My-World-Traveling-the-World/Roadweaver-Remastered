@@ -17,6 +17,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
+import net.shiroha233.roadweaver.compat.SanctuaryRoadGuard;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
@@ -428,8 +429,8 @@ public final class RoadConstructionSafety {
             return isProtectedState(world.getBlockState(position))
                     || protectedLocations.computeIfAbsent(position.asLong(), key ->
                     HugeTreeReservation.isReserved(world.getLevel(), position)
-                            || sanctuaries.computeIfAbsent(CoordKeys.blockXz(
-                                    position.getX() >> 2, position.getZ() >> 2), column -> isSanctuary(world, position))
+                            // 圆边可能在同一群系采样格内，仅同一方块列可共用判据。
+                            || sanctuaries.computeIfAbsent(CoordKeys.blockXz(position), column -> isSanctuary(world, position))
                             || WorldgenAvoidance.shouldAvoidPreparedExact(world, position, road));
         }
 
@@ -643,8 +644,7 @@ public final class RoadConstructionSafety {
     }
 
     private static boolean isSanctuary(WorldGenLevel world, BlockPos position) {
-        return world.getBiome(position).unwrapKey()
-                .map(key -> "plaincraft_erdtree_sanctuary".equals(key.location().getNamespace())).orElse(false);
+        return SanctuaryRoadGuard.protects(world, position);
     }
 
 
