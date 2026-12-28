@@ -4,12 +4,14 @@
 
 09:51:56 已替换 WAYFARING 当前启用的河流、长城、道路和 Chunky AutoGen 包，逐一回读核对 524 个文件，另外 520 个摘要一致。原包和清单位于工作区 `_audit/Q26-Q32-20261228/originals` 与同级 `manifest.json`。
 
+10:05:49 客户端在 Chunky AutoGen 权限注入时退出。10:10:16 单独替换该包，表中记录修复后的摘要。对照 09:51:56 清单复核另外 523 个文件的 SHA-256 一致。Fabric Loader 0.20.1 离线加载复现原包 `0/6` 并验证修复包命令注册，见 Chunky 仓库 `HANDOFF.md`。完整进档、黄金树和圣名城远景仍待实测。
+
 | 模组 | 正式包字节数 | SHA-256 |
 | --- | ---: | --- |
 | 河流 | 3,433,673 | `6cae62a299bf8f10956f77a3b846a07f75a8f74aa9c05583cffa884037bb369e` |
 | 长城 | 4,126,714 | `81618d7c5cebaee59534a1a134f94a938d0992e6e5576bf4a4910cef31185bcb` |
 | 道路 | 8,767,627 | `c4e934cd357327884f68ced156f455eacd1a32c40a28ef18e4a11ff311d7e6fa` |
-| Chunky AutoGen | 648,383 | `dcebe90d4ac64164c92fbe6a421eb3ce74c38be85ce165a107f093a3d2bd1767` |
+| Chunky AutoGen | 647,288 | `0b471555706af968a339d949bdbe3bcebd0f4637e43c4a3014ac4124affbb531` |
 
 道路 `verify.ps1` 通过，离线 4,130 项、Fabric 7 项全部成功，GameTest 源码编译通过。首轮发现重复引用长城 API 及计时日志缺中文说明，改用已有预热接入层、补齐说明后整套重跑。源码 1,530 份，最大 988 有效行。Python 证据 28 项、对照 5 项及旧版契约 25 份 API、82 项资源通过。见 `build/q26-q32-verify.log`、`common/build/reports/road-junit/summary.json`、`build/q26-q32-python-*.log`、`build/q26-q32-contract.log`。
 
