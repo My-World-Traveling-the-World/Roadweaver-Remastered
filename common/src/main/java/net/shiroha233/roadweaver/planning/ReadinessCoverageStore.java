@@ -81,7 +81,7 @@ final class ReadinessCoverageStore {
         return true;
     }
 
-    /** 开局已核准的一批区域共用一次原子替换，返回实际新增的区域数。 */
+    /** 开局初始覆盖或同刻完成的扩区共用一次原子替换，返回实际新增的区域数。 */
     synchronized int markAllReady(Collection<Long> regions) throws IOException {
         prepareWrite();
         var additions = new HashSet<>(regions);

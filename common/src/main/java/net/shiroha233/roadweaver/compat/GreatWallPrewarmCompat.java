@@ -45,6 +45,11 @@ public final class GreatWallPrewarmCompat {
         return GreatWallReadinessApi.isLinked();
     }
 
+    /** 撤销历史停铺和放行开局都以长城正式提交的信号为准。 */
+    static boolean isStartupCommitted() {
+        return GreatWallReadinessApi.isStartupCommitted();
+    }
+
     /** API 内部故障返回未就绪，保留既有 fail-closed 契约。 */
     public static boolean isPrewarmComplete() {
         return isAvailable() ? GreatWallReadinessApi.isReady() && !GreatWallReadinessApi.isTerminalFailure()
@@ -64,7 +69,7 @@ public final class GreatWallPrewarmCompat {
         @Override public boolean ready() { return isPrewarmComplete(); }
         @Override public boolean terminalFailure() { return GreatWallReadinessApi.isTerminalFailure(); }
         @Override public String signature() { return GreatWallReadinessApi.progressSignature(); }
-        @Override public boolean startupCommitted() { return GreatWallReadinessApi.isStartupCommitted(); }
+        @Override public boolean startupCommitted() { return isStartupCommitted(); }
     };
 
     // 测试只替换外部状态、时间和调度边界，生产决策和默认限制不另造一套。

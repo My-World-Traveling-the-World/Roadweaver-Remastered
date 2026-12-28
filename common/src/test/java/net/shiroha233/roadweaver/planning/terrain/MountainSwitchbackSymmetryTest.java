@@ -1,9 +1,13 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +35,63 @@ final class MountainSwitchbackSymmetryTest {
             assertTrue(PathfindingHelper.edgeIntersectsPlanningObstacle(to, from, obstacle::equals));
         }
         assertFalse(PathfindingHelper.edgeIntersectsPlanningObstacle(from, to, middle.north()::equals));
+    }
+
+    @Test
+    void adjacentShortEdgesAndDifferentTunnelDepthsShareOnlyTheSameEndpoint() {
+        var start = new BlockPos(0, 64, 0);
+        var calls = new AtomicInteger();
+        Predicate<BlockPos> clear = pos -> {
+            calls.incrementAndGet();
+            return false;
+        };
+        for (int i = 0; i < 512; i++) {
+            assertFalse(PathfindingHelper.edgeIntersectsPlanningObstacle(start.east(i), start.east(i + 1), clear));
+        }
+        assertEquals(1024, calls.getAndSet(0));
+        var line = new PathfindingHelper.PlanningEdges(clear);
+        for (int i = 0; i < 512; i++) assertFalse(line.intersects(start.east(i), start.east(i + 1)));
+        assertEquals(513, calls.getAndSet(0));
+
+        var fan = new PathfindingHelper.PlanningEdges(clear);
+        for (int depth = 0; depth < 8; depth++) assertFalse(fan.intersects(start, start.east().below(depth)));
+        assertEquals(9, calls.get(), "八个高程各自查终点，前站只查一次");
+    }
+
+    @Test
+    void interiorHitDoesNotClearTheUncheckedEndOrAnotherLayer() {
+        var a = new BlockPos(0, 64, 0);
+        var b = a.east(2);
+        var c = b.east();
+        var path = List.of(a, b, c, c.above(6), b.above(6), a.above(6), a, a);
+        for (var obstacle : List.of(a, a.east(), b, c, a.above(6), b.above(6), c.above(6))) {
+            var edges = new PathfindingHelper.PlanningEdges(obstacle::equals);
+            for (int i = 1; i < path.size(); i++) {
+                var from = path.get(i - 1);
+                var to = path.get(i);
+                assertEquals(PathfindingHelper.edgeIntersectsPlanningObstacle(from, to, obstacle::equals),
+                        edges.intersects(from, to), () -> from + " -> " + to + " 障碍 " + obstacle);
+            }
+        }
+        var edges = new PathfindingHelper.PlanningEdges(pos -> pos.equals(a.east()) || pos.equals(b));
+        assertTrue(edges.intersects(a, b));
+        assertTrue(edges.intersects(b, c), "上条边在中间列被挡，仍要核对下一条边的起点");
+        assertFalse(edges.intersects(b.above(6), c.above(6)));
+    }
+
+    @Test
+    void contourEndpointsKeepBothTheWiderSnapshotAndTheWiderEdge() {
+        var start = new BlockPos(0, 64, 0);
+        try (var scope = ConfigService.useRouteWidth(3)) {
+            var near = FootprintStructureFixture.snapshot(start.north());
+            var far = FootprintStructureFixture.snapshot(start.north(5));
+            assertTrue(FootprintStructureFixture.withSnapshot(near,
+                    () -> StructureAvoidanceService.shouldAvoidPlanningEndpoint(start, 0)));
+            assertFalse(FootprintStructureFixture.withSnapshot(far,
+                    () -> StructureAvoidanceService.shouldAvoidPlanningEndpoint(start, 0)));
+            assertTrue(FootprintStructureFixture.withSnapshot(far,
+                    () -> StructureAvoidanceService.shouldAvoidPlanningEndpoint(start, 5)));
+        }
     }
 
     @Test

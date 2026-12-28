@@ -384,6 +384,8 @@ public final class RoadPlanConsistencyService {
                         || existing.start() == null || existing.end() == null) {
                     continue;
                 }
+                // 同站长城停铺可以随路肩变化撤销，建筑及施工缺口须保留各自的依据。
+                if (span.type() == SpanType.PROTECTED_GAP && !existing.reason().equals(span.reason())) continue;
                 if (sameStation(stationIndex, existing.start(), span.start())
                         && sameStation(stationIndex, existing.end(), span.end())) {
                     duplicate = true;

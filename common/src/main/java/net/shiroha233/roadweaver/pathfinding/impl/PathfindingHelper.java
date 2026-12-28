@@ -1,6 +1,7 @@
 /* 文件职责：提供普通道路寻路阶段的公共地形读取与网格工具。 */
 package net.shiroha233.roadweaver.pathfinding.impl;
 
+import java.util.function.Predicate;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -50,8 +51,41 @@ public final class PathfindingHelper {
     }
 
     public static boolean edgeIntersectsPlanningObstacle(BlockPos from, BlockPos to,
-            java.util.function.Predicate<BlockPos> blocked) {
-        if (blocked.test(from)) return true;
+            Predicate<BlockPos> blocked) {
+        return blocked.test(from) || edgeAfterStart(from, to, blocked);
+    }
+
+    /** 单次路径扫描或节点展开共用一个固定快照与半径的判据。只复用同一三维站的端点结果。 */
+    public static final class PlanningEdges {
+        private final Predicate<BlockPos> blocked;
+        private BlockPos previousStart;
+        private boolean startBlocked;
+        private BlockPos clearEnd;
+
+        public PlanningEdges(Predicate<BlockPos> blocked) {
+            this.blocked = blocked;
+        }
+
+        public boolean intersects(BlockPos from, BlockPos to) {
+            if (!from.equals(previousStart)) {
+                // 一条边中途命中时尚未查询终点，下一条边不能把它当成已通过。
+                startBlocked = !from.equals(clearEnd) && blocked.test(from);
+                previousStart = from.immutable();
+            }
+            boolean hit = startBlocked || edgeAfterStart(from, to, blocked);
+            clearEnd = hit ? null : to.immutable();
+            return hit;
+        }
+    }
+
+    private static boolean edgeAfterStart(BlockPos from, BlockPos to, Predicate<BlockPos> blocked) {
+        return edgeInteriorIntersectsPlanningObstacle(from, to, blocked)
+                || !from.equals(to) && blocked.test(to);
+    }
+
+    /** 只扫描两个已确认畅通的端点之间的列，保留原有高程插值与方向。 */
+    public static boolean edgeInteriorIntersectsPlanningObstacle(BlockPos from, BlockPos to,
+            Predicate<BlockPos> blocked) {
         int dx = to.getX() - from.getX();
         int dy = to.getY() - from.getY();
         int dz = to.getZ() - from.getZ();
@@ -63,7 +97,7 @@ public final class PathfindingHelper {
                     from.getY() + (int) Math.round(dy * t), from.getZ() + (int) Math.round(dz * t));
             if (blocked.test(probe)) return true;
         }
-        return !from.equals(to) && blocked.test(to);
+        return false;
     }
 
     public static int calculateTerrainStability(PathTerrainField terrain, BlockPos pos, int y, int step) {

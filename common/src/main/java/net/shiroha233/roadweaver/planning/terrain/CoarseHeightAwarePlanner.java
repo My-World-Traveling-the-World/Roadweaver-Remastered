@@ -416,6 +416,7 @@ final class CoarseHeightAwarePlanner {
             int neighbors = entryLink ? 4 : DIRECTIONS.length;
             boolean exitLink = (offGridGoal || entryLink)
                     && Math.max(Math.abs(current.x() - goalX), Math.abs(current.z() - goalZ)) <= step;
+            var edges = new PathfindingHelper.PlanningEdges(blocks);
             for (int direction = 0; direction < neighbors + (exitLink ? 1 : 0); direction++) {
                 int nextX = direction == neighbors ? goalX : entryLink
                         ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
@@ -444,12 +445,12 @@ final class CoarseHeightAwarePlanner {
                 // 干地接坡依赖地形上界；遇水交回现有跨越与换岸流程。
                 if ((surfaceOnly || dryApproach) && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ))) continue;
-                expandColumn(current, direction, nextX, nextZ, horizontal, riseBudget, length, lateral);
+                expandColumn(current, direction, nextX, nextZ, horizontal, riseBudget, edges, lateral);
             }
         }
 
         private void expandColumn(Node current, int direction, int nextX, int nextZ,
-                                  double horizontal, int riseBudget, double length, double lateral) {
+                                  double horizontal, int riseBudget, PathfindingHelper.PlanningEdges edges, double lateral) {
             int terrainY = terrain.height(nextX, nextZ);
             boolean goalColumn = nextX == goalX && nextZ == goalZ;
             boolean startColumn = nextX == startX && nextZ == startZ;
@@ -499,7 +500,7 @@ final class CoarseHeightAwarePlanner {
 
                 BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
                 // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
-                boolean obstacle = PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, blocks);
+                boolean obstacle = edges.intersects(currentPos, nextPos);
                 if (avoidBuildings && obstacle) continue;
                 double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
 
@@ -529,7 +530,8 @@ final class CoarseHeightAwarePlanner {
                 Double old = best.get(key);
                 if (old != null && old <= nextCost) continue;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
-                        nextCost + heuristic.estimate(nextX, nextZ, nextY), current, length, low, high, slopeExcess);
+                        nextCost + heuristic.estimate(nextX, nextZ, nextY), current, current.length + horizontal,
+                        low, high, slopeExcess);
                 best.put(key, nextCost);
                 open.add(next);
             }
@@ -537,10 +539,10 @@ final class CoarseHeightAwarePlanner {
     }
 
     private static boolean reconstructedIsClear(List<BlockPos> path,
-            java.util.function.Predicate<BlockPos> blocks) {
+            Predicate<BlockPos> blocks) {
+        var edges = new PathfindingHelper.PlanningEdges(blocks);
         for (int i = 1; i < path.size(); i++) {
-            if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    path.get(i - 1), path.get(i), blocks)) return false;
+            if (edges.intersects(path.get(i - 1), path.get(i))) return false;
         }
         return true;
     }

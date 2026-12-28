@@ -827,6 +827,7 @@ final class RawPathSearch {
         double length = 0.0D;
         double maxGrade = 0.0D;
         int conflicts = 0;
+        var edges = coarseEdgeChecks();
         for (int i = 1; i < path.size(); i++) {
             BlockPos previous = path.get(i - 1);
             BlockPos current = path.get(i);
@@ -838,10 +839,7 @@ final class RawPathSearch {
             double rise = Math.abs(terrain.height(current.getX(), current.getZ())
                     - terrain.height(previous.getX(), previous.getZ()));
             maxGrade = Math.max(maxGrade, rise / horizontal);
-            if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    previous, current, ObstacleJudge.planningRoadRadius())) {
-                conflicts++;
-            }
+            if (edges.intersects(previous, current)) conflicts++;
         }
         return length + maxGrade * 900.0D + conflicts * 25_000.0D;
     }
@@ -877,17 +875,19 @@ final class RawPathSearch {
     /** 检查粗路径是否进入已确认结构的禁行范围。 */
     static boolean hasCoarseStructureConflict(List<BlockPos> path) {
         if (path == null || path.size() < 2) return false;
-        int radius = ObstacleJudge.planningRoadRadius();
+        var edges = coarseEdgeChecks();
         for (int i = 1; i < path.size(); i++) {
             BlockPos previous = path.get(i - 1);
             BlockPos current = path.get(i);
             if (previous == null || current == null) continue;
-            if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    previous, current, radius)) {
-                return true;
-            }
+            if (edges.intersects(previous, current)) return true;
         }
         return false;
+    }
+
+    private static PathfindingHelper.PlanningEdges coarseEdgeChecks() {
+        int radius = ObstacleJudge.planningRoadRadius();
+        return new PathfindingHelper.PlanningEdges(pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, radius));
     }
 
     static CoarseSurfaceDetour findLandDetour(ServerLevel level, CoarseProfile profile, PathTerrainField terrain,

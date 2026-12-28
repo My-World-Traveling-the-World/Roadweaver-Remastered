@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.function.Predicate;
 
 /** 为持续高山爬升生成连续折返候选。 */
 final class MountainSwitchbackPlanner {
@@ -195,7 +196,6 @@ final class MountainSwitchbackPlanner {
         var best = new Long2DoubleOpenHashMap();
         best.defaultReturnValue(Double.POSITIVE_INFINITY);
         var columns = new ContourColumns(terrain, config, corridor, step);
-        int roadRadius = ObstacleJudge.planningRoadRadius();
         Node first = new Node(start.getX(), start.getZ(), -1, 0.0D,
                 heuristic(start.getX(), start.getZ(), goal.getX(), goal.getZ(), config), null);
         open.add(first);
@@ -232,7 +232,7 @@ final class MountainSwitchbackPlanner {
                 int nextX = terminal ? goal.getX() : current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = terminal ? goal.getZ() : current.z() + DIRECTIONS[direction][1] * step;
                 var nextColumn = columns.neighbor(nextX, nextZ);
-                if (nextColumn == null || column.blocksEdge(nextColumn, neighbor, roadRadius)) continue;
+                if (nextColumn == null || column.blocksEdge(nextColumn, neighbor, columns.edgeProbe)) continue;
                 double nextCost = current.cost() + movementCost(current, currentPos, nextColumn.position,
                         direction, corridor, config, step, columns.diagonalStepLength, currentStability,
                         nextColumn.waterPenalty, nextColumn.deviation);
@@ -441,6 +441,8 @@ final class MountainSwitchbackPlanner {
         private final Corridor corridor;
         private final int step;
         private final double diagonalStepLength;
+        private final int radius = ObstacleJudge.planningRoadRadius();
+        private final Predicate<BlockPos> edgeProbe = pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, radius);
 
         private ContourColumns(PathTerrainField terrain, PathfindingCostConfig config, Corridor corridor, int step) {
             this.terrain = terrain;
@@ -466,7 +468,8 @@ final class MountainSwitchbackPlanner {
                     ? 2_400.0D + terrain.waterDepth(x, z) * Math.max(1.0D, config.waterDepthWeight())
                     : terrain.isNearWater(x, z, step) ? 160.0D + config.nearWaterCost() : 0.0D;
             var column = new ContourColumn(position, water,
-                    corridor.distanceFromLine(x, z) * config.deviationWeight() / step);
+                    corridor.distanceFromLine(x, z) * config.deviationWeight() / step,
+                    StructureAvoidanceService.shouldAvoidPlanningEndpoint(position, radius));
             visited.put(key, column);
             return column;
         }
@@ -481,11 +484,11 @@ final class MountainSwitchbackPlanner {
         private int checkedEdges;
         private int blockedEdges;
 
-        private ContourColumn(BlockPos position, double waterPenalty, double deviation) {
+        private ContourColumn(BlockPos position, double waterPenalty, double deviation, boolean blocked) {
             this.position = position;
             this.waterPenalty = waterPenalty;
             this.deviation = deviation;
-            this.blocked = StructureAvoidanceService.shouldAvoidPlanning(position);
+            this.blocked = blocked;
         }
 
         private double stability(ContourColumns columns) {
@@ -496,12 +499,12 @@ final class MountainSwitchbackPlanner {
             return stability;
         }
 
-        private boolean blocksEdge(ContourColumn destination, int neighbor, int radius) {
+        private boolean blocksEdge(ContourColumn destination, int neighbor, Predicate<BlockPos> edgeProbe) {
             if (blocked || destination.blocked) return true;
             int bit = 1 << neighbor;
             if ((checkedEdges & bit) == 0) {
-                // 同一出发列的八个方向和离网终点分别保留检查结果。
-                if (PathfindingHelper.edgeIntersectsPlanningObstacle(position, destination.position, radius)) {
+                // 两端已按本次路幅核对，逐方向只需查中间列；离网终点单独占一个方向。
+                if (PathfindingHelper.edgeInteriorIntersectsPlanningObstacle(position, destination.position, edgeProbe)) {
                     blockedEdges |= bit;
                 }
                 checkedEdges |= bit;

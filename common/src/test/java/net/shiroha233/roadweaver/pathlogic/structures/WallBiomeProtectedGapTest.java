@@ -37,6 +37,57 @@ class WallBiomeProtectedGapTest {
     }
 
     @Test
+    void rebuiltShouldersReplaceOnlyTheOldWallStopsAndKeepOtherProtection() {
+        var segments = stations(0, 16, 64);
+        var building = FootprintStructureFixture.snapshot(segments.get(6).middlePos());
+        java.util.function.BiPredicate<Integer, Integer> wall = (x, z) -> x >= 4 && x <= 9 && z == 2;
+        var gaps = ProtectedGapEvaluator.protectedGapSpans(segments, building, true, wall);
+        var spans = new ArrayList<>(gaps);
+        var anonymous = new RoadSpan(segments.get(7).middlePos(), segments.get(7).middlePos(), SpanType.PROTECTED_GAP);
+        var crossing = new RoadSpan(segments.get(5).middlePos(), segments.get(8).middlePos(), SpanType.BRIDGE);
+        spans.add(anonymous);
+        spans.add(crossing);
+        var original = road(segments, spans);
+        var changed = new ArrayList<>(segments);
+        // 合路后中心站保留，只有中段外肩向内退了一列。旧跨度仍可被原站序命中。
+        for (int i = 5; i <= 8; i++) {
+            var center = segments.get(i).middlePos();
+            changed.set(i, new RoadSegmentPlacement(center, List.of(center.north(2), center, center.south())));
+        }
+        var rebuilt = original.withRebuiltProfile(changed, original.targetY());
+        assertEquals(6, ConstructionSpanMasks.of(rebuilt, 0).protectedGapCount());
+        var refreshed = ProtectedGapEvaluator.retainWallBiomeGaps(rebuilt, wall, () -> true);
+        var masks = ConstructionSpanMasks.of(refreshed, 0);
+        assertEquals(4, masks.protectedGapCount());
+        for (int i = 0; i < segments.size(); i++) {
+            assertEquals(i == 4 || i == 6 || i == 7 || i == 9, masks.protectedGapAt(i));
+        }
+        assertTrue(refreshed.spans().contains(crossing));
+        assertTrue(refreshed.spans().contains(anonymous));
+        assertTrue(refreshed.spans().stream().anyMatch(span -> span.reason().equals("building-protection")));
+        assertTrue(RoadDataValidator.validateForPublication(refreshed).valid());
+        assertSame(refreshed, ProtectedGapEvaluator.retainWallBiomeGaps(refreshed, wall, () -> true));
+    }
+
+    @Test
+    void unavailableOrWithdrawnIndexNeverErasesOldWallStops() {
+        var segments = stations(0, 12, 64);
+        var saved = road(segments, ProtectedGapEvaluator.protectedGapSpans(segments, null, false, (x, z) -> x == 3));
+        assertSame(saved, ProtectedGapEvaluator.retainWallBiomeGaps(saved, (x, z) -> false, () -> false));
+        var published = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var mixed = ProtectedGapEvaluator.retainWallBiomeGaps(saved, (x, z) -> {
+            published.set(false);
+            return x == 7;
+        }, published::get);
+        var masks = ConstructionSpanMasks.of(mixed, 0);
+        assertTrue(masks.protectedGapAt(3));
+        assertTrue(masks.protectedGapAt(7));
+        assertEquals(2, masks.protectedGapCount());
+        var clear = ProtectedGapEvaluator.retainWallBiomeGaps(mixed, (x, z) -> false, () -> true);
+        assertFalse(clear.hasProtectedGap());
+    }
+
+    @Test
     void shoulderContactStopsTheWholeStationAndKeepsBothOutsideApproaches() {
         var segments = stations(-4, 12, 64);
         var gaps = ProtectedGapEvaluator.protectedGapSpans(segments, null, false,
@@ -144,11 +195,11 @@ class WallBiomeProtectedGapTest {
         changed.set(6, new RoadSegmentPlacement(moved, List.of(moved.north(2), moved, moved.south(2))));
         var rebuilt = original.withRebuiltProfile(changed, original.targetY());
         assertTrue(rebuilt.spans().isEmpty());
-        var gapped = ProtectedGapEvaluator.retainWallBiomeGaps(rebuilt, (x, z) -> x == 6 && z == 3);
+        var gapped = ProtectedGapEvaluator.retainWallBiomeGaps(rebuilt, (x, z) -> x == 6 && z == 3, () -> true);
         assertTrue(ConstructionSpanMasks.of(gapped, 0).protectedGapAt(6));
         assertFalse(ConstructionSpanMasks.of(gapped, 0).protectedGapAt(5));
         assertFalse(ConstructionSpanMasks.of(gapped, 0).protectedGapAt(7));
-        assertSame(gapped, ProtectedGapEvaluator.retainWallBiomeGaps(gapped, (x, z) -> x == 6 && z == 3));
+        assertSame(gapped, ProtectedGapEvaluator.retainWallBiomeGaps(gapped, (x, z) -> x == 6 && z == 3, () -> true));
         var encoded = RoadData.CODEC.encodeStart(NbtOps.INSTANCE, gapped).getOrThrow();
         var reopened = RoadData.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow();
         assertEquals(gapped.spans(), reopened.spans());

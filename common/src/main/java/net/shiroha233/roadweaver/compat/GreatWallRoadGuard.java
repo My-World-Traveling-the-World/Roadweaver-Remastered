@@ -97,6 +97,22 @@ public final class GreatWallRoadGuard {
         }
     }
 
+    /** 只有整窗已提交且群系索引存在时，未命中才足以撤销旧停铺。展示矩形不能证明群系就绪。 */
+    public static boolean canRefreshBiomeGaps() {
+        if (!active() || !GreatWallPrewarmCompat.isStartupCommitted()) return false;
+        try {
+            // 范围查询沿包围树找到首个走廊即停，不加载区块，也不逐列展开范围。
+            return WallRoadAdapter.biomeExcludesRoadBox(Integer.MIN_VALUE, Integer.MIN_VALUE,
+                    Integer.MAX_VALUE, Integer.MAX_VALUE);
+        } catch (NoSuchMethodError olderWall) {
+            return false;
+        } catch (RuntimeException unavailable) {
+            TaskFailures.rethrowIfCancelledOrFatal(unavailable);
+            noteQueryFailure("biome_index", "retain_saved", unavailable);
+            return false;
+        }
+    }
+
     /** 只有独立查询确认的实体才算阻挡，两路都未知时由原施工队列或规划入口重试。 */
     static boolean recoverQuery(Throwable failure, String query, BooleanSupplier fallback) {
         TaskFailures.rethrowIfCancelledOrFatal(failure);

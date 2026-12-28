@@ -265,6 +265,19 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void reconciliationKeepsDifferentProtectionReasonsAtTheSameStations() {
+        var wall = new RoadSpan(centers.get(3), centers.get(5), SpanType.PROTECTED_GAP, "wall-biome");
+        var building = new RoadSpan(wall.start(), wall.end(), SpanType.PROTECTED_GAP, "building-protection");
+        var anonymous = span(3, 5, SpanType.PROTECTED_GAP);
+        var input = road(List.of(wall, building, anonymous, wall));
+        var merged = RoadPlanConsistencyService.mergeRecomputedSpans(input, List.of(span(2, 7, SpanType.BRIDGE)));
+        assertEquals(List.of(wall, building, anonymous), merged.spans().stream()
+                .filter(span -> span.type() == SpanType.PROTECTED_GAP).toList());
+        assertEquals(3, ConstructionSpanMasks.of(merged, 0).protectedGapCount());
+        assertTrue(RoadDataValidator.validateFinalRoad(merged).valid());
+    }
+
+    @Test
     void explicitPointJunctionRetainsItsFixedGradeThroughReconciliationAndLegacyCodecLoading() {
         var anchor = span(4, 4, SpanType.JUNCTION_ANCHOR);
         var merged = RoadPlanConsistencyService.mergeRecomputedSpans(road(List.of(anchor)), List.of());

@@ -1,13 +1,9 @@
 /* 文件职责：对无法离线创建的 ServerLevel 边界做窄接线守卫，配合真实文件行为测试。 */
 package net.shiroha233.roadweaver.planning;
 
-import com.sun.source.tree.BinaryTree;
-import com.sun.source.tree.ExpressionTree;
-import com.sun.source.tree.IfTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
-import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.util.JavacTask;
@@ -23,33 +19,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ReadinessPersistenceWiringTest {
     @Test
-    void realServerCompletionCallsTheTestedFinisherInsideTheServerTask() throws Exception {
+    void realTickDrainsCompletedPrewarmsBeforeRefillingLanes() throws Exception {
         MethodTree start = method("startPlanning");
-        var execute = only(calls(start, "execute"));
-        var task = assertInstanceOf(LambdaExpressionTree.class, only(execute.getArguments()));
-        var finish = only(calls(task, "finishPlanning"));
-        assertEquals(List.of("worldState(level)", "key", "entry", "epoch", "failure"),
-                finish.getArguments().subList(0, 5).stream().map(Object::toString).toList());
-        assertEquals(6, finish.getArguments().size());
-        var verification = assertInstanceOf(BinaryTree.class, finish.getArguments().get(5));
-        assertEquals(Tree.Kind.CONDITIONAL_AND, verification.getKind());
-        assertEquals("failure == null", verification.getLeftOperand().toString());
-        assertEquals("regionPlanningDataReady", name(assertInstanceOf(MethodInvocationTree.class, verification.getRightOperand())));
-        // 仅找到调用仍会放过 false && finishPlanning；条件必须直接使用提交结果，才不会短路跳过。
-        var resultGuards = new ArrayList<IfTree>();
-        new TreeScanner<Void, Void>() {
-            @Override public Void visitIf(IfTree branch, Void ignored) {
-                ExpressionTree condition = branch.getCondition();
-                while (condition instanceof ParenthesizedTree wrapped) condition = wrapped.getExpression();
-                if (condition == finish) resultGuards.add(branch);
-                return super.visitIf(branch, ignored);
-            }
-        }.scan(task, null);
-        assertEquals(1, resultGuards.size(), "生产完成条件必须直接使用持久化结果，不允许隐藏短路");
-        assertEquals(1, calls(start, "finishPlanning").size());
-        assertEquals(1, calls(start, "whenComplete").size());
-        assertEquals(0, calls(start, "transition").stream()
-                .filter(call -> call.getArguments().stream().anyMatch(arg -> arg.toString().equals("State.READY"))).count());
+        var chain = only(calls(start, "thenCompose"));
+        var task = assertInstanceOf(LambdaExpressionTree.class, only(chain.getArguments()));
+        var prepare = assertInstanceOf(MethodInvocationTree.class, task.getBody());
+        assertEquals("prepareStreams", name(prepare));
+        assertEquals(1, calls(prepare.getArguments().get(0), "regionPlanningDataReady").size());
+        assertEquals(1, calls(prepare.getArguments().get(1), "prewarmRegionStreamsAsync").size());
+        assertTrue(calls(start, "transition").isEmpty());
+
+        var statements = method("tick").getBody().getStatements();
+        var drain = only(statements.stream().filter(s -> !calls(s, "drainCompleted").isEmpty()).toList());
+        var refill = only(statements.stream().filter(s -> !calls(s, "recommendedCoordinatorLanes").isEmpty()).toList());
+        assertTrue(statements.indexOf(drain) < statements.indexOf(refill));
+        assertEquals(1, calls(drain, "regionPlanningDataReady").size());
+        assertEquals(1, calls(method("drainCompleted"), "markAllReady").size());
     }
 
     @Test

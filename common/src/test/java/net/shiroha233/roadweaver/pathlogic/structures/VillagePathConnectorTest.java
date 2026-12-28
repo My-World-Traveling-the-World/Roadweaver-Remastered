@@ -80,12 +80,12 @@ class VillagePathConnectorTest {
             var accepted = new java.util.concurrent.atomic.AtomicBoolean();
             var connected = VillagePathConnector.connect(original, ROUTE, false, CLEAR,
                     (x, z) -> 68, (x, z) -> Water.dry(), candidate -> {
-                        var protectedCandidate = ProtectedGapEvaluator.retainWallBiomeGaps(candidate, biome);
+                        var protectedCandidate = ProtectedGapEvaluator.retainWallBiomeGaps(candidate, biome, () -> true);
                         assertEquals(1, ConstructionSpanMasks.of(protectedCandidate, 0).protectedGapCount());
                         accepted.set(true);
                         return RoadDataValidator.validateForPublication(protectedCandidate).valid();
                     });
-            var product = ProtectedGapEvaluator.retainWallBiomeGaps(connected, biome);
+            var product = ProtectedGapEvaluator.retainWallBiomeGaps(connected, biome, () -> true);
             assertTrue(accepted.get());
             assertEquals(19, product.roadSegmentList().size());
             int gap = IntStream.range(0, product.roadSegmentList().size())
@@ -94,7 +94,7 @@ class VillagePathConnectorTest {
             assertTrue(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap));
             assertFalse(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap - 1));
             assertFalse(ConstructionSpanMasks.of(product, 0).protectedGapAt(gap + 1));
-            assertSame(product, ProtectedGapEvaluator.retainWallBiomeGaps(product, biome));
+            assertSame(product, ProtectedGapEvaluator.retainWallBiomeGaps(product, biome, () -> true));
             var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, product).getOrThrow();
             var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
             assertTrue(ConstructionSpanMasks.of(reopened, 0).protectedGapAt(gap));

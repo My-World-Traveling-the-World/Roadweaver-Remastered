@@ -13,12 +13,15 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiPredicate;
-import java.util.LinkedHashSet;
+import java.util.function.BooleanSupplier;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 
 
 /** 合并建筑快照与长城群系保护，保留缺口站序并区分需要修复的建筑断口。 */
 public final class ProtectedGapEvaluator {
+    private static final String WALL_BIOME = "wall-biome";
+    private static final String BUILDING = "building-protection";
+
     public static String describePreparedProtection(ServerLevel level, StructureConnection connection,
                                                       List<RoadSegmentPlacement> segments) {
         if (!ConfigService.routeSettings().structureAvoidanceEnabled()) {
@@ -61,21 +64,26 @@ public final class ProtectedGapEvaluator {
     static List<RoadSpan> protectedGapSpans(List<RoadSegmentPlacement> segments,
             PlanningSnapshot snapshot, boolean buildings, BiPredicate<Integer, Integer> wallBiome) {
         if (segments.size() < 2) return List.of();
-        boolean[] collisions = new boolean[segments.size()];
-        String[] reasons = new String[segments.size()];
         var centers = segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList();
-        boolean[] villages = buildings ? snapshot.passThroughVillageGapMask(centers) : new boolean[segments.size()];
+        boolean[] buildingMask = buildings ? snapshot.passThroughVillageGapMask(centers) : null;
+        boolean[] wallMask = new boolean[segments.size()];
         boolean wallHit = false;
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
             if (segment == null) continue;
-            boolean wall = wallBiomeHits(segment, wallBiome);
-            boolean building = buildings && (snapshot.blocksSegmentFootprint(segment) || villages[i]);
-            wallHit |= wall;
-            reasons[i] = wall ? "wall-biome" : building ? "building-protection" : null;
-            collisions[i] = reasons[i] != null;
+            wallMask[i] = wallBiomeHits(segment, wallBiome);
+            wallHit |= wallMask[i];
+            if (buildings) buildingMask[i] |= snapshot.blocksSegmentFootprint(segment);
         }
-        return protectedGapSpans(centers, collisions, reasons, wallHit);
+        // 同站可能既有建筑又有长城。两种依据分别保留，换路肩撤掉墙标记时仍保护建筑。
+        if (!wallHit) return buildings ? protectedGapSpans(centers, buildingMask) : List.of();
+        var wallGaps = protectedGapSpans(centers, wallMask, WALL_BIOME, true);
+        if (!buildings) return wallGaps;
+        var buildingGaps = protectedGapSpans(centers, buildingMask, BUILDING, true);
+        if (buildingGaps.isEmpty()) return wallGaps;
+        var gaps = new ArrayList<>(buildingGaps);
+        gaps.addAll(wallGaps);
+        return List.copyOf(gaps);
     }
 
     private static boolean wallBiomeHits(RoadSegmentPlacement segment, BiPredicate<Integer, Integer> wallBiome) {
@@ -90,19 +98,30 @@ public final class ProtectedGapEvaluator {
         return center != null && wallBiome.test(center.getX(), center.getZ());
     }
 
-    /** 合路、换口和修坡可能改变路幅，发布前按当前几何幂等补齐长城缺口。 */
+    /** 合路、换口和修坡可能改变路幅，发布前以当前路肩精确刷新长城缺口。 */
     public static RoadData retainWallBiomeGaps(RoadData road) {
         if (road == null || !GreatWallRoadGuard.isAvailable()) return road;
-        return retainWallBiomeGaps(road, GreatWallRoadGuard::biomeExcludesRoad);
+        return retainWallBiomeGaps(road, GreatWallRoadGuard::biomeExcludesRoad, GreatWallRoadGuard::canRefreshBiomeGaps);
     }
 
-    static RoadData retainWallBiomeGaps(RoadData road, BiPredicate<Integer, Integer> wallBiome) {
+    static RoadData retainWallBiomeGaps(RoadData road, BiPredicate<Integer, Integer> wallBiome,
+            BooleanSupplier published) {
+        boolean refresh = road.spans().stream().anyMatch(ProtectedGapEvaluator::isWallGap) && published.getAsBoolean();
         var gaps = protectedGapSpans(road.roadSegmentList(), PlanningSnapshot.EMPTY, false, wallBiome);
-        if (gaps.isEmpty() || road.spans().containsAll(gaps)) return road;
-        var spans = new LinkedHashSet<>(road.spans());
-        spans.addAll(gaps);
+        // 扫描期间若遇到停服撤销发布，只补新命中，旧缺口仍能供下次恢复使用。
+        boolean replace = refresh && published.getAsBoolean();
+        if (replace) {
+            if (gaps.equals(road.spans().stream().filter(ProtectedGapEvaluator::isWallGap).toList())) return road;
+        } else if (gaps.isEmpty() || road.spans().containsAll(gaps)) return road;
+        var spans = new ArrayList<>(road.spans());
+        if (replace) spans.removeIf(ProtectedGapEvaluator::isWallGap);
+        for (var gap : gaps) if (replace || !spans.contains(gap)) spans.add(gap);
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), List.copyOf(spans), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+                road.roadSegmentList(), spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static boolean isWallGap(RoadSpan span) {
+        return span.type() == SpanType.PROTECTED_GAP && WALL_BIOME.equals(span.reason());
     }
 
     /** 长城群系内允许断开，建筑局修只比较群系外仍可修复的缺口。 */
@@ -120,11 +139,11 @@ public final class ProtectedGapEvaluator {
     private static boolean[] savedWallGapMask(RoadData road) {
         int size = road.roadSegmentList().size();
         var saved = new boolean[size];
-        if (road.spans().stream().noneMatch(span -> "wall-biome".equals(span.reason()))) return saved;
+        if (road.spans().stream().noneMatch(ProtectedGapEvaluator::isWallGap)) return saved;
         var indices = RoadSpanStationIndex.constructionMatch(
                 road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
         for (var span : road.spans()) {
-            if (!"wall-biome".equals(span.reason())) continue;
+            if (!isWallGap(span)) continue;
             var from = indices.find(span.start());
             var to = indices.find(span.end());
             if (from != null && to != null) java.util.Arrays.fill(saved, Math.min(from, to), Math.max(from, to) + 1, true);
@@ -134,35 +153,27 @@ public final class ProtectedGapEvaluator {
 
     /** 将连续受保护站转换为实际跨度；整路被占用时交回空结果。 */
     static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions) {
-        return protectedGapSpans(centers, collisions, false);
+        return protectedGapSpans(centers, collisions, BUILDING, false);
     }
 
     private static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions,
-                                                   boolean retainWholeGap) {
-        var reasons = new String[collisions.length];
-        for (int i = 0; i < collisions.length; i++) if (collisions[i]) reasons[i] = "building-protection";
-        return protectedGapSpans(centers, collisions, reasons, retainWholeGap);
-    }
-
-    private static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions,
-            String[] reasons, boolean retainWholeGap) {
-        double total = 0;
+            String reason, boolean retainWholeGap) {
+        boolean hasLength = false;
         for (int i = 1; i < centers.size(); i++) {
             var previous = centers.get(i - 1);
             var current = centers.get(i);
-            if (previous != null && current != null) {
-                total += Math.hypot((double) current.getX() - previous.getX(),
-                        (double) current.getZ() - previous.getZ());
+            if (previous != null && current != null
+                    && (previous.getX() != current.getX() || previous.getZ() != current.getZ())) {
+                hasLength = true;
+                break;
             }
         }
-        if (total <= 0.0D) return List.of();
+        if (!hasLength) return List.of();
         List<RoadSpan> result = new ArrayList<>();
         for (int i = 0; i < collisions.length;) {
             if (!collisions[i]) { i++; continue; }
             int start = i;
-            String reason = reasons[i] == null ? "protected-obstacle" : reasons[i];
-            while (i + 1 < collisions.length && collisions[i + 1]
-                    && java.util.Objects.equals(reason, reasons[i + 1] == null ? "protected-obstacle" : reasons[i + 1])) i++;
+            while (i + 1 < collisions.length && collisions[i + 1]) i++;
             int end = i;
             // 建筑整路占用沿用原判据；长城群系覆盖整路时仍须保存完整缺口。
             if (!retainWholeGap && start == 0 && end == collisions.length - 1) return List.of();

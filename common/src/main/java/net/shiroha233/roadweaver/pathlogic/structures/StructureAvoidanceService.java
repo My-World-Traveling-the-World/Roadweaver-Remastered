@@ -124,6 +124,13 @@ public final class StructureAvoidanceService {
                 || StructureAvoidanceCache.shouldAvoidPlanning(pos, horizontalClearance);
     }
 
+    /** 盘山接点同时遵守快照的临时扩宽与边的实际路幅。半径一致时一次查询就能覆盖两者。 */
+    public static boolean shouldAvoidPlanningEndpoint(BlockPos pos, int edgeRadius) {
+        var snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
+        int radius = snapshot == null ? 0 : snapshot.roadRadius();
+        return shouldAvoidPlanning(pos, radius) || radius != edgeRadius && shouldAvoidPlanning(pos, edgeRadius);
+    }
+
     /** 已记录归属映射日志的端点，用于重复日志去重。 */
     static final java.util.Set<String> ENDPOINT_OWNER_LOGGED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
