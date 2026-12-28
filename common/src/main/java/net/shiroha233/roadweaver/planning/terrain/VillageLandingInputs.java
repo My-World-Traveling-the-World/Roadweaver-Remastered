@@ -37,6 +37,8 @@ final class VillageLandingInputs implements VillageInputs {
         return sample(point, source);
     }
 
+    boolean canSurvey() { return batch != null; }
+
     /** 只在完整道路的村口比较中复核粗水口，局部搜索不会触发额外采样。 */
     static Map<BlockPos, CoarseVillageLanding.Column> sampleBanks(List<BlockPos> points) {
         var active = ACTIVE.get();

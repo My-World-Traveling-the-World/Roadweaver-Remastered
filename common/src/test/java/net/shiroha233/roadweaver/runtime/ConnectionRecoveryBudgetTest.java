@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -28,6 +29,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConnectionRecoveryBudgetTest {
     private static final StructureConnection EDGE = new StructureConnection(BlockPos.ZERO, new BlockPos(80, 10, 0));
+
+    @Test @org.junit.jupiter.api.Timeout(5)
+    void stuckExclusiveSignalCannotHoldASnapshotWorkerBeyondTheWallLimit() {
+        boolean previous = RuntimeLoadPolicy.isChunkyExclusiveActive();
+        RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+        try {
+            long frozen = RuntimeLoadPolicy.backgroundTimeNanos();
+            assertThrows(TimeoutException.class, () -> RuntimeLoadPolicy.awaitBackgroundNanos(
+                    new CompletableFuture<>(), 1L, TimeUnit.MILLISECONDS.toNanos(5)));
+            assertEquals(frozen, RuntimeLoadPolicy.backgroundTimeNanos());
+        } finally {
+            RuntimeLoadPolicy.setChunkyExclusiveActive(previous);
+        }
+    }
 
     @Test void endpointDetoursLeaveTimeForTheFirstProfileAndTheLocalWave() {
         var now = new AtomicLong(1_000);

@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 
 /** 每条连接的粗选和精修各结算一次额度，同阶段换口、反向和降步长都沿用余额。 */
 public final class ConnectionRecoveryBudget implements AutoCloseable {
+    private static final LongSupplier BACKGROUND_CLOCK = RuntimeLoadPolicy::backgroundTimeNanos;
+
     public static final class Ledger {
         private final ConcurrentHashMap<PlannedPathKey, Account> coarse = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<PlannedPathKey, Account> fine = new ConcurrentHashMap<>();
@@ -20,7 +22,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         private final long regenerationReserve;
         private final LongSupplier clock;
 
-        public Ledger() { this(configuredNanos(), System::nanoTime); }
+        public Ledger() { this(configuredNanos(), BACKGROUND_CLOCK); }
 
         Ledger(long limitNanos, LongSupplier clock) {
             this.limitNanos = limitNanos;
@@ -95,7 +97,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     /** 普通生成和直接调用也共享同一次调用内的全部粗稿候选。 */
     public static ConnectionRecoveryBudget begin() {
         return CURRENT.get() == null
-                ? new ConnectionRecoveryBudget(new Account(configuredNanos()), System::nanoTime, "standalone", 0L) : null;
+                ? new ConnectionRecoveryBudget(new Account(configuredNanos()), BACKGROUND_CLOCK, "standalone", 0L) : null;
     }
 
     /** 稀疏线和施工中心线的前置绕行共用半份余额。正式纵坡只接过实耗后的余额。 */
@@ -122,7 +124,8 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
     public static long deadlineNanos() {
         var scope = CURRENT.get();
         if (scope == null) return Long.MAX_VALUE;
-        return scope.deadline();
+        long limit = scope.deadline();
+        return scope.clock == BACKGROUND_CLOCK ? RuntimeLoadPolicy.wallDeadlineNanos(limit) : limit;
     }
 
     private synchronized long deadline() {
@@ -149,7 +152,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         return remainingNanos() > 0L;
     }
 
-    /** 当前连接恢复阶段可用的墙钟时间；未进入连接预算时返回无上限。 */
+    /** 当前连接恢复阶段剩余的可运行时间；未进入连接预算时返回无上限。 */
     public static long remainingNanos() {
         var scope = CURRENT.get();
         if (scope == null) return Long.MAX_VALUE;
@@ -157,7 +160,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         return Math.max(0L, scope.deadline() - scope.clock.getAsLong());
     }
 
-    /** 子任务共享父任务的截止时间，只有父作用域结算一次实际墙钟，退出时还原工作线程原上下文。 */
+    /** 子任务共享父任务的截止时间，只有父作用域结算一次可运行时间，退出时还原工作线程原上下文。 */
     public static <T> Supplier<T> propagate(Supplier<T> work) {
         var captured = CURRENT.get();
         if (captured == null) return work;
@@ -198,7 +201,7 @@ public final class ConnectionRecoveryBudget implements AutoCloseable {
         else CURRENT.set(parent);
         if (deadline == Long.MAX_VALUE) return;
         long elapsed = Math.max(0L, clock.getAsLong() - started);
-        // 截止后的必需验收和收尾仍计入墙钟，不能挤占下一阶段尚未启动的恢复时间。
+        // 截止后的必需验收和收尾仍计入实耗，不能挤占下一阶段尚未启动的恢复时间。
         long spent = Math.min(elapsed, deadline - started);
         long remaining = account.remaining.updateAndGet(balance ->
                 balance <= reserved ? balance : Math.max(reserved, balance - spent));

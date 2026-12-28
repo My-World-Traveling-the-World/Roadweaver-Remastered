@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
@@ -19,6 +20,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.RoadTerrainCapture;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +31,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /** 按实际不可施工冲突执行有界精确地形修复。 */
@@ -464,20 +468,27 @@ public final class AccurateGradeRepairPlanner {
                                              BlockPos center, int radius) {
         if (connection == null || center == null) return true;
         TaskFailures.throwIfInterrupted();
-        long recoveryNanos = SearchBudgetPolicy.remainingRecoveryNanos();
-        if (recoveryNanos <= 0L) return false;
+        if (!SearchBudgetPolicy.hasRecoveryTime()) return false;
         int effectiveRadius = SnapshotOrchestrator.clampCircleProbeRadius(Math.max(1, radius));
-        try {
-            java.util.concurrent.CompletableFuture<Void> future =
-                    SnapshotOrchestrator.ensurePlanningSnapshotForCircleAsync(
-                            level, connection, center, effectiveRadius);
-            if (future != null) {
-                // 实际快照按已覆盖区块复用，世界清理或快照淘汰后重新准备。
-                // 结构预测使用独立线程池，有界等待避免道路工作永久阻塞。
+        var future = SnapshotOrchestrator.ensurePlanningSnapshotForCircleAsync(level, connection, center, effectiveRadius);
+        return awaitLocalSnapshot(future, level == null ? null : level.getServer());
+    }
 
-                long waitNanos = Math.min(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()),
-                        SearchBudgetPolicy.remainingRecoveryNanos());
-                future.get(waitNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+    static boolean awaitLocalSnapshot(CompletableFuture<Void> future, MinecraftServer server) {
+        if (future == null) return SearchBudgetPolicy.hasRecoveryTime();
+        long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()),
+                SearchBudgetPolicy.remainingRecoveryNanos());
+        if (waitNanos <= 0L) return false;
+        try {
+            // 同主走廊，服务端线程须泵送回投任务。后台等待只消耗独占之外的连接余额。
+            if (server != null && server.isSameThread() && !future.isDone()) {
+                long deadline = System.nanoTime() + waitNanos;
+                server.managedBlock(() -> future.isDone() || Thread.currentThread().isInterrupted()
+                        || System.nanoTime() >= deadline);
+                TaskFailures.throwIfInterrupted();
+                future.get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } else {
+                RuntimeLoadPolicy.awaitBackgroundNanos(future, waitNanos);
             }
             return SearchBudgetPolicy.hasRecoveryTime();
         } catch (java.util.concurrent.TimeoutException timedOut) {

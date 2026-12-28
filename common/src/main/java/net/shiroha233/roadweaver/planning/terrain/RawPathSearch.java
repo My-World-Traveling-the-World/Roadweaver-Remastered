@@ -39,12 +39,14 @@ import java.util.function.Supplier;
 
 final class RawPathSearch {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final ThreadLocal<double[]> DRAFT_DEFICIT = new ThreadLocal<>();
+    private static final ThreadLocal<DraftScore> DRAFT_SCORE = new ThreadLocal<>();
     private static final ThreadLocal<MissingTerrain> MISSING_TERRAIN = new ThreadLocal<>();
     private RawPathSearch() {}
 
-    record Draft(List<BlockPos> path, double deficit) {
-        boolean needsWiderSearch() { return path == null || deficit > 0.0D; }
+    record Draft(List<BlockPos> path, DraftScore score) {
+        Draft(List<BlockPos> path, double deficit) { this(path, new DraftScore(deficit)); }
+        double deficit() { return score.deficit(); }
+        boolean needsWiderSearch() { return path == null || deficit() > 0.0D; }
     }
 
     @FunctionalInterface
@@ -74,15 +76,14 @@ final class RawPathSearch {
     }
 
     static Draft measure(Supplier<List<BlockPos>> search) {
-        double[] previous = DRAFT_DEFICIT.get();
-        double[] deficit = new double[1];
-        DRAFT_DEFICIT.set(deficit);
+        var previous = DRAFT_SCORE.get();
+        DRAFT_SCORE.set(new DraftScore(0));
         try {
-            return new Draft(search.get(), deficit[0]);
+            return new Draft(search.get(), DRAFT_SCORE.get());
         } finally {
             // 换口要单独衡量候选，返回后外层仍需收到入选草稿的缺口。
-            if (previous == null) DRAFT_DEFICIT.remove();
-            else DRAFT_DEFICIT.set(previous);
+            if (previous == null) DRAFT_SCORE.remove();
+            else DRAFT_SCORE.set(previous);
         }
     }
 
@@ -205,8 +206,8 @@ final class RawPathSearch {
 
     static Runnable captureDraftProfile(StructureConnection connection) {
         var tendency = RouteProfileTendency.get(connection);
-        var measured = DRAFT_DEFICIT.get();
-        double deficit = measured == null ? 0.0D : measured[0];
+        var score = DRAFT_SCORE.get() == null ? new DraftScore(0) : DRAFT_SCORE.get();
+        double deficit = score.deficit();
         if (!Double.isFinite(deficit)) return null;
         if (deficit > 0 && InitialBandSolveReuse.requiresFrontier() && !(missingTerrainProbe() instanceof Frontier)) {
             return null;
@@ -216,8 +217,7 @@ final class RawPathSearch {
         return () -> {
             RouteProfileTendency.set(connection, tendency);
             // 复核可能换工作线程。正亏损也交给当前度量，继续比较扩廊的实际收益。
-            var replay = DRAFT_DEFICIT.get();
-            if (replay != null) replay[0] = deficit;
+            if (DRAFT_SCORE.get() != null) DRAFT_SCORE.set(score);
             // 由复核线程的记录器过滤当前已有瓦片，并沿用这一轮的补采上限。
             restoreMissing(keys);
         };
@@ -284,8 +284,7 @@ final class RawPathSearch {
     }
 
     static List<BlockPos> publishDraft(Draft draft) {
-        double[] measured = DRAFT_DEFICIT.get();
-        if (measured != null) measured[0] = draft.deficit();
+        if (DRAFT_SCORE.get() != null) DRAFT_SCORE.set(draft.score());
         // 零亏损草稿沿用旧的复用条件。只有带亏损的草稿须证明候选比较没有超时。
         if (draft.path() != null && draft.deficit() == 0.0D) {
             InitialBandSolveReuse.allowFeasibleDraftCapture();
@@ -410,8 +409,7 @@ final class RawPathSearch {
                     if (preparedDraft == null) {
                         preparedDraft = new Draft(exportSketch(routeProfile), routeProfile.sketch().gradeDeficit());
                     }
-                    var deficit = DRAFT_DEFICIT.get();
-                    if (deficit != null) deficit[0] = preparedDraft.deficit();
+                    if (DRAFT_SCORE.get() != null) DRAFT_SCORE.set(preparedDraft.score());
                     return preparedDraft.path();
                 }
                 if (!SearchBudgetPolicy.hasRecoveryTime()) {
@@ -904,8 +902,7 @@ final class RawPathSearch {
 
     private static List<BlockPos> exportSketch(CoarseProfile profile) {
         int[] counts = profile.sketch().stationCounts();
-        double[] measured = DRAFT_DEFICIT.get();
-        if (measured != null) measured[0] = profile.sketch().gradeDeficit();
+        if (DRAFT_SCORE.get() != null) DRAFT_SCORE.set(new DraftScore(profile.sketch().gradeDeficit()));
         LOGGER.info("【粗规划走廊草图】 road={} culvert={} shortCrossing={} bridge={} tunnel={} slopeDeficit={} start={} end={}",
                 counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit(),
                 profile.stations().isEmpty() ? null : profile.stations().getFirst(),

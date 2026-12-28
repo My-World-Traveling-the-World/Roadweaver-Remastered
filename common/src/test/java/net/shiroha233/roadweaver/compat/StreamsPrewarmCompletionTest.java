@@ -12,6 +12,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 注入执行器控制完成相对入表的先后，不靠多跑几次碰竞争窗口。 */
 class StreamsPrewarmCompletionTest {
+    @Test void onlyFailedRequiredSessionsPreventReadiness() {
+        var positions = List.of(net.minecraft.core.BlockPos.ZERO);
+        var disabled = StreamsReflowingCompat.openSession(null);
+        var failed = StreamsSamplingFixture.failedSession();
+        assertDoesNotThrow(() -> disabled.prewarmStrict(positions, "无河流"));
+        assertDoesNotThrow(() -> failed.prewarmStrict(List.of(), "空区域"));
+        assertDoesNotThrow(() -> failed.prewarm(positions));
+        for (String scope : List.of("initial-global", "chunky-region-2,3")) {
+            var failure = assertThrows(CompletionException.class, () -> failed.prewarmStrict(positions, scope));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertTrue(failure.getCause().getMessage().contains(scope));
+        }
+    }
+
     @Test void sessionQueriesEachColumnOnceBeforeSchedulingAndRetriesOnTheNextCall() throws Exception {
         var queries = new ArrayList<String>();
         var builds = new AtomicInteger();
@@ -47,12 +61,10 @@ class StreamsPrewarmCompletionTest {
             assertEquals(List.of("1,-2", "-2,1", "1,-2", "-2,1"), queries,
                     "仅对单次输入去重，后续调用仍可复查与重试");
             assertEquals(1, builds.get(), "成功的板块构建继续按原代次共享");
-            var strict = session.getClass().getDeclaredMethod("prewarmStrict", List.class, String.class);
-            strict.setAccessible(true);
             failNext.set(true);
-            var failed = assertThrows(InvocationTargetException.class, () -> strict.invoke(session, positions, "去重回归"));
-            assertInstanceOf(IllegalStateException.class, assertInstanceOf(CompletionException.class, failed.getCause()).getCause());
-            assertDoesNotThrow(() -> strict.invoke(session, positions, "去重回归重试"));
+            var failed = assertThrows(CompletionException.class, () -> session.prewarmStrict(positions, "去重回归"));
+            assertInstanceOf(IllegalStateException.class, failed.getCause());
+            assertDoesNotThrow(() -> session.prewarmStrict(positions, "去重回归重试"));
             assertEquals(7, queries.size(), "失败只查询首列，重试仍完整查询两个不同的列");
             assertEquals(1, builds.get());
         } finally {

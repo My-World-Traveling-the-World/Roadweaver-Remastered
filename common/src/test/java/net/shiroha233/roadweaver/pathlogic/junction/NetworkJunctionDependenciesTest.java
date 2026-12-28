@@ -10,6 +10,28 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NetworkJunctionDependenciesTest {
     @Test
+    void oneDonorChangeIndexesOnlyTheSurfacesUsedAcrossAllBranches() {
+        var donor = road(0, 1, 2, false);
+        var changed = new ConstructionGapReport(donor, List.of(4, 5)).mergeInto(donor);
+        var backup = road(0, 3, 4, false);
+        var partial = new ConstructionGapReport(backup, List.of(5)).mergeInto(backup);
+        var roads = List.of(changed, partial);
+        var check = new NetworkJunctionDependencies.ReuseSupport(donor, changed, roads);
+        for (int i = 0; i < 32; i++) {
+            assertTrue(check.lostStations(road(0, 10 + i, 50 + i, false)).isEmpty());
+        }
+        assertEquals(0, check.indexedRoads());
+        for (int i = 0; i < 32; i++) {
+            var branch = road(0, 100 + i, 200 + i, true);
+            assertEquals(List.of(5), check.lostStations(branch));
+        }
+        assertEquals(3, check.indexedRoads(), "每个冻结版本只展开一次，跨支路复用");
+        var branch = road(0, 300, 301, true);
+        assertTrue(NetworkJunctionDependencies.reuseStationsLosingSupport(
+                donor, changed, branch, List.of(changed, backup)).isEmpty(), "下次提交重新核对备用路面");
+    }
+
+    @Test
     void aBorrowedMiddleIsNotAPhysicallyBuiltDonorSurface() {
         assertFalse(NetworkJunctionDependencies.supports(road(0, 1, 2, true), road(0, 3, 4, true)));
     }

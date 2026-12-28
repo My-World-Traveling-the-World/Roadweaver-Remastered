@@ -16,14 +16,19 @@ import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.junit.jupiter.api.BeforeAll;
@@ -77,6 +82,62 @@ class ShorelineRouteTest {
             var missing = cache.inPass(true, null, null, () -> field.review().compare(original,
                     (a, b, terrain, grid) -> List.of(), probes -> Map.of()));
             assertSame(original, missing, "缺少本轮地形证据时旧折线不得直接通过");
+        }
+    }
+
+    @Test void aBuildingFarBeyondTheShoreDoesNotDiscardTheDryBankOrTheOriginalBridge() {
+        var field = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 14);
+        var bridge = field.draft();
+        var edge = new StructureConnection(bridge.getFirst(), bridge.getLast());
+        var settings = ConfigService.get().snapshot();
+        settings.planning().setCoarseHeightAwareEnabled(false);
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        var inputs = new VillageLandingInputs(point -> CoarseSurfacePreferenceTest.dry(65), field::columns);
+        var building = FootprintStructureFixture.snapshot(bridge.getLast());
+        try (var ignored = ConfigService.useRouteSettings(settings)) {
+            var search = new VillageLandingSearch(null, edge, settings.pathfindingCost().withPathGridStep(4),
+                    null, field, 4, (a, b, width, level, cache, terrain, config) -> PathResult.raw(
+                            a.equals(bridge.getFirst()) ? bridge : search(a, b, terrain, 4)),
+                    StreamsReflowingCompat.openSession(null), inputs);
+            var selected = FootprintStructureFixture.withSnapshot(building, () -> RawPathSearch.measure(
+                    () -> search.find(bridge.getFirst(), bridge.getLast(), null, null, inputs::sample, checkpoint, false)));
+            assertTrue(selected.score().blocked(), "远端建筑仍须交给精修处理");
+            assertTrue(selected.score().surveyedBank());
+            assertTrue(selected.path().stream().noneMatch(p -> field.isColumnWater(p.getX(), p.getZ())));
+            assertEquals(bridge, PlannedRoute.alternativesOf(selected.path()).getFirst());
+            var saved = checkpoint.seal().result();
+            assertEquals(selected, saved);
+            assertEquals(bridge, PlannedRoute.alternativesOf(saved.path()).getFirst());
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
+    }
+
+    @Test void widerCorridorAndTimeoutCompareTheChosenBankAgainstOtherVillageEntrances() {
+        var bridge = RIVER.draft();
+        var bank = (PlannedRoute) new PlannedRoute(List.of(bridge.getFirst(), new BlockPos(0, 65, 56),
+                bridge.getLast()), java.util.Collections.nCopies(3, PlannedRoute.Mode.ROAD)).withAlternatives(List.of(bridge));
+        var prior = new PlannedRoute(List.of(bridge.getFirst(), new BlockPos(0, 65, -4), bridge.getLast()),
+                List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.BRIDGE, PlannedRoute.Mode.ROAD));
+        for (boolean blocked : List.of(true, false)) {
+            var first = new RawPathSearch.Draft(prior, new DraftScore(2.5, blocked, 320, false));
+            var dry = new RawPathSearch.Draft(bank, new DraftScore(2.5, blocked, 0, true));
+            var chosen = CoarseCorridorPlanningAdapter.chooseWider(first, dry);
+            assertEquals(bank, chosen.path());
+            assertEquals(List.of(bridge, prior), PlannedRoute.alternativesOf(chosen.path()));
+            assertSame(chosen, CoarseCorridorPlanningAdapter.chooseWider(chosen, first));
+            var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+            checkpoint.offer(first, RouteProfileTendency.Tendency.TUNNEL_FIRST);
+            checkpoint.offer(dry, RouteProfileTendency.Tendency.BRIDGE_FIRST, true);
+            // 正式交接会再次提交沿岸稿，超时前保留的其他入口也应随稿交接。
+            checkpoint.offer(dry, RouteProfileTendency.Tendency.BRIDGE_FIRST, true);
+            checkpoint.offer(first, RouteProfileTendency.Tendency.TUNNEL_FIRST, true);
+            var handoff = checkpoint.seal();
+            assertEquals(chosen, handoff.result());
+            assertEquals(List.of(bridge, prior), PlannedRoute.alternativesOf(handoff.result().path()));
+            assertEquals(RouteProfileTendency.Tendency.BRIDGE_FIRST, handoff.tendency());
+            var other = new RawPathSearch.Draft(prior, new DraftScore(1, !blocked, 100, false));
+            assertSame(blocked ? other : dry, CoarseCorridorPlanningAdapter.chooseWider(dry, other));
         }
     }
 

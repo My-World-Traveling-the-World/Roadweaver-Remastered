@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 
 /** 候选偏好与真实硬约束分开传递，不能通过草稿高度隐式授予整格坡许可。 */
@@ -57,10 +58,9 @@ public final class ProfileCandidateScope {
 
         /** 采样、跨度提取和首稿求坡可能比整个恢复窗口还慢。只在首次局修检查时启动候选计时。 */
         private long deadline() {
-            if (firstDeadline == Long.MAX_VALUE && windowNanos > 0) {
-                firstDeadline = System.nanoTime() + windowNanos;
-            }
-            return firstDeadline;
+            if (windowNanos == 0) return firstDeadline;
+            if (firstDeadline == Long.MAX_VALUE) firstDeadline = RuntimeLoadPolicy.backgroundTimeNanos() + windowNanos;
+            return RuntimeLoadPolicy.wallDeadlineNanos(firstDeadline);
         }
     }
     record FailedProfile(ProfileFailureSnapshot snapshot, List<RoadSpan> spans) {}

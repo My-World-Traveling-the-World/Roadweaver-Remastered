@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-28：局修圆窗和纵坡候选复用 RuntimeLoadPolicy 的后台时钟，独占后将剩余额度换回局搜的墙钟期限。
 # 2026-12-28：结构快照按后台执行时钟等待，沿岸复核从当前求解波次读取已选陆路。两处均复用已有的单向依赖。
 # 2026-12-28：结构瓦片共用计算时由 ThreadPoolManager 校验世界代次，TaskFailures 传播等待中断和致命异常。沿用 pathlogic 到 runtime 和 util 的依赖方向。
 # 2026-12-27：入口交还只回收地形缓存，移除运行期对兼容层的清理调用。纵坡恢复共用坡限、超时及中断分类。
@@ -121,7 +122,7 @@ pathlogic -> generation 19
 pathlogic -> pathfinding 97
 pathlogic -> persistence 22
 pathlogic -> planning 32
-pathlogic -> runtime 30
+pathlogic -> runtime 31
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
@@ -152,7 +153,7 @@ planning -> pathlogic 69
 planning -> persistence 19
 planning -> pipeline 2
 planning -> route 2
-planning -> runtime 32
+planning -> runtime 33
 planning -> search 1
 planning -> solverbridge 13
 planning -> topology 2

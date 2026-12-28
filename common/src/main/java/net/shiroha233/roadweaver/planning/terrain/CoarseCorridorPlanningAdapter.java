@@ -295,18 +295,18 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             return expansionBase != null && !ConnectionRecoveryBudget.hasTime();
         }
 
-        void offerLanding(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency, boolean blocked) {
-            if (expansionBase == null || !blocked) offer(draft, tendency);
-        }
-
         /** 扩廊只比完一部分入口就收口时，改善后的主稿仍携带首轮备选，供精修失败后换口。 */
         RawPathSearch.Draft retainFirstChoices(RawPathSearch.Draft wider) {
-            if (expansionBase == null || !(wider.path() instanceof PlannedRoute route)) return wider;
+            return retainChoices(wider, expansionBase);
+        }
+
+        static RawPathSearch.Draft retainChoices(RawPathSearch.Draft wider, List<BlockPos> first) {
+            if (!(first instanceof PlannedRoute base) || !(wider.path() instanceof PlannedRoute route)) return wider;
             var choices = new LinkedHashSet<>(PlannedRoute.alternativesOf(route));
-            choices.add(expansionBase);
-            choices.addAll(PlannedRoute.alternativesOf(expansionBase));
+            choices.add(base);
+            choices.addAll(PlannedRoute.alternativesOf(base));
             choices.remove(route);
-            return new RawPathSearch.Draft(route.withAlternatives(List.copyOf(choices)), wider.deficit());
+            return new RawPathSearch.Draft(route.withAlternatives(List.copyOf(choices)), wider.score());
         }
 
         void offer(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency) {
@@ -316,15 +316,21 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         synchronized void offer(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency, boolean selected) {
             // 村口草稿已经是不可变 PlannedRoute。只递交整条草稿，避免并发复制时拆掉施工模式。
             if (sealed || Thread.currentThread().isInterrupted() || draft.path() == null
+                    || expansionBase != null && draft.score().blocked()
                     || draft.path().size() < 2 || !Double.isFinite(draft.deficit())) return;
             if (best != null) {
                 var previous = best.result();
-                if (draft.deficit() > previous.deficit()) return;
-                // 绕岸稿沿用原路的纵坡缺额。等分时只接受已选定、仍携带原路的交接稿。
-                if (draft.deficit() == previous.deficit()) {
+                int comparison = draft.score().compare(previous.score());
+                if (comparison > 0) return;
+                // 保护、纵坡和涉水代价都相同时，只接受带着原稿的最终交接。
+                if (comparison == 0) {
                     if (!selected) return;
                     if (!draft.path().equals(previous.path())
                             && !PlannedRoute.alternativesOf(draft.path()).contains(previous.path())) return;
+                }
+                if (draft.score().surveyedBank() && previous.score().blocked() == draft.score().blocked()
+                        && draft.path() != previous.path()) {
+                    draft = retainChoices(draft, previous.path());
                 }
             }
             best = new RouteProfileTendency.Draft<>(draft, tendency);
@@ -496,15 +502,26 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             var extended = request.pathfinding().forCoarseRetry(terrain.step(), gridStep, searchPadding);
             var wider = RawPathSearch.measure(() ->
                     RawPathSearch.find(request.level(), edge, extended, cache, terrain, 0, null, checkpoint));
-            boolean accepted = wider.path() != null && (first.path() == null || wider.deficit() < first.deficit());
+            var chosen = chooseWider(first, wider);
+            boolean accepted = chosen != first;
             LOGGER.info("【粗规划扩大走廊】 [ROAD-COARSE-RETRY] from={} to={} firstHasPath={} initialDeficit={} "
                             + "expandedDeficit={} accepted={} frontierTiles={} sampling={} gridStep={} searchPadding={} elapsedMs={} diameterDisk=true",
                     edge.from(), edge.to(), first.path() != null, first.deficit(), wider.deficit(), accepted,
                     frontierTiles, sampling, gridStep, searchPadding, elapsedMillis(started));
-            if (accepted) return checkpoint == null ? wider : checkpoint.retainFirstChoices(wider);
+            if (accepted) return chosen;
             RouteProfileTendency.set(edge, tendency);
             return first;
         }
+    }
+
+    /** 复用首稿、补片重搜和整幅扩廊都以实际选中的村口质量比较，远端同样受阻时仍保留已验陆路。 */
+    static RawPathSearch.Draft chooseWider(RawPathSearch.Draft first, RawPathSearch.Draft wider) {
+        if (wider.path() == null) return first;
+        if (first.path() == null) return wider;
+        if (!Double.isFinite(wider.deficit())) return first;
+        if (wider.score().compare(first.score()) >= 0) return first;
+        if (first.score().blocked() && !wider.score().blocked()) return wider;
+        return DraftCheckpoint.retainChoices(wider, first.path());
     }
 
     /** 细化至少保留首轮粗网格范围，附近逐格仍不通才回到已采的远端走廊。 */

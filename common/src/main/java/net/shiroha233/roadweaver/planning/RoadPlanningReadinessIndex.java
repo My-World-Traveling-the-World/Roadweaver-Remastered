@@ -360,7 +360,7 @@ public final class RoadPlanningReadinessIndex {
     /** 准备当前区域所需的Streams河流数据。 */
     private static CompletableFuture<Void> prewarmRegionStreamsAsync(
             ServerLevel level, RegionKey region) {
-        if (!StreamsReflowingCompat.isAvailable()) return CompletableFuture.completedFuture(null);
+        if (!StreamsReflowingCompat.requiresPrewarm()) return CompletableFuture.completedFuture(null);
         List<BlockPos> positions = new ArrayList<>();
         var seen = new LongOpenHashSet();
         // 已结案的连接也可能保留穿过本区域的草稿，河流预热仍按完整表取路径。

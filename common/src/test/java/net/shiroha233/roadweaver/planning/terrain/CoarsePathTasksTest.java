@@ -434,6 +434,56 @@ class CoarsePathTasksTest {
         assertThrows(TimeoutException.class, () -> RuntimeLoadPolicy.awaitBackground(new CompletableFuture<>(), 0));
     }
 
+    @Test
+    void localCircleWaitAndReopenedConnectionKeepTheirBalanceDuringExclusiveChunky() {
+        var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        var ledger = new ConnectionRecoveryBudget.Ledger();
+        RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+        long balance;
+        try (var window = ledger.open(edge)) {
+            balance = ConnectionRecoveryBudget.remainingNanos();
+            var polls = new AtomicInteger();
+            var snapshot = new CompletableFuture<Void>() {
+                @Override public Void get(long timeout, TimeUnit unit) throws TimeoutException {
+                    assertTrue(unit.toMillis(timeout) <= 250);
+                    if (polls.getAndIncrement() == 0) throw new TimeoutException("独占期间的短轮询");
+                    return null;
+                }
+            };
+            assertTrue(AccurateGradeRepairPlanner.awaitLocalSnapshot(snapshot, null));
+            assertEquals(2, polls.get());
+            assertEquals(balance, ConnectionRecoveryBudget.remainingNanos());
+            assertEquals(balance, ConnectionRecoveryBudget.tileWaitNanos());
+        }
+        try (var retry = ledger.open(edge)) {
+            assertEquals(balance, ConnectionRecoveryBudget.remainingNanos());
+            RuntimeLoadPolicy.setChunkyExclusiveActive(false);
+            RuntimeLoadPolicy.setChunkyPreflightActive(true);
+            assertTrue(ConnectionRecoveryBudget.remainingNanos() < balance);
+            assertTrue(ConnectionRecoveryBudget.deadlineNanos() > System.nanoTime());
+        }
+    }
+
+    @Test
+    void localCircleStopsOnWorldShutdownAndPropagatesSnapshotFailures() {
+        var pending = new CompletableFuture<Void>();
+        RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+        net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStopping();
+        try {
+            assertThrows(CancellationException.class, () -> AccurateGradeRepairPlanner.awaitLocalSnapshot(pending, null));
+            assertTrue(pending.isCancelled());
+        } finally {
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+        }
+        var failure = new IllegalStateException("快照失败");
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> AccurateGradeRepairPlanner
+                .awaitLocalSnapshot(CompletableFuture.failedFuture(failure), null)));
+        Thread.currentThread().interrupt();
+        assertThrows(CancellationException.class, () -> AccurateGradeRepairPlanner.awaitLocalSnapshot(
+                new CompletableFuture<>(), null));
+        assertTrue(Thread.interrupted());
+    }
+
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void aRealSnapshotWaitTimeoutOnlyFailsItsOwnRoute(boolean parallel) {
         var snapshot = new CompletableFuture<Void>() {

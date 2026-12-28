@@ -354,7 +354,6 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
     }
 
     private PlannedRoute splice(PlannedRoute path, Window window, PlannedRoute local) {
-        if (RawPathSearch.hasCoarseStructureConflict(local)) return null;
         var positions = new ArrayList<BlockPos>();
         var modes = new ArrayList<PlannedRoute.Mode>();
         for (int i = 0; i < path.size(); i++) {
@@ -368,6 +367,8 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
             i = window.last() - 1;
         }
         int last = window.first() + local.size() - 1;
+        // 实际拼接沿用原稿两端的高度，按交接后的窗口核对建筑，远端冲突仍由整路处理。
+        if (RawPathSearch.hasCoarseStructureConflict(positions.subList(window.first(), last + 1))) return null;
         if (CoarseClimbSplice.overlapsRetainedRoad(positions, window.first(), last, width,
                 CoarseHeightAwarePlanner.foldClearance())) return null;
         return new PlannedRoute(positions, modes);

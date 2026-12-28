@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -140,12 +141,13 @@ public final class RoadPlanConsistencyService {
                 withWindows.add(span);
             }
             if (retained.size() == road.spans().size()) return road;
-            var candidate = reconnect(road, retained, supports, singles, verify);
+            var checks = new ProfileChecks(supports, verify);
+            var candidate = reconnect(road, retained, singles, checks);
             // 整幅冲突会留下多站窗口。窗口仍相撞时仅重试独立断点，避免每个断点各扫一次整路。
             if (candidate == null && retained.size() < withWindows.size() && withWindows.size() < road.spans().size()) {
-                retained = withWindows;
-                candidate = reconnect(road, retained, supports, singles, verify);
+                candidate = reconnect(road, withWindows, singles, checks);
             }
+            if (candidate == null) candidate = checks.recoverGroups();
             if (candidate == null) return road;
             long restored = road.spans().stream().filter(RoadPlanConsistencyService::profileGap).count()
                     - candidate.spans().stream().filter(RoadPlanConsistencyService::profileGap).count();
@@ -160,12 +162,11 @@ public final class RoadPlanConsistencyService {
         }
     }
 
-    private static RoadData reconnect(RoadData road, List<RoadSpan> spans, Function<RoadData, List<RoadSpan>> supports,
-            BitSet singles, Predicate<RoadData> verify) {
+    private static RoadData reconnect(RoadData road, List<RoadSpan> spans, BitSet singles, ProfileChecks checks) {
         var open = withSpans(road, spans);
-        var candidate = withSpans(open, supports.apply(open));
+        var candidate = checks.supported(open);
         var validation = RoadDataValidator.validateForPublication(candidate);
-        if (validation.valid()) return verify.test(candidate) ? candidate : null;
+        if (validation.valid()) return checks.accept(open, candidate, singles);
         if (singles.isEmpty() || !"full-width-clearance-conflict".equals(validation.reason())) return null;
         // 独立断点已接平时，只退回复验仍相撞的原停铺站。重新展开短跨后再验完整路幅。
         var turns = new ArrayList<RoadDataValidator.FootprintClash>();
@@ -176,35 +177,103 @@ public final class RoadPlanConsistencyService {
         var adjusted = RoadDataValidator.shiftTurnSteps(candidate, turns);
         if (adjusted != candidate) {
             var shifted = withSpans(adjusted, spans);
-            var rebuilt = withSpans(shifted, supports.apply(shifted));
+            var rebuilt = checks.supported(shifted);
             var check = RoadDataValidator.validateForPublication(rebuilt);
             if (check.valid()) {
-                if (verify.test(rebuilt)) return rebuilt;
+                var repaired = checks.accept(shifted, rebuilt, singles);
+                if (repaired != null) return repaired;
             } else if (blocked.cardinality() > 1 && "full-width-clearance-conflict".equals(check.reason())) {
                 // 多个折返共用一次移阶。只退回移阶后仍冲突的原断点，避免一处险弯连带撤销其余接坡。
                 var remaining = RoadDataValidator.footprintGapStations(rebuilt, SegmentPaver.pavementMode(rebuilt), singles);
                 if (!remaining.isEmpty() && remaining.cardinality() < blocked.cardinality()
                         && remaining.stream().allMatch(blocked::get)) {
-                    var repaired = reconnectSubset(shifted, remaining, supports, verify);
+                    var repaired = checks.reconnectSubset(shifted, remaining, singles);
                     if (repaired != null) return repaired;
                 }
             }
         }
         if (spans.size() + blocked.cardinality() == road.spans().size()) return null;
-        return reconnectSubset(open, blocked, supports, verify);
+        return checks.reconnectSubset(open, blocked, singles);
     }
 
-    /** 回填待停铺站后重新按当前高程展开短跨，避免沿用跨过缺口的临时承托。 */
-    private static RoadData reconnectSubset(RoadData road, BitSet blocked, Function<RoadData, List<RoadSpan>> supports,
-                                            Predicate<RoadData> verify) {
+    /** 末次整幅几何已通过，挖填、水或保护却未通过时，保留展开临时承托之前的版本供分组复验。 */
+    private static final class ProfileChecks {
+        private final Function<RoadData, List<RoadSpan>> supports;
+        private final Predicate<RoadData> verify;
+        private RoadData failed;
+        private BitSet retry;
+
+        ProfileChecks(Function<RoadData, List<RoadSpan>> supports, Predicate<RoadData> verify) {
+            this.supports = supports;
+            this.verify = verify;
+        }
+
+        RoadData supported(RoadData open) {
+            return withSpans(open, supports.apply(open));
+        }
+
+        RoadData accept(RoadData open, RoadData candidate, BitSet singles) {
+            if (verify.test(candidate)) return candidate;
+            if (singles.cardinality() > 1) {
+                failed = open;
+                retry = singles;
+            }
+            return null;
+        }
+
+        RoadData reconnectSubset(RoadData road, BitSet blocked, BitSet singles) {
+            var open = withProfileGaps(road, blocked);
+            var candidate = supported(open);
+            if (!RoadDataValidator.validateForPublication(candidate).valid()) return null;
+            var remaining = (BitSet) singles.clone();
+            remaining.andNot(blocked);
+            return accept(open, candidate, remaining);
+        }
+
+        /** 先试整组，只拆失败组。后续候选连同已接回的站一起终验，最多再查十二次，限制长路最坏开销。 */
+        RoadData recoverGroups() {
+            if (failed == null) return null;
+            var groups = new ArrayDeque<BitSet>();
+            split(retry, groups);
+            var pending = retry;
+            RoadData best = null;
+            for (int attempt = 0; attempt < 12 && !groups.isEmpty(); attempt++) {
+                TaskFailures.throwIfInterrupted();
+                var group = groups.removeFirst();
+                var blocked = (BitSet) pending.clone();
+                blocked.andNot(group);
+                if (!blocked.isEmpty()) {
+                    var candidate = supported(withProfileGaps(failed, blocked));
+                    if (RoadDataValidator.validateForPublication(candidate).valid() && verify.test(candidate)) {
+                        best = candidate;
+                        pending = blocked;
+                        continue;
+                    }
+                }
+                // 全开稿在进入该方法前已经失败，最后一组直接拆小。
+                if (group.cardinality() > 1) split(group, groups);
+            }
+            return best;
+        }
+
+        private static void split(BitSet group, ArrayDeque<BitSet> groups) {
+            var first = (BitSet) group.clone();
+            int middle = group.stream().skip(group.cardinality() / 2).findFirst().orElseThrow();
+            first.clear(middle, group.length());
+            var second = (BitSet) group.clone();
+            second.andNot(first);
+            groups.addLast(first);
+            groups.addLast(second);
+        }
+    }
+
+    private static RoadData withProfileGaps(RoadData road, BitSet blocked) {
         var partial = new ArrayList<>(road.spans());
         for (int i = blocked.nextSetBit(0); i >= 0; i = blocked.nextSetBit(i + 1)) {
             var center = road.roadSegmentList().get(i).middlePos();
             partial.add(new RoadSpan(center, center, SpanType.PROTECTED_GAP, "profile-conflict"));
         }
-        var open = withSpans(road, partial);
-        var candidate = withSpans(open, supports.apply(open));
-        return RoadDataValidator.validateForPublication(candidate).valid() && verify.test(candidate) ? candidate : null;
+        return withSpans(road, partial);
     }
 
     private static boolean profileGap(RoadSpan span) {

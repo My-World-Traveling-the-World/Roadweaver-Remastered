@@ -283,24 +283,46 @@ public final class RuntimeLoadPolicy {
 
     /** 粗搜和物理排队共享这只钟，选区预检照常计时，正式独占期间暂停。
      * 任务可能在移交前已启动，也可能在归还后才开始等待它。 */
-    static synchronized long backgroundTimeNanos() {
+    public static synchronized long backgroundTimeNanos() {
         return (chunkyExclusiveActive ? exclusiveStartedNanos : System.nanoTime()) - exclusiveElapsedNanos;
+    }
+
+    /** 局搜使用 System.nanoTime 比较绝对期限，独占结束后须将剩余可用时间换回同一时基。 */
+    public static synchronized long wallDeadlineNanos(long backgroundDeadline) {
+        if (backgroundDeadline == Long.MAX_VALUE) return Long.MAX_VALUE;
+        long paused = exclusiveElapsedNanos + (chunkyExclusiveActive ? System.nanoTime() - exclusiveStartedNanos : 0L);
+        return backgroundDeadline + paused;
     }
 
     /** 后台工作线程已向 Chunky 让路时暂停计费，仍定期响应关服和换档。 */
     public static <T> T awaitBackground(CompletableFuture<T> future, long budgetMs)
             throws InterruptedException, ExecutionException, TimeoutException {
+        return awaitBackgroundNanos(future, TimeUnit.MILLISECONDS.toNanos(budgetMs));
+    }
+
+    /** 快照共用后台时钟。即使独占信号和服务端看门狗同时停滞，单份快照至多等待两小时。 */
+    public static <T> T awaitBackgroundNanos(CompletableFuture<T> future, long budgetNanos)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        return awaitBackgroundNanos(future, budgetNanos, TimeUnit.HOURS.toNanos(2));
+    }
+
+    static <T> T awaitBackgroundNanos(CompletableFuture<T> future, long budgetNanos, long wallLimitNanos)
+            throws InterruptedException, ExecutionException, TimeoutException {
         long epoch = ThreadPoolManager.currentEpoch();
-        long end = backgroundTimeNanos() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        long end = backgroundTimeNanos() + budgetNanos;
+        long wallEnd = System.nanoTime() + wallLimitNanos;
         while (!future.isDone()) {
             if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch)) {
                 future.cancel(true);
                 throw new CancellationException("世界已关闭，取消后台等待");
             }
-            long remaining = end - backgroundTimeNanos();
-            if (remaining <= 0) throw new TimeoutException();
+            long active = end - backgroundTimeNanos();
+            long wall = wallEnd - System.nanoTime();
+            if (active <= 0 || wall <= 0) throw new TimeoutException();
             try {
-                return future.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS);
+                // 余额接近零时独占期仍应休眠，避免在被冻结的最后几纳秒循环轮询。
+                long slice = chunkyExclusiveActive ? Math.max(active, TimeUnit.MILLISECONDS.toNanos(10)) : active;
+                return future.get(Math.min(wall, Math.min(slice, TimeUnit.MILLISECONDS.toNanos(250))), TimeUnit.NANOSECONDS);
             } catch (TimeoutException pending) {
                 // 只扣除当前世界可用的执行时间。
             }

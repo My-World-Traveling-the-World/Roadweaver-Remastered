@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -143,32 +144,52 @@ public final class NetworkJunctionDependencies {
         return List.copyOf(affected);
     }
 
-    /** 返回主路更新后确实失去所有实体供体的借道站，保留仍由另一条路面支撑的站。 */
     public static List<Integer> reuseStationsLosingSupport(RoadData before, RoadData after,
                                                             RoadData branch, Collection<RoadData> roads) {
-        if (before == null || branch == null) return List.of();
-        var previous = surface(before);
-        var replacement = after == null ? Map.<Long, Set<Integer>>of() : surface(after);
-        var otherSurfaces = new java.util.IdentityHashMap<RoadData, Map<Long, Set<Integer>>>();
-        var mask = ConstructionSpanMasks.of(branch, 0);
-        var lost = new ArrayList<Integer>();
-        for (int station = 0; station < mask.size(); station++) {
-            if (!mask.networkReuseAt(station) || mask.protectedGapAt(station)
-                    || !matches(previous, branch, mask, station)) continue;
-            boolean supported = matches(replacement, branch, mask, station);
-            if (!supported) {
+        return new ReuseSupport(before, after, roads).lostStations(branch);
+    }
+
+    /** 一次供体变更中的支路共用实体路面。下一次级联使用新的供体集合，旧索引随本次检查释放。 */
+    public static final class ReuseSupport {
+        private final RoadData before;
+        private final RoadData after;
+        private final Collection<RoadData> roads;
+        private final IdentityHashMap<RoadData, Map<Long, Set<Integer>>> surfaces = new IdentityHashMap<>();
+
+        public ReuseSupport(RoadData before, RoadData after, Collection<RoadData> roads) {
+            this.before = before;
+            this.after = after;
+            this.roads = roads;
+        }
+
+        public int indexedRoads() { return surfaces.size(); }
+
+        private Map<Long, Set<Integer>> columns(RoadData road) {
+            return surfaces.computeIfAbsent(road, NetworkJunctionDependencies::surface);
+        }
+
+        /** 返回主路更新后确实失去所有实体供体的借道站，保留仍由另一条路面支撑的站。 */
+        public List<Integer> lostStations(RoadData branch) {
+            if (before == null || branch == null) return List.of();
+            var mask = ConstructionSpanMasks.of(branch, 0);
+            if (mask.networkReuseCount() == 0) return List.of();
+            var lost = new ArrayList<Integer>();
+            for (int station = 0; station < mask.size(); station++) {
+                if (!mask.networkReuseAt(station) || mask.protectedGapAt(station)
+                        || !matches(columns(before), branch, mask, station)
+                        || after != null && matches(columns(after), branch, mask, station)) continue;
+                boolean supported = false;
                 for (RoadData other : roads) {
                     if (other == before || other == after || other == branch) continue;
-                    if (matches(otherSurfaces.computeIfAbsent(other, NetworkJunctionDependencies::surface),
-                            branch, mask, station)) {
+                    if (matches(columns(other), branch, mask, station)) {
                         supported = true;
                         break;
                     }
                 }
+                if (!supported) lost.add(station);
             }
-            if (!supported) lost.add(station);
+            return List.copyOf(lost);
         }
-        return List.copyOf(lost);
     }
 
     /** 只给失去共桥借道支撑的站叠加本地缺口，其它路段继续施工。 */

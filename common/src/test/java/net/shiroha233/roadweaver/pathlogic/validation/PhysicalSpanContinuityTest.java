@@ -70,6 +70,67 @@ class PhysicalSpanContinuityTest {
     }
 
     @Test
+    void aPhysicalRejectionKeepsOnlyItsOwnSingleStationsAndRebuildsTheShortCrossing() {
+        var singles = List.of(1, 3, 5, 7, 9).stream().map(i -> new RoadSpan(centers.get(i), centers.get(i),
+                SpanType.PROTECTED_GAP, "profile-conflict")).toList();
+        var protectedRoad = new RoadSpan(centers.get(0), centers.get(0), SpanType.PROTECTED_GAP, "building-protection");
+        var wall = new RoadSpan(centers.get(8), centers.get(8), SpanType.PROTECTED_GAP, "wall-biome");
+        var spans = new ArrayList<>(List.of(protectedRoad, wall));
+        spans.addAll(singles);
+        var original = road(spans);
+        var crossing = span(4, 6, SpanType.ROAD_CROSSING);
+        for (var blocked : List.of(List.of(singles.get(0)), List.of(singles.get(1), singles.get(3)),
+                List.of(singles.get(2), singles.get(4)))) {
+            var result = RoadPlanConsistencyService.restoreConnectedProfiles(original, open -> {
+                assertFalse(open.spans().contains(crossing), "短跨按本次实际开放的站序生成");
+                var supported = new ArrayList<>(open.spans());
+                if (!supported.contains(singles.get(2))) supported.add(crossing);
+                return supported;
+            }, candidate -> {
+                assertTrue(candidate.spans().containsAll(List.of(protectedRoad, wall)));
+                return candidate.spans().containsAll(blocked);
+            });
+            var expected = new ArrayList<>(List.of(protectedRoad, wall));
+            expected.addAll(blocked);
+            if (!blocked.contains(singles.get(2))) expected.add(crossing);
+            assertEquals(expected, result.spans());
+            assertTrue(RoadDataValidator.validateForPublication(result).valid());
+        }
+    }
+
+    @Test
+    void singlePhysicalFailureAmongSixtyFourSitesNeedsOnlyBoundedGroupChecks() {
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        var gaps = new ArrayList<RoadSpan>();
+        for (int i = 0; i < 257; i++) {
+            var point = new BlockPos(i, 64, 0);
+            segments.add(new RoadSegmentPlacement(point, List.of(point)));
+            if (i % 4 == 2) gaps.add(new RoadSpan(point, point, SpanType.PROTECTED_GAP, "profile-conflict"));
+        }
+        var input = new RoadData(3, 0, List.of(), List.of(), segments, gaps,
+                Collections.nCopies(segments.size(), 64), 1, 2);
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var failed = gaps.get(43);
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, candidate -> {
+            attempts.incrementAndGet();
+            return candidate.spans();
+        }, candidate -> candidate.spans().contains(failed));
+        assertEquals(List.of(failed), result.spans());
+        assertTrue(attempts.get() <= 13);
+        attempts.set(0);
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> {
+            attempts.incrementAndGet();
+            return false;
+        }));
+        assertTrue(attempts.get() <= 13);
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> {
+                    if (candidate.spans().isEmpty()) return false;
+                    throw new java.util.concurrent.CancellationException();
+                }));
+    }
+
+    @Test
     void shortTurnMovesOneStepAndRechecksSupportsAndProtectionBeforeReopening() {
         var gap = new RoadSpan(centers.get(7), centers.get(7), SpanType.PROTECTED_GAP, "profile-conflict");
         var stations = new ArrayList<>(road(List.of()).roadSegmentList());

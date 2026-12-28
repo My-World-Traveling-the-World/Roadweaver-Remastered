@@ -470,6 +470,7 @@ public final class RoadChunkStore implements AutoCloseable {
             var changes = new ArrayList<RoadChange>(reports.size());
             var updatedFingerprints = new LinkedHashSet<Long>();
             long dependencyCandidates = 0;
+            long indexedRoads = 0;
             int retryReports = 0;
             for (var report : reports.entrySet()) {
                 long fingerprint = report.getKey();
@@ -497,21 +498,25 @@ public final class RoadChunkStore implements AutoCloseable {
                 candidates.addAll(updatedFingerprints);
                 var nearby = new ArrayList<Map.Entry<Long, RoadData>>(candidates.size());
                 for (var entry : afterRoads.entrySet()) {
-                    if (candidates.contains(entry.getKey())) nearby.add(Map.entry(entry.getKey(), entry.getValue()));
+                    if (!candidates.contains(entry.getKey())) continue;
+                    dependencyCandidates++;
+                    var branch = entry.getValue();
+                    // 仅借道站会因供体缺口停铺。普通道路仍可在下方的实体支撑集合中接替供体。
+                    if (branch == change.before() || branch == change.after() || !branch.hasNetworkReuse()) continue;
+                    nearby.add(Map.entry(entry.getKey(), branch));
                 }
+                if (nearby.isEmpty()) continue;
                 // 同一借道横断面可在另一列接触相邻区块供体，支撑集合须覆盖待查支路的完整占地。
                 var supportCandidates = new LinkedHashSet<>(updatedFingerprints);
                 for (var entry : nearby) {
                     supportCandidates.addAll(current.overlappingRoadFingerprints(entry.getValue()));
                 }
                 var supportingRoads = supportCandidates.stream().map(afterRoads::get).toList();
-                dependencyCandidates += nearby.size();
+                var support = new NetworkJunctionDependencies.ReuseSupport(change.before(), change.after(), supportingRoads);
                 for (var entry : nearby) {
                     long fingerprint = entry.getKey();
                     RoadData branch = entry.getValue();
-                    if (branch == change.before() || branch == change.after()) continue;
-                    var lost = NetworkJunctionDependencies.reuseStationsLosingSupport(
-                            change.before(), change.after(), branch, supportingRoads);
+                    var lost = support.lostStations(branch);
                     RoadData updated = NetworkJunctionDependencies.retainLostReuseGaps(branch, lost);
                     if (updated == branch) continue;
                     if (!RoadDataValidator.isValidFinalRoad(updated)) {
@@ -523,6 +528,7 @@ public final class RoadChunkStore implements AutoCloseable {
                     updatedFingerprints.add(fingerprint);
                     changes.add(new RoadChange(branch, updated));
                 }
+                indexedRoads += support.indexedRoads();
             }
 
             var replacements = new ArrayList<RoadReplacement>(afterRoads.size());
@@ -535,10 +541,10 @@ public final class RoadChunkStore implements AutoCloseable {
             var changed = replaceValidatedRoads(replacements, true).changed();
             long finishedAt = System.nanoTime();
             // 发布耗时包括快照、台账撤销和同步落盘，仍是事务内不可暂停的一段。
-            LOGGER.info("【施工缺口事务完成】 [ROAD-GAP-COMMIT-COST] roads={} reports={} updates={} dependencyCandidates={} changedChunks={} prepareMs={} publishMs={} totalMs={}",
+            LOGGER.info("【施工缺口事务完成】 [ROAD-GAP-COMMIT-COST] roads={} reports={} updates={} dependencyCandidates={} changedChunks={} prepareMs={} publishMs={} totalMs={} indexedRoads={}",
                     current.entries().size(), reports.size(), replacements.size(), dependencyCandidates,
                     changed.size(), (preparedAt - started) / 1_000_000L,
-                    (finishedAt - preparedAt) / 1_000_000L, (finishedAt - started) / 1_000_000L);
+                    (finishedAt - preparedAt) / 1_000_000L, (finishedAt - started) / 1_000_000L, indexedRoads);
             if (retryReports > 0) LOGGER.info("【施工缺口按有效报告提交，其余道路保留重试】 [ROAD-GAP-COMMIT] reports={} updates={} retry={} changedChunks={}",
                     reports.size(), replacements.size(), retryReports, changed.size());
             return new GapCommit(retryReports > 0 || changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);

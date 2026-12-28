@@ -415,7 +415,7 @@ public final class InitialGenManager {
 
     /** 河流预热使用粗路线。后续复核可能改线，精确预取要按复核后的坐标取列。 */
     static void prewarmInitialRiverPlates(ServerLevel level, List<StructureConnection> tasks) {
-        if (!StreamsReflowingCompat.isAvailable() || tasks.isEmpty()) return;
+        if (tasks.isEmpty() || !StreamsReflowingCompat.requiresPrewarm()) return;
         ModConfig config = ConfigService.routeSettings();
         List<BlockPos> allPlannedPositions = new ArrayList<>();
         int plannedPaths = 0;

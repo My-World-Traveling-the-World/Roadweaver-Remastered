@@ -81,6 +81,11 @@ public final class StreamsReflowingCompat {
         return access() != null;
     }
 
+    /** 只有未安装提供方才能跳过预热。已安装但初始化失败时，交给严格预热报告失败。 */
+    public static boolean requiresPrewarm() {
+        return isAvailable() || accessFailure;
+    }
+
     public static RiverColumn sample(ServerLevel level, int x, int z) {
         return openSession(level).sample(x, z);
     }
@@ -147,7 +152,6 @@ public final class StreamsReflowingCompat {
         if (initialized) return access;
         synchronized (StreamsReflowingCompat.class) {
             if (initialized) return access;
-            initialized = true;
             try {
                 // 仅在公开契约存在时链接可选适配器；旧版本仍走独立兼容实现。
                 try {
@@ -158,7 +162,12 @@ public final class StreamsReflowingCompat {
                 } catch (ClassNotFoundException oldProvider) {
                     // 兼容已部署的旧河流，禁止把旧实现缺类误报成正常无河流。
                 }
-                Class<?> worldgen = Class.forName("dev.streamsreflowing.worldgen.StreamsWorldgen");
+                Class<?> worldgen;
+                try {
+                    worldgen = Class.forName("dev.streamsreflowing.worldgen.StreamsWorldgen");
+                } catch (ClassNotFoundException absent) {
+                    return null;
+                }
                 Class<?> engineClass = Class.forName("dev.streamsreflowing.core.RiverEngine");
                 Class<?> planClass = Class.forName("dev.streamsreflowing.core.compose.ColumnPlan");
                 Class<?> lakeClass = Class.forName("dev.streamsreflowing.core.river.Lake");
@@ -189,8 +198,6 @@ public final class StreamsReflowingCompat {
                 if (ENABLED_LOGGED.compareAndSet(false, true)) {
                     LOGGER.info("【河流规划兼容接口已启用】 " + "RoadWeaver Streams Reflowing river-plan compatibility enabled");
                 }
-            } catch (ClassNotFoundException absent) {
-                access = null;
             } catch (Throwable failure) {
                 accessFailure = true;
                 access = null;
@@ -198,6 +205,9 @@ public final class StreamsReflowingCompat {
                     LOGGER.warn("【河流兼容接口初始化失败】 " + "RoadWeaver Streams Reflowing compatibility initialization failed: {}",
                             failure.toString());
                 }
+            } finally {
+                // 并发首查必须看见完整的接口探测结果，不能在类加载期间误判为未安装。
+                initialized = true;
             }
             return access;
         }
@@ -371,7 +381,7 @@ public final class StreamsReflowingCompat {
             prewarm(positions, "route", true);
         }
 
-        private void prewarmStrict(List<BlockPos> positions, String scope) {
+        void prewarmStrict(List<BlockPos> positions, String scope) {
             prewarm(positions, scope, true, true);
         }
 
@@ -384,7 +394,11 @@ public final class StreamsReflowingCompat {
         }
 
         private void prewarm(List<BlockPos> positions, String scope, boolean await, boolean strict) {
-            if (!isAvailable() || positions == null || positions.isEmpty()) return;
+            if (positions == null || positions.isEmpty()) return;
+            if (strict && isFailed()) {
+                throw new CompletionException(new IllegalStateException("河流计划会话不可用，预热范围 " + scope));
+            }
+            if (!isAvailable()) return;
 
             Set<Object> plates = new LinkedHashSet<>();
             var queriedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();

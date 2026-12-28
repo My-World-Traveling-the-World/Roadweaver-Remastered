@@ -74,6 +74,10 @@ public record RoadData(
         return spans.stream().anyMatch(span -> span != null && span.type() == SpanType.PROTECTED_GAP);
     }
 
+    public boolean hasNetworkReuse() {
+        return spans.stream().anyMatch(span -> span.type() == SpanType.NETWORK_REUSE);
+    }
+
     /** 重建剖面保留原站的施工标记，并按原站身份重绑上下层跨度。 */
     public RoadData withRebuiltProfile(List<RoadSegmentPlacement> placements, List<Integer> heights) {
         var rebuilt = new ArrayList<>(placements);
