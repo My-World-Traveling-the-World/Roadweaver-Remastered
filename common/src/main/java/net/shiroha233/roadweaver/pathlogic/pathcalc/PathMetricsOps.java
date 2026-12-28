@@ -44,6 +44,7 @@ import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 
 /**
  * 提供路径指纹、有界快照等待和单路精确规划入口。
@@ -78,6 +79,9 @@ public final class PathMetricsOps {
             if (serverThread && !future.isDone()) {
                 long deadline = startedAt + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMs);
                 server.managedBlock(() -> future.isDone() || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
+            }
+            if (!serverThread && server != null && !future.isDone()) {
+                return RuntimeLoadPolicy.awaitBackground(future, budgetMs);
             }
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
             return future.get(Math.max(0L, budgetMs - elapsedMs), java.util.concurrent.TimeUnit.MILLISECONDS);

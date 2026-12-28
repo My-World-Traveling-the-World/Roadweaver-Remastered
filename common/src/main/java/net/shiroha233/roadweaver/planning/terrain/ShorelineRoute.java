@@ -17,6 +17,7 @@ import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,9 +48,9 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
     List<BlockPos> compare(PlannedRoute original, Search search,
             Function<List<BlockPos>, Map<BlockPos, CoarseVillageLanding.Column>> sample) {
         if (original.size() < 4 || detourFactor <= 0) return original;
-        var windows = windows(original, sample);
-        if (windows.isEmpty()) return original;
-        var current = original;
+        var current = reuseShore(original, sample);
+        var windows = windows(current, sample);
+        var baseline = current;
         // 短水段先复核，避免一次长跨重搜吃完本连接的预算。按累计站数变化还原其余窗口下标。
         var changes = new java.util.LinkedHashMap<Window, Integer>();
         for (var window : windows) {
@@ -60,7 +61,7 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
             if (!SearchBudgetPolicy.hasRecoveryTime()) {
                 RawPathSearch.markIncompleteSearch();
                 LOGGER.info("【沿岸复核】 [ROAD-SHORE] from={} to={} result=budget",
-                        original.get(window.first()), original.get(window.last()));
+                        baseline.get(window.first()), baseline.get(window.last()));
                 break;
             }
             int shift = changes.entrySet().stream().filter(e -> e.getKey().last() <= window.first())
@@ -75,6 +76,28 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
         var alternatives = new ArrayList<>(PlannedRoute.alternativesOf(original));
         alternatives.addFirst(original);
         return current.withAlternatives(alternatives);
+    }
+
+    private PlannedRoute reuseShore(PlannedRoute route,
+            Function<List<BlockPos>, Map<BlockPos, CoarseVillageLanding.Column>> sample) {
+        var current = route;
+        for (var prior : InitialBandSolveReuse.shoreDetours(route)) {
+            int start = java.util.Collections.indexOfSubList(current, prior.before());
+            if (start < 0) continue;
+            int end = start + prior.before().size() - 1;
+            if (java.util.stream.IntStream.rangeClosed(start, end).mapToObj(current::modeAt)
+                    .anyMatch(mode -> mode == PlannedRoute.Mode.TUNNEL)) continue;
+            TaskFailures.throwIfInterrupted();
+            var from = current.get(start);
+            var to = current.get(end);
+            var window = new Window(start, end, prior.wet(), length(prior.before()));
+            double cap = WaterCostModel.landDetourCap(distance(from, to), window.length(), detourFactor);
+            var checked = evaluate(current, window, prior.detour(), sample, prior.step(), cap, System.nanoTime());
+            LOGGER.info("【沿岸旧窗复核】 [ROAD-SHORE-REUSE] from={} to={} accepted={} before={} after={}",
+                    from, to, checked != null, current.hashCode(), checked == null ? null : checked.hashCode());
+            if (checked != null) current = checked;
+        }
+        return current;
     }
 
     /** 低于海面的粗密度列既可能是陆地也可能是浅滩，只对入选走廊补查稀疏中心点。 */
@@ -228,6 +251,10 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
             return null;
         }
         var selected = later.improves(earlier, narrowWidth) ? splice(path, window, later.line()) : null;
+        if (selected != null) {
+            InitialBandSolveReuse.rememberShore(path, new InitialBandSolveReuse.ShoreDetour(
+                    path.subList(window.first(), window.last() + 1), proposed, grid, window.wet()));
+        }
         LOGGER.info("【沿岸复核】 [ROAD-SHORE] from={} to={} grid={} samples={} wet={}->{} footprintWet={}->{} longest={}->{} "
                         + "crossings={}->{} wide={}->{} length={}->{} rise={}->{} shoulder={}->{} "
                         + "deficit={}->{} accepted={} elapsedMs={}",
@@ -260,10 +287,12 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
                           int rise, int shoulder, double deficit) {
         boolean improves(Survey before, int narrowWidth) {
             if (before.water.longest() <= Math.max(16, narrowWidth)
-                    || water.longest() + 16 > before.water.longest() || water.wet() + 16 > before.water.wet()
-                    || footprint.wet() >= before.footprint.wet() || footprint.longest() >= before.footprint.longest()
+                    || water.longest() > before.water.longest() || water.wet() > before.water.wet()
+                    || footprint.wet() > before.footprint.wet() || footprint.longest() > before.footprint.longest()
                     || deficit > before.deficit) return false;
-            // 允许一座长桥改成两座较短的桥，并留一次窄水口余量。限制细碎过水次数。
+            // 窗口内多走几格陆地若能少下水、少爬坡，也应参加比选。避免用短桥反复进出河道。
+            if (footprint.wet() == before.footprint.wet() && footprint.longest() == before.footprint.longest()
+                    && footprint.crossings() >= before.footprint.crossings()) return false;
             if (water.wideCrossings() > before.water.wideCrossings() + 1
                     || water.crossings() > before.water.crossings() + 2) return false;
             return water.length() + footprint.penalty() + 4 * rise

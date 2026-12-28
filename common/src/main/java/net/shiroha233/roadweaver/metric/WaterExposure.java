@@ -52,6 +52,6 @@ public final class WaterExposure {
 
     /** 两个桥头都有接坡成本。只有明显缩短水程及最长跨度才值得另开桥位。 */
     public double penalty() {
-        return 2 * wet + longest + 32 * crossings;
+        return 4 * wet + 2 * longest + 48 * crossings;
     }
 }

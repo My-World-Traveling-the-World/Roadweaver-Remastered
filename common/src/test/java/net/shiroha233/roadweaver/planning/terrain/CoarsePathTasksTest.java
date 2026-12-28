@@ -414,6 +414,26 @@ class CoarsePathTasksTest {
         Thread.interrupted();
     }
 
+    @Test
+    void exclusiveChunkyTimeDoesNotConsumeSnapshotBudget() throws Exception {
+        var slices = new ArrayList<Long>();
+        var snapshot = new CompletableFuture<String>() {
+            @Override public String get(long timeout, TimeUnit unit) throws TimeoutException {
+                slices.add(unit.toNanos(timeout));
+                if (slices.size() == 1) throw new TimeoutException("模拟独占期间的一次轮询");
+                return "ready";
+            }
+        };
+        RuntimeLoadPolicy.setChunkyExclusiveActive(true);
+        try {
+            assertEquals("ready", RuntimeLoadPolicy.awaitBackground(snapshot, 20));
+            assertEquals(List.of(20_000_000L, 20_000_000L), slices);
+        } finally {
+            RuntimeLoadPolicy.setChunkyExclusiveActive(false);
+        }
+        assertThrows(TimeoutException.class, () -> RuntimeLoadPolicy.awaitBackground(new CompletableFuture<>(), 0));
+    }
+
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void aRealSnapshotWaitTimeoutOnlyFailsItsOwnRoute(boolean parallel) {
         var snapshot = new CompletableFuture<Void>() {
@@ -551,6 +571,20 @@ class CoarsePathTasksTest {
         // 仅超时的边可查回首轮。已复核路线不能被旧稿覆盖，缺稿也不能凭空变成成路。
         assertEquals(List.of(cached, missing), consulted);
         assertEquals(Map.of(ready, PATH, cached, oldDraft), handoff);
+    }
+
+    @Test void timeoutKeepsReviewedDryBankAndTheOriginalBridgeAtEqualDeficit() {
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        var bridge = new PlannedRoute(PATH, Collections.nCopies(PATH.size(), PlannedRoute.Mode.BRIDGE));
+        var bank = new PlannedRoute(List.of(PATH.getFirst(), PATH.get(1).north(8), PATH.getLast()),
+                Collections.nCopies(PATH.size(), PlannedRoute.Mode.ROAD)).withAlternatives(List.of(bridge));
+        var tendency = RouteProfileTendency.Tendency.BRIDGE_FIRST;
+        checkpoint.offer(new RawPathSearch.Draft(bridge, 0), tendency);
+        checkpoint.offer(new RawPathSearch.Draft(bank, 0), tendency, true);
+        checkpoint.offer(new RawPathSearch.Draft(bridge, 0), tendency, true);
+        var selected = checkpoint.seal().result().path();
+        assertSame(bank, selected);
+        assertEquals(List.of(bridge), PlannedRoute.alternativesOf(selected));
     }
 
     @Test void expansionTimeoutHandsOffRecheckedStationsAndTheirTendency() {

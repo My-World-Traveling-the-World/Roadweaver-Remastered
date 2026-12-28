@@ -25,6 +25,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplerFixture;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -58,6 +59,24 @@ class ShorelineRouteTest {
             var original = field.draft();
             assertSame(original, field.review().compare(original,
                     (a, b, terrain, grid) -> fail("不应另启选线"), probes -> fail("不应精采")));
+        }
+    }
+
+    @Test void secondPassRechecksTheAcceptedBankWithoutSearchingItAgain() {
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var cache = new InitialBandSolveReuse();
+            var field = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 14);
+            var original = field.draft();
+            var bank = cache.inPass(false, null, null,
+                    () -> field.review().compare(original, ShorelineRouteTest::search, field::columns));
+            assertNotSame(original, bank);
+            var replay = cache.inPass(true, null, null, () -> field.review().compare(original,
+                    (a, b, terrain, grid) -> fail("同一已核实岸线无需重搜"), field::columns));
+            assertEquals(bank, replay);
+            assertSame(original, PlannedRoute.alternativesOf(replay).getFirst());
+            var missing = cache.inPass(true, null, null, () -> field.review().compare(original,
+                    (a, b, terrain, grid) -> List.of(), probes -> Map.of()));
+            assertSame(original, missing, "缺少本轮地形证据时旧折线不得直接通过");
         }
     }
 

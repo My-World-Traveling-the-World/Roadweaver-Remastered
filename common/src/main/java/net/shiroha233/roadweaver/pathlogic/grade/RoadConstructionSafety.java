@@ -341,7 +341,8 @@ public final class RoadConstructionSafety {
             if (verifiedStructure(roadBlock) || verifiedStructure(construction) || protectedBlock(roadBlock)) return null;
 
             BlockState predictedRoadbed = world.getBlockState(roadBlock);
-            if (original < target && (predictedRoadbed.isAir() || bore && canFillBore(predictedRoadbed))) {
+            if (original < target && (predictedRoadbed.isAir()
+                    || bore && ConstructionGround.replaceableBoreFill(predictedRoadbed))) {
                 predictedRoadbed = Blocks.DIRT.defaultBlockState();
             }
             if (!PlacementRules.placeAllowedCheck(predictedRoadbed.getBlock())) {
@@ -458,16 +459,12 @@ public final class RoadConstructionSafety {
             for (int y = fromY; y < targetY; y++) {
                 var pos = new BlockPos(column.getX(), y, column.getZ());
                 var state = world.getBlockState(pos);
-                if (!state.isAir() && !(bore && canFillBore(state))) continue;
+                if (!state.isAir() && !(bore && ConstructionGround.replaceableBoreFill(state))) continue;
                 // 由下往上补，遇到拒写立即停列，避免重试时把悬空填土误认成实底。
                 if (!world.setBlock(pos, Blocks.DIRT.defaultBlockState(), 3) && bore) return;
             }
         }
 
-        /** 悬檐下方可能垂落藤蔓。只替换已通过整幅保护和流体检查的干燥空隙。 */
-        private boolean canFillBore(BlockState state) {
-            return state.getFluidState().isEmpty() && (state.canBeReplaced() || state.is(Blocks.VINE));
-        }
     }
 
     /** 中心超出普通挖填预算且仍可局部接坡时，允许侧列使用同一档路堤高度。 */

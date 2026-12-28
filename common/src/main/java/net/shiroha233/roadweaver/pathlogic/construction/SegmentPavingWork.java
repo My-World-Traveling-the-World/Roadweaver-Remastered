@@ -309,7 +309,7 @@ final class SegmentPavingWork {
                             ? surface.getY() : below.getY() + 1;
                     return true;
                 }
-                if (!ConstructionGround.isGround(state) && !state.canBeReplaced() && !state.is(Blocks.VINE))
+                if (!ConstructionGround.isGround(state) && !ConstructionGround.replaceableBoreFill(state))
                     return refuseBore("unsafe-field-bore:obstructed-support", below);
             }
             return refuseBore("unsafe-field-bore:missing-support",

@@ -309,13 +309,25 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             return new RawPathSearch.Draft(route.withAlternatives(List.copyOf(choices)), wider.deficit());
         }
 
-        synchronized void offer(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency) {
+        void offer(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency) {
+            offer(draft, tendency, false);
+        }
+
+        synchronized void offer(RawPathSearch.Draft draft, RouteProfileTendency.Tendency tendency, boolean selected) {
             // 村口草稿已经是不可变 PlannedRoute。只递交整条草稿，避免并发复制时拆掉施工模式。
             if (sealed || Thread.currentThread().isInterrupted() || draft.path() == null
                     || draft.path().size() < 2 || !Double.isFinite(draft.deficit())) return;
-            if (best == null || draft.deficit() < best.result().deficit()) {
-                best = new RouteProfileTendency.Draft<>(draft, tendency);
+            if (best != null) {
+                var previous = best.result();
+                if (draft.deficit() > previous.deficit()) return;
+                // 绕岸稿沿用原路的纵坡缺额。等分时只接受已选定、仍携带原路的交接稿。
+                if (draft.deficit() == previous.deficit()) {
+                    if (!selected) return;
+                    if (!draft.path().equals(previous.path())
+                            && !PlannedRoute.alternativesOf(draft.path()).contains(previous.path())) return;
+                }
             }
+            best = new RouteProfileTendency.Draft<>(draft, tendency);
         }
 
         synchronized RouteProfileTendency.Draft<RawPathSearch.Draft> seal() {

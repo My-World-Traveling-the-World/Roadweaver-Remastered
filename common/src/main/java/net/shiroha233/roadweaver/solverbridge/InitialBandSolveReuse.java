@@ -31,6 +31,7 @@ public final class InitialBandSolveReuse {
     private final LongAdder misses = new LongAdder();
     private final LongAdder solveRefusals = new LongAdder();
     private final ConcurrentHashMap<Endpoints, Draft> drafts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Endpoints, List<ShoreDetour>> shores = new ConcurrentHashMap<>();
     private final LongAdder draftHits = new LongAdder();
     private final LongAdder draftRefusals = new LongAdder();
     private final IdentityHashMap<CoarseTerrainRegion.SolveTerrain, Boolean> terrainMatches = new IdentityHashMap<>();
@@ -182,6 +183,35 @@ public final class InitialBandSolveReuse {
     }
 
     private record Endpoints(BlockPos from, BlockPos to) {}
+
+    /** 仅交接已经走通的平面折线。原窗口以外的建筑冲突不会抹掉它，复用时必须重新验地形和保护。 */
+    public record ShoreDetour(List<BlockPos> before, List<BlockPos> detour, int step, double wet) {
+        public ShoreDetour {
+            before = List.copyOf(before);
+            detour = List.copyOf(detour);
+        }
+    }
+
+    public static List<ShoreDetour> shoreDetours(PlannedRoute route) {
+        var pass = current();
+        if (pass == null) return List.of();
+        return pass.owner().shores.getOrDefault(new Endpoints(route.getFirst(), route.getLast()), List.of());
+    }
+
+    public static void rememberShore(PlannedRoute route, ShoreDetour detour) {
+        var pass = current();
+        if (pass == null) return;
+        var cache = pass.owner().shores;
+        var key = new Endpoints(route.getFirst(), route.getLast());
+        if (cache.size() >= MAX_ENTRIES && !cache.containsKey(key)) return;
+        cache.compute(key, (ignored, old) -> {
+            if (old == null) return List.of(detour);
+            var result = new java.util.ArrayList<ShoreDetour>(old);
+            result.removeIf(previous -> previous.before().equals(detour.before()));
+            result.addFirst(detour);
+            return List.copyOf(result.subList(0, Math.min(4, result.size())));
+        });
+    }
     /** 村盒由整路保护快照核对。准确列的高程和干湿决定入口及接坡能否锁高。 */
     public record Landing(BlockPos entry, BlockPos exit, boolean wetEntry, boolean wetExit) {}
     private record SavedPath(List<BlockPos> path, Runnable restoreProfile) {

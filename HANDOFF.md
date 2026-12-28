@@ -1,5 +1,13 @@
 # RoadWeaver 当前交接
 
+## 2026-12-28　沿岸路线交接、快照预算和路基植物
+
+13:01:17 已部署 `roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`，8,771,684 字节，SHA-256 `bd4eb51e7f8999e270d32b4d90bda69e79bf97be7007eaa874eb2b631e044a76`。`verify.ps1` 道路 4,133 项、Fabric 7 项通过，GameTest 源码编译通过。Python 28 + 5 项通过，旧版契约 25 份 API 和 82 项资源通过。见 `build/verification-shore-handoff-20261228.log`、`build/verification-shore-jar.log`、`build/shore-*.log`。
+
+现场日志曾出现全幅涉水 78 降至 0、后轮预算耗尽。现在在同一连接求解期间保留通过的岸线，匹配原序列后复核，观察 `[ROAD-SHORE-REUSE]`。等纵坡缺额时，已选陆路带着原桥交给超时检查点。选择代价按默认地形权重把水面一格计作平地八格，整幅额外代价为 `4 × 涉水长度 + 2 × 最长跨水 + 48 × 跨水次数`。用户显式设置的中性和偏水方向仍可生效。
+
+`RuntimeLoadPolicy.awaitBackground` 统一处理后台让路、退出和超时。依赖检查新增的两处导入均沿已有方向。`ConstructionGround` 统一处理洞内填方时的花草、流体和方块实体。下一轮对照现场首桥和扩区拒建，实机结果待记录。隔离服暂停。
+
 ## 2026-12-28　Q26～Q32 联合交付
 
 09:51:56 已替换 WAYFARING 当前启用的河流、长城、道路和 Chunky AutoGen 包，逐一回读核对 524 个文件，另外 520 个摘要一致。原包和清单位于工作区 `_audit/Q26-Q32-20261228/originals` 与同级 `manifest.json`。

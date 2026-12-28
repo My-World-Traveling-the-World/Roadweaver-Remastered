@@ -17,6 +17,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -282,6 +285,27 @@ public final class RuntimeLoadPolicy {
      * 任务可能在移交前已启动，也可能在归还后才开始等待它。 */
     static synchronized long backgroundTimeNanos() {
         return (chunkyExclusiveActive ? exclusiveStartedNanos : System.nanoTime()) - exclusiveElapsedNanos;
+    }
+
+    /** 后台工作线程已向 Chunky 让路时暂停计费，仍定期响应关服和换档。 */
+    public static <T> T awaitBackground(CompletableFuture<T> future, long budgetMs)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        long epoch = ThreadPoolManager.currentEpoch();
+        long end = backgroundTimeNanos() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        while (!future.isDone()) {
+            if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch)) {
+                future.cancel(true);
+                throw new CancellationException("世界已关闭，取消后台等待");
+            }
+            long remaining = end - backgroundTimeNanos();
+            if (remaining <= 0) throw new TimeoutException();
+            try {
+                return future.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException pending) {
+                // 只扣除当前世界可用的执行时间。
+            }
+        }
+        return future.get();
     }
 
     /** 道路/河流预检后由Chunky拥有世界生成预算，道路只遵守协作限制。 */

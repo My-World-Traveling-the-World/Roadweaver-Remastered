@@ -498,8 +498,8 @@ public final class BandPathfinder implements Pathfinder {
             if (weight <= 0 || delta == 0.0 || Double.isNaN(delta)) return new WaterCost(1.0, 1.0);
             double amount = Math.abs(delta) * weight;
             double strength = 1.0 / (1.0 + HALF_SCALE_COST / amount);
-            // 默认每格水面按五格平地计价，宽水绕岸的收益随跨度增加，必要的桥仍可通行。
-            if (delta > 0) return new WaterCost(1.0 + 8.0 * strength, 1.0);
+            // 默认每格水面按八格平地计价，宽水优先绕岸，必要的短桥仍是有限代价。
+            if (delta > 0) return new WaterCost(1.0 + 14.0 * strength, 1.0);
             // 显式偏好水路的配置沿用原来的陆地代价。
             return new WaterCost(1.0, 1.0 + strength);
         }

@@ -35,4 +35,12 @@ public final class ConstructionGround {
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         return state.blocksMotion() && (id == null || !"tanshugetrees".equals(id.getNamespace()));
     }
+
+    /** 现场干洞已逐格复核结构和保护范围。预检与实际回填必须允许同一批非承重花草。 */
+    public static boolean replaceableBoreFill(BlockState state) {
+        return state.getFluidState().isEmpty() && !state.hasBlockEntity()
+                && (state.canBeReplaced() || state.is(net.minecraft.world.level.block.Blocks.VINE)
+                || !state.blocksMotion() && (state.is(BlockTags.FLOWERS)
+                || state.getBlock() instanceof net.minecraft.world.level.block.BushBlock));
+    }
 }

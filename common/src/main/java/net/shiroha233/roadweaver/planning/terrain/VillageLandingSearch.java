@@ -193,6 +193,9 @@ final class VillageLandingSearch {
         // 先给首选走廊一次绕水机会。与盘山和隧道恢复共用原连接额度，避免先耗光再查岸线。
         var previewPath = best.draft().path();
         var reviewed = reviewShore(previewPath, first, last, fixedEnd);
+        if (checkpoint != null && reviewed != previewPath && !best.blocked()) {
+            checkpoint.offer(new RawPathSearch.Draft(reviewed, best.deficit()), best.tendency(), true);
+        }
         // 所有方向已获得平面比较机会，昂贵恢复才开始共享计时。平面结果由候选自身复用。
         // 已接坡的入口只交接草稿。首选无路、仍撞建筑或缺少证据时，按质量顺序继续换口。
         for (var preview : previews) {
@@ -234,7 +237,7 @@ final class VillageLandingSearch {
                 InitialBandSolveReuse.markClearLandingComparison();
             }
             best = withOtherLandings(best, previews, previews.size() < selected.size() ? checkpoint : null);
-            if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
+            if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency(), true);
         }
         long totalNanos = System.nanoTime() - started;
         LOGGER.info("【村口整组选线耗时】 [ROAD-LANDING-TIMING] from={} to={} step={} previews={} recoveryAttempts={} "
