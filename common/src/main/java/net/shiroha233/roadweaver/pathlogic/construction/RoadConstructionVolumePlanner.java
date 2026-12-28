@@ -31,13 +31,13 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.Line;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -335,10 +335,12 @@ public final class RoadConstructionVolumePlanner {
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         List<RoadSegmentPlacement> validSegments = new ArrayList<>(segments.size());
         List<BlockPos> centers = new ArrayList<>(segments.size());
+        int pavementColumns = 0;
         for (RoadSegmentPlacement segment : segments) {
             if (segment == null || segment.middlePos() == null) continue;
             validSegments.add(segment);
             centers.add(segment.middlePos());
+            if (segment.positions() != null) pavementColumns += segment.positions().size();
         }
         if (centers.isEmpty()) return List.of();
         int[] profile = road.targetY() == null
@@ -356,9 +358,11 @@ public final class RoadConstructionVolumePlanner {
         BridgeRangeCalculator.RangeResult bridgeRanges = frame.copyForUser();
         BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile,
                 BridgeApproachVolumes.forRoad(road, bridgeRanges.isBridge(), profile, config, frame));
-        LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
-        java.util.function.Consumer<BlockPos> add = position -> {
-            if (position != null) unique.putIfAbsent(CoordKeys.blockXz(position.getX(), position.getZ()), position);
+        // 集合只判水平列是否见过，列表固定首次访问的坐标和高度，跨层同列仍按原站序预取。
+        var seen = new LongOpenHashSet(pavementColumns);
+        var ordered = new ArrayList<BlockPos>(pavementColumns);
+        Consumer<BlockPos> add = position -> {
+            if (position != null && seen.add(CoordKeys.blockXz(position))) ordered.add(position);
         };
         for (int index = 0; index < segments.size() && index < centers.size(); index++) {
             RoadSegmentPlacement segment = segments.get(index);
@@ -387,13 +391,13 @@ public final class RoadConstructionVolumePlanner {
                         segment, index, centers, profile, spanStart);
                 if (section != null) {
                     // 只补本候选可能施工的列，覆盖条件观景壳及纵向封水，缺样随后沿同一走廊补齐。
-                    TunnelConstructionFootprint.constructionColumns(section).forEach(add);
+                    TunnelConstructionFootprint.visitRawColumns(section, add);
                 }
                 continue;
             }
             // 路肩列不再采样（见下方 visit 里的说明：路肩已停建）。
         }
-        return List.copyOf(unique.values());
+        return List.copyOf(ordered);
     }
 
     public static boolean visit(RoadData road, Context context, VolumeVisitor visitor) {

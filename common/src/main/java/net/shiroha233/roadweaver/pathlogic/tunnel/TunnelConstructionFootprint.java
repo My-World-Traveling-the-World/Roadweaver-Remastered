@@ -1,8 +1,8 @@
 /* 文件职责：按已保存跨度懒建隧道本站施工列，统一索引、区块触达与封水玻璃的潜在占地。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.BitSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
@@ -77,12 +77,17 @@ public final class TunnelConstructionFootprint {
     /** 现场是否有水尚未确定，索引须先覆盖封水和观景玻璃可能落块的列。 */
     public static List<BlockPos> constructionColumns(PlannedSection section) {
         if (section == null) return List.of();
-        var columns = new LinkedHashMap<Long, BlockPos>();
-        for (var column : section.shell()) columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+        var columns = new Long2ObjectLinkedOpenHashMap<BlockPos>();
+        visitRawColumns(section, column -> columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column));
+        return List.copyOf(columns.values());
+    }
+
+    /** 按壳层、内侧邻列、外墙的顺序枚举，允许重复。整路预取可直接复用自己的去重表。 */
+    public static void visitRawColumns(PlannedSection section, Consumer<BlockPos> visitor) {
+        section.shell().forEach(visitor);
         for (var interior : section.interior()) {
             for (var direction : Direction.Plane.HORIZONTAL) {
-                var column = interior.relative(direction);
-                columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+                visitor.accept(interior.relative(direction));
             }
         }
         for (var wall : section.walls()) {
@@ -92,11 +97,9 @@ public final class TunnelConstructionFootprint {
             int dz = Integer.compare(wall.getZ() - nearest.getZ(), 0);
             if (dx == 0 && dz == 0) dx = 1;
             for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
-                var column = wall.offset(dx * outward, 0, dz * outward);
-                columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+                visitor.accept(wall.offset(dx * outward, 0, dz * outward));
             }
         }
-        return List.copyOf(columns.values());
     }
 
     public void visitStationColumns(int station, boolean forceTunnelJunction, Consumer<BlockPos> visitor) {

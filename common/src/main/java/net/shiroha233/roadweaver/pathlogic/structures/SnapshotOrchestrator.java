@@ -308,7 +308,7 @@ public final class SnapshotOrchestrator {
             }
             var corridors = PathCorridorBuilder.buildPathCorridors(level, paths, true, retainSnapshot);
             var obstacleCandidates = PathCorridorBuilder.predictObstacleCandidatesForCorridors(
-                    level, corridors, trackInitialProgress);
+                    level, corridors, trackInitialProgress, epoch);
             Map<RouteKey, RouteStartPlan> routePlans = new LinkedHashMap<>();
             Set<PreparedStartKey> uniqueStarts = new LinkedHashSet<>();
             int reusedStarts = 0;

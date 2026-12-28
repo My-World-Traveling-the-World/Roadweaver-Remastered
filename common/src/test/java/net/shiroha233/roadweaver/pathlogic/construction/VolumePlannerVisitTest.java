@@ -37,6 +37,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class VolumePlannerVisitTest {
     @Test
+    void prefetchKeepsTheFirstHeightAndVisitOrderForRepeatedColumns() {
+        for (int dz : List.of(0, 1, -1)) {
+            var stations = new ArrayList<RoadSegmentPlacement>();
+            var expected = new ArrayList<BlockPos>();
+            for (int x = -40; x <= 40; x++) {
+                var center = new BlockPos(x, 65, x * dz);
+                var width = List.of(center.north(), center, center.south());
+                expected.addAll(width);
+                var positions = new ArrayList<>(width);
+                positions.add(center.above(5));
+                if (x > -40) positions.add(center.offset(-1, -4, -dz));
+                stations.add(new RoadSegmentPlacement(center, positions));
+            }
+            var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                    java.util.Collections.nCopies(stations.size(), 65), 1L, 2L);
+            var actual = RoadConstructionVolumePlanner.terrainSamplePositions(road);
+            assertEquals(expected, actual);
+            assertThrows(UnsupportedOperationException.class, actual::clear);
+        }
+    }
+
+    @Test
     void structureOnlyBridgeCheckSkipsRemoteColumnsButKeepsTemplateAndGlassAcrossChunks() {
         var base = straightRoad(80, 64);
         var segments = base.roadSegmentList();

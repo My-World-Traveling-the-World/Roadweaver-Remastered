@@ -1,7 +1,6 @@
 /* 文件职责：终验只读当前候选已精采列，复用已加载块或短期原始列并叠加确认河湖水位。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -9,7 +8,6 @@ import java.util.function.Function;
 import java.util.function.BiPredicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.tags.BlockTags;
@@ -36,7 +34,6 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
     private final BridgeConstructionWater.OriginalColumns original;
     private final PlannedWater water;
     private final BiPredicate<RoadData, BlockPos> optionalProtection;
-    private final Map<Long, NoiseColumn> columns = new HashMap<>();
     private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<StreamsReflowingCompat.SurfaceWater>
             confirmedWater = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
 
@@ -51,7 +48,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
         this.authorized = authorized;
         this.prefetched = prefetched;
         this.loaded = loaded;
-        this.original = original;
+        this.original = original.nearby();
         this.water = water;
         this.optionalProtection = optionalProtection;
     }
@@ -120,8 +117,7 @@ final class PlanningBlockReads implements TunnelConstructionVolumes.BlockLookup 
         if (block != null) return block;
         // 先核对计划水位、已加载和已保存的方块。只剩生成器回退时，天然地表以上的净空无需生成整列。
         if (position.getY() >= firstAirY(key)) return Blocks.AIR.defaultBlockState();
-        // 每次终验只持有实际访问的候选列，既不发布样本也不申请世界区块。
-        return columns.computeIfAbsent(key, ignored -> original.get(x, z)).getBlock(position.getY());
+        return original.get(x, z).getBlock(position.getY());
     }
 
     @Override public boolean optionalBlocked(RoadData road, BlockPos position) {

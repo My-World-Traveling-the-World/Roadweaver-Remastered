@@ -21,8 +21,8 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -188,7 +188,8 @@ public final class FinalRoadWaterValidator {
     }
 
     private static Map<Long, BlockPos> roadColumns(RoadData road) {
-        var columns = new LinkedHashMap<Long, BlockPos>();
+        // 实时流体要按施工高度取证，同一水平列的上下层分别保留。
+        var columns = new Long2ObjectLinkedOpenHashMap<BlockPos>();
         for (int i = 0; i < road.roadSegmentList().size(); i++) {
             var segment = road.roadSegmentList().get(i);
             if (segment == null || segment.positions() == null) continue;

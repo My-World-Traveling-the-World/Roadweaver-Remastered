@@ -30,11 +30,6 @@ public final class StructureAvoidanceDiagnostics {
     static final AtomicLong BIOME_PROBE_REJECTED_NONEMPTY = new AtomicLong(0);
 
     static final AtomicLong PREPARED_EXACT_BOXES = new AtomicLong(0);
-    static final AtomicLong OBSTACLE_PREDICTION_TILES = new AtomicLong(0);
-    static final AtomicLong OBSTACLE_PREDICTION_CHUNKS = new AtomicLong(0);
-    static final AtomicLong OBSTACLE_TILE_CACHE_HITS = new AtomicLong(0);
-    static final AtomicLong OBSTACLE_CANDIDATES = new AtomicLong(0);
-    static final AtomicLong OBSTACLE_CORRIDOR_CANDIDATES = new AtomicLong(0);
     static final AtomicLong DIRECT_STRUCTURE_STARTS = new AtomicLong(0);
     static final AtomicLong DIRECT_STRUCTURE_FALLBACKS = new AtomicLong(0);
     static final AtomicLong IMPOSSIBLE_BIOME_STARTS = new AtomicLong(0);

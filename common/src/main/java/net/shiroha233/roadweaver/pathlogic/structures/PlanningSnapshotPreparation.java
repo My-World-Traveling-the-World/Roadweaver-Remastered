@@ -26,7 +26,7 @@ final class PlanningSnapshotPreparation {
     private final ServerLevel level;
     private final PrepareTiming timing;
     private final long snapshotStartedAt = System.nanoTime();
-    private final CounterBaseline counters = new CounterBaseline();
+    private final CounterBaseline counters;
     private final boolean trackInitialProgress;
     private final StructureFileStorage.StructureSnapshot storageSnapshot;
     private final long epoch;
@@ -68,6 +68,7 @@ final class PlanningSnapshotPreparation {
         }
         storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
         epoch = ThreadPoolManager.currentEpoch();
+        counters = new CounterBaseline(epoch);
         predictionRole = startup ? ThreadPoolManager.TaskRole.INITIAL : ThreadPoolManager.TaskRole.STRUCTURE;
     }
 
@@ -78,7 +79,8 @@ final class PlanningSnapshotPreparation {
             throw new CancellationException("RoadWeaver world changed before structure prediction");
         }
         long tileSampleStartedAt = System.nanoTime();
-        var obstacleCandidates = PathCorridorBuilder.predictObstacleCandidates(level, connections, trackInitialProgress);
+        var obstacleCandidates = PathCorridorBuilder.predictObstacleCandidates(level, connections, trackInitialProgress,
+                counters.tileBatch);
         if (timing != null) timing.addTileSample(System.nanoTime() - tileSampleStartedAt);
 
         long startKeyStartedAt = System.nanoTime();
@@ -153,21 +155,21 @@ final class PlanningSnapshotPreparation {
         if (timing != null) timing.reportStructureSets("planning", preparation, resolvedStarts);
     }
 
-    /** 进程计数器的前后差值覆盖本批执行时段，可能包含并发批次的活动。 */
+    /** 瓦片工作量按本批统计。其余进程计数器的差值可能包含并发批次的活动。 */
     private static final class CounterBaseline {
+        private final ObstacleTileCache.Batch tileBatch;
         private final long predictedBefore = StructureAvoidanceDiagnostics.PREDICTED_DIRECT_LOOKUPS.get();
         private final long manualBefore = StructureAvoidanceDiagnostics.MANUAL_REFERENCE_LOOKUPS.get();
         private final long cacheBefore = StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get();
         private final long emptyBefore = StructureAvoidanceDiagnostics.PREPARED_EMPTY_RESULTS.get();
         private final long boxesBefore = StructureAvoidanceDiagnostics.PREPARED_EXACT_BOXES.get();
-        private final long tilesBefore = StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_TILES.get();
-        private final long predictionChunksBefore = StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_CHUNKS.get();
-        private final long tileCacheBefore = StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.get();
-        private final long candidatesBefore = StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.get();
-        private final long corridorCandidatesBefore = StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.get();
         private final long directStartsBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.get();
         private final long directFallbacksBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_FALLBACKS.get();
         private final long impossibleBiomesBefore = StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.get();
+
+        private CounterBaseline(long epoch) {
+            tileBatch = new ObstacleTileCache.Batch(epoch);
+        }
 
         private void report(ServerLevel level, SnapshotPreparation preparation, PrepareTiming timing,
                             long resolutionStartedAt, long snapshotStartedAt) {
@@ -176,25 +178,22 @@ final class PlanningSnapshotPreparation {
             long cacheHits = StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get() - cacheBefore;
             long empty = StructureAvoidanceDiagnostics.PREPARED_EMPTY_RESULTS.get() - emptyBefore;
             long boxes = StructureAvoidanceDiagnostics.PREPARED_EXACT_BOXES.get() - boxesBefore;
-            long tiles = StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_TILES.get() - tilesBefore;
-            long predictionChunks = StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_CHUNKS.get() - predictionChunksBefore;
-            long tileCacheHits = StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.get() - tileCacheBefore;
-            long candidates = StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.get() - candidatesBefore;
-            long corridorCandidates = StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.get() - corridorCandidatesBefore;
+            int size = StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+            long predictionChunks = (long) tileBatch.predictions * size * size;
             long directStarts = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.get() - directStartsBefore;
             long directFallbacks = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_FALLBACKS.get() - directFallbacksBefore;
             long impossibleBiomes = StructureAvoidanceDiagnostics.IMPOSSIBLE_BIOME_STARTS.get() - impossibleBiomesBefore;
             if (timing != null) {
-                timing.setObstacleTiles((int) Math.min(Integer.MAX_VALUE, tiles));
+                timing.setObstacleTiles(tileBatch.predictions);
                 timing.setResolvedBoxes((int) Math.min(Integer.MAX_VALUE, boxes));
             }
-            if (predicted + manual + cacheHits + tiles + tileCacheHits > 0L) {
+            if (predicted + manual + cacheHits + tileBatch.predictions + tileBatch.hits + tileBatch.shared > 0L) {
                 StructureAvoidanceService.LOGGER.info("【结构快照来源、缓存与精确包围盒统计】 RoadWeaver structure snapshots: "
                                 + "obstacleTiles={} predictionChunks={} obstacleTileCacheHits={} obstacleCandidates={} "
                                 + "corridorCandidates={} predictedDirect={} nativeDirectStarts={} realChunkFallbacks={} "
-                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} impossibleBiomeStarts={}",
-                        tiles, predictionChunks, tileCacheHits, candidates, corridorCandidates,
-                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes, impossibleBiomes);
+                                + "manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} impossibleBiomeStarts={} obstacleTileShared={}",
+                        tileBatch.predictions, predictionChunks, tileBatch.hits, tileBatch.candidates, tileBatch.corridorCandidates,
+                        predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes, impossibleBiomes, tileBatch.shared);
             }
             StructureAvoidanceService.LOGGER.info("【结构快照解析及总耗时】 RoadWeaver structure snapshot timing: "
                             + "dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",

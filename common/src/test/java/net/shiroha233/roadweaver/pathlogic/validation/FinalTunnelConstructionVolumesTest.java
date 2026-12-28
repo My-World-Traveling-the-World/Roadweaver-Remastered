@@ -267,6 +267,24 @@ final class FinalTunnelConstructionVolumesTest {
     }
 
     @Test
+    void wholeRoadPrefetchKeepsPerStationShellAndSealingColumnOrder() {
+        for (var type : List.of(SpanType.TUNNEL, SpanType.TUNNEL_JUNCTION)) {
+            var road = road(type, 0, null);
+            var footprint = TunnelConstructionFootprint.of(road);
+            var expected = new java.util.LinkedHashMap<Long, BlockPos>();
+            for (int station = 0; station < road.roadSegmentList().size(); station++) {
+                for (var p : road.roadSegmentList().get(station).positions()) {
+                    expected.putIfAbsent(key(p.getX(), p.getZ()), p);
+                }
+                footprint.visitStationColumns(station, false,
+                        p -> expected.putIfAbsent(key(p.getX(), p.getZ()), p));
+            }
+            assertTrue(expected.size() > 15, "洞壳和封水列必须超出三站的路面");
+            assertEquals(List.copyOf(expected.values()), RoadConstructionVolumePlanner.terrainSamplePositions(road));
+        }
+    }
+
+    @Test
     void prefetchIncludesEveryReadColumnForTheConditionalVolumeWalk() {
         var road = road(SpanType.TUNNEL, 0, null);
         var samples = RoadConstructionVolumePlanner.terrainSamplePositions(road).stream()

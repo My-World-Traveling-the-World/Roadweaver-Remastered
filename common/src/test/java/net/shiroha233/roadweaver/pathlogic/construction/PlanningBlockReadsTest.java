@@ -91,6 +91,27 @@ final class PlanningBlockReadsTest {
     }
 
     @Test
+    void evictedTunnelColumnsStillReadLoadedBlocksBeforeNaturalTerrain() {
+        var authorized = new java.util.HashSet<Long>();
+        for (int x = -1; x < 256; x++) authorized.add(AccurateHeightSample.key(x, 16));
+        var loaded = new java.util.concurrent.atomic.AtomicReference<BlockState>();
+        var reads = new AtomicInteger();
+        var blocks = new PlanningBlockReads(authorized, p -> loaded.get(), (x, z) -> {
+            reads.incrementAndGet();
+            return new NoiseColumn(65, new BlockState[]{Blocks.STONE.defaultBlockState(), Blocks.WATER.defaultBlockState()});
+        }, (x, z) -> null);
+        for (int x = -1; x < 256; x++) assertTrue(blocks.get(new BlockPos(x, 65, 16)).is(Blocks.STONE));
+        loaded.set(Blocks.GLASS.defaultBlockState());
+        assertTrue(blocks.get(POSITION).is(Blocks.GLASS));
+        assertEquals(257, reads.get());
+        loaded.set(null);
+        assertTrue(blocks.get(POSITION).is(Blocks.STONE));
+        assertTrue(blocks.get(POSITION.above()).is(Blocks.WATER));
+        assertEquals(258, reads.get(), "补回同一洞壳列后继续复用");
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> blocks.get(POSITION.west()));
+    }
+
+    @Test
     void confirmedRiverWaterUsesTheBedAndSurfaceBounds() {
         var waterReads = new AtomicInteger();
         var blocks = new PlanningBlockReads(Set.of(KEY), position -> Blocks.STONE.defaultBlockState(),

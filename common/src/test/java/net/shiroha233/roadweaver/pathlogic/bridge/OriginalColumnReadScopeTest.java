@@ -24,13 +24,14 @@ final class OriginalColumnReadScopeTest {
                 BuiltInRegistries.FLUID.wrapAsHolder(Fluids.FLOWING_WATER)));
         BuiltInRegistries.FLUID.bindTags(tags);
         var reads = new AtomicInteger();
-        var states = new BlockState[100];
+        var states = new BlockState[6064];
         java.util.Arrays.fill(states, Blocks.AIR.defaultBlockState());
         states[70] = Blocks.WATER.defaultBlockState();
-        try (var scope = OriginalColumnReadScope.open(null, (x, z) -> {
+        states[6063] = Blocks.STONE.defaultBlockState();
+        try (var scope = new OriginalColumnReadScope(null, (x, z) -> {
             reads.incrementAndGet();
             return new NoiseColumn(0, states);
-        })) {
+        }, null, 6064)) {
             var water = BridgeConstructionWater.originalTerrain(null);
             assertTrue(water.covers(new net.minecraft.core.BlockPos(3, 0, -5), 70));
             assertFalse(water.covers(new net.minecraft.core.BlockPos(3, 0, -5), 80));
@@ -51,8 +52,129 @@ final class OriginalColumnReadScopeTest {
             assertTrue(planned.covers(deck.east(), 70), "曲桥缺少精采证据时回源");
             assertEquals(4, scope.requests());
             assertEquals(4, reads.get());
+
+            for (int x = 0; x < 4096; x++) {
+                assertTrue(water.covers(new net.minecraft.core.BlockPos(x, 0, 9), 70));
+            }
+            int cold = reads.get();
+            var old = new net.minecraft.core.BlockPos(2500, 0, 9);
+            assertTrue(water.covers(old, 70));
+            assertFalse(water.covers(old, 80));
+            assertEquals(cold + 1, reads.get(), "桥侧旧列已淘汰，补读后仍要按本次桥面高度判水");
         } finally {
             BuiltInRegistries.FLUID.bindTags(original);
+        }
+    }
+
+    @Test void compactedColumnsMatchEveryHeightFromNegativeBedrockThroughFloatingWater() {
+        int minY = -64;
+        int height = 6064;
+        var cache = new OriginalColumnCache(minY, height);
+        var states = new BlockState[height];
+        java.util.Arrays.fill(states, Blocks.AIR.defaultBlockState());
+        assertEquals(0, cache.compact(new NoiseColumn(minY, states)).slots());
+        states[0] = Blocks.BEDROCK.defaultBlockState();
+        states[110] = Blocks.DEEPSLATE.defaultBlockState();
+        states[355] = Blocks.WATER.defaultBlockState();
+        states[512] = Blocks.CAVE_AIR.defaultBlockState();
+        var original = new NoiseColumn(minY, states);
+        var compact = cache.compact(original);
+        assertEquals(513, compact.slots());
+        for (int y = minY - 1; y <= minY + height; y++) {
+            assertSame(original.getBlock(y), compact.column().getBlock(y));
+        }
+        states[height - 1] = Blocks.WATER.defaultBlockState();
+        assertSame(original, cache.compact(original).column(), "悬湖到达世界顶部时保留完整列");
+    }
+
+    @Test void tallWorldWithOrdinaryTerrainFitsBothPassesAndReusesSharedEntries() {
+        int length = 16384;
+        var states = new BlockState[6064];
+        java.util.Arrays.fill(states, Blocks.AIR.defaultBlockState());
+        states[255] = Blocks.WATER.defaultBlockState();
+        var calls = new AtomicInteger();
+        BridgeConstructionWater.OriginalColumns source = (x, z) -> {
+            calls.incrementAndGet();
+            return new NoiseColumn(0, states);
+        };
+        var batch = new OriginalColumnReadScope.Batch(6064);
+        try (var scope = new OriginalColumnReadScope(null, source, batch, 6064)) {
+            var reader = BridgeConstructionWater.originalColumns(null);
+            for (int pass = 0; pass < 2; pass++) {
+                for (int i = 0; i < length; i++) {
+                    var column = reader.get(i, -i);
+                    assertTrue(column.getBlock(255).is(Blocks.WATER));
+                    assertTrue(column.getBlock(256).isAir());
+                }
+            }
+            assertEquals(length, calls.get(), "裁去列顶空气后仍有空间，复验不应重算后半路");
+            assertEquals(0, scope.evictions());
+        }
+        try (var merge = new OriginalColumnReadScope(null, source, batch, 6064)) {
+            assertTrue(BridgeConstructionWater.originalColumns(null).get(0, 0).getBlock(255).is(Blocks.WATER));
+            assertEquals(1, merge.batchHits());
+            assertEquals(length, calls.get());
+        }
+    }
+
+    @Test void emptyColumnsStillHaveABoundedIndex() {
+        var cache = new OriginalColumnCache(-64, 6064);
+        var empty = cache.compact(new NoiseColumn(-64, new BlockState[0]));
+        for (int i = 0; i < 40000; i++) cache.remember(i, empty);
+        assertEquals(0, cache.peakSlots());
+        assertEquals(32768, cache.retainedColumns());
+        assertEquals(40000, cache.uniqueColumns());
+        assertSame(empty.column(), cache.get(0));
+        assertSame(empty.column(), cache.get(39999));
+        assertNull(cache.get(33000));
+    }
+
+    @Test void longRoutesKeepTheirPrefixAndRecomputeOnlyEvictedColumns() {
+        for (int height : new int[]{384, 2112, 6064}) {
+            var calls = new AtomicInteger();
+            var scope = new OriginalColumnReadScope(null, (x, z) -> {
+                calls.incrementAndGet();
+                var block = x < 0 ? Blocks.STONE : Blocks.WATER;
+                return new NoiseColumn(height - 1, new BlockState[]{block.defaultBlockState()});
+            }, null, height);
+            try (scope) {
+                var columns = BridgeConstructionWater.originalColumns(null);
+                for (int x = -3000; x < 1096; x++) columns.get(x, -x);
+                assertEquals(4096, calls.get());
+                assertEquals(4096, scope.uniqueColumns());
+                assertTrue((long) scope.retainedColumns() * height <= 12 * 1024 * 1024);
+                assertEquals(4096 - scope.retainedColumns(), scope.evictions());
+                assertTrue(columns.get(-3000, 3000).getBlock(height - 1).is(Blocks.STONE));
+                assertTrue(columns.get(1095, -1095).getBlock(height - 1).is(Blocks.WATER));
+                assertEquals(4096, calls.get(), "两端分别命中固定段和最近访问列");
+                for (int x = -3000; x < 1096; x++) columns.get(x, -x);
+                assertEquals(4096, scope.uniqueColumns(), "淘汰重读仍是同一个坐标");
+                if (height == 6064) {
+                    assertTrue(calls.get() > 4096 && calls.get() < 6500, "同序复验要保住先查的路段");
+                } else {
+                    assertEquals(4096, calls.get());
+                }
+            }
+            assertEquals(0, scope.retainedColumns());
+            assertEquals(0, scope.uniqueColumns());
+        }
+    }
+
+    @Test void aFailedReloadDoesNotConsumeAColumnOrEvictTheNextOne() {
+        var calls = new AtomicInteger();
+        var column = new NoiseColumn(6 * 1024 * 1024 - 1, new BlockState[]{Blocks.STONE.defaultBlockState()});
+        try (var scope = new OriginalColumnReadScope(null, (x, z) -> {
+            if (calls.incrementAndGet() == 4) throw new IllegalStateException("回源失败");
+            return column;
+        }, null, 6 * 1024 * 1024)) {
+            var columns = BridgeConstructionWater.originalColumns(null);
+            for (int x = 0; x < 3; x++) columns.get(x, x);
+            assertThrows(IllegalStateException.class, () -> columns.get(0, 0));
+            assertSame(column, columns.get(1, 1));
+            assertSame(column, columns.get(0, 0));
+            assertEquals(5, calls.get());
+            assertEquals(2, scope.evictions());
+            assertEquals(3, scope.uniqueColumns());
         }
     }
 

@@ -15,7 +15,9 @@ public final class OriginalColumnReadScope implements AutoCloseable {
     private final BridgeConstructionWater.OriginalColumns source;
     private final Batch batch;
     private long batchHits;
-    private final Long2ObjectOpenHashMap<NoiseColumn> columns = new Long2ObjectOpenHashMap<>();
+    private final int worldHeight;
+    private final OriginalColumnCache columns;
+    private long failures;
     private long requests;
     private long computations;
     private long computeNanos;
@@ -27,28 +29,34 @@ public final class OriginalColumnReadScope implements AutoCloseable {
 
     /** 只传递生成器的只读列。长世界按高度缩减留存列数，满额后照常计算，避免同序复验时逐列挤掉待用数据。 */
     public static final class Batch {
-        private static final int MAX_STATES = 8 * 1024 * 1024;
+        private static final int BATCH_STATES = 8 * 1024 * 1024;
         private final int capacity;
-        private final Long2ObjectOpenHashMap<NoiseColumn> retained = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<OriginalColumnCache.Entry> retained = new Long2ObjectOpenHashMap<>();
 
         public Batch(int worldHeight) {
-            capacity = Math.min(8192, MAX_STATES / Math.max(1, worldHeight));
+            capacity = Math.min(8192, BATCH_STATES / Math.max(1, worldHeight));
         }
 
-        synchronized NoiseColumn find(long key) {
+        synchronized OriginalColumnCache.Entry find(long key) {
             return retained.get(key);
         }
 
-        synchronized void remember(long key, NoiseColumn column) {
+        synchronized void remember(long key, OriginalColumnCache.Entry column) {
             if (retained.size() < capacity) retained.putIfAbsent(key, column);
         }
     }
 
     OriginalColumnReadScope(ServerLevel level, BridgeConstructionWater.OriginalColumns source, Batch batch) {
+        this(level, source, batch, level == null ? 384 : level.getHeight());
+    }
+
+    OriginalColumnReadScope(ServerLevel level, BridgeConstructionWater.OriginalColumns source, Batch batch, int height) {
         this.previous = ACTIVE.get();
         this.level = level;
         this.source = source;
         this.batch = batch;
+        worldHeight = Math.max(1, height);
+        columns = new OriginalColumnCache(level == null ? 0 : level.getMinBuildHeight(), worldHeight);
         ACTIVE.set(this);
     }
 
@@ -95,11 +103,11 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         var column = columns.get(key);
         if (column != null) return column;
         if (batch != null) {
-            column = batch.find(key);
-            if (column != null) {
+            var shared = batch.find(key);
+            if (shared != null) {
                 batchHits++;
-                columns.put(key, column);
-                return column;
+                columns.remember(key, shared);
+                return shared.column();
             }
         }
         // 生成器可能耗时很长，各条路只在查表和发布时短暂互斥。
@@ -107,9 +115,13 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         computations++;
         try {
             column = java.util.Objects.requireNonNull(source.get(x, z), "原始列不可为空");
-            columns.put(key, column);
-            if (batch != null) batch.remember(key, column);
-            return column;
+            var entry = columns.compact(column);
+            columns.remember(key, entry);
+            if (batch != null) batch.remember(key, entry);
+            return entry.column();
+        } catch (RuntimeException | Error failure) {
+            failures++;
+            throw failure;
         } finally {
             long elapsed = System.nanoTime() - started;
             computeNanos += elapsed;
@@ -121,7 +133,9 @@ public final class OriginalColumnReadScope implements AutoCloseable {
     }
 
     long requests() { return requests; }
-    int uniqueColumns() { return columns.size(); }
+    int uniqueColumns() { return columns.uniqueColumns(); }
+    int retainedColumns() { return columns.retainedColumns(); }
+    long evictions() { return columns.evictions(); }
     long batchHits() { return batchHits; }
 
     @Override public void close() {
@@ -132,11 +146,13 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         else ACTIVE.set(previous);
         LoggerFactory.getLogger("roadweaver").info(
                 "【终验天然列复用】 [ROAD-ORIGINAL-COLUMNS] requests={} unique={} hits={} computations={} failed={} computeMs={} thread={} batchHits={} "
-                        + "bridgeChecks={} bridgeAirSkips={} bridgeComputations={} bridgeComputeMs={} otherComputeMs={}",
-                requests, columns.size(), requests - computations, computations,
-                computations + batchHits - columns.size(), computeNanos / 1_000_000L,
+                        + "bridgeChecks={} bridgeAirSkips={} bridgeComputations={} bridgeComputeMs={} otherComputeMs={} "
+                        + "worldHeight={} peakColumns={} peakStateSlots={} evictions={}",
+                requests, uniqueColumns(), requests - computations, computations,
+                failures, computeNanos / 1_000_000L,
                 Thread.currentThread().getName(), batchHits, bridgeChecks, bridgeAirSkips, bridgeComputations,
-                bridgeComputeNanos / 1_000_000L, (computeNanos - bridgeComputeNanos) / 1_000_000L);
+                bridgeComputeNanos / 1_000_000L, (computeNanos - bridgeComputeNanos) / 1_000_000L,
+                worldHeight, retainedColumns(), columns.peakSlots(), evictions());
         columns.clear();
     }
 }

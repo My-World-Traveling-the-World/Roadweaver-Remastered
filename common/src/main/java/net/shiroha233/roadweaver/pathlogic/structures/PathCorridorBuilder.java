@@ -180,7 +180,7 @@ public final class PathCorridorBuilder {
     }
 
     static Map<RouteKey, List<AvoidanceStructureCandidate>> predictObstacleCandidatesForCorridors(
-            ServerLevel level, Map<RouteKey, PathCorridorPlan> corridors, boolean trackInitialProgress) {
+            ServerLevel level, Map<RouteKey, PathCorridorPlan> corridors, boolean trackInitialProgress, long epoch) {
         Map<RouteKey, Set<ObstacleTileKey>> tilesByRoute = new LinkedHashMap<>();
         Set<ObstacleTileKey> requiredTiles = new LinkedHashSet<>();
         for (var entry : corridors.entrySet()) {
@@ -188,15 +188,16 @@ public final class PathCorridorBuilder {
             tilesByRoute.put(entry.getKey(), tiles);
             requiredTiles.addAll(tiles);
         }
-        var batchTiles = loadTiles(level, requiredTiles, trackInitialProgress, "predicting_road_corridor_structure_tiles");
+        var batch = new ObstacleTileCache.Batch(epoch);
+        var batchTiles = loadTiles(level, requiredTiles, trackInitialProgress, "predicting_road_corridor_structure_tiles", batch);
         Map<RouteKey, List<AvoidanceStructureCandidate>> result = new HashMap<>();
         for (var entry : tilesByRoute.entrySet()) {
             var chunks = corridors.get(entry.getKey()).candidateChunks();
             var candidates = corridorCandidates(chunks, entry.getValue(), batchTiles);
-            StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.addAndGet(candidates.size());
+            batch.corridorCandidates += candidates.size();
             result.put(entry.getKey(), candidates);
         }
-        logCorridorScope(corridors, requiredTiles.size(), result);
+        logCorridorScope(corridors, requiredTiles.size(), result, batch);
         return result;
     }
 
@@ -231,45 +232,30 @@ public final class PathCorridorBuilder {
 
     /** 批次持有全部瓦片，避免全局缓存淘汰早期结果后漏掉保护候选。 */
     private static Map<ObstacleTileKey, List<AvoidanceStructureCandidate>> loadTiles(ServerLevel level,
-            Set<ObstacleTileKey> requiredTiles, boolean trackInitialProgress, String progressStage) {
+            Set<ObstacleTileKey> requiredTiles, boolean trackInitialProgress, String progressStage,
+            ObstacleTileCache.Batch batch) {
         if (trackInitialProgress) SamplingTelemetry.setPlanningTilePlan(requiredTiles.size(), progressStage);
         Map<ObstacleTileKey, List<AvoidanceStructureCandidate>> batchTiles = new HashMap<>();
         for (ObstacleTileKey tile : requiredTiles) {
-            batchTiles.put(tile, loadTile(level, tile));
+            batchTiles.put(tile, StructureAvoidanceCache.OBSTACLE_TILES.load(tile, batch, () -> predictTile(level, tile)));
             if (trackInitialProgress) SamplingTelemetry.recordPlanningTileDone();
         }
         return batchTiles;
     }
 
-    /** 并发填充同一瓦片时采用已入缓存的候选，只有首次写入者累计预测工作量。 */
-    private static List<AvoidanceStructureCandidate> loadTile(ServerLevel level, ObstacleTileKey tile) {
-        var cached = StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tile);
-        if (cached == null) {
-            int size = StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
-            int minX = tile.tileX() * size;
-            int minZ = tile.tileZ() * size;
-            var predicted = List.copyOf(StructurePredictor.predictAvoidanceStructuresInRect(
-                    level, minX, minZ, minX + size - 1, minZ + size - 1));
-            cached = StructureAvoidanceService.putIfAbsentBounded(StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES,
-                    StructureAvoidanceCache.OBSTACLE_TILE_ORDER, tile, predicted, StructureAvoidanceService.OBSTACLE_TILE_CACHE_CAPACITY);
-            if (cached == null) {
-                StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_TILES.incrementAndGet();
-                StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_CHUNKS.addAndGet((long) size * size);
-                StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.addAndGet(predicted.size());
-                return predicted;
-            }
-        }
-        StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
-        return cached;
+    private static List<AvoidanceStructureCandidate> predictTile(ServerLevel level, ObstacleTileKey tile) {
+        int size = StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+        int minX = tile.tileX() * size;
+        int minZ = tile.tileZ() * size;
+        return StructurePredictor.predictAvoidanceStructuresInRect(level, minX, minZ, minX + size - 1, minZ + size - 1);
     }
 
     private static void logCorridorScope(Map<RouteKey, PathCorridorPlan> corridors, int predictionTiles,
-            Map<RouteKey, List<AvoidanceStructureCandidate>> result) {
+            Map<RouteKey, List<AvoidanceStructureCandidate>> result, ObstacleTileCache.Batch batch) {
         if (corridors.isEmpty() || !StructureAvoidanceService.LOGGER.isInfoEnabled()) return;
         long pathChunks = corridors.values().stream().mapToLong(corridor -> corridor.pathChunks().size()).sum();
         long candidateChunks = corridors.values().stream()
                 .mapToLong(corridor -> corridor.candidateChunks().size()).sum();
-        long predictedCandidates = result.values().stream().mapToLong(List::size).sum();
         Map<String, Integer> candidatesBySet = new HashMap<>();
         for (List<AvoidanceStructureCandidate> candidates : result.values()) {
             for (AvoidanceStructureCandidate candidate : candidates) {
@@ -285,8 +271,10 @@ public final class PathCorridorBuilder {
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .reduce((left, right) -> left + "," + right)
                 .orElse("none");
-        StructureAvoidanceService.LOGGER.info("【路径结构走廊预测范围】 RoadWeaver corridor prediction scope: routes={} pathChunks={} candidateChunks={} predictionTiles={} predictedCandidates={} topSets={}",
-                corridors.size(), pathChunks, candidateChunks, predictionTiles, predictedCandidates, topSets);
+        StructureAvoidanceService.LOGGER.info("【路径结构走廊预测范围】 RoadWeaver corridor prediction scope: routes={} pathChunks={} candidateChunks={} predictionTiles={} predictedCandidates={} topSets={} "
+                        + "obstacleTiles={} obstacleTileCacheHits={} obstacleTileShared={}",
+                corridors.size(), pathChunks, candidateChunks, predictionTiles, batch.corridorCandidates, topSets,
+                batch.predictions, batch.hits, batch.shared);
     }
 
     static Set<PreparedStartKey> collectCorridorStartKeys(
@@ -332,7 +320,8 @@ public final class PathCorridorBuilder {
     }
 
     static Map<RouteKey, List<AvoidanceStructureCandidate>> predictObstacleCandidates(
-            ServerLevel level, Collection<StructureConnection> connections, boolean trackInitialProgress) {
+            ServerLevel level, Collection<StructureConnection> connections, boolean trackInitialProgress,
+            ObstacleTileCache.Batch batch) {
         Map<RouteKey, List<AvoidanceStructureCandidate>> result = new HashMap<>();
         int reachBlocks = StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS + StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS * 16;
         long reachSquared = (long) reachBlocks * reachBlocks;
@@ -362,7 +351,7 @@ public final class PathCorridorBuilder {
             }
         }
 
-        var batchTiles = loadTiles(level, requiredTiles, trackInitialProgress, "predicting_structure_obstacle_tiles");
+        var batchTiles = loadTiles(level, requiredTiles, trackInitialProgress, "predicting_structure_obstacle_tiles", batch);
         for (Map.Entry<RouteKey, RoutePredictionBounds> routeEntry : routeBounds.entrySet()) {
             RoutePredictionBounds bounds = routeEntry.getValue();
             Set<PredictedCandidateKey> seenStarts = new HashSet<>();
@@ -381,6 +370,7 @@ public final class PathCorridorBuilder {
                     }
                 }
             }
+            batch.corridorCandidates += routeCandidates.size();
             result.put(routeEntry.getKey(), List.copyOf(routeCandidates));
         }
         return result;

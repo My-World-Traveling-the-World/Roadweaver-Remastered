@@ -16,8 +16,8 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePl
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,7 +45,7 @@ final class ConstructionContinuityInspector {
         private final boolean recordConflict;
         private final int segmentCount;
         private final int[] minimumTerrain;
-        private final LinkedHashMap<Long, BlockPos> uniqueColumns = new LinkedHashMap<>();
+        private final Long2ObjectLinkedOpenHashMap<BlockPos> uniqueColumns = new Long2ObjectLinkedOpenHashMap<>();
         private boolean[] bypass;
         private AccurateHeightSampler accurate;
         private Map<Long, AccurateHeightSample> samples;

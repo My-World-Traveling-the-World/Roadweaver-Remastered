@@ -140,9 +140,8 @@ public final class WorldgenAvoidance {
             StructureAvoidanceCache.PREPARED_START_ORDER.clear();
         }
         pending.forEach(future -> future.cancel(true));
-        StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.clear();
+        StructureAvoidanceCache.OBSTACLE_TILES.clear();
         StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.clear();
-        StructureAvoidanceCache.OBSTACLE_TILE_ORDER.clear();
         StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.values().forEach(f -> f.cancel(true));
         StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.clear();
         StructureAvoidanceCache.IN_FLIGHT_RUNTIME_PRELOADS.values().forEach(f -> f.cancel(true));
