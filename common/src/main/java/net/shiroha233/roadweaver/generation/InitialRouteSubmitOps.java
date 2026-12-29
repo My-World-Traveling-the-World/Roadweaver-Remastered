@@ -6,11 +6,11 @@ import net.shiroha233.roadweaver.runtime.progress.InitialRouteTaskDiagnostics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -225,16 +225,22 @@ public final class InitialRouteSubmitOps {
             List<Future<GenResult>> futures, InitialRoadWait wait) {
         Map<PlannedPathKey, GenResult> results = new HashMap<>();
         List<RoadData> roads = new ArrayList<>();
-        Set<Future<GenResult>> pending = new HashSet<>(futures);
+        // 只在提交顺序上配对一次。慢路等待期间，每轮只遍历仍未结案的任务。
+        Map<Future<GenResult>, StructureConnection> pending = LinkedHashMap.newLinkedHashMap(futures.size());
+        var connections = tasks.iterator();
+        for (var future : futures) {
+            pending.putIfAbsent(future, connections.hasNext() ? connections.next() : null);
+        }
         long lastLogAt = 0L;
         try {
             while (!pending.isEmpty()) {
                 boolean madeProgress = false;
-                for (int i = 0; i < futures.size(); i++) {
-                    Future<GenResult> future = futures.get(i);
-                    if (!pending.contains(future) || !future.isDone()) continue;
-                    StructureConnection task = i < tasks.size() ? tasks.get(i) : null;
-                    pending.remove(future);
+                for (var iterator = pending.entrySet().iterator(); iterator.hasNext();) {
+                    var entry = iterator.next();
+                    var future = entry.getKey();
+                    if (!future.isDone()) continue;
+                    StructureConnection task = entry.getValue();
+                    iterator.remove();
                     madeProgress = true;
                     try {
                         GenResult result = future.get();
@@ -263,10 +269,7 @@ public final class InitialRouteSubmitOps {
 
                 long nowMs = System.currentTimeMillis();
                 if (nowMs - lastLogAt >= InitialGenManager.INITIAL_ROUTE_WATCHDOG_LOG_MS) {
-                    List<StructureConnection> pendingTasks = new ArrayList<>();
-                    for (int i = 0; i < futures.size(); i++) {
-                        if (pending.contains(futures.get(i)) && i < tasks.size()) pendingTasks.add(tasks.get(i));
-                    }
+                    var pendingTasks = pending.values().stream().filter(Objects::nonNull).toList();
                     InitialRouteTaskDiagnostics.logBatch(step, pendingTasks);
                     lastLogAt = nowMs;
                 }
@@ -281,7 +284,7 @@ public final class InitialRouteSubmitOps {
                 }
             }
         } finally {
-            for (var future : pending) future.cancel(true);
+            for (var future : pending.keySet()) future.cancel(true);
         }
         return new BatchGenerationResult(Map.copyOf(results), List.copyOf(roads));
     }

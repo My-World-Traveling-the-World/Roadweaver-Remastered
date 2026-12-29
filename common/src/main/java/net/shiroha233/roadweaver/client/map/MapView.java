@@ -140,20 +140,18 @@ public final class MapView {
     }
 
     public boolean isInViewWorld(int x, int z) {
-        return x >= getMinX() && x <= getMaxX() && z >= getMinZ() && z <= getMaxZ();
+        return segmentInViewWorld(x, z, x, z);
     }
 
-    /** 用线段包围盒粗筛，保留两端都在视野外但中间穿过视野的线段。 */
     public boolean segmentInViewWorld(int x1, int z1, int x2, int z2) {
-        int minX = Math.min(x1, x2);
-        int maxX = Math.max(x1, x2);
-        int minZ = Math.min(z1, z2);
-        int maxZ = Math.max(z1, z2);
-        if (maxX < getMinX()) return false;
-        if (minX > getMaxX()) return false;
-        if (maxZ < getMinZ()) return false;
-        if (minZ > getMaxZ()) return false;
-        return true;
+        return segmentInViewWorld((double) x1, z1, x2, z2);
+    }
+
+    /** 与绘制共用方块中心偏移，粗筛时保留桥隧交界的半格端点和跨屏线。 */
+    public boolean segmentInViewWorld(double x1, double z1, double x2, double z2) {
+        double offset = projection.oblique() ? 0.5 : 0;
+        return Math.max(x1, x2) + offset >= getMinX() && Math.min(x1, x2) + offset <= getMaxX()
+                && Math.max(z1, z2) + offset >= getMinZ() && Math.min(z1, z2) + offset <= getMaxZ();
     }
 
     public double pxPerBlockX(int contentW) {

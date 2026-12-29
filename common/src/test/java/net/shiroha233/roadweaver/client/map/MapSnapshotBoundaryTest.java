@@ -51,7 +51,9 @@ class MapSnapshotBoundaryTest {
         // 两个中心相距 16 像素，中点恰好落在两个命中圆上，优先快照中靠前的结构。
         assertEquals(first, MapInteraction.hoveredStructure(input, visible, 62, 84));
         assertEquals(second, MapInteraction.hoveredStructure(input, visible, 63, 84));
-        assertEquals(first, MapInteraction.hoveredStructure(input, visible, 45.5, 84));
+        // 左边缘距离中心恰好 8 像素，额外半个像素已经在命中圆外。
+        assertEquals(first, MapInteraction.hoveredStructure(input, visible, 46, 84));
+        assertNull(MapInteraction.hoveredStructure(input, visible, 45.5, 84));
         assertNull(MapInteraction.hoveredStructure(input, visible, 45, 84));
         assertEquals(BlockPos.ZERO, MapInteraction.hoveredStructure(input, visible, 14, 24));
         assertNull(MapInteraction.hoveredStructure(input, visible, 13.5, 24));

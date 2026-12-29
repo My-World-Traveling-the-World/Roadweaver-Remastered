@@ -22,6 +22,8 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ConstructionContinuityInspectorTest {
@@ -129,6 +131,49 @@ final class ConstructionContinuityInspectorTest {
         assertEquals(0, continuity.conflictSegment());
         assertEquals(1, continuity.sampledColumns());
         assertEquals(64, continuity.minimumTerrainBySegment()[0]);
+    }
+
+    @Test
+    void surfaceProjectionRetainsTheFirstShoulderWhenTheNextCutAppears() throws Exception {
+        int[] heights = {64, 64, 64, 64, 64, 66, 65, 64, 64};
+        var route = java.util.stream.IntStream.range(0, heights.length)
+                .mapToObj(x -> new BlockPos(x, heights[x], 0)).toList();
+        // 第 2 站先要抬一格，求坡压低第 5 站后才暴露第二处十一格明挖。
+        var sampler = sampler(column -> {
+            if (column.getZ() == 1 && column.getX() == 2) return 75;
+            if (column.getZ() == 1 && column.getX() == 5) return 76;
+            return heights[Math.clamp(column.getX(), 0, heights.length - 1)];
+        });
+        for (var order : List.of(route, route.reversed())) {
+            var result = RoadPathCalculator.projectSurfaceProfile(order, 3, 1, sampler);
+            assertNotNull(result);
+            assertEquals(order.getFirst(), result.getFirst());
+            assertEquals(order.getLast(), result.getLast());
+            var forward = order == route ? result : result.reversed();
+            assertEquals(10, 75 - forward.get(2).getY());
+            assertEquals(10, 76 - forward.get(5).getY());
+            for (int i = 2; i < result.size(); i++) {
+                assertTrue(Math.abs(result.get(i).getY() - result.get(i - 2).getY()) <= 1);
+            }
+        }
+        var blocked = sampler(column -> column.getX() == 0 && column.getZ() == 1 ? 75 : 64);
+        assertNull(RoadPathCalculator.projectSurfaceProfile(route, 3, 1, blocked), "固定接点仍需遵守十格明挖上限");
+    }
+
+    @Test
+    void mixedShoulderCutsAndFillsKeepTheOriginalPreferenceUntilAProfileRepeats() throws Exception {
+        int[] center = {64, 65, 62, 64, 62, 65, 66, 66, 65, 66, 64, 65, 64};
+        int[] side = {64, 62, 58, 64, 64, 66, 75, 72, 60, 70, 64, 62, 64};
+        var route = java.util.stream.IntStream.range(0, center.length)
+                .mapToObj(x -> new BlockPos(x, center[x], 0)).toList();
+        var sampler = sampler(column -> {
+            int x = Math.clamp(column.getX(), 0, center.length - 1);
+            return column.getZ() == 1 ? side[x] : center[x];
+        });
+        var result = RoadPathCalculator.projectSurfaceProfile(route, 3, 1, sampler);
+        assertNotNull(result);
+        assertEquals(63, result.get(2).getY(), "低侧只填五格");
+        assertEquals(65, result.get(6).getY(), "高侧只挖十格");
     }
 
     @Test

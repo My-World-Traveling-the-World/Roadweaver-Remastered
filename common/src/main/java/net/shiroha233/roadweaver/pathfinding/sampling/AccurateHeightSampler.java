@@ -173,21 +173,19 @@ public final class AccurateHeightSampler {
     }
 
     public int motionBlockingNoLeaves(int x, int z) {
-        return chunkAt(x, z).motionBlockingNoLeaves(x, z);
+        return sampleAt(x, z).motionBlockingNoLeaves();
     }
 
     public int worldSurfaceWg(int x, int z) {
-        return chunkAt(x, z).worldSurfaceWg(x, z);
+        return sampleAt(x, z).worldSurfaceWg();
     }
 
     public int oceanFloorWg(int x, int z) {
-        return chunkAt(x, z).oceanFloorWg(x, z);
+        return sampleAt(x, z).oceanFloorWg();
     }
 
     public int surfaceHeight(int x, int z) {
-        AccurateHeightChunk chunk = chunkAt(x, z);
-        int motion = chunk.motionBlockingNoLeaves(x, z);
-        return motion > seaLevel + 2 ? motion : chunk.worldSurfaceWg(x, z);
+        return surfaceHeight(sampleAt(x, z));
     }
 
     /** 整块调度独立维护认领，避免与逐列瓦片的锁序和生命周期混在一起。 */
@@ -491,20 +489,22 @@ public final class AccurateHeightSampler {
         }
     }
 
-    AccurateHeightChunk chunkAt(int x, int z) {
-        long key = ChunkPos.asLong(x >> 4, z >> 4);
-        AccurateHeightChunk cached = getCached(key);
+    /** 坡度复查优先复用预采列和持久化列，冷点仍按整块取样供相邻站点使用。 */
+    private AccurateHeightSample sampleAt(int x, int z) {
+        var cached = cachedSample(x, z);
         if (cached != null) {
-            AccurateSamplingStats.recordCacheHit();
-            var capture = RoadTerrainCapture.current(level);
-            if (capture != null) capture.chunk(cached);
+            AccurateSamplingStats.recordColumnCacheHit();
             return cached;
         }
+        if (!backend.canPrefetchChunk(x >> 4, z >> 4)) {
+            return samplePositions(List.of(new BlockPos(x, 0, z))).get(AccurateHeightSample.key(x, z));
+        }
+        long key = ChunkPos.asLong(x >> 4, z >> 4);
         AccurateHeightChunk sampled = sampleChunks(List.of(key)).get(key);
         if (sampled == null) {
             throw new IllegalStateException("Accurate height backend returned no chunk for " + (x >> 4) + "," + (z >> 4));
         }
-        return sampled;
+        return SamplerStatics.sampleFromChunk(sampled, x, z);
     }
 
     AccurateHeightChunk getCached(long key) {

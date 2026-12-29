@@ -38,11 +38,14 @@ import net.shiroha233.roadweaver.decoration.system.RoadBlockPlacer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BuoyBuilder;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
+import net.shiroha233.roadweaver.pathlogic.structures.RoutingObstacleArea;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelShellGeometry;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.util.RoadInputUnavailableException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -243,6 +246,43 @@ final class SanctuaryProtectionTest {
         var gaps = ProtectedGapEvaluator.protectedGapSpans(level, edge, road.roadSegmentList());
         assertEquals(List.of(new RoadSpan(CITY_EDGE.east(), CITY_EDGE.east(), SpanType.PROTECTED_GAP, "sanctuary")), gaps);
         assertTrue(ProtectedGapEvaluator.protectedGapSpans(level, edge, road(2, null).roadSegmentList()).isEmpty());
+    }
+
+    @Test
+    void cachedEdgeChecksInjectedShoulderAndDoesNotBlockAnEmptyDiagonal() throws Exception {
+        publish(CITY, level -> new int[]{8, 8, 16, 16});
+        var level = level(Level.OVERWORLD);
+        ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(false);
+        int radius = ObstacleJudge.planningRoadRadius();
+        // 最西块中心在 (-8, 8)，西缘 (-16, 8) 比精确圆多出整整 8 格。
+        var shoulder = new BlockPos(-16 - radius, 64, 8);
+        var edge = new StructureConnection(shoulder.north(96), shoulder.south(96));
+        assertTrue(ProtectedGapEvaluator.intersectsPreparedPath(level, edge, List.of(edge.from(), edge.to())));
+        assertTrue(ProtectedGapEvaluator.intersectsPreparedPath(level, edge, List.of(shoulder.west(), shoulder)));
+        assertFalse(ProtectedGapEvaluator.intersectsPreparedPath(level, edge, List.of(edge.to().west(), edge.from().west())));
+        var corner = new BlockPos(8, 64, 8);
+        assertFalse(ProtectedGapEvaluator.intersectsPreparedPath(level, edge,
+                List.of(corner.west(128), corner.north(128))), "外包矩形相交，实际斜线在城外");
+    }
+
+    @Test
+    void skippingDistantEdgesKeepsTheSurveyForFutureBuildingChanges() throws Exception {
+        publish(TREE, level -> new int[]{10240, 4096, 2600, 16});
+        var level = level(Level.OVERWORLD);
+        ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(true);
+        var road = road(1, null);
+        var edge = new StructureConnection(PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
+                PlanningUtils.posFrom2dKey(road.ownerB2dKey()));
+        try (var bound = BenchmarkPlanningScope.bindWithoutStructures(level, road);
+             var survey = new RoutingObstacleArea.Survey(null)) {
+            int radius = StructureAvoidanceService.requirePlanningSnapshot(level, edge).roadRadius();
+            var a = new BlockPos(-100, 60, 0);
+            var b = new BlockPos(100, 75, 40);
+            var c = new BlockPos(0, 64, -70);
+            assertFalse(ProtectedGapEvaluator.intersectsPreparedPath(level, edge, java.util.Arrays.asList(a, b, null, c)));
+            assertEquals(new RoutingObstacleArea(-100 - radius, -70 - radius, 100 + radius, 40 + radius),
+                    survey.bounds());
+        }
     }
 
     @ParameterizedTest

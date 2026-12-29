@@ -63,6 +63,7 @@ public final class BridgeSegmentPlannerNew {
         boolean isProtected(BlockPos pos, RoadData road);
         boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road, ModConfig config);
         int minBuildHeight();
+        int maxBuildHeight();
         BlockState getBlockState(BlockPos pos);
         boolean isFullBlock(BlockState state, BlockPos pos);
         BlockState updateFromNeighbourShapes(BlockState state, BlockPos pos);
@@ -193,26 +194,40 @@ public final class BridgeSegmentPlannerNew {
             List<BlockPos> surfaceColumns = new ArrayList<>(segment.positions().size());
             for (BlockPos mapped : line.mapRoadPositions(segment.positions())) {
                 if (mapped == null || !ownsTarget(currentChunk, mapped)) continue;
-                surfaceColumns.add(mapped.atY(line.roadDeckHeight(mapped.getX(), mapped.getZ(), deckY)));
+                int surfaceY = line.roadDeckHeight(mapped.getX(), mapped.getZ(), deckY);
+                // 旧路的承托在脚底下一格。超出当前世界高度时，重试也无法落块。
+                if (surfaceY <= access.minBuildHeight() || surfaceY > access.maxBuildHeight()) {
+                    return PlacementResult.BLOCKED;
+                }
+                surfaceColumns.add(mapped.atY(surfaceY));
             }
             // 运行时出现保护也必须拒建，不能把堵住的甲板记为模板施工成功。
             if (!surfaceColumns.isEmpty() && !access.clearHeadroom(surfaceColumns, road, config)) return PlacementResult.BLOCKED;
         }
 
+        var lights = templateLightPositions(line, currentChunk, deckY, placements, config.bridge().lightIntervalBlocks());
         for (TemplatePlacement placement : placements) {
             BlockPos pos = placement.pos();
             if (isWallOwned(pos)) continue;
             // 相邻站会重复投影同一列。状态已相同仍要重算护栏连接，落块后按世界实值更新。
             BlockState current = access.getBlockState(pos);
+            // 灯距、桥板或邻灯变化时重走放灯判定，其余重叠投影保留已完成的灯位。
+            if (current.is(Blocks.SEA_LANTERN) && lights.contains(pos)
+                    && canReplaceWithLight(access, pos, placement.state())) continue;
             if (current != placement.state()) {
                 access.setBlock(pos, placement.state());
                 current = access.getBlockState(pos);
+                // 只有本站承托写入失败才交回事务重试，外伸装饰不影响桥面完工。
+                if (current != placement.state() && pos.getY() + 1 == line.roadDeckHeight(pos.getX(), pos.getZ(), deckY)
+                        && footprint.columns().contains(CoordKeys.blockXz(pos.getX(), pos.getZ()))) {
+                    BridgeBuilder.deferIncompleteDeck();
+                }
             }
             BlockState updated = access.updateFromNeighbourShapes(current, pos);
             if (updated != current) access.setBlock(pos, updated);
         }
 
-        placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements, config.bridge().lightIntervalBlocks());
+        placeTemplateCenterLight(access, road, lights);
         placeTemplatePiers(access, currentChunk, road, line, deckY, config);
         if (repairedLanding) {
             long filled = LANDING_MOUTHS_FILLED.incrementAndGet();
@@ -284,26 +299,20 @@ public final class BridgeSegmentPlannerNew {
     }
 
     /** 海晶灯按桥自身跨度里程布置，使用本区块实际放出的模板列，不跨区块补灯。 */
-    private static void placeTemplateCenterLight(
-            PlacementAccess access,
-            ChunkPos currentChunk,
-            RoadData road,
-            Line line,
-            int deckY,
-            List<TemplatePlacement> placements,
-            int interval) {
-        for (var lightPos : templateLightPositions(line, currentChunk, deckY, placements, interval)) {
-            if (access.isProtected(lightPos, road)) continue;
-            if (isWallOwned(lightPos)) continue;
+    private static void placeTemplateCenterLight(PlacementAccess access, RoadData road, List<BlockPos> lights) {
+        for (var lightPos : lights) {
             BlockState existing = access.getBlockState(lightPos);
-            if (existing.isAir() || !existing.getFluidState().isEmpty()) continue;
             if (existing.is(Blocks.SEA_LANTERN)) continue;
-            // 中心列可能含栏杆或墙，只替换碰撞体填满整格的桥板。
-            if (!access.isFullBlock(existing, lightPos)) continue;
-            // 投影后可能出现相邻灯，检查同层八邻格并保留已有海晶灯。
-            if (hasNearbySeaLantern(access, lightPos)) continue;
+            if (access.isProtected(lightPos, road) || isWallOwned(lightPos)) continue;
+            if (!canReplaceWithLight(access, lightPos, existing)) continue;
             access.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState());
         }
+    }
+
+    /** 重投影和首次放灯共用整格桥板、无水和同层八邻格判定。 */
+    private static boolean canReplaceWithLight(PlacementAccess access, BlockPos pos, BlockState state) {
+        return !state.isAir() && state.getFluidState().isEmpty()
+                && access.isFullBlock(state, pos) && !hasNearbySeaLantern(access, pos);
     }
 
     /** 只暴露正式允许替换为灯的准确格，现场保护、已有邻灯和完整承托继续由施工检查。 */

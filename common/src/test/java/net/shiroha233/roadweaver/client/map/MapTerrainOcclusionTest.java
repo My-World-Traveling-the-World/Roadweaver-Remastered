@@ -2,14 +2,44 @@
 package net.shiroha233.roadweaver.client.map;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.client.map.render.MapLineVisibility;
+import net.shiroha233.roadweaver.client.map.render.MapRenderers;
+import net.shiroha233.roadweaver.client.map.render.MapRoadLineRenderer;
+import net.shiroha233.roadweaver.client.map.render.RenderUtils;
 import net.shiroha233.roadweaver.client.map.ui.Rect;
+import net.shiroha233.roadweaver.map.snapshot.MapRoadSurface;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch.RoadPolylinePatch;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MapTerrainOcclusionTest {
+    @Test void clippedBridgeTransitionSamplesBothSidesOfTheHalfBlockBoundary() {
+        var view = new MapView();
+        view.resetFromSnapshot(new MapSnapshot(List.of(new BlockPos(-50, 64, -30), new BlockPos(50, 64, 30)),
+                List.of(), List.of(), List.of()));
+        var samples = new ArrayList<Double>();
+        var terrain = new MapTerrainBackground() {
+            public boolean render(GuiGraphics graphics, MapView view, int width, int height) { return true; }
+            public boolean hasSurfaceDepth() { return true; }
+            public double surfaceDepth(double u, double v) {
+                samples.add(u);
+                return -1_000_000; // 全遮挡，直接核对绘制入口传给底图的逐像素查询。
+            }
+        };
+        view.configure(new MapProjection(0, 0.8, 0.6), terrain, -64, 320, 0);
+        view.centerOn(50.75, 64, 0.5, 800, 600);
+        var road = new RoadPolylinePatch(1, List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0)),
+                List.of(MapRoadSurface.ROAD, MapRoadSurface.BRIDGE));
+        MapRoadLineRenderer.render(new RenderUtils(null, new Rect(0, 0, 800, 600)), view,
+                new MapRenderers.RoadPolylineCache(), List.of(road), 1);
+        assertEquals(List.of(0.8125, 0.9375, 1.0625, 1.1875, 1.3125, 1.4375), samples);
+    }
+
     @Test void everyFacingDistinguishesGroundBridgeAndBuriedRoadOnTheSameCameraRay() {
         for (int facing = 0; facing < 4; facing++) {
             var projection = new MapProjection(facing, Math.sin(Math.toRadians(50)), Math.cos(Math.toRadians(50)));

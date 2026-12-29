@@ -1785,12 +1785,12 @@
       "reason": "API-RACE-01 安装和卸载后端均迁移生命周期订阅；公开签名保留，ReadinessRaceContractTest 验证在途撤销和后端替换。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/PlanningLifecycleApi.java": {
-      "sha256": "8239ffcd100910d19df5c6cd680d8d5955824ba44df6fefdff422157a5f418a1",
-      "reason": "API-RACE-01 按后端绑定隔离订阅，修复在途注册、撤销、替换和同一监听器重加；后端始终锁外调用，公开签名保留，生命周期与并发契约回归通过。"
+      "sha256": "6cb025767e3930c1bbe40797fa70f115b80fd4e20ebc79a4c714ca69eb09a6b4",
+      "reason": "API-RACE-01 按后端绑定隔离订阅，后端始终锁外调用。2026-12-29 同一监听器实例在排队、注册中和已绑定时重复登记均复用原订阅。撤销优先匹配实例，再按 equals 兼容旧调用方。公开签名保留，ReadinessRaceContractTest 覆盖重复绑定和在途撤销。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/RiverReadinessApi.java": {
-      "sha256": "785fd0416ca1fd3b5d115949de74fb5648d0d582da627e32f741804314b489e7",
-      "reason": "API-RACE-02 发布与重置按代际核对，旧快照不能通知尚未认领的订阅；晚订阅补发、重复发布和跨世界订阅保留，9 项确定性并发回归通过。"
+      "sha256": "34297967aaf44a15fa16a068b40be21e80a0e081541f76833e3e3b63cb491999",
+      "reason": "API-RACE-02 发布与重置按代际核对，旧快照不能通知尚未认领的订阅。2026-12-29 同一监听器实例在撤销前重复登记仅补发一次，撤销优先匹配实例，再按 equals 兼容旧调用方。公开签名保留，ReadinessRaceContractTest 覆盖重复发布、跨世界订阅和撤销后重加。"
     },
     "api/src/main/java/net/shiroha233/roadweaver/api/incoming/GreatWallReadinessApi.java": {
       "sha256": "a706d6f52e51963543abf04783c1dc7969645f36f8ba492d99018793d15eb3b2",

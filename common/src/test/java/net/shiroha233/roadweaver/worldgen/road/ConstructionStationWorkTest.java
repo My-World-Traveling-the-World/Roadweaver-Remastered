@@ -609,14 +609,22 @@ class ConstructionStationWorkTest {
         assertEquals(2, fixture.events.stream().filter("procedural:2"::equals).count());
     }
 
-    @Test void deferredProceduralWorldAccessPreservesItsExceptionAndReleasesTheClaim() {
-        var fixture = new Fixture(0);
-        fixture.allowSuccess = true;
-        fixture.deferOperation = "proceduralBridgeResult";
-        assertSame(fixture.deferred, assertThrows(RoadChunkPlan.Deferred.class,
-                () -> fixture.work().accept(2)));
-        assertTrue(fixture.refusals.isEmpty());
-        assertFalse(fixture.claimed.contains(2));
+    @Test void deferredBridgeWorldAccessPreservesItsExceptionAndReleasesTheClaim() {
+        for (int station : new int[]{1, 2}) {
+            var fixture = new Fixture(0);
+            fixture.allowSuccess = true;
+            fixture.deferOperation = station == 1 ? "templateBridge" : "proceduralBridgeResult";
+            var built = new BitSet();
+            var work = fixture.work();
+            work.recordBuiltBridgeStations(built);
+            assertSame(fixture.deferred, assertThrows(RoadChunkPlan.Deferred.class, () -> work.accept(station)));
+            assertTrue(fixture.refusals.isEmpty());
+            assertFalse(fixture.claimed.contains(station));
+            assertFalse(built.get(station));
+            fixture.deferOperation = null;
+            work.accept(station);
+            assertTrue(built.get(station));
+        }
     }
 
     private static final class Fixture {

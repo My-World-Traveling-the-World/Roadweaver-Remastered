@@ -211,49 +211,45 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         ModConfig cfg = inputs.cfg();
         var line = bridgeSegment.getLine(i);
         boolean ownsDeck = centerOwned || bridgeCtx.hasLocalDeck(seg, line);
-        boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
-                && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
-        // 淹没站使用完整封护断面，同一模板不能只替换其中一块甲板。
-        PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
-                : access.templateBridge(new PlacementRequest(inputs.currentChunk(), data, line, seg, middle, prev,
-                        actualDeckY, bridgeSegment.isLanding(i), () -> bridgeCtx.drySpan(i)));
-        // 仅有投影余量落在本块时不换工法，避免在模板旁另起程序桥或桥墩。
-        if (template == PlacementResult.OUTSIDE) return;
-        if (template == PlacementResult.BLOCKED) {
-            refusals.putIfAbsent(i, "protected-bridge-template");
-            state.refuse(i);
-            releaseClaim.accept(i);
-            LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
-                    inputs.roadFingerprint(), i, middle);
-            return;
-        }
-        if (template == PlacementResult.NO_DECK) {
-            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
-            boolean localPier = cfg.bridgePierMaxHeight() > 0
-                    && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
-                    && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
-            if (!ownsDeck && !waterCorridor && !localPier) return;
-            BridgeSegmentPlanner.ConstructionResult result;
-            try {
-                result = access.proceduralBridgeResult(new BridgeSegmentPlanner.SegmentRequest(data, seg, middle, prev, next,
-                        actualDeckY, segmentIndex, cfg, inputs.bridgeRanges(), i, bridgeCtx, line));
-            } catch (RoadChunkPlan.Deferred unavailable) {
-                releaseClaim.accept(i);
-                throw unavailable;
-            }
-            if (result == BridgeSegmentPlanner.ConstructionResult.RETRY) {
-                // 未落成的桥板不写永久缺口。下一次区块事务重新准备现场后补建。
-                releaseClaim.accept(i);
-                throw new RoadChunkPlan.Deferred();
-            }
-            if (result == BridgeSegmentPlanner.ConstructionResult.PROTECTED) {
-                refusals.putIfAbsent(i, "protected-bridge-construction");
+        try {
+            boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
+                    && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
+            // 淹没站使用完整封护断面，同一模板不能只替换其中一块甲板。
+            PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
+                    : access.templateBridge(new PlacementRequest(inputs.currentChunk(), data, line, seg, middle, prev,
+                            actualDeckY, bridgeSegment.isLanding(i), () -> bridgeCtx.drySpan(i)));
+            // 仅有投影余量落在本块时不换工法，避免在模板旁另起程序桥或桥墩。
+            if (template == PlacementResult.OUTSIDE) return;
+            if (template == PlacementResult.BLOCKED) {
+                refusals.putIfAbsent(i, "protected-bridge-template");
                 state.refuse(i);
                 releaseClaim.accept(i);
-                LOGGER.warn("【桥梁站点施工失败】 RoadWeaver bridge segment construction failed road={} segment={} pos={}",
-                        data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown", i, middle);
+                LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
+                        inputs.roadFingerprint(), i, middle);
                 return;
             }
+            if (template == PlacementResult.NO_DECK) {
+                BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
+                boolean localPier = cfg.bridgePierMaxHeight() > 0
+                        && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
+                        && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
+                if (!ownsDeck && !waterCorridor && !localPier) return;
+                var result = access.proceduralBridgeResult(new BridgeSegmentPlanner.SegmentRequest(data, seg, middle, prev, next,
+                        actualDeckY, segmentIndex, cfg, inputs.bridgeRanges(), i, bridgeCtx, line));
+                if (result == BridgeSegmentPlanner.ConstructionResult.RETRY) throw new RoadChunkPlan.Deferred();
+                if (result == BridgeSegmentPlanner.ConstructionResult.PROTECTED) {
+                    refusals.putIfAbsent(i, "protected-bridge-construction");
+                    state.refuse(i);
+                    releaseClaim.accept(i);
+                    LOGGER.warn("【桥梁站点施工失败】 RoadWeaver bridge segment construction failed road={} segment={} pos={}",
+                            data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown", i, middle);
+                    return;
+                }
+            }
+        } catch (RoadChunkPlan.Deferred unavailable) {
+            // 模板与程序桥都只撤回本站认领，临时缺板不记为永久缺口。
+            releaseClaim.accept(i);
+            throw unavailable;
         }
         if (ownsDeck && !state.paved()) {
             // 曲桥可能把本块的中线移到邻块，只按映射后确有甲板的区块报首块。

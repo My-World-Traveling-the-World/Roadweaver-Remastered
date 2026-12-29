@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -38,6 +40,63 @@ class RoadChunkStoreReadFaultTest {
             heights.add(64);
         }
         return new RoadData(4, 1, List.of(), List.of(), segments, List.of(), heights, owner, owner + 1);
+    }
+
+    @Test
+    void unrelatedCommitRepairsShardsLeftByFailedIndexReplacement(@TempDir Path root) throws Exception {
+        var original = road(0, 1);
+        var replacement = road(40, 3);
+        var unrelated = road(80, 5);
+        var verifier = new RoadShardVerifier(root);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(original);
+            blockReplacement(root.resolve("index.json"), () -> assertThrows(IllegalStateException.class,
+                    () -> store.replaceRoad(RoadFingerprint.compute(original), replacement)));
+            assertEquals(List.of(original), store.loadAll());
+            var partial = verifier.verify(store.peekSnapshot());
+            assertFalse(partial.unexpected().isEmpty(), "故障发生前已写出替换稿的分片");
+            assertFalse(partial.rebuild().isEmpty(), "故障发生前已移除旧稿的分片");
+            store.addRoad(unrelated);
+            assertEquals(List.of(original, unrelated), store.loadAll());
+            assertTrue(verifier.verify(store.peekSnapshot()).matches(), "下一次提交即应恢复磁盘分片");
+        }
+    }
+
+    @Test
+    void repairRetryRewritesUncommittedRoadWithTheSameFileName(@TempDir Path root) throws Exception {
+        var original = road(0, 1);
+        var draft = road(40, 3);
+        var revised = new RoadData(draft.width(), draft.roadType(), draft.materials(), draft.slabMaterials(),
+                draft.roadSegmentList(), draft.spans(), Collections.nCopies(draft.targetY().size(), 65),
+                draft.ownerA2dKey(), draft.ownerB2dKey());
+        assertEquals(RoadFingerprint.compute(draft), RoadFingerprint.compute(revised));
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(original);
+            blockReplacement(root.resolve("index.json"), () -> assertThrows(IllegalStateException.class,
+                    () -> store.addRoad(draft)));
+        }
+        try (var store = new RoadChunkStore(root)) {
+            blockReplacement(root.resolve("schema.json"), () -> assertEquals(List.of(original), store.loadAll()));
+            store.addRoad(revised);
+            assertEquals(List.of(original, revised), store.loadAll());
+        }
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(revised.targetY(), reopened.loadByFingerprint(RoadFingerprint.compute(revised)).targetY(),
+                    "重开必须读取实际发布的标高，不能复用失败事务的同名 NBT");
+        }
+    }
+
+    private static void blockReplacement(Path file, Runnable operation) throws IOException {
+        Path saved = Files.move(file, file.resolveSibling(file.getFileName() + ".saved"));
+        Files.createDirectory(file);
+        Path marker = Files.writeString(file.resolve("occupied"), "阻止原子替换");
+        try {
+            operation.run();
+        } finally {
+            Files.delete(marker);
+            Files.delete(file);
+            Files.move(saved, file);
+        }
     }
 
     @org.junit.jupiter.api.Tag("windows-file-lock")

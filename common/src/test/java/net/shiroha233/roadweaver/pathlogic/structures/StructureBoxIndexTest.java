@@ -147,6 +147,26 @@ class StructureBoxIndexTest {
     }
 
     @Test
+    void localRepairReusesBucketsUntilItsRadiusCrossesTheIndexedBoundary() {
+        var wall = new BlockPos(-6, 65, -16);
+        var piece = new OwnedStructureBox(new StructureOwnerKey(11L, "test:house"),
+                BoundingBox.fromCorners(wall, wall), java.util.Map.of(wall, Blocks.OAK_PLANKS.defaultBlockState()));
+        var base = PlanningSnapshot.forRoute(null, List.of(piece));
+        var local = base.withAdditionalRoadRadius(10 - base.roadRadius());
+        assertSame(base.boxesByChunk(), local.boxesByChunk(), "十格局修净空已在原桶内");
+        assertFalse(base.blocks(wall.west(10)));
+        assertTrue(local.blocks(wall.west(10)), "共享索引仍须按扩宽后的路幅查墙");
+        assertFalse(local.blocks(wall.west(11)));
+
+        var wider = local.withAdditionalRoadRadius(1);
+        assertNotSame(local.boxesByChunk(), wider.boxesByChunk());
+        assertTrue(wider.blocks(wall.west(11)), "第十一格落在负坐标相邻区块，必须补桶");
+        var restored = PlanningSnapshot.merge(null, local, List.of(), Set.of(), Set.of());
+        assertSame(local.boxesByChunk(), restored.boxesByChunk());
+        assertEquals(base, restored);
+    }
+
+    @Test
     void mergeReindexesChangedGeometryOrRadiusEvenWithoutNewCoverage() {
         var owner = new StructureOwnerKey(11L, "test:remote");
         var building = new OwnedStructureBox(owner, new BoundingBox(-20, 60, -20, -17, 71, -17),

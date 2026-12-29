@@ -131,6 +131,14 @@ public final class RecordedRoadTerrain implements AccurateHeightBackend {
         return result;
     }
 
+    @Override public boolean canPrefetchChunk(int chunkX, int chunkZ) {
+        for (int i = 0; i < AccurateHeightChunk.COLUMN_COUNT; i++) {
+            long key = AccurateHeightSample.key(chunkX * 16 + i % 16, chunkZ * 16 + i / 16);
+            if (columns.get(key) == null) return false;
+        }
+        return true;
+    }
+
     @Override public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) {
         Map<Long, AccurateHeightChunk> result = new LinkedHashMap<>();
         for (long key : keys) {

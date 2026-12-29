@@ -685,6 +685,113 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void repeatedProjectionKeepsOnlyTheEnabledLightsInPlace() {
+        var site = new Site(null);
+        site.fullBlocks = true;
+        site.config.bridge().setLightIntervalBlocks(4);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 0; x <= 24; x++) {
+            var center = new BlockPos(x, DECK, 8);
+            stations.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var line = span(stations).getLine(10);
+        var segment = stations.get(10);
+        var middle = segment.middlePos();
+        var request = new BridgeSegmentPlannerNew.PlacementRequest(
+                CHUNK, ROAD, line, segment, middle, middle.west(), DECK, false);
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, request));
+        assertEquals(4, site.written.values().stream().filter(state -> state.is(Blocks.SEA_LANTERN)).count());
+        int writes = site.writes;
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, request));
+        assertEquals(writes, site.writes, "重叠投影不能拆掉再装回同一盏灯");
+        site.config.bridge().setLightIntervalBlocks(0);
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, request));
+        assertEquals(writes + 4, site.writes);
+        assertTrue(site.written.values().stream().allMatch(state -> state.is(Blocks.OAK_PLANKS)));
+    }
+
+    @Test
+    void outOfHeightDeckIsBlockedBeforeClearingOrWriting() {
+        var below = new Site(null);
+        below.minBuildY = DECK;
+        var above = new Site(null);
+        above.minBuildY = -64;
+        above.maxBuildY = DECK - 1;
+        for (var site : List.of(below, above)) {
+            assertEquals(PlacementResult.BLOCKED, build(site));
+            assertTrue(site.cleared.isEmpty());
+            assertTrue(site.written.isEmpty());
+        }
+
+        var top = new Site(null);
+        top.maxBuildY = DECK;
+        assertEquals(PlacementResult.PLACED, build(top));
+        assertTrue(top.written.containsKey(FLOOR));
+    }
+
+    @Test
+    void missingLandingDeckDefersAndRetryFillsOnlyTheMissingCell() {
+        var site = new Site(null);
+        site.config.bridge().setLightIntervalBlocks(0);
+        site.rejectedWrite = FLOOR;
+        assertThrows(net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred.class, () -> build(site));
+        assertFalse(site.written.containsKey(FLOOR));
+        assertFalse(site.written.isEmpty());
+        site.rejectedWrite = null;
+        assertEquals(PlacementResult.PLACED, build(site));
+        assertTrue(site.written.get(FLOOR).is(Blocks.OAK_PLANKS));
+        assertEquals(site.written.size(), site.writes);
+        var outside = new Site(null);
+        outside.rejectedWrite = FLOOR.north();
+        assertEquals(PlacementResult.PLACED, build(outside));
+        assertTrue(outside.written.get(FLOOR).is(Blocks.OAK_PLANKS));
+        assertFalse(outside.written.containsKey(FLOOR.north()));
+    }
+
+    @Test
+    void flatSpanAddsHalfStepsOnlyAtTheLowerEndsAgainstHigherBanks() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 14; x <= 18; x++) {
+            var middle = new BlockPos(x, DECK, 8);
+            stations.add(new RoadSegmentPlacement(middle, List.of(middle)));
+        }
+        var bridges = new boolean[]{false, true, true, true, false};
+        var heights = new int[]{65, 64, 64, 64, 65};
+        var geometry = new BridgeSegment(bridges, stations, heights, pos -> pos.getX() < 15 || pos.getX() > 17);
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(), List.of(65, 64, 64, 64, 65), 1, 2);
+        var site = new Site(null);
+        site.config.bridge().setLightIntervalBlocks(0);
+        var built = new java.util.BitSet();
+        for (int i = 1; i <= 3; i++) {
+            var station = stations.get(i);
+            var request = new BridgeSegmentPlannerNew.PlacementRequest(new ChunkPos(station.middlePos()), road,
+                    geometry.getLine(i), station, station.middlePos(), stations.get(i - 1).middlePos(), DECK,
+                    geometry.isLanding(i));
+            assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, request));
+            built.set(i);
+        }
+        var world = new BridgePlacementWorld(null);
+        world.initial.putAll(site.written);
+        for (var end : List.of(MOUTH, MOUTH.east(2))) {
+            assertTrue(world.state(end.below()).is(Blocks.OAK_PLANKS));
+            assertTrue(BridgeBuilder.finishLandingPavement(world.world(), new ChunkPos(end), road, site.config, geometry, built));
+            assertEquals(Set.of(end), world.writes.keySet());
+            assertEquals(net.minecraft.world.level.block.state.properties.SlabType.BOTTOM,
+                    world.state(end).getValue(net.minecraft.world.level.block.SlabBlock.TYPE));
+            world.initial.putAll(world.writes);
+            world.writes.clear();
+            assertTrue(BridgeBuilder.finishLandingPavement(world.world(), new ChunkPos(end), road, site.config, geometry, built));
+            assertTrue(world.writes.isEmpty());
+        }
+        assertFalse(new BridgeSegment(bridges, stations, new int[]{63, 64, 64, 64, 64}).hasLandingPavement());
+        var diagonalBank = stations.getFirst().middlePos().north();
+        stations.set(0, new RoadSegmentPlacement(diagonalBank, List.of(diagonalBank)));
+        var stairs = stations.getLast();
+        stations.set(4, new RoadSegmentPlacement(stairs.middlePos(), stairs.positions(), true));
+        assertFalse(new BridgeSegment(bridges, stations, heights).hasLandingPavement());
+    }
+
+    @Test
     void repeatedProjectionOnlyWritesChangedBlocksAndStillChecksNeighbors() {
         var site = new Site(null);
         site.config.bridge().setLightIntervalBlocks(0);
@@ -764,6 +871,7 @@ class BridgeTemplatePlacementTest {
         private final Map<BlockPos, BlockState> written = new HashMap<>();
         private int writes;
         private BlockPos neighborChange;
+        private BlockPos rejectedWrite;
         private final List<BlockPos> cleared = new ArrayList<>();
         private final BlockPos protectedBlock;
         private boolean water;
@@ -780,6 +888,7 @@ class BridgeTemplatePlacementTest {
         private boolean asymmetric;
         private int protectedHits;
         private int minBuildY = DECK - 1;
+        private int maxBuildY = 320;
         private BlockPos solidGround;
 
         private Site(BlockPos protectedBlock) { this.protectedBlock = protectedBlock; }
@@ -800,6 +909,7 @@ class BridgeTemplatePlacementTest {
         }
         // 地面紧贴甲板，不让桥墩或灯光替代模板甲板，从而冒充模板落块。
         public int minBuildHeight() { return minBuildY; }
+        public int maxBuildHeight() { return maxBuildY; }
         public BlockState getBlockState(BlockPos pos) {
             return written.getOrDefault(pos, pos.equals(solidGround)
                     ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState());
@@ -809,6 +919,7 @@ class BridgeTemplatePlacementTest {
             return pos.equals(neighborChange) ? Blocks.BIRCH_PLANKS.defaultBlockState() : state;
         }
         public void setBlock(BlockPos pos, BlockState state) {
+            if (pos.equals(rejectedWrite)) return;
             writes++;
             written.put(pos, state);
         }

@@ -46,6 +46,10 @@ record WorldTemplateBridgeAccess(WorldGenLevel world, ModConfig config)
         return world.getMinBuildHeight();
     }
 
+    public int maxBuildHeight() {
+        return world.getMaxBuildHeight();
+    }
+
     public BlockState getBlockState(BlockPos pos) {
         return world.getBlockState(pos);
     }

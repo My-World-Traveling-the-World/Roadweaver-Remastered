@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -116,7 +117,8 @@ public final class RoadConstructionLedger {
 
     private static void flush(State state, Supplier<Path> path, Consumer<FlushTiming> timing, boolean backfill) {
         // 只序列化同一文件的写入。查询与记账不取得此锁，也不等待磁盘。
-        synchronized (state.writing) {
+        state.writing.lock();
+        try {
             WriteBatch batch;
             long started = timing == null ? 0L : System.nanoTime();
             synchronized (state) {
@@ -124,6 +126,8 @@ public final class RoadConstructionLedger {
                 batch = snapshot(state, backfill);
             }
             writeBatch(state, path, timing, batch, started);
+        } finally {
+            state.writing.unlock();
         }
     }
 
@@ -203,7 +207,8 @@ public final class RoadConstructionLedger {
 
     static boolean revoke(State state, Supplier<Path> path, Map<Long, Set<Long>> roadIdsByChunk,
                           Set<Long> reopenedChunks) {
-        synchronized (state.writing) {
+        state.writing.lock();
+        try {
             List<Entry> removed = new ArrayList<>();
             WriteBatch batch;
             synchronized (state) {
@@ -248,6 +253,8 @@ public final class RoadConstructionLedger {
                 }
             }
             return true;
+        } finally {
+            state.writing.unlock();
         }
     }
 
@@ -438,7 +445,9 @@ public final class RoadConstructionLedger {
 
     static boolean ensureAvailable(State state, Supplier<Path> path, long now) {
         if (!state.readFailure) return true;
-        synchronized (state.writing) {
+        // 同一文件只允许一次重读。其他施工让出当前轮次，关闭世界仍由文件锁排空读写。
+        if (!state.writing.tryLock()) return false;
+        try {
             if (!state.readFailure) return true;
             if (now - state.lastRetryAtNanos < READ_RETRY_NANOS) return false;
             state.lastRetryAtNanos = now;
@@ -454,6 +463,8 @@ public final class RoadConstructionLedger {
             state.readFailure = false;
             LOGGER.info("【施工完工台账完整重读成功，恢复施工和写盘】 chunks={}", state.completed.size());
             return true;
+        } finally {
+            state.writing.unlock();
         }
     }
 
@@ -468,7 +479,7 @@ public final class RoadConstructionLedger {
     private record WriteBatch(List<Entry> additions, List<Entry> previous, int pendingCount, long appendOffset) {}
 
     static final class State {
-        private final Object writing = new Object();
+        private final ReentrantLock writing = new ReentrantLock();
         private final ConcurrentHashMap<Long, Set<Long>> completed = new ConcurrentHashMap<>();
         private final AtomicBoolean dirty = new AtomicBoolean();
         private volatile boolean readFailure;

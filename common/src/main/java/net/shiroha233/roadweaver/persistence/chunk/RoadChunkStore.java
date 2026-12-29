@@ -51,8 +51,8 @@ public final class RoadChunkStore implements AutoCloseable {
     private volatile boolean loaded;
     private volatile boolean closed;
     private long generation;
-    // 修复失败不等于磁盘已一致；保留到下一次成功提交，不能靠内存引用相等跳过损坏分片。
-    private boolean metadataRepairPending;
+    // 分片在索引之前落盘。提交失败后，下一笔事务须按最终快照补回或删除这些分片。
+    private Collection<Long> uncommittedChunks = List.of();
     private RoadShardVerifier.Result pendingShardRepair;
 
     /** 任一条路暂时读不到，只能查询已读部分。完整快照发布后才恢复写入。 */
@@ -637,7 +637,7 @@ public final class RoadChunkStore implements AutoCloseable {
             generation = 0L;
             loaded = true;
             readOnlyDegraded = false;
-            metadataRepairPending = false;
+            uncommittedChunks = List.of();
             pendingShardRepair = null;
         } finally {
             mutationLock.unlock();
@@ -684,17 +684,13 @@ public final class RoadChunkStore implements AutoCloseable {
         generation = loadedSnapshot.generation();
         if (loadedSnapshot.rewriteMetadata() && !loadedSnapshot.readFailure() && allowsWrites()) {
             long repairGeneration = generation == 0L ? 1L : generation;
-            metadataRepairPending = true;
             pendingShardRepair = loadedSnapshot.shards();
             try {
-                // 首次重建以刚完成的逐片核对为准。失败后若合并了新修改，提交时重新遍历全部占地。
-                files.persist(RoadSnapshot.empty(), loadedSnapshot.snapshot(), repairGeneration, true,
-                        pendingShardRepair.rebuild(), pendingShardRepair);
+                // 聚合根已从磁盘完整读出，修复只需更新索引与校验未通过的分片。
+                persist(loadedSnapshot.snapshot(), loadedSnapshot.snapshot(), repairGeneration,
+                        pendingShardRepair.rebuild());
                 generation = repairGeneration;
-                metadataRepairPending = false;
-                pendingShardRepair = null;
             } catch (IOException e) {
-                // 查询用完整内存快照；保留修复意图，让下次实际修改先补全所有分片再发布。
                 LOGGER.warn("修复道路 ChunkPos 分片元数据失败: {}", root, e);
             }
         }
@@ -704,11 +700,22 @@ public final class RoadChunkStore implements AutoCloseable {
         loaded = true;
     }
 
-    /**
-     * 校验写入生命周期后持久化并发布新快照，失败保留旧快照。
-     *
-     * @param affectedChunks 引用发生变化的完整区块集合，未提供时比较前后全部占地。
-     */
+    /** 持写锁调用。正常提交直接复用本次占地，失败重试时才合并历次未提交的区块。 */
+    private void persist(RoadSnapshot previous, RoadSnapshot next, long nextGeneration,
+                         Collection<Long> affectedChunks) throws IOException {
+        boolean forceShards = pendingShardRepair != null || !uncommittedChunks.isEmpty();
+        if (!uncommittedChunks.isEmpty()) {
+            var retry = new LinkedHashSet<>(uncommittedChunks);
+            retry.addAll(affectedChunks);
+            affectedChunks = retry;
+        }
+        uncommittedChunks = affectedChunks;
+        files.persist(previous, next, nextGeneration, forceShards, affectedChunks, pendingShardRepair);
+        uncommittedChunks = List.of();
+        pendingShardRepair = null;
+    }
+
+    /** 校验写入生命周期后持久化并发布新快照，失败保留旧快照。 */
     private boolean publish(RoadSnapshot previous, RoadSnapshot next, long nextGeneration,
                             Set<Long> affectedChunks, Set<Long> rewrittenRoads,
                             Set<Long> replacementTargets, Set<Long> reopened) {
@@ -733,13 +740,10 @@ public final class RoadChunkStore implements AutoCloseable {
             reopened.removeIf(worldKey -> !next.chunkReferences().containsKey(Long.rotateLeft(worldKey, 32)));
         }
         try {
-            files.persist(previous, next, nextGeneration, metadataRepairPending,
-                    metadataRepairPending ? null : affectedChunks, pendingShardRepair);
+            persist(previous, next, nextGeneration, affectedChunks);
         } catch (IOException e) {
             throw new IllegalStateException("failed to persist road ChunkPos snapshot", e);
         }
-        metadataRepairPending = false;
-        pendingShardRepair = null;
         generation = nextGeneration;
         snapshot.set(next);
         // 用条目身份区分同一指纹上的不同施工版本，旧任务不能撤销并发改写。

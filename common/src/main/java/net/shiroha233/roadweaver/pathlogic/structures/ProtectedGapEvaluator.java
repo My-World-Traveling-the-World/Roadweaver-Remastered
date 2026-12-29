@@ -231,27 +231,32 @@ public final class ProtectedGapEvaluator {
         var sanctuary = SanctuaryPlanningMask.forLevel(level);
         var snapshot = ConfigService.routeSettings().structureAvoidanceEnabled()
                 ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : null;
-        if (sanctuary == null && (snapshot == null || snapshot.boxes().isEmpty())) return false;
+        boolean buildings = snapshot != null && !snapshot.boxes().isEmpty();
+        if (sanctuary == null && !buildings) return false;
         int radius = snapshot == null ? ObstacleJudge.planningRoadRadius() : snapshot.roadRadius();
         BlockPos previous = null;
+        // 两个判据都只在调用期间读取坐标，插值点不写回粗稿。
+        var sample = new BlockPos.MutableBlockPos();
         for (BlockPos current : path) {
             if (current == null) continue;
-            if (previous == null) {
-                if (sanctuary != null && sanctuary.intersects(current, radius)) return true;
-                if (snapshot != null && snapshot.blocks(current)) return true;
-            } else {
+            boolean checkSanctuary = sanctuary != null
+                    && (previous == null || sanctuary.mayIntersectEdge(previous, current, radius));
+            if (previous != null && (buildings || checkSanctuary)) {
                 double distance = Math.hypot(current.getX() - previous.getX(), current.getZ() - previous.getZ());
                 int samples = Math.max(1, (int) Math.ceil(distance));
-                for (int i = 0; i <= samples; i++) {
+                for (int i = 1; i < samples; i++) {
                     double t = i / (double) samples;
-                    BlockPos sample = new BlockPos(
+                    sample.set(
                             (int) Math.round(previous.getX() + (current.getX() - previous.getX()) * t),
                             (int) Math.round(previous.getY() + (current.getY() - previous.getY()) * t),
                             (int) Math.round(previous.getZ() + (current.getZ() - previous.getZ()) * t));
-                    if (sanctuary != null && sanctuary.intersects(sample, radius)) return true;
+                    if (checkSanctuary && sanctuary.intersects(sample, radius)) return true;
                     if (snapshot != null && snapshot.blocks(sample)) return true;
                 }
             }
+            // 折点只查一次。即使建筑快照为空也要登记两端，保留整条边的查询范围。
+            if (checkSanctuary && sanctuary.intersects(current, radius)) return true;
+            if (snapshot != null && snapshot.blocks(current)) return true;
             previous = current;
         }
         return false;

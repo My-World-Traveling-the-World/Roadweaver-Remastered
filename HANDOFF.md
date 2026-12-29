@@ -1,5 +1,49 @@
 # RoadWeaver 当前交接
 
+## 2026-12-29　沿岸精采、纵坡与模板桥离线复核
+
+### 选线和开局预热
+
+- `ShorelineRoute` 与 `VillageLandingSearch` 通过 `VillageLandingInputs.routingWater` 查询本轮已知列，缺列才用粗图，显式桥段仍计入过水。`ShorelineRouteTest` 构造了粗图水带内的真实干岸，要求首次选线和补片复用的过水代价都为零，两轮合计只搜索一次绕岸线路，并保留原桥。
+- `PlanningSnapshot` 按 `max(10, 路幅半径)` 建桶。建筑盒及顺序相同、局修半径扩到 10 格时可共享索引，精查使用新半径。`StructureBoxIndexTest` 用负坐标跨块的墙列核对第 11 格必须重建索引。
+- `AccurateHeightSampler` 的地表、海床、去树叶阻挡高度与综合高度查询共用缓存。`AccurateHeightSamplerCacheTest` 覆盖跨 12 个区块的预采列、持久化列和冷点，前两类直接取列，冷点按整块采样供后续查询复用。
+- `InitialRouteSubmitOps` 按提交顺序一次配对任务与 `Future`。轮询、定期诊断和退出取消共用待办表。`InitialRouteBatchReplayTest` 让一条慢路等三轮后异常结束，检查原提交列表只遍历一次，快慢两条路都按原连接归档。
+
+### 施工台账与道路存档
+
+`RoadConstructionLedger` 对每份台账串行执行重读、刷盘和撤销。读失败后，一个线程负责恢复，并发施工取锁失败就让出本轮，关闭世界等待文件操作结束。`ConstructionLedgerConcurrencyTest` 阻塞重读，核对恢复前禁止登记新完工项，恢复后能读到原记录。
+
+`RoadChunkStore` 保留尚未提交的区块范围，下一笔写入合并这些区块，按最终快照补回或删除分片，最后提交 `index.json`。`RoadChunkStoreReadFaultTest` 模拟索引替换失败后写入另一条路，以及重开时元数据修复再次失败。后一例用相同指纹和文件名提交新标高，重开核对读取的是修订后的 NBT。
+
+### 纵坡与桥口施工
+
+`TargetProfileRepair` 让同一坡限下的两次试算共享锁高、桥面下限和接坡预检。选洞后若覆土把可达上界压低，先重新传播坡限，再判断两侧明挖。`TargetProfileSolverTest` 覆盖洞口外需挖 10 格与 11 格的分界。`SurfaceProfileProjection` 遇到已验失败的剖面再次出现时，改用当前高程继续投影，最多四轮。`ConstructionContinuityInspectorTest` 覆盖正反向双路肩交替超限、挖填并存和固定端点超限。
+
+`BridgeSegment` 对坡桥逐站接坡。平桥端点比紧邻的普通岸面低一格时，在桥端已有路幅内补下半砖。`BridgeTemplatePlacementTest` 覆盖跨块两端、斜邻、陡坡和重复施工。模板桥回读发现本站承托缺板时，`ConstructionStationWork` 与程序桥共用 `Deferred` 处理，释放本站认领后交给区块重试。保护拒建仍记录原因。海晶灯重投影时复核灯距、整格桥板、水和邻灯，关闭灯光后恢复桥板。配置变异检查 C7 跟随灯位计算入口。
+
+### 地图与独立 API
+
+H 地图在斜视下以方块中心裁剪，保留桥隧交界的半格端点。建筑拾取按鼠标小数坐标比较距离，包含 8 像素边界。只有连续隧道累计虚线相位。`DioramaSurfaceDepth` 合并同瓦片的深度请求，下一帧按上一帧的实际范围读取，闲置一帧后淘汰。`DioramaSurfaceDepthTest` 用同瓦片 1,024 次查询、单像素查询和空帧依次检查范围收缩及过期。
+
+独立前置 `plaincraft-worldgen-api` 的 `RiverReadinessApi` 与 `PlanningLifecycleApi` 在登记时按监听器实例去重。`ReadinessRaceContractTest` 覆盖已就绪时的补发、跨世界再次发布、后端注入前排队、绑定期间重复登记和撤销后重加。道路仓 `scripts/parity/legacy-contract.json` 同步这两份源文件的摘要和变更原因。
+
+同种子实机复测时，对照 `[ROAD-SHORE-REUSE]` 和 `[ROAD-LANDING-TIMING]` 的 `surveyedBank`，核实出生点 `(-33,29) → (-64,-75)` 与第二座桥的选线和铺装。另查北侧五个单站缺口、跨块桥口重进后的半砖与灯位，以及 H 地图四向屏边拾取和桥隧遮挡。隔离服暂停。
+
+### 十轮复核与打包
+
+- 两条路线共用采样器时，后补列可早于原请求的下一次读取抵达。录制后端可从已记录的单列重放，仍会报告确实缺失的目标列。12 个已有目标列的区块省掉 12 次整块回源。岸线夹具的两轮复查共执行 1 次搜索，保留原桥回退。
+- 桥面承托越出世界建造高度时，在清障前按 `BLOCKED` 结案。可写高度内的临时写入失败才撤回认领重试。两个公共接口撤销订阅时优先按实例匹配，兼容原有值相等匹配。
+- 最终 `verify.ps1` 离线执行，主回归 4,185 项、Fabric 8 项、Python 28 + 5 项、独立 API 并发 14 项通过。校验 25 份 API、82 项资源和 1,533 份源码，GameTest 完成编译。变异检查正常组 105 项通过，桥灯 C7、路肩代价 C8 分别触发 3、4 项断言失败。两份 API 共 13 个公开方法描述符一致。复核日志 `build/integration-20261229-verify-final.log`。
+- 本地 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 共 8,789,017 字节，SHA-256 `77ecbdd63754a38142af0b643a71de19ae36ae750f47ede01828bdc8a234ff3e`。
+
+## 2026-12-29　X04　双巨构保护查询与粗稿复用
+
+`SanctuaryRoadGuard` 先排除超出当前世界巨构外界的矩形。中心入圈的注入区块最西、最北列距区块中心可达 8 格，粗筛为此留足范围。`ProtectedGapEvaluator` 用包含路肩的边界矩形跳过远处巨构查询，疑似相交仍逐格检查。旧版群系继续采样。有普通建筑时继续扫描边内实物，空快照也用折点登记查询范围，供补稿时核对新增建筑。
+
+与 `658ae61b` 在同一 JDK 21 进程比较。双巨构均启用整块注入，固定种子 715，在圣名之城东缘按关闭建筑避让、空建筑快照、含建筑快照各生成 16,000 组路径，碰撞和 `RoutingObstacleArea` 逐组一致。另测远离双巨构的 2,001 站折线，每组 360 次、取 9 组中位数。三种设置的单次复查依次由 276、397、591 微秒降至 17、29、388 微秒。含建筑快照时本线程分配由 960,696 降至 432,224 字节。测量范围仅为旧粗稿保护复核，整轮开局耗时仍待实机记录。
+
+64 套动态布局的 64,000 个矩形与逐列判定一致。定向 39 项通过，再以 `--offline` 跑完 `verify.ps1`，道路 4,164 项、Fabric 7 项全部通过，跳过、中止、失败均为零。GameTest 源码编译和 1,533 份源码规模检查通过。隔离服暂停。本机记录见 `build/x04-guard-probe/`。
+
 ## 2026-12-28　X04　道路避让圣名之城与黄金树
 
 `SanctuaryRoadGuard` 从 Fabric ObjectShare 读取 `ac_nailong_1:bounds_v1` 和 `plaincraft_erdtree_sanctuary:bounds_v1`。提供者以 `ServerLevel` 返回 `[中心X, 中心Z, 半径]`，两仓当前外沿分别为 1,024 和 2,600 格。接口返回空值时跳过该座并在下次重新读取，异常或格式错误交回输入重试。缺接口的旧版沿用群系判据，仍可能漏掉尚未改写群系的普通快照列。

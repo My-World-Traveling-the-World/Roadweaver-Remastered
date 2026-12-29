@@ -212,7 +212,7 @@ public final class MapInputHandler {
         
         int contentW = mapW - innerPad * 2;
         int contentH = mapH - innerPad * 2;
-        int bestDist = Integer.MAX_VALUE;
+        double bestDist = Double.POSITIVE_INFINITY;
         BlockPos best = null;
         
         List<BlockPos> structures = snapshot.structures();
@@ -220,9 +220,9 @@ public final class MapInputHandler {
             if (!view.isInViewWorld(p.getX(), p.getZ())) continue;
             int x = view.toScreenX(p, mapX, innerPad, contentW);
             int y = view.toScreenY(p, mapY, innerPad, contentH);
-            int dx = (int) Math.abs(x - mouseX);
-            int dy = (int) Math.abs(y - mouseY);
-            int d2 = dx * dx + dy * dy;
+            double dx = x - mouseX;
+            double dy = y - mouseY;
+            double d2 = dx * dx + dy * dy;
             if (d2 < bestDist) {
                 bestDist = d2;
                 best = p;

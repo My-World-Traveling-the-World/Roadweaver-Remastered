@@ -15,11 +15,52 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionLedgerConcurrencyTest {
     @TempDir Path directory;
+
+    @Test
+    void concurrentReplayDefersWhileTheLedgerIsBeingRecovered() throws Exception {
+        var state = RoadConstructionLedger.load(directory);
+        Path file = Files.writeString(directory.resolve("ledger.txt"), "schema=3\nentry=1,2,101\n");
+        var chunk = new ChunkPos(1, 2);
+        var reading = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        long retryAt = System.nanoTime() + 6_000_000_000L;
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var recovery = threads.submit(() -> RoadConstructionLedger.ensureAvailable(state, () -> {
+                reading.countDown();
+                await(release);
+                return file;
+            }, retryAt));
+            try {
+                assertTrue(reading.await(5, TimeUnit.SECONDS));
+                var replay = threads.submit(() -> RoadConstructionLedger.ensureAvailable(state,
+                        () -> fail("重读期间不能重复访问磁盘"), retryAt + 6_000_000_000L));
+                assertFalse(replay.get(2, TimeUnit.SECONDS), "并发施工应让出，不能等待另一个线程读盘");
+                assertThrows(IllegalStateException.class, () -> state.markComplete(chunk, 202));
+                var closing = new CountDownLatch(1);
+                var world = new RoadConstructionLedger.WorldState(directory, state, new RoadConstructionLedger.State());
+                var close = threads.submit(() -> {
+                    closing.countDown();
+                    world.close();
+                });
+                assertTrue(closing.await(5, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> close.get(150, TimeUnit.MILLISECONDS),
+                        "关闭世界应等待读盘结束，避免旧任务与重开并发访问同一文件");
+                release.countDown();
+                close.get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            assertTrue(recovery.get(5, TimeUnit.SECONDS));
+        }
+        assertTrue(state.isComplete(chunk, 101));
+        assertFalse(state.isComplete(chunk, 202));
+    }
 
     @Test
     void blockedDiskWriteKeepsHealthyReadsAndNewCompletionsAvailable() throws Exception {

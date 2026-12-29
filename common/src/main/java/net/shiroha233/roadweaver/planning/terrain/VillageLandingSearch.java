@@ -266,7 +266,7 @@ final class VillageLandingSearch {
     private LandingDraft reviewedLanding(LandingDraft original, List<BlockPos> reviewed) {
         if (reviewed == original.draft().path()) return original;
         var quality = PathQuality.of(reviewed, terrain, true);
-        // 精采确认的陆路可能仍落在粗网格的水列。原桥的代价是该窗口复核后的上界。
+        // 复核只改变局部窗口，原桥的代价仍是整路比选的上界。
         var score = new DraftScore(original.deficit(),
                 original.blocked() && RawPathSearch.hasCoarseStructureConflict(reviewed),
                 Math.min(original.quality().crossingCost(), quality.crossingCost()), true);
@@ -342,9 +342,8 @@ final class VillageLandingSearch {
         }
 
         private static boolean wet(List<BlockPos> path, int index, PathTerrainField terrain) {
-            var point = path.get(index);
             return path instanceof PlannedRoute route && route.modeAt(index) == PlannedRoute.Mode.BRIDGE
-                    || terrain.isRoutingWater(point.getX(), point.getZ());
+                    || ShorelineRoute.routingWater(path.get(index), terrain);
         }
     }
 

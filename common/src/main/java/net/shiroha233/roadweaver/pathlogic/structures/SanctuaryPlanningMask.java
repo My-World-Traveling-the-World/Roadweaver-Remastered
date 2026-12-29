@@ -22,7 +22,7 @@ final class SanctuaryPlanningMask {
     private static final int PAGE_MASK = (1 << PAGE_SHIFT) - 1;
     private static final byte CLEAR = 1;
     private static final byte PROTECTED = 2;
-    private final Long2ObjectOpenHashMap<byte[]> pages = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<byte[]> pages;
     private long lastPageKey;
     private byte[] lastPage;
 
@@ -34,6 +34,7 @@ final class SanctuaryPlanningMask {
         this.level = level;
         this.bounds = bounds;
         this.source = source;
+        this.pages = source == null ? null : new Long2ObjectOpenHashMap<>();
     }
 
     static SanctuaryPlanningMask forLevel(ServerLevel level) {
@@ -65,6 +66,13 @@ final class SanctuaryPlanningMask {
             if (column != null && intersects(column, 0)) return true;
         }
         return false;
+    }
+
+    /** 道路外包矩形只供排除。旧版群系没有可靠边界，仍须逐格核实。 */
+    boolean mayIntersectEdge(BlockPos from, BlockPos to, long radius) {
+        return source != null || bounds.intersects(
+                Math.min(from.getX(), to.getX()) - radius, Math.min(from.getZ(), to.getZ()) - radius,
+                Math.max(from.getX(), to.getX()) + radius, Math.max(from.getZ(), to.getZ()) + radius);
     }
 
     boolean intersects(BlockPos position, int radius) {

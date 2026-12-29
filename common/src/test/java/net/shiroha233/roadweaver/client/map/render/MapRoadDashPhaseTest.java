@@ -17,6 +17,16 @@ class MapRoadDashPhaseTest {
         assertEquals(0, phase.advance(line(15, 16, MapRoadSurface.Kind.BRIDGE), MapProjection.TOP_DOWN));
     }
 
+    @Test void solidSpansSkipDashAccumulationAndBreakReturningTunnels() {
+        var phase = new MapRoadLineRenderer.DashPhase();
+        phase.advance(line(0, 1, MapRoadSurface.Kind.TUNNEL), MapProjection.TOP_DOWN);
+        assertEquals(0, phase.advance(line(1, 2, MapRoadSurface.Kind.ROAD), MapProjection.TOP_DOWN));
+        assertEquals(0, phase.advance(line(2, 1, MapRoadSurface.Kind.ROAD), MapProjection.TOP_DOWN));
+        assertEquals(0, phase.advance(line(1, 2, MapRoadSurface.Kind.TUNNEL), MapProjection.TOP_DOWN));
+        assertEquals(1, phase.advance(line(2, 3, MapRoadSurface.Kind.TUNNEL), MapProjection.TOP_DOWN));
+        assertEquals(0, phase.advance(line(5, 6, MapRoadSurface.Kind.TUNNEL), MapProjection.TOP_DOWN));
+    }
+
     private static MapRenderers.RoadLine line(int from, int to, MapRoadSurface.Kind kind) {
         return new MapRenderers.RoadLine(new Vec3(from, 64.5, 0), new Vec3(to, 64.5, 0), kind);
     }

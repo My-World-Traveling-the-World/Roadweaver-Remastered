@@ -19,6 +19,8 @@ class PlanningSnapshotActivationTest {
         });
         var negative = new net.minecraft.core.BlockPos(-1, 64, -1);
         try (var scope = PlanningSnapshotActivation.activate(PlanningSnapshot.EMPTY, 0, sanctuary)) {
+            assertTrue(sanctuary.mayIntersectEdge(negative.west(20), negative.east(20), 0),
+                    "旧版群系没有圆形边界，不能跳过边内取样");
             assertThrows(IllegalStateException.class, () -> SanctuaryPlanningMask.blocks(negative, 0));
             assertTrue(SanctuaryPlanningMask.blocks(negative, 0));
             assertFalse(SanctuaryPlanningMask.blocks(negative.offset(128, 0, 128), 0));

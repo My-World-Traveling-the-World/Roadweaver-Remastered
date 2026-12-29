@@ -36,6 +36,40 @@ class MapObliqueProjectionTest {
         assertNotEquals(projection.v(2, 40, 3), projection.v(2, 90, 3));
     }
 
+    @Test void structureAtTheViewportEdgeUsesItsDrawnCenterInEveryFacing() {
+        var point = new BlockPos(-12, 64, -12);
+        var snapshot = new MapSnapshot(List.of(point), List.of(), List.of(), List.of());
+        for (int facing = 0; facing < 4; facing++) {
+            var view = view();
+            view.configure(camera(facing, 50), MapTerrainBackground.NONE, -64, 320, 0);
+            view.zoomAtScreen(400, 300, 0.125, 800, 600, MapTheme.GRID_TARGET_PX);
+            // 横向可见范围为 100 格，中心在边界内 0.25 格，方块角点在边界外。
+            boolean horizontalX = facing % 2 == 0;
+            view.centerOn(horizontalX ? 38.25 : -11.5, 64, horizontalX ? -11.5 : 38.25, 800, 600);
+            int x = view.toScreenX(point, 0, 0, 800);
+            int y = view.toScreenY(point, 0, 0, 600);
+            assertEquals(facing < 2 ? 2 : 798, x);
+            assertEquals(300, y);
+            var input = new MapInputHandler(new MapState(), view, null);
+            input.updateLayout(0, 0, 800, 600, 0);
+            assertEquals(point, input.findNearestStructure(snapshot, x, y));
+        }
+    }
+
+    @Test void nearestStructureUsesFractionalMouseCoordinatesAndAnInclusiveEightPixelRadius() {
+        var view = view();
+        view.configure(camera(0, 50), MapTerrainBackground.NONE, -64, 320, 0);
+        view.centerOn(0.5, 64, 0.5, 800, 600);
+        var input = new MapInputHandler(new MapState(), view, null);
+        input.updateLayout(0, 0, 800, 600, 0);
+        var left = new BlockPos(0, 64, 0);
+        var right = left.east();
+        var snapshot = new MapSnapshot(List.of(left, right), List.of(), List.of(), List.of());
+        assertEquals(right, input.findNearestStructure(snapshot, 400.75, 300));
+        assertEquals(left, input.findNearestStructure(snapshot, 392, 300));
+        assertNull(input.findNearestStructure(snapshot, 391.25, 300));
+    }
+
     @Test void fixedHeightDragReturnsToTheDrawnPointWithoutTerrainParallax() {
         var view = view();
         view.configure(camera(1, 50), MapTerrainBackground.NONE, -64, 320, 0);

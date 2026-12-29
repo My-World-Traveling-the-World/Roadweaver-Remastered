@@ -114,6 +114,10 @@ public final class SanctuaryRoadGuard {
 
     private record Area(int centerX, int centerZ, int radius, boolean injectedChunks) {
         boolean intersects(long minX, long minZ, long maxX, long maxZ) {
+            // 快照区块的列最多偏离中心 8 格。远离巨构的路幅直接排除，近处仍精查圆和区块。
+            long reach = (long) radius + (injectedChunks ? 8 : 0);
+            if (minX > centerX + reach || maxX < centerX - reach
+                    || minZ > centerZ + reach || maxZ < centerZ - reach) return false;
             long x = Math.clamp((long) centerX, minX, maxX);
             long z = Math.clamp((long) centerZ, minZ, maxZ);
             // 每轴上最近列所在区块的中心，也是矩形碰到的所有区块中心里最近的一个。

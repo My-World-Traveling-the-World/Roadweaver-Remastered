@@ -100,11 +100,90 @@ final class AccurateHeightSamplerCacheTest {
         return new AccurateHeightSampler(null, backend, AccurateSampleStore.noop());
     }
 
+    @Test
+    void pointHeightsReusePrefetchedColumnsAcrossChunks() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var path = new ArrayList<BlockPos>();
+        for (int i = 0; i < 12; i++) path.add(new BlockPos(-1 - i * 16, 0, 7));
+        try {
+            var prefetched = sampler.samplePositions(path);
+            for (var point : path) {
+                int x = point.getX(), z = point.getZ();
+                var expected = prefetched.get(AccurateHeightSample.key(x, z));
+                assertEquals(sampler.surfaceHeight(expected), sampler.surfaceHeight(x, z));
+                assertEquals(expected.worldSurfaceWg(), sampler.worldSurfaceWg(x, z));
+                assertEquals(expected.oceanFloorWg(), sampler.oceanFloorWg(x, z));
+                assertEquals(expected.motionBlockingNoLeaves(), sampler.motionBlockingNoLeaves(x, z));
+            }
+            assertEquals(0, backend.chunkCalls.get(), "沿途已有精采列，逐点复查不能再生成整块");
+            assertEquals(path.size(), backend.columnsRequested.get());
+        } finally {
+            sampler.clear();
+        }
+    }
+
+    @Test
+    void pointHeightsReuseStoredChannelsAndOnlyLoadAChunkForAColdPoint() {
+        var backend = new CountingBackend();
+        var store = new ColumnStore();
+        store.saveSamples(Map.of(AccurateHeightSample.key(-17, -1), new AccurateHeightSample(81, 51, 65),
+                AccurateHeightSample.key(-16, -1), new AccurateHeightSample(89, 74, 78)));
+        var sampler = new AccurateHeightSampler(null, backend, store);
+        try {
+            assertEquals(81, sampler.surfaceHeight(-17, -1));
+            assertEquals(51, sampler.oceanFloorWg(-17, -1));
+            assertEquals(65, sampler.motionBlockingNoLeaves(-17, -1));
+            assertEquals(89, sampler.worldSurfaceWg(-16, -1));
+            assertEquals(78, sampler.surfaceHeight(-16, -1));
+            assertEquals(2, store.columnsRead);
+            assertEquals(0, backend.chunkCalls.get());
+
+            int cold = sampler.worldSurfaceWg(-33, -1);
+            assertEquals(cold - 4, sampler.oceanFloorWg(-33, -1));
+            assertEquals(1, backend.chunkCalls.get());
+            assertEquals(0, backend.positionCalls.get());
+        } finally {
+            sampler.clear();
+        }
+    }
+
     private static Path onlyCapture(Path folder) throws IOException {
         try (var files = Files.list(folder)) {
             var paths = files.toList();
             assertEquals(1, paths.size());
             return paths.getFirst();
+        }
+    }
+
+    @Test
+    void replayUsesOnlyTheRecordedColumnWhenAnotherRouteWarmedAColdPoint(@TempDir Path folder) throws Exception {
+        var point = new BlockPos(-17, 0, 7);
+        var neighbor = point.west();
+        var route = List.of(point, neighbor);
+        var backend = new CountingBackend();
+        var source = sampler(backend);
+        int surface;
+        try (var outer = AccurateSamplerFixture.capture(folder.resolve("outer"), route, 3)) {
+            assertNull(source.cachedSample(-17, 7));
+            try (var inner = AccurateSamplerFixture.capture(folder.resolve("inner"), route.reversed(), 3)) {
+                source.samplePositions(List.of(point));
+            }
+            surface = source.surfaceHeight(-17, 7);
+            assertEquals(0, backend.chunkCalls.get());
+        } finally {
+            source.clear();
+        }
+
+        var replay = RecordedRoadTerrain.read(onlyCapture(folder.resolve("outer"))).sampler(null);
+        try {
+            assertNull(replay.cachedSample(-17, 7));
+            assertEquals(surface, replay.surfaceHeight(-17, 7));
+            assertEquals(surface - 4, replay.oceanFloorWg(-17, 7));
+            assertEquals(0, replay.cachedChunkCount());
+            assertThrows(IllegalArgumentException.class, () -> replay.surfaceHeight(neighbor.getX(), neighbor.getZ()));
+        } finally {
+            replay.clear();
         }
     }
 

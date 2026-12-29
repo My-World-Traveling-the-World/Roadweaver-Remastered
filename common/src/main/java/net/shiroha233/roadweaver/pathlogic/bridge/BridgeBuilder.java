@@ -116,15 +116,20 @@ public final class BridgeBuilder {
             }
         }
         for (var entry : placements.entrySet()) {
+            if (world.getBlockState(entry.getKey()) == entry.getValue()) continue;
             world.setBlock(entry.getKey(), entry.getValue(), 3);
             if (!world.getBlockState(entry.getKey()).equals(entry.getValue())) {
-                // 桥口半格仍属必要铺面，临时未落块交回区块重试。
-                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+                deferIncompleteDeck();
             }
         }
         LOGGER.info("【桥梁定稿半格铺面已落实】 [ROAD-BRIDGE-LANDING] chunk={} stations={}..{} first={} columns={} halfSteps={} result=placed",
                 chunk, firstStation, lastStation, surfaces.getFirst(), surfaces.size(), halfSteps);
         return true;
+    }
+
+    /** 桥口半格与模板承托都是必要铺面，临时未落块时一并交回区块事务重试。 */
+    static void deferIncompleteDeck() {
+        throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
     }
 
     public static BlockPos plannedCenterLightPosition(RoadSegmentPlacement segment, BlockPos middle,

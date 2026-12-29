@@ -123,10 +123,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 ? findEndpointOwners(connection, immutableBoxes)
                 : immutableEndpointOwners;
         endpointOwners = expandEndpointVillageOwners(connection, immutableBoxes, endpointOwners);
-        // 同一批盒可改变端点归属，但归属不参与建桶；首个碰撞有含义，桶内顺序也需相同。
-        Map<Long, List<OwnedStructureBox>> byChunk = reuse != null && reuse.roadRadius() == roadRadius
-                && sameBoxOrder(immutableBoxes, reuse.boxes())
-                ? reuse.boxesByChunk() : indexBoxes(immutableBoxes, roadRadius);
+        var byChunk = indexBoxes(immutableBoxes, roadRadius, reuse);
         return new PlanningSnapshot(immutableBoxes, byChunk, endpointOwners, Set.of(),
                 immutableStarts, immutableCoveredChunks, roadRadius);
     }
@@ -139,9 +136,17 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return true;
     }
 
-    private static Map<Long, List<OwnedStructureBox>> indexBoxes(Set<OwnedStructureBox> boxes, int roadRadius) {
-        // 结构局修会查询十格前方净空，建桶须覆盖该实际查询半径。
-        int indexedRadius = Math.max(10, roadRadius);
+    private static int indexedRadius(int roadRadius) {
+        // 结构局修会查询十格前方净空，范围内扩宽道路只需改变精查半径。
+        return Math.max(10, roadRadius);
+    }
+
+    private static Map<Long, List<OwnedStructureBox>> indexBoxes(Set<OwnedStructureBox> boxes, int roadRadius,
+                                                                 PlanningSnapshot reuse) {
+        int indexedRadius = indexedRadius(roadRadius);
+        // 端点归属不参与建桶。首个碰撞有含义，复用时须保留桶内顺序。
+        if (reuse != null && indexedRadius == indexedRadius(reuse.roadRadius())
+                && sameBoxOrder(boxes, reuse.boxes())) return reuse.boxesByChunk();
         // 区块坐标的高低位沿斜路高度相关，按完整的 64 位键散列。桶内仍保留首次碰撞顺序。
         var mutable = new Long2ObjectOpenHashMap<List<OwnedStructureBox>>();
         for (OwnedStructureBox owned : boxes) {
@@ -849,8 +854,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         if (additionalRoadRadius <= 0 || this == EMPTY) return this;
         int expandedRadius = roadRadius + additionalRoadRadius;
         if (expandedRadius == roadRadius) return this;
-        // 扩路宽使用同一建桶口径，因为扩大半径后原桶边缘已不可复用。
-        return new PlanningSnapshot(boxes, indexBoxes(boxes, expandedRadius), endpointOwners,
+        return new PlanningSnapshot(boxes, indexBoxes(boxes, expandedRadius, this), endpointOwners,
                 forcedVerticalOwners, resolvedStarts, coveredCandidateChunks, expandedRadius);
     }
 

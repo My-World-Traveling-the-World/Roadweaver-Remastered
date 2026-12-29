@@ -16,8 +16,7 @@ import java.util.function.Consumer;
  * 桥梁段数据结构
  */
 public class BridgeSegment {
-    private static final int LANDING_TREAD_STATIONS = 8;
-    private static final int CURVED_LANDING_TREAD_STATIONS = 16;
+    private static final int NEARBY_BRIDGE_GAP_STATIONS = 8;
     // 每站只存定稿曲线引用，构造结束后施工线程只读，认领和拒建状态归各区块。
     private final Line[] linesByStation;
     private final int[] deckHeights;
@@ -51,7 +50,7 @@ public class BridgeSegment {
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
             // 两段桥台之间只隔一段短引道时共享木色。稀疏站还需核实两桥头的真实距离。
-            if (previousEnd >= 0 && (first - previousEnd - 1 > LANDING_TREAD_STATIONS
+            if (previousEnd >= 0 && (first - previousEnd - 1 > NEARBY_BRIDGE_GAP_STATIONS
                     || center(segments, targetY, previousEnd).distanceTo(line.pointAt(0)) > 12)) {
                 matchNearbyStyles(nearby);
                 nearby.clear();
@@ -73,9 +72,6 @@ public class BridgeSegment {
                 if (Arrays.stream(targetY, first, last + 1).anyMatch(height -> height != targetY[first])) {
                     addGradedPavement(segments, targetY, line, first, last);
                 }
-                // 只改桥口发生的一格落差。桥体仍保留模板与原曲线，不替楼梯或大高差猜坡。
-                addLandingPavement(segments, targetY, line, first, 1, last);
-                if (last > first + 2) addLandingPavement(segments, targetY, line, last, -1, first);
                 addApproachPavement(segments, targetY, line, first, -1);
                 addApproachPavement(segments, targetY, line, last, 1);
                 for (int station = first; station <= last; station++) {
@@ -101,6 +97,15 @@ public class BridgeSegment {
             int station = bridgeStation + offset * direction;
             if (station < 0 || station >= segments.size() || segments.get(station).steepGrade()) continue;
             var center = segments.get(station).middlePos();
+            // 坡桥已按全跨逐站接坡。平桥低于紧邻岸面一格时，半砖由桥端自己补上。
+            if (offset == 1 && heights[station] == heights[bridgeStation] + 1
+                    && !landingPavement.containsKey(bridgeStation)) {
+                var end = line.mapRoadPosition(segments.get(bridgeStation).middlePos());
+                if (Math.abs(end.getX() - center.getX()) + Math.abs(end.getZ() - center.getZ()) == 1
+                        && containsColumn(line, segments.get(bridgeStation).positions(), end)) {
+                    addTread(bridgeStation, end, heights[bridgeStation], true);
+                }
+            }
             // 模板外伸会重铺桥口前的普通半砖。只恢复属于桥端已有路幅的相邻中心列。
             if (!containsColumn(line, segments.get(bridgeStation).positions(), center)) continue;
             int height = heights[station];
@@ -145,33 +150,6 @@ public class BridgeSegment {
                 if (chosen == null) break;
                 cursor = chosen;
             }
-        }
-    }
-
-    private void addLandingPavement(List<RoadSegmentPlacement> segments, int[] profile, Line line,
-                                    int first, int direction, int otherEnd) {
-        int second = first + direction;
-        if (Math.abs((long) profile[first] - profile[second]) != 1) return;
-        BlockPos a = line.mapRoadPosition(segments.get(first).middlePos());
-        BlockPos b = line.mapRoadPosition(segments.get(second).middlePos());
-        // 两个中心须是落块后仍四邻接的列，斜邻和空一格的桥口需要单独的逐格过渡。
-        if (Math.abs(a.getX() - b.getX()) + Math.abs(a.getZ() - b.getZ()) != 1) return;
-        // 存档的栅格列可带粗采样 Y，归属只比较 X/Z，施工高度取最后定稿。
-        if (!containsColumn(line, segments.get(first).positions(), a)
-                || !containsColumn(line, segments.get(second).positions(), b)) return;
-        boolean firstLow = profile[first] < profile[second];
-        addTread(first, a, profile[first], firstLow);
-        addTread(second, b, profile[second], !firstLow);
-        // 长弯桥的模板桥台有空列落在八站之外。沿已有同高中心列接到桥身。
-        int treadStations = line.isCurved() ? CURVED_LANDING_TREAD_STATIONS : LANDING_TREAD_STATIONS;
-        for (int offset = 2; offset < treadStations; offset++) {
-            int station = first + direction * offset;
-            if (station == otherEnd || (station - otherEnd) * direction > 0 || profile[station] != profile[second]) break;
-            BlockPos next = line.mapRoadPosition(segments.get(station).middlePos());
-            if (Math.abs(next.getX() - b.getX()) + Math.abs(next.getZ() - b.getZ()) != 1
-                    || !containsColumn(line, segments.get(station).positions(), next)) break;
-            addTread(station, next, profile[station], false);
-            b = next;
         }
     }
 

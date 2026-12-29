@@ -145,6 +145,47 @@ class TargetProfileSolverTest {
     }
 
     @Test
+    void fixedCorridorUsesTheSelectedBoreToLimitTheAdjacentOpenCuts() {
+        int[] terrain = {80, 80, 80, 91, 81, 88, 120, 88, 81, 91, 80, 80, 80};
+        int[] seed = new int[terrain.length];
+        Arrays.fill(seed, 80);
+        boolean[] pinned = new boolean[terrain.length];
+        pinned[0] = pinned[terrain.length - 1] = true;
+        var constraints = new ProfileDpSource.Constraints(seed, null, 8, null, pinned);
+        var options = new TargetProfileRepair.Options(null, null, false, null, null, () -> seed, preview -> {
+            var tunnel = new boolean[terrain.length];
+            if (preview.get(5) <= 80 && preview.get(7) <= 80) Arrays.fill(tunnel, 4, 9, true);
+            return tunnel;
+        }, null);
+        // 原可达上界为 82。洞身覆土压到 80 后，隔两站的地表只能到 81。
+        for (int shoulder : new int[]{87, 91}) {
+            terrain[3] = terrain[9] = shoulder;
+            var profile = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints, options).orElseThrow();
+            assertEquals(81, profile[3]);
+            assertEquals(81, profile[9]);
+            assertEquals(80, profile[0]);
+            assertEquals(80, profile[12]);
+            assertTrue(profile[5] <= 80 && profile[7] <= 80);
+            assertEquals(0, ProfileFallback.violations(profile, 1, 1));
+        }
+        terrain[3] = 92;
+        assertThrows(ProfileConflict.Rejected.class, () ->
+                TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints, options),
+                "洞口外需要明挖十一格时仍应拒绝");
+    }
+
+    @Test
+    void unreachablePinRejectsBeforeBuildingTheFixedCorridorProposal() {
+        int[] terrain = {80, 80, 80};
+        var constraints = new ProfileDpSource.Constraints(new int[]{80, -1, 82}, null, 8);
+        var options = new TargetProfileRepair.Options(null, null, false, null, null,
+                () -> fail("备用走廊不能改变端点锁高和坡限"), ignored -> fail("锁高预检失败时无需选洞"), null);
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () ->
+                TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints, options));
+        assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 2, 0, 82, 81), rejected.conflict());
+    }
+
+    @Test
     void fixedCorridorProposalIsLazyAndStillNeedsPhysicalTunnelPermission() {
         int[] terrain = {80, 88, 120, 88, 80};
         int[] seed = {80, 80, 80, 80, 80};

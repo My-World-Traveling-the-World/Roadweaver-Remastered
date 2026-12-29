@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 
 import static net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore.SCHEMA_VERSION;
@@ -155,25 +154,25 @@ final class RoadSnapshotFiles {
     }
 
     /** 聚合NBT与派生分片先写好，index.json最后提交，成功后再清理旧代次道路。 */
-    void persist(RoadSnapshot previous, RoadSnapshot next, long targetGeneration, boolean forceMetadata,
+    void persist(RoadSnapshot previous, RoadSnapshot next, long targetGeneration, boolean forceShards,
             Collection<Long> affectedChunks, RoadShardVerifier.Result repair) throws IOException {
         Files.createDirectories(root);
-        if (forceMetadata && repair != null) {
+        if (repair != null) {
             for (Path corrupt : repair.corrupt()) FileStorageIO.quarantineCorrupt(corrupt, LOGGER, "道路派生分片解析损坏，按完整聚合根重建");
             for (Path unexpected : repair.unexpected()) Files.deleteIfExists(unexpected);
         }
         writeSchema();
-        writeRoads(previous, next, forceMetadata);
-        writeShards(previous, next, targetGeneration, forceMetadata, affectedChunks);
+        writeRoads(previous, next);
+        writeShards(previous, next, targetGeneration, forceShards, affectedChunks);
         writeIndex(next, targetGeneration);
         cleanupRoads(previous, next);
     }
 
-    private void writeRoads(RoadSnapshot previous, RoadSnapshot next, boolean forceMetadata) throws IOException {
+    private void writeRoads(RoadSnapshot previous, RoadSnapshot next) throws IOException {
+        // 失败事务可能留下同指纹、同代次但标高不同的文件。只信任已提交快照中的道路。
+        if (previous == next) return;
         for (RoadSnapshot.Entry entry : next.entries().values()) {
             RoadSnapshot.Entry old = previous.entries().get(entry.fingerprint());
-            Path existingPath = safeRoadPath(entry.fileName());
-            if (forceMetadata && old == null && existingPath != null && Files.isRegularFile(existingPath)) continue;
             if (old == null
                     || !old.road().equals(entry.road())
                     || !old.fileName().equals(entry.fileName())) {
@@ -183,20 +182,11 @@ final class RoadSnapshotFiles {
     }
 
     private void writeShards(RoadSnapshot previous, RoadSnapshot next, long targetGeneration,
-            boolean forceMetadata, Collection<Long> affectedChunks) throws IOException {
-        Collection<Long> chunksToScan;
-        if (affectedChunks == null) {
-            // 修复重试或未提供变化范围时重查前后全部占地。
-            chunksToScan = new LinkedHashSet<>(previous.chunkReferences().keySet());
-            chunksToScan.addAll(next.chunkReferences().keySet());
-        } else {
-            // 首次修复只写缺损分片，正常提交按变化占地处理。
-            chunksToScan = affectedChunks;
-        }
-        for (long packedChunk : chunksToScan) {
+            boolean forceShards, Collection<Long> affectedChunks) throws IOException {
+        for (long packedChunk : affectedChunks) {
             long[] oldReferences = previous.chunkReferences().get(packedChunk);
             long[] newReferences = next.chunkReferences().get(packedChunk);
-            if (!forceMetadata && Arrays.equals(oldReferences, newReferences)) continue;
+            if (!forceShards && Arrays.equals(oldReferences, newReferences)) continue;
             RoadChunkKey key = RoadChunkKey.fromPacked(packedChunk);
             if (newReferences == null || newReferences.length == 0) {
                 Files.deleteIfExists(chunkPath(key.x(), key.z()));

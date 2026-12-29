@@ -131,6 +131,12 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
         return sample.apply(List.copyOf(probes));
     }
 
+    /** 岸线复核和村口计价都优先采用已核实的列，缺列时才看粗图。 */
+    static boolean routingWater(BlockPos point, PathTerrainField terrain) {
+        var column = VillageLandingInputs.knownColumn(point);
+        return column == null ? terrain.isRoutingWater(point.getX(), point.getZ()) : !column.dry();
+    }
+
     /** 忽略粗网格的一两处断点，窄水以外的短跨和长跨各保留两次试走机会。 */
     private List<Window> windows(PlannedRoute path,
             Function<List<BlockPos>, Map<BlockPos, CoarseVillageLanding.Column>> sample) {
@@ -142,9 +148,9 @@ record ShorelineRoute(PathTerrainField terrain, int width, double detourFactor, 
             boolean end = i == path.size();
             boolean tunnel = !end && path.modeAt(i) == PlannedRoute.Mode.TUNNEL;
             double step = end || i == 0 ? 0 : distance(path.get(i - 1), path.get(i));
-            var column = end ? null : known.get(path.get(i).atY(0));
+            var column = end || known.isEmpty() ? null : known.get(path.get(i).atY(0));
             if (!end && !tunnel && (path.modeAt(i) == PlannedRoute.Mode.BRIDGE
-                    || (column == null ? terrain.isRoutingWater(path.get(i).getX(), path.get(i).getZ()) : !column.dry()))) {
+                    || (column == null ? routingWater(path.get(i), terrain) : !column.dry()))) {
                 if (first < 0) {
                     first = i;
                     gap = 0;

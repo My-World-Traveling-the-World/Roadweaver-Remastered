@@ -14,6 +14,11 @@ import net.minecraft.core.BlockPos;
 public interface AccurateHeightBackend extends AutoCloseable {
     Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> chunkKeys);
 
+    /** 点查未命中时通常预取整块，稀疏地形录制可能只覆盖请求列。 */
+    default boolean canPrefetchChunk(int chunkX, int chunkZ) {
+        return true;
+    }
+
     /**
      * 默认通过完整区块高度图解析稀疏列；OpenCL 后端可覆写为专用稀疏 kernel。
      */

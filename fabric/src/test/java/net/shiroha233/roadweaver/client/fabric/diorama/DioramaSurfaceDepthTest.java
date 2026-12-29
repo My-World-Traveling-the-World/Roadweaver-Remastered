@@ -9,6 +9,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DioramaSurfaceDepthTest {
+    @Test void repeatedSamplesRefreshOnlyTheLastFrameBoundsAndExpireAfterAnIdleFrame() {
+        var depth = new DioramaSurfaceDepth();
+        var areas = new ArrayList<List<Integer>>();
+        var tile = new TileSurface(1, 0, 0, 1, 1, new float[1], new float[]{-42},
+                new boolean[1], new byte[1], new int[1], new int[1], new float[1]);
+        DioramaSurfaceDepth.SurfaceReader reader = (x0, y0, x1, y1) -> {
+            areas.add(List.of(x0, y0, x1, y1));
+            return new SurfaceArea(1, 0, 1, 1, new TileSurface[]{tile});
+        };
+        for (int i = 0; i < 1024; i++) depth.near(128 + i / 16.0, 0);
+        depth.beginFrame(reader);
+        assertEquals(List.of(List.of(512, 0, 768, 1)), areas);
+        assertEquals(-42, depth.near(128, 0));
+        depth.beginFrame(reader);
+        assertEquals(List.of(512, 0, 513, 1), areas.getLast());
+        depth.beginFrame(reader);
+        assertEquals(2, areas.size());
+        assertTrue(Double.isNaN(depth.near(128, 0)));
+    }
+
     @Test void requestsMergeByTileAndReadTheNativeNegativeCoordinateSurface() {
         var depth = new DioramaSurfaceDepth();
         assertTrue(Double.isNaN(depth.near(-0.25, -0.25)));

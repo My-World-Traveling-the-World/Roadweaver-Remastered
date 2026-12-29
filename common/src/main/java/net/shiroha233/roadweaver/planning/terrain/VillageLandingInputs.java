@@ -39,6 +39,12 @@ final class VillageLandingInputs implements VillageInputs {
 
     boolean canSurvey() { return batch != null; }
 
+    /** 评分只读本轮已知列，缺列时不发起新采样。 */
+    static CoarseVillageLanding.Column knownColumn(BlockPos point) {
+        var active = ACTIVE.get();
+        return active == null || active.columns.isEmpty() ? null : active.columns.get(point.atY(0));
+    }
+
     /** 只在完整道路的村口比较中复核粗水口，局部搜索不会触发额外采样。 */
     static Map<BlockPos, CoarseVillageLanding.Column> sampleBanks(List<BlockPos> points) {
         var active = ACTIVE.get();

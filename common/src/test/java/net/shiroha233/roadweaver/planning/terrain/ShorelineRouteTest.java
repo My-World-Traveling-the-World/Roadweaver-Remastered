@@ -85,6 +85,38 @@ class ShorelineRouteTest {
         }
     }
 
+    @Test void surveyedDryBankOverridesCoarseWaterForScoringAndRepeatSearch() {
+        var coarse = new Terrain((x, z) -> Math.abs(x) <= 28);
+        var actual = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 10);
+        var bridge = coarse.draft();
+        var edge = new StructureConnection(bridge.getFirst(), bridge.getLast());
+        var cache = new InitialBandSolveReuse();
+        var detours = new ArrayList<BlockPos>();
+        var costs = new ArrayList<Double>();
+        try (var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            for (boolean replay : List.of(false, true)) {
+                var inputs = new VillageLandingInputs(point -> fail(), actual::columns);
+                var search = new VillageLandingSearch(null, edge, new PathfindingCostConfig().withPathGridStep(4),
+                        null, coarse, 4, (from, to, width, level, sampler, terrain, config) -> {
+                            if (from.equals(bridge.getFirst())) return PathResult.raw(bridge);
+                            detours.add(from);
+                            return PathResult.raw(List.of(from, new BlockPos(-32, 65, 16), new BlockPos(32, 65, 16), to));
+                        }, StreamsReflowingCompat.openSession(null), inputs);
+                var selected = cache.inPass(replay, null, null, () -> inputs.inScope(() -> RawPathSearch.measure(
+                        () -> search.find(edge.from(), edge.to(), null, null, inputs::sample, null, false))));
+                assertTrue(selected.score().surveyedBank());
+                assertTrue(selected.path().stream().noneMatch(p -> actual.isColumnWater(p.getX(), p.getZ())));
+                assertEquals(bridge, PlannedRoute.alternativesOf(selected.path()).getFirst());
+                costs.add(selected.score().crossingCost());
+            }
+            assertAll(
+                    () -> assertEquals(List.of(0.0, 0.0), costs, "精采干岸仍在粗图水带内，过水代价应归零"),
+                    () -> assertEquals(1, detours.size(), "复核旧岸线后无需在同一条干岸上重复选线"));
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
+    }
+
     @Test void aBuildingFarBeyondTheShoreDoesNotDiscardTheDryBankOrTheOriginalBridge() {
         var field = new Terrain((x, z) -> Math.abs(x) <= 28 && Math.abs(z) <= 14);
         var bridge = field.draft();
