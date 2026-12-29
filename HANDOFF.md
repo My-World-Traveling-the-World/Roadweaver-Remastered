@@ -4,7 +4,7 @@
 
 ### 选线和开局预热
 
-- `ShorelineRoute` 与 `VillageLandingSearch` 通过 `VillageLandingInputs.routingWater` 查询本轮已知列，缺列才用粗图，显式桥段仍计入过水。`ShorelineRouteTest` 构造了粗图水带内的真实干岸，要求首次选线和补片复用的过水代价都为零，两轮合计只搜索一次绕岸线路，并保留原桥。
+- `ShorelineRoute` 与 `VillageLandingSearch` 通过 `ShorelineRoute.routingWater` 调用 `VillageLandingInputs.knownColumn` 查询本轮已知列，缺列才用粗图，显式桥段仍计入过水。`ShorelineRouteTest` 构造了粗图水带内的真实干岸，要求首次选线和补片复用的过水代价都为零，两轮合计只搜索一次绕岸线路，并保留原桥。
 - `PlanningSnapshot` 按 `max(10, 路幅半径)` 建桶。建筑盒及顺序相同、局修半径扩到 10 格时可共享索引，精查使用新半径。`StructureBoxIndexTest` 用负坐标跨块的墙列核对第 11 格必须重建索引。
 - `AccurateHeightSampler` 的地表、海床、去树叶阻挡高度与综合高度查询共用缓存。`AccurateHeightSamplerCacheTest` 覆盖跨 12 个区块的预采列、持久化列和冷点，前两类直接取列，冷点按整块采样供后续查询复用。
 - `InitialRouteSubmitOps` 按提交顺序一次配对任务与 `Future`。轮询、定期诊断和退出取消共用待办表。`InitialRouteBatchReplayTest` 让一条慢路等三轮后异常结束，检查原提交列表只遍历一次，快慢两条路都按原连接归档。
@@ -34,7 +34,7 @@ H 地图在斜视下以方块中心裁剪，保留桥隧交界的半格端点。
 - 两条路线共用采样器时，后补列可早于原请求的下一次读取抵达。录制后端可从已记录的单列重放，仍会报告确实缺失的目标列。12 个已有目标列的区块省掉 12 次整块回源。岸线夹具的两轮复查共执行 1 次搜索，保留原桥回退。
 - 桥面承托越出世界建造高度时，在清障前按 `BLOCKED` 结案。可写高度内的临时写入失败才撤回认领重试。两个公共接口撤销订阅时优先按实例匹配，兼容原有值相等匹配。
 - 最终 `verify.ps1` 离线执行，主回归 4,185 项、Fabric 8 项、Python 28 + 5 项、独立 API 并发 14 项通过。校验 25 份 API、82 项资源和 1,533 份源码，GameTest 完成编译。变异检查正常组 105 项通过，桥灯 C7、路肩代价 C8 分别触发 3、4 项断言失败。两份 API 共 13 个公开方法描述符一致。复核日志 `build/integration-20261229-verify-final.log`。
-- 本地 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 共 8,789,017 字节，SHA-256 `77ecbdd63754a38142af0b643a71de19ae36ae750f47ede01828bdc8a234ff3e`。
+- 本地 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 共 8,789,017 字节，SHA-256 `77ecbdd63754a38142af0b643a71de19ae36ae750f47ede01828bdc8a234ff3e`。 已按 Fabric ID 替换 WAYFARING 启用包，回读 SHA-256 一致。
 
 ## 2026-12-29　X04　双巨构保护查询与粗稿复用
 
