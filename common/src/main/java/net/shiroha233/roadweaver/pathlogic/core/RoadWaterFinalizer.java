@@ -1,6 +1,7 @@
 /* 文件职责：处理最终水域碰撞、短跨、涵洞及局部绕水，交回同一份终态道路。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -41,7 +42,7 @@ final class RoadWaterFinalizer {
     static RoadData tryDetour(RoadData original, Supplier<RoadData> solve, Runnable restore) {
         RoadData result = original;
         try {
-            result = solve.get();
+            result = ProfileCandidateScope.gradeTrial(solve, candidate -> candidate != original);
         } catch (ProfileConflict.Rejected rejected) {
             TaskFailures.throwIfInterrupted();
             LOGGER.debug("【绕河未能接坡，继续尝试原线过水】 {}", rejected.conflict());
@@ -49,6 +50,26 @@ final class RoadWaterFinalizer {
             if (result == original) restore.run();
         }
         return result;
+    }
+
+    /** 临时过水的求坡许可只随通过水验、几何和全幅施工检查的候选一起提交。 */
+    static RoadData tryStreamCrossing(RoadData original, int station, UnaryOperator<RoadData> settle,
+            FinalRoadWaterValidator.WaterValidation water, Predicate<RoadData> buildable) {
+        var crossed = RoadCrossingOps.forceCrossingAtWaterCollision(original, station);
+        if (crossed == original) return original;
+        return ProfileCandidateScope.gradeTrial(() -> {
+            RoadData candidate;
+            try {
+                candidate = settle.apply(crossed);
+            } catch (ProfileConflict.Rejected rejected) {
+                TaskFailures.throwIfInterrupted();
+                LOGGER.debug("【临时过水方案不可接坡】 {}", rejected.conflict());
+                return original;
+            }
+            if (candidate == original || !water.validate(candidate).safe()
+                    || !RoadDataValidator.validateFinalRoad(candidate).valid() || !buildable.test(candidate)) return original;
+            return candidate;
+        }, candidate -> candidate != original);
     }
 
     /** 一条道路共用同一份配置快照、当前路线及水域校验结果。 */
@@ -112,27 +133,19 @@ final class RoadWaterFinalizer {
             if (!"ordinary_construction_in_water".equals(waterValidation.reason())
                     || waterCollision == null || waterCollision.source() == null
                     || !waterCollision.source().startsWith("streams_channel")) return;
-            RoadData crossed = RoadCrossingOps.forceCrossingAtWaterCollision(rd, waterCollision.segmentIndex());
-            if (crossed != rd) {
-                try {
-                    var settled = owner.settleProfile(crossed.roadSegmentList(), crossed.spans(), level, cache,
-                            terrain, streams);
-                    // 最后发现入水时也要重新求坡，标签不能代替甲板；手绘高度意图仍由终验核实。
-                    crossed = buildIntent.apply(new RoadData(rd.width(), rd.roadType(), rd.materials(),
-                            rd.slabMaterials(), settled.segments(), settled.spans(), settled.targetY(),
-                            rd.ownerA2dKey(), rd.ownerB2dKey()));
-                } catch (ProfileConflict.Rejected rejected) {
-                    LOGGER.debug("【临时过水方案不可接坡】 {}", rejected.conflict());
-                    crossed = rd;
-                }
-            }
+            RoadData crossed = tryStreamCrossing(rd, waterCollision.segmentIndex(), candidate -> {
+                var settled = owner.settleProfile(candidate.roadSegmentList(), candidate.spans(), level, cache,
+                        terrain, streams);
+                // 最后发现入水时也要重新求坡，标签不能代替甲板；手绘高度意图仍由终验核实。
+                return buildIntent.apply(new RoadData(rd.width(), rd.roadType(), rd.materials(),
+                        rd.slabMaterials(), settled.segments(), settled.spans(), settled.targetY(),
+                        rd.ownerA2dKey(), rd.ownerB2dKey()));
+            }, candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams),
+                    candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache));
             if (crossed == rd) return;
-            var crossedValidation = FinalRoadWaterValidator.validate(level, crossed, cache, streams);
-            if (!crossedValidation.safe() || !RoadDataValidator.validateFinalRoad(crossed).valid()
-                    || !RoadPathCalculator.hasBuildableConstructionHeight(crossed, level, cache)) return;
             SpanType promotedType = RoadCrossingOps.crossingTypeAtCollision(crossed, waterCollision.segmentIndex());
             rd = crossed;
-            waterValidation = crossedValidation;
+            waterValidation = FinalRoadWaterValidator.ValidationResult.success();
             waterCollision = null;
             LOGGER.warn("【河流碰撞已晋级为对应过水类型】 " + "RoadWeaver promoted Streams river collision to {} connection={}->{}",
                     promotedType, rawStart, rawEnd);

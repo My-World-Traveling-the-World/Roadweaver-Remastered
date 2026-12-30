@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.RoadTerrainCapture;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.util.RoadPlanningTimeoutException;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -478,7 +479,12 @@ public final class AccurateGradeRepairPlanner {
         if (future == null) return SearchBudgetPolicy.hasRecoveryTime();
         long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(snapshotWaitTimeoutMs()),
                 SearchBudgetPolicy.remainingRecoveryNanos());
+        return awaitLocalSnapshot(future, server, waitNanos);
+    }
+
+    static boolean awaitLocalSnapshot(CompletableFuture<Void> future, MinecraftServer server, long waitNanos) {
         if (waitNanos <= 0L) return false;
+        long epoch = ThreadPoolManager.currentEpoch();
         try {
             // 同主走廊，服务端线程须泵送回投任务。后台等待只消耗独占之外的连接余额。
             if (server != null && server.isSameThread() && !future.isDone()) {
@@ -492,9 +498,11 @@ public final class AccurateGradeRepairPlanner {
             }
             return SearchBudgetPolicy.hasRecoveryTime();
         } catch (java.util.concurrent.TimeoutException timedOut) {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
             if (!SearchBudgetPolicy.hasRecoveryTime()) return false;
-            throw new java.util.concurrent.CancellationException(
-                    "local structure circle prediction timed out");
+            // 圆窗请求有独立的走廊任务，超时只撤销本次请求，交由单路失败处理。
+            future.cancel(true);
+            throw new RoadPlanningTimeoutException("局部圆形结构快照等待超时");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new java.util.concurrent.CancellationException(

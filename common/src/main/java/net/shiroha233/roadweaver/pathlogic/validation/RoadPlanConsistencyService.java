@@ -31,6 +31,7 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 /** 在既定高程上重整物理跨度、接坡和施工角色，供开局与运行期共同使用。 */
 public final class RoadPlanConsistencyService {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
+    private static final int MAX_GROUP_RETRIES = 12;
     private RoadPlanConsistencyService() {
     }
 
@@ -112,7 +113,7 @@ public final class RoadPlanConsistencyService {
                     && structureSafe.test(candidate);
             selected = restoreSupportedHeights(selected, candidate -> RoadDataValidator.validateForPublication(candidate).valid()
                     && verify.test(candidate));
-            selected = restoreConnectedProfiles(selected, candidate -> FillBridgeExtender.refineFinalFillBridgeSpans(
+            selected = restoreConnectedProfiles(selected, candidate -> FillBridgeExtender.refineReopenedApproaches(
                     candidate.spans(), candidate.roadSegmentList(), candidate.targetY(), level, cache), verify);
         }
         prepareTunnelRoles(level, selected, cache);
@@ -124,7 +125,10 @@ public final class RoadPlanConsistencyService {
                                              Predicate<RoadData> verify) {
         if (road.spans().stream().noneMatch(RoadPlanConsistencyService::profileGap)) return road;
         try {
-            var index = RoadSpanStationIndex.firstMatch(centersOf(road.roadSegmentList()));
+            var centers = centersOf(road.roadSegmentList());
+            var index = RoadSpanStationIndex.firstMatch(centers);
+            var checks = new ProfileChecks(supports, verify);
+            road = restoreCrossingApproaches(road, centers, index, checks);
             var retained = new ArrayList<RoadSpan>();
             var withWindows = new ArrayList<RoadSpan>();
             var singles = new BitSet();
@@ -141,7 +145,6 @@ public final class RoadPlanConsistencyService {
                 withWindows.add(span);
             }
             if (retained.size() == road.spans().size()) return road;
-            var checks = new ProfileChecks(supports, verify);
             var candidate = reconnect(road, retained, singles, checks);
             // 整幅冲突会留下多站窗口。窗口仍相撞时仅重试独立断点，避免每个断点各扫一次整路。
             if (candidate == null && retained.size() < withWindows.size() && withWindows.size() < road.spans().size()) {
@@ -160,6 +163,67 @@ public final class RoadPlanConsistencyService {
             LOGGER.warn("【接坡复验异常，保留原纵坡缺口】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey(), failure);
             return road;
         }
+    }
+
+    /** 短跨甲板高于两岸时，跨内和紧邻两端的断点必须连同引道一起试铺。 */
+    private static RoadData restoreCrossingApproaches(RoadData road, List<BlockPos> centers,
+            RoadSpanStationIndex index, ProfileChecks checks) {
+        var broken = new BitSet();
+        for (var span : road.spans()) {
+            if (!profileGap(span) || !span.start().equals(span.end())) continue;
+            Integer station = index.findExact(span.start());
+            if (station != null && !continuousGrade(road.targetY(), station, station)) broken.set(station);
+        }
+        if (broken.isEmpty()) return road;
+        var crossings = new ArrayList<RoadSpan>();
+        for (var span : road.spans()) {
+            if (span.type() != SpanType.ROAD_CROSSING) continue;
+            Integer a = index.findExact(span.start()), b = index.findExact(span.end());
+            if (a == null || b == null) continue;
+            int gap = broken.nextSetBit(Math.max(0, Math.min(a, b) - 1));
+            if (gap >= 0 && gap <= Math.max(a, b) + 1) crossings.add(span);
+        }
+        if (crossings.isEmpty()) return road;
+        // 整批共用两次承托扫描，只有复验失败才拆组。已验收的桥和断点不回退。
+        var groups = new ArrayDeque<List<RoadSpan>>();
+        groups.add(crossings);
+        for (int attempt = 0; attempt <= MAX_GROUP_RETRIES && !groups.isEmpty(); attempt++) {
+            TaskFailures.throwIfInterrupted();
+            var group = groups.removeFirst();
+            var targets = new BitSet();
+            for (var span : group) {
+                int a = index.findExact(span.start()), b = index.findExact(span.end());
+                targets.set(Math.min(a, b), Math.max(a, b) + 1);
+            }
+            var retained = new ArrayList<RoadSpan>();
+            for (var item : road.spans()) {
+                if (profileGap(item) && item.start().equals(item.end())) {
+                    Integer i = index.findExact(item.start());
+                    if (i != null && (targets.get(i) || i > 0 && targets.get(i - 1) || targets.get(i + 1))) continue;
+                }
+                retained.add(item);
+            }
+            if (retained.size() == road.spans().size()) continue;
+            var open = withSpans(road, retained);
+            var candidate = FinalRoadHeightRepair.raiseCrossings(open, centers, group, targets, checks::supported,
+                    trial -> RoadDataValidator.validateForPublication(trial).valid() && checks.verify.test(trial));
+            if (candidate != null) {
+                LOGGER.info("【短跨引道复验通过并接回纵坡】 [ROAD-PROFILE-GAP] owners={}->{} crossings={} restored={} addedSpans={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), group.size(), road.spans().size() - retained.size(),
+                        candidate.spans().size() - retained.size());
+                road = candidate;
+            } else if (group.size() > 1) {
+                int middle = group.size() / 2;
+                groups.addLast(group.subList(0, middle));
+                groups.addLast(group.subList(middle, group.size()));
+            }
+        }
+        if (!groups.isEmpty()) {
+            LOGGER.info("【短跨分组复验达到限额，未复验组保留缺口】 [ROAD-PROFILE-GAP] owners={}->{} crossings={} pending={} retries={}",
+                    road.ownerA2dKey(), road.ownerB2dKey(), crossings.size(),
+                    groups.stream().mapToInt(List::size).sum(), MAX_GROUP_RETRIES);
+        }
+        return road;
     }
 
     private static RoadData reconnect(RoadData road, List<RoadSpan> spans, BitSet singles, ProfileChecks checks) {
@@ -237,7 +301,7 @@ public final class RoadPlanConsistencyService {
             split(retry, groups);
             var pending = retry;
             RoadData best = null;
-            for (int attempt = 0; attempt < 12 && !groups.isEmpty(); attempt++) {
+            for (int attempt = 0; attempt < MAX_GROUP_RETRIES && !groups.isEmpty(); attempt++) {
                 TaskFailures.throwIfInterrupted();
                 var group = groups.removeFirst();
                 var blocked = (BitSet) pending.clone();

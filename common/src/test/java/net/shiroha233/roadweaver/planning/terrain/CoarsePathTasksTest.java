@@ -485,6 +485,22 @@ class CoarsePathTasksTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
+    void localCircleWaitTimeoutOnlyCancelsItsOwnSnapshot(boolean parallel) {
+        var pending = new CompletableFuture<Void>();
+        var failure = assertThrows(net.shiroha233.roadweaver.util.RoadPlanningTimeoutException.class, () ->
+                AccurateGradeRepairPlanner.awaitLocalSnapshot(pending, null, TimeUnit.MILLISECONDS.toNanos(1)));
+        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.DEADLINE,
+                net.shiroha233.roadweaver.util.RouteFailureScope.classify(failure));
+        var sibling = CompletableFuture.completedFuture(PATH);
+        var batch = CoarsePathTasks.collect(twoPaths(CompletableFuture.failedFuture(failure), sibling),
+                180_000L, true, parallel, ignored -> fail());
+        assertEquals(Map.of("sibling", PATH), batch.finished());
+        assertEquals(Set.of("first"), batch.failed());
+        assertFalse(Thread.currentThread().isInterrupted());
+        assertTrue(pending.isCancelled());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
     void aRealSnapshotWaitTimeoutOnlyFailsItsOwnRoute(boolean parallel) {
         var snapshot = new CompletableFuture<Void>() {
             @Override public Void get(long timeout, TimeUnit unit) throws TimeoutException {

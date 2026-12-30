@@ -119,6 +119,52 @@ class SpawnRoadReplayTest {
         });
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void donorChangeAfterStagingKeepsTheIndependentRoadAndRestagesTheDirectRoute(
+            boolean deleted, @TempDir Path root) throws Exception {
+        var donor = road(WEST, VILLAGE);
+        var raised = new RoadData(donor.width(), donor.roadType(), donor.materials(), donor.slabMaterials(),
+                donor.roadSegmentList(), donor.spans(), Collections.nCopies(donor.targetY().size(), 75),
+                donor.ownerA2dKey(), donor.ownerB2dKey());
+        var option = option(donor);
+        var saved = new InitialNetworkAttachment.Candidate(ORIGINAL, option.branch(), option.donor(),
+                RoadShardStorage.computeFingerprint(donor), JOIN, 0, 80, donor);
+        var direct = route(List.of(SPAWN, SPAWN.east(80), VILLAGE), SPAWN, VILLAGE);
+        var branch = road(SPAWN, JOIN);
+        var independent = road(NORTH, NORTH.east(80));
+        var key = PlannedPathKey.of(ORIGINAL);
+        var result = new InitialGenManager.GenResult(key, saved.branch(),
+                RoadGenerationService.InitialTaskResult.COMPLETED, branch);
+        var receipt = new InitialRoadReceipt(List.of(ORIGINAL), List.of(), Map.of(key, result));
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
+            RoadShardStorage.addRoad(level, donor);
+            var batch = new InitialRoadBatchPublisher(level, Set.of(), List.of(saved));
+            var staged = new ArrayList<List<RoadData>>();
+            var input = new ArrayList<>(List.of(direct, branch, independent));
+            var published = batch.commitAlternatives(input, List.of(), selected -> {
+                receipt.stage(level, selected);
+                staged.add(List.copyOf(selected));
+                if (staged.size() == 1) {
+                    if (deleted) RoadShardStorage.deleteRoad(level, donor);
+                    else RoadShardStorage.addRoad(level, raised);
+                }
+            });
+            assertEquals(List.of(List.of(branch, independent), List.of(direct, independent)), staged);
+            assertEquals(List.of(direct, independent), published.roads());
+            assertTrue(InitialNetworkAttachment.publishedJunctions(List.of(saved), published).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            var savedRoads = RoadShardStorage.loadAll(level);
+            assertEquals(deleted ? Set.of(direct, independent) : Set.of(direct, independent, raised),
+                    Set.copyOf(savedRoads));
+            var connection = StructureFileStorage.getStructureConnections(level).getFirst();
+            assertEquals(key, PlannedPathKey.of(connection));
+            assertEquals(ConnectionStatus.COMPLETED, connection.status());
+        });
+    }
+
     @Test void receiptSkipsBrokenItemsAndRetriesReadFailures(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             var road = route(List.of(SPAWN, JOIN, VILLAGE), SPAWN, VILLAGE);

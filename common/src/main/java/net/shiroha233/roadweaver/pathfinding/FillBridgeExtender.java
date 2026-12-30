@@ -27,6 +27,22 @@ public final class FillBridgeExtender {
                                                              List<Integer> targetY,
                                                              ServerLevel level,
                                                              TerrainSamplingCache cache) {
+        return refineFill(existing, segments, targetY, level, cache, false);
+    }
+
+    /** 仅给纵坡断点试铺的引道比较紧接短跨的干岸方案。 */
+    public static List<RoadSpan> refineReopenedApproaches(List<RoadSpan> existing,
+            List<RoadSegmentPlacement> segments, List<Integer> targetY, ServerLevel level, TerrainSamplingCache cache) {
+        // 停用桥梁或以浮标替代时，新增桥标签不能作为深填站已获实体承托的证据。
+        var config = ConfigService.routeSettings();
+        if (!config.bridgeEnabled() || config.bridgeUseBuoysInstead()) {
+            return existing == null ? List.of() : List.copyOf(existing);
+        }
+        return refineFill(existing, segments, targetY, level, cache, true);
+    }
+
+    private static List<RoadSpan> refineFill(List<RoadSpan> existing, List<RoadSegmentPlacement> segments,
+            List<Integer> targetY, ServerLevel level, TerrainSamplingCache cache, boolean reopening) {
         if (segments == null || targetY == null || segments.size() != targetY.size()
                 || segments.size() < 3 || level == null || cache == null) {
             return existing == null ? List.of() : List.copyOf(existing);
@@ -69,7 +85,7 @@ public final class FillBridgeExtender {
                 depths[index] = Math.max(depths[index], paving[column] - accurate.surfaceHeight(sample));
             }
         }
-        return refineByDepth(spans, centers, targetY, depths, special);
+        return refineByDepth(spans, centers, targetY, depths, special, reopening ? masks : null);
     }
 
     /** 只延伸已选中的河流桥到实际雕刻河岸；干走廊本身不能创建新桥。 */
@@ -186,7 +202,7 @@ public final class FillBridgeExtender {
         }
         List<RoadSpan> spans = existing == null ? List.of() : existing;
         return refineByDepth(spans, centers, targetY, fillDepths(targetY, lowestFootprintSurface),
-                specialSpanMask(spans, centers));
+                specialSpanMask(spans, centers), null);
     }
 
     private static int[] fillDepths(List<Integer> targetY, int[] lowestFootprintSurface) {
@@ -200,14 +216,14 @@ public final class FillBridgeExtender {
     }
 
     private static List<RoadSpan> refineByDepth(List<RoadSpan> spans, List<BlockPos> centers,
-            List<Integer> targetY, int[] depths, boolean[] special) {
+            List<Integer> targetY, int[] depths, boolean[] special, ConstructionSpanMasks.Masks approaches) {
         int dryBridgeDepth = PathSpanExtractor.dryDepressionBridgeDepth();
         boolean[] unsafeFill = new boolean[depths.length];
         for (int index = 0; index < depths.length; index++) {
             unsafeFill[index] = !special[index] && depths[index] >= dryBridgeDepth;
         }
         List<RoadSpan> result = new ArrayList<>(spans);
-        appendByDepth(result, centers, targetY, depths, unsafeFill, special);
+        appendByDepth(result, centers, targetY, depths, unsafeFill, special, approaches);
         return List.copyOf(result);
     }
 
@@ -241,11 +257,11 @@ public final class FillBridgeExtender {
                                                    int[] lowestFootprintSurface,
                                                    boolean[] unsafeFill,
                                                    boolean[] special) {
-        appendByDepth(spans, centers, targetY, fillDepths(targetY, lowestFootprintSurface), unsafeFill, special);
+        appendByDepth(spans, centers, targetY, fillDepths(targetY, lowestFootprintSurface), unsafeFill, special, null);
     }
 
     private static void appendByDepth(List<RoadSpan> spans, List<BlockPos> centers, List<Integer> targetY,
-            int[] depths, boolean[] unsafeFill, boolean[] special) {
+            int[] depths, boolean[] unsafeFill, boolean[] special, ConstructionSpanMasks.Masks approaches) {
         for (int index = 0; index < unsafeFill.length; ) {
             while (index < unsafeFill.length && !unsafeFill[index]) index++;
             if (index >= unsafeFill.length) return;
@@ -272,10 +288,21 @@ public final class FillBridgeExtender {
             }
             int widthBlocks = PathSpanExtractor.crossingWidthBlocks(centers, bridgeStart, bridgeEnd);
             int bankHeightDelta = Math.abs(targetY.get(bridgeStart) - targetY.get(bridgeEnd));
-            SpanType type = PathSpanExtractor.crossingTypeForWidth(widthBlocks);
-            // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理。
-            if (maximumDepth > dryCrossingDepthLimit(bankHeightDelta)) {
-                type = SpanType.BRIDGE;
+            SpanType type = drySpanType(widthBlocks, maximumDepth, bankHeightDelta);
+            // 紧邻已有短跨时，另一侧深度合规的岸站可继续铺普通路基。全部深填列仍须有承托，
+            // 跨度缩短后复核宽度、最大深度和端高差，岸上的接缝还要通过整幅施工终验。
+            if (type == SpanType.BRIDGE && approaches != null && unsafeStart < unsafeEnd
+                    && (unsafeStart > 0 && approaches.directCrossingAt(unsafeStart - 1)
+                    || unsafeEnd + 1 < centers.size() && approaches.directCrossingAt(unsafeEnd + 1))) {
+                int width = PathSpanExtractor.crossingWidthBlocks(centers, unsafeStart, unsafeEnd);
+                int delta = Math.abs(targetY.get(unsafeStart) - targetY.get(unsafeEnd));
+                if (drySpanType(width, maximumDepth, delta) == SpanType.ROAD_CROSSING) {
+                    bridgeStart = unsafeStart;
+                    bridgeEnd = unsafeEnd;
+                    widthBlocks = width;
+                    bankHeightDelta = delta;
+                    type = SpanType.ROAD_CROSSING;
+                }
             }
             PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, bridgeStart, bridgeEnd, type);
             PathSpanExtractor.LOGGER.info("【最终纵断面的干谷跨越方案】 " + "RoadWeaver final-grade dry depression plan type={} widthBlocks={} "
@@ -283,6 +310,11 @@ public final class FillBridgeExtender {
                     type, widthBlocks, unsafeStart, unsafeEnd, bridgeStart, bridgeEnd,
                     maximumDepth, bankHeightDelta);
         }
+    }
+
+    private static SpanType drySpanType(int width, int depth, int bankHeightDelta) {
+        return depth > dryCrossingDepthLimit(bankHeightDelta)
+                ? SpanType.BRIDGE : PathSpanExtractor.crossingTypeForWidth(width);
     }
 
     /** 定稿和现场复核共用干沟的深度限制。两岸高差超限时，任何深度都要按桥处理。 */

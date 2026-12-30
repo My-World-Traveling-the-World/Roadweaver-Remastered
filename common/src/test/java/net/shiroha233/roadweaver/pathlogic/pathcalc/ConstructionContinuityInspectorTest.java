@@ -93,6 +93,39 @@ final class ConstructionContinuityInspectorTest {
     }
 
     @Test
+    void reopenedApproachKeepsTheStableBankOnLandOnlyWhenTheShortSpanCanCarryEveryDeepColumn() throws Exception {
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 71, 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var crossing = new RoadSpan(centers.get(0), centers.get(2), SpanType.ROAD_CROSSING);
+        var profile = List.of(81, 81, 80, 80, 79, 79, 78, 78, 77, 77, 76, 76);
+        var level = emptyLevel();
+        var bank = cacheWith(column -> 71);
+        var deep = cacheWith(column -> column.getX() == 3 ? 64 : 71);
+        for (var order : List.of(segments, segments.reversed())) {
+            var heights = order.stream().map(s -> profile.get(s.middlePos().getX())).toList();
+            var ordinary = FillBridgeExtender.refineFinalFillBridgeSpans(List.of(crossing), order, heights, level, bank);
+            assertEquals(SpanType.BRIDGE, ordinary.getLast().type());
+            var reopened = FillBridgeExtender.refineReopenedApproaches(List.of(crossing), order, heights, level, bank);
+            assertEquals(2, reopened.size());
+            var approach = reopened.getLast();
+            assertEquals(SpanType.ROAD_CROSSING, approach.type());
+            assertEquals(3, Math.min(approach.start().getX(), approach.end().getX()));
+            assertEquals(9, Math.max(approach.start().getX(), approach.end().getX()));
+            assertEquals(ordinary, FillBridgeExtender.refineReopenedApproaches(
+                    List.of(crossing), order, heights, level, deep), "十六格深沟仍按桥处理");
+            for (boolean buoys : new boolean[]{true, false}) {
+                var settings = new net.shiroha233.roadweaver.config.ModConfig();
+                settings.bridge().setEnabled(buoys);
+                settings.bridge().setUseBuoysInstead(buoys);
+                try (var ignored = net.shiroha233.roadweaver.config.ConfigService.useRouteSettings(settings)) {
+                    assertEquals(List.of(crossing), FillBridgeExtender.refineReopenedApproaches(
+                            List.of(crossing), order, heights, level, deep), "未铺实体桥时不得以桥标签跳过填深验收");
+                }
+            }
+        }
+    }
+
+    @Test
     void jointRepairKeepsDeepCutsAndConnectsBothShouldersToFixedEnds() {
         var profile = java.util.stream.IntStream.range(0, 41)
                 .mapToObj(x -> new BlockPos(x, 80, 0)).toList();

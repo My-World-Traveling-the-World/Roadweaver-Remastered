@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
@@ -26,7 +27,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.containsHorizontal;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.intersectsPlanningBand;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.isVillageStructure;
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.horizontalDistanceSquared;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.endpointStructureFamily;
 
 /**
@@ -631,6 +631,12 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return result == null ? segments : List.copyOf(result);
     }
 
+    // 补查走廊会重建无序的结构片集合。等距村口按实物边界决胜，避免无关片段改变入口。
+    private static final Comparator<BoundingBox> VILLAGE_BOUNDARY_ORDER = Comparator
+            .comparingInt(BoundingBox::minX).thenComparingInt(BoundingBox::minZ)
+            .thenComparingInt(BoundingBox::maxX).thenComparingInt(BoundingBox::maxZ)
+            .thenComparingInt(BoundingBox::minY).thenComparingInt(BoundingBox::maxY);
+
     BoundingBox villageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
         var village = approachVillage(connection, position, fromStart);
         var aggregate = aggregateStructureBox(village);
@@ -648,7 +654,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                     && (bounds.maxY() < position.getY() - CONSTRUCTION_BELOW
                     || bounds.minY() > position.getY() + CONSTRUCTION_ABOVE))) continue;
             long candidate = StructureAvoidanceService.horizontalDistanceSquared(bounds, position);
-            if (candidate < distance) {
+            if (nearest == null || candidate < distance
+                    || candidate == distance && VILLAGE_BOUNDARY_ORDER.compare(bounds, nearest) < 0) {
                 nearest = bounds;
                 distance = candidate;
             }

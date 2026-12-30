@@ -160,7 +160,7 @@ planning -> runtime 34
 planning -> search 1
 planning -> solverbridge 13
 planning -> topology 2
-planning -> util 31
+planning -> util 32
 route -> core 16
 route -> generation 1
 route -> pathfinding 2

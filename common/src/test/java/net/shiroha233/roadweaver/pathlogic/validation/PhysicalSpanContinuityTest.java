@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -26,6 +27,118 @@ class PhysicalSpanContinuityTest {
     static void bootstrap() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void highWaterDeckAndBothBanksReopenTogetherOnlyAfterFullVerification() {
+        // 两处实测的短跨定稿高度和六个断点。第二跨左侧有固定涵洞，右侧由 81 直接落到 69。
+        int size = 290;
+        var points = java.util.stream.IntStream.range(0, size)
+                .mapToObj(i -> new BlockPos(i, i < 140 ? 72 : 68, 0)).toList();
+        var terrain = points.stream().mapToInt(BlockPos::getY).toArray();
+        var heights = new ArrayList<>(points.stream().map(p -> p.getY() + 1).toList());
+        for (int i = 135; i < 163; i++) heights.set(i, 73 - (i - 135) / 7);
+        Collections.fill(heights.subList(169, 174), 70);
+        Collections.copy(heights.subList(70, 79), List.of(79, 80, 79, 80, 80, 81, 80, 81, 80));
+        Collections.copy(heights.subList(190, 200), List.of(72, 72, 73, 76, 78, 79, 79, 80, 80, 81));
+        Collections.copy(heights.subList(174, 179), List.of(71, 71, 71, 70, 70));
+        var first = new RoadSpan(points.get(70), points.get(78), SpanType.ROAD_CROSSING);
+        var second = new RoadSpan(points.get(190), points.get(199), SpanType.ROAD_CROSSING);
+        var culvert = new RoadSpan(points.get(174), points.get(177), SpanType.CULVERT);
+        var building = new RoadSpan(points.get(0), points.get(8), SpanType.PROTECTED_GAP, "building-protection");
+        var wall = new RoadSpan(points.get(277), points.get(282), SpanType.PROTECTED_GAP, "wall-biome");
+        var retained = List.of(first, second, culvert, building, wall);
+        var spans = new ArrayList<>(retained);
+        for (int i : List.of(70, 79, 189, 190, 193, 200)) {
+            spans.add(new RoadSpan(points.get(i), points.get(i), SpanType.PROTECTED_GAP, "profile-conflict"));
+        }
+        var input = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 5),
+                spans, heights, 1, 2);
+        var scans = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Function<RoadData, List<RoadSpan>> supports = trial -> {
+            scans.incrementAndGet();
+            return FillBridgeExtender.refineFinalFillBridgeSpans(trial.spans(), points, trial.targetY(), terrain);
+        };
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, supports, candidate -> {
+            assertTrue(candidate.spans().containsAll(retained));
+            assertTrue(RoadDataValidator.validateForPublication(candidate).valid());
+            var masks = ConstructionSpanMasks.of(candidate, 0);
+            for (int i = 0; i < size; i++) {
+                int y = candidate.targetY().get(i);
+                assertTrue(y >= heights.get(i), "不得压低跨水路面 " + i);
+                if (!masks.fixedGradeAt(i) && y - terrain[i] > 8) return false;
+            }
+            return true;
+        });
+        assertTrue(scans.get() <= 2, "两处短跨共用承托展开");
+        assertEquals(List.of(building, wall), result.spans().stream().filter(s -> s.type() == SpanType.PROTECTED_GAP).toList());
+        var mask = ConstructionSpanMasks.of(result, 0);
+        assertTrue(mask.preserveGradeAt(200), "高出地面十二格的引道必须有实体承托");
+        assertEquals(heights.subList(174, 178), result.targetY().subList(174, 178));
+        for (int i = 0; i < size; i++) {
+            int y = result.targetY().get(i);
+            if (i > 0) assertTrue(Math.abs(y - result.targetY().get(i - 1)) <= 1, "相邻 " + i);
+            if (i > 1) assertTrue(Math.abs(y - result.targetY().get(i - 2)) <= 1, "隔站 " + i);
+            if (i >= 7 && java.util.stream.IntStream.rangeClosed(i - 7, i).noneMatch(mask::preserveGradeAt)) {
+                assertTrue(Math.abs(y - result.targetY().get(i - 7)) <= 1, "普通长坡 " + i);
+            }
+        }
+        assertSame(result, RoadPlanConsistencyService.restoreConnectedProfiles(result, supports, ignored -> fail()));
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, supports, ignored -> false));
+        var partial = RoadPlanConsistencyService.restoreConnectedProfiles(input, supports,
+                candidate -> candidate.spans().contains(spans.getLast()));
+        assertEquals(spans.subList(7, 11), partial.spans().stream().filter(s -> "profile-conflict".equals(s.reason())).toList());
+        assertEquals(input.targetY().subList(174, size), partial.targetY().subList(174, size));
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                RoadPlanConsistencyService.restoreConnectedProfiles(input, supports, ignored -> {
+                    throw new java.util.concurrent.CancellationException();
+                }));
+    }
+
+    @Test
+    void raisingADeckCannotPushAnExtraStepAcrossTheOuterGradeWindow() {
+        var points = java.util.stream.IntStream.range(0, 170).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var heights = new ArrayList<>(Collections.nCopies(points.size(), 64));
+        // 左岸接坡窗始于第 24 站。若仅钉住两站，23 到 30 会从 63 抬至 65。
+        Collections.fill(heights.subList(0, 24), 63);
+        Collections.fill(heights.subList(80, 84), 73);
+        var deck = new RoadSpan(points.get(80), points.get(83), SpanType.ROAD_CROSSING);
+        var left = new RoadSpan(points.get(80), points.get(80), SpanType.PROTECTED_GAP, "profile-conflict");
+        var right = new RoadSpan(points.get(84), points.get(84), SpanType.PROTECTED_GAP, "profile-conflict");
+        var input = new RoadData(3, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 3),
+                List.of(deck, left, right), heights, 1, 2);
+        assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, trial -> true));
+    }
+
+    @Test
+    void independentLowCrossingsUseTheExistingDeckAndKeepBlockedAnchors() {
+        var points = java.util.stream.IntStream.range(0, 960).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var heights = new ArrayList<>(Collections.nCopies(points.size(), 64));
+        var spans = new ArrayList<RoadSpan>();
+        for (int i = 60; i < points.size(); i += 120) {
+            var start = points.get(i);
+            spans.add(new RoadSpan(start, points.get(i + 3), SpanType.ROAD_CROSSING));
+            Collections.fill(heights.subList(i, i + 4), 67);
+            for (int gap : List.of(i, i + 4)) {
+                spans.add(new RoadSpan(points.get(gap), points.get(gap), SpanType.PROTECTED_GAP, "profile-conflict"));
+            }
+        }
+        var input = new RoadData(3, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 3),
+                spans, heights, 1, 2);
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, ignored -> fail("已有路基可接回"),
+                candidate -> true);
+        assertFalse(result.hasProtectedGap());
+        assertEquals(8, result.spans().size());
+        for (var type : List.of(SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE, SpanType.JUNCTION_ANCHOR, SpanType.TUNNEL)) {
+            var protectedSpans = new ArrayList<>(spans);
+            var fixed = new RoadSpan(points.get(59), points.get(60), type, "wall-biome");
+            protectedSpans.add(fixed);
+            var blocked = new RoadData(3, 0, List.of(), List.of(), input.roadSegmentList(), protectedSpans, heights, 1, 2);
+            var partial = RoadPlanConsistencyService.restoreConnectedProfiles(blocked, RoadData::spans, candidate -> true);
+            assertEquals(64, partial.targetY().get(59));
+            assertTrue(partial.spans().containsAll(List.of(fixed, spans.get(1), spans.get(2))));
+            assertFalse(partial.spans().contains(spans.getLast()));
+        }
     }
 
     @Test

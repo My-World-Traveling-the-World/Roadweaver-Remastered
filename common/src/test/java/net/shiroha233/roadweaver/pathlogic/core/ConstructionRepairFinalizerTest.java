@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
+import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.ValidationResult;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -68,6 +69,52 @@ class ConstructionRepairFinalizerTest {
                 RoadWaterFinalizer.tryDetour(road, () -> { throw new java.util.concurrent.CancellationException(); },
                         restores::incrementAndGet));
         assertEquals(2, restores.get());
+    }
+
+    @Test
+    void onlyAnAcceptedStreamCrossingKeepsItsShortGradePermissions() {
+        var original = road();
+        var centers = original.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{true, false, false});
+            java.util.function.UnaryOperator<RoadData> settle = candidate -> {
+                assertEquals(SpanType.ROAD_CROSSING, candidate.spans().getFirst().type());
+                ProfileCandidateScope.rememberMinorGradeExceptions(1);
+                ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{false, true, false});
+                return candidate;
+            };
+            assertSame(original, RoadWaterFinalizer.tryStreamCrossing(original, 2, settle,
+                    candidate -> new ValidationResult(false, "ordinary_construction_in_water", null),
+                    candidate -> fail("水验拒收后不能进入施工检查")));
+            assertSame(original, RoadWaterFinalizer.tryStreamCrossing(original, 2, settle,
+                    candidate -> ValidationResult.success(), candidate -> false));
+            assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertArrayEquals(new boolean[]{true, false, false}, ProfileCandidateScope.approvedGradePairs(centers));
+
+            var accepted = RoadWaterFinalizer.tryStreamCrossing(original, 2, settle,
+                    candidate -> ValidationResult.success(), candidate -> true);
+            assertNotSame(original, accepted);
+            assertEquals(2, ProfileCandidateScope.remainingMinorGradeExceptions());
+            assertArrayEquals(new boolean[]{true, true, false}, ProfileCandidateScope.approvedGradePairs(centers));
+            return null;
+        });
+    }
+
+    @Test
+    void rejectedDetourRestoresGradePermissionsBeforeRestoringTheCorridor() {
+        var original = road();
+        var centers = original.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        ProfileCandidateScope.inRoadCandidate(() -> {
+            assertSame(original, RoadWaterFinalizer.tryDetour(original, () -> {
+                ProfileCandidateScope.rememberMinorGradeExceptions(1);
+                ProfileCandidateScope.rememberGradePermissions(centers, new boolean[]{true, false, false});
+                return original;
+            }, () -> {
+                assertEquals(3, ProfileCandidateScope.remainingMinorGradeExceptions());
+                assertNull(ProfileCandidateScope.approvedGradePairs(centers));
+            }));
+            return null;
+        });
     }
 
     @Test void automaticRepairPrefersAnOrdinaryApproachOnlyIfTheEarthworkIsBuildable() {

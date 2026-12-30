@@ -14,16 +14,74 @@ import net.shiroha233.roadweaver.pathlogic.junction.RoadPavementConnectivity;
 import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.AbstractList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接核对过滤产物及整批撤销原因，防止统计不变却误删真实对外道路。 */
 class VillageEndpointFilterTest {
+    @BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void equidistantVillagePiecesKeepTheSameApproachAcrossSnapshotOrders() {
+        // 按复测中三个村口方向还原水平边界。三片都离锚点一格，用对角实块固定各自的碰撞范围。
+        var anchor = new BlockPos(-2400, 0, 2048);
+        var connection = new StructureConnection(anchor, new BlockPos(-1888, 0, 1184));
+        var owner = new StructureOwnerKey(new ChunkPos(anchor).toLong(), "towns_and_towers:village_wooded_badlands");
+        var west = villagePiece(owner, new BlockPos(-2405, 308, 2042), new BlockPos(-2401, 309, 2048));
+        var east = villagePiece(owner, new BlockPos(-2399, 306, 2042), new BlockPos(-2392, 315, 2048));
+        var south = villagePiece(owner, new BlockPos(-2406, 306, 2049), new BlockPos(-2400, 316, 2056));
+        var original = PlanningSnapshot.forRoute(connection, List.of(west, east, south));
+        for (var order : List.of(List.of(west, east, south), List.of(east, south, west), List.of(south, west, east))) {
+            // Set.copyOf 不保证按插入顺序遍历，显式模拟不同进程和增补快照的顺序。
+            var snapshot = new PlanningSnapshot(Collections.unmodifiableSet(new LinkedHashSet<>(order)), original.boxesByChunk(),
+                    original.endpointOwners(), original.forcedVerticalOwners(), original.resolvedStarts(),
+                    original.coveredCandidateChunks(), original.roadRadius());
+            assertTrue(original.sameRoutingObstacles(snapshot));
+            assertEquals(south.box(), FootprintStructureFixture.withSnapshot(snapshot,
+                    () -> ObstacleJudge.activeVillageApproachBox(connection, true)));
+            assertEquals(west.box(), snapshot.villageApproachBox(connection, anchor.west().atY(308), true));
+        }
+    }
+
+    @Test
+    void overlappingVillagePiecesKeepTheirLandingWhenTheCorridorGrows() {
+        // 模拟锚点落在两片的水平交界处，用分层的实块核对高度过滤优先于同距决胜。
+        var anchor = new BlockPos(-3152, 0, 848);
+        var connection = new StructureConnection(anchor, new BlockPos(-1888, 0, 1184));
+        var owner = new StructureOwnerKey(new ChunkPos(anchor).toLong(), "towns_and_towers:village_old_growth_taiga");
+        var upper = villagePiece(owner, new BlockPos(-3156, 82, 836), new BlockPos(-3152, 83, 848));
+        var lower = villagePiece(owner, new BlockPos(-3155, 68, 848), new BlockPos(-3145, 69, 860));
+        var original = PlanningSnapshot.forRoute(connection, List.of(lower, upper));
+        var extra = new OwnedStructureBox(new StructureOwnerKey(1L, "test:tower"),
+                new BoundingBox(-2500, 64, 900, -2490, 80, 910));
+        var merged = PlanningSnapshot.merge(connection, original, List.of(extra), Set.of(), Set.of());
+        for (var snapshot : List.of(original, merged)) {
+            assertEquals(upper.box(), snapshot.villageApproachBox(connection, anchor, true));
+            assertEquals(lower.box(), snapshot.villageApproachBox(connection, anchor.atY(68), true),
+                    "精采高度已知时只比较实际挡住接入高度的构件");
+            assertTrue(snapshot.blocksEndpointBuildingFootprint(anchor.atY(83)));
+            assertTrue(snapshot.blocksEndpointBuildingFootprint(anchor.offset(-3, 68, 0)));
+        }
+    }
+
+    private static OwnedStructureBox villagePiece(StructureOwnerKey owner, BlockPos first, BlockPos last) {
+        var solid = Blocks.STONE_BRICKS.defaultBlockState();
+        return new OwnedStructureBox(owner, BoundingBox.fromCorners(first, last), Map.of(first, solid, last, solid));
+    }
+
     @Test
     void softOffsetReservesFiveStationsOutsideTheVillageInEitherDirection() {
         var start = new BlockPos(1073, 68, -1152);

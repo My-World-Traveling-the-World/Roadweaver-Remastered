@@ -11,6 +11,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.LongFunction;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -39,7 +41,6 @@ final class InitialRoadBatchPublisher {
     private final Map<PlannedPathKey, RoadData> originalsByEdge = new HashMap<>();
     // 仅用原稿的对象身份回查编号，避免把同一水平坐标上不同高程的原路混在一起。
     private InitialRoadReceipt.OriginalRoutes validationRoutes;
-    private final Map<RoadData, RoadData> savedDonors = new java.util.IdentityHashMap<>();
     private final AtomicLong finalRoadTotalNanos = new AtomicLong();
     private final AtomicLong finalRoadSlowestNanos = new AtomicLong();
     private final AtomicInteger finalRoadChanged = new AtomicInteger();
@@ -75,22 +76,67 @@ final class InitialRoadBatchPublisher {
         long finalRoadsMs = InitialRoutePersistOps.elapsedMs(finalRoadsStartedAt);
         long persistStartedAt = System.nanoTime();
         SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "saving_final_network");
-        PersistedBatch persisted = commitAlternatives(roadsToPersist, receipt);
+        PersistedBatch persisted = commitAlternatives(roadsToPersist, mergeBatch.dependencies(),
+                receipt == null ? null : selected -> receipt.stage(level, selected));
         long persistMs = InitialRoutePersistOps.elapsedMs(persistStartedAt);
         InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
                         + "totalMs={} persistedRoads={} constructionChunks={}",
                 mergeMs, finalRoadsMs, persistMs, InitialRoutePersistOps.elapsedMs(startedAt),
-                roadsToPersist.size(), persisted.chunkKeys().size());
+                persisted.roads().size(), persisted.chunkKeys().size());
         return new PersistedBatch(persisted.edges(), persisted.protectedEdges(), persisted.chunkKeys(),
                 persisted.roads(), Set.copyOf(missingInputEdges));
     }
 
     /** 等所有终稿到齐再按最新存档判定。用户删除原边时，其暂选支路也随之撤销。 */
     PersistedBatch commitAlternatives(List<RoadData> roads) {
-        return commitAlternatives(roads, null);
+        return commitAlternatives(roads, List.of(), null);
     }
 
-    private PersistedBatch commitAlternatives(List<RoadData> roads, InitialRoadReceipt receipt) {
+    PersistedBatch commitAlternatives(List<RoadData> roads, List<NetworkJunctionDependencies.Dependency> dependencies,
+            Consumer<List<RoadData>> stageReceipt) {
+        var unavailable = new HashSet<Long>();
+        while (true) {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            var selected = new ArrayList<>(roads);
+            var expected = selectAlternatives(selected, dependencies, unavailable);
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            if (stageReceipt != null) stageReceipt.accept(selected);
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            var committed = RoadShardStorage.addConnectionRoads(level, selected, expected);
+            if (!committed.acceptedRoads().isEmpty() || !excludeChangedDonors(expected, unavailable)) {
+                return publishedRoads(selected, committed);
+            }
+            // 上次提交没有写入分片。重新从全部终稿选择，重验依赖链并按实际入选道路重写回执。
+            if (stageReceipt != null) InitialRoadReceipt.clear(level);
+        }
+    }
+
+    /** 只有完整存档确认又一条供路失配才能重试。每条供路至多触发一次回退。 */
+    private boolean excludeChangedDonors(Map<Long, RoadData> expected, Set<Long> unavailable) {
+        if (expected.isEmpty()) return false;
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        var current = RoadShardStorage.constructionSnapshot(level);
+        if (current == null) return false;
+        int before = unavailable.size();
+        for (var entry : expected.entrySet()) {
+            if (!entry.getValue().equals(current.byFingerprint(entry.getKey()))) unavailable.add(entry.getKey());
+        }
+        return unavailable.size() > before;
+    }
+
+    private Map<Long, RoadData> selectAlternatives(List<RoadData> roads,
+            List<NetworkJunctionDependencies.Dependency> dependencies, Set<Long> unavailable) {
+        var versions = new HashMap<Long, RoadData>();
+        LongFunction<RoadData> saved = fingerprint -> {
+            if (unavailable.contains(fingerprint)) return null;
+            var road = versions.computeIfAbsent(fingerprint, key -> RoadShardStorage.loadByFingerprint(level, key));
+            return InitialNetworkAttachment.suppressed(level, road) ? null : road;
+        };
+        var savedDonors = new java.util.IdentityHashMap<RoadData, RoadData>();
+        // 删除标记可能在终验执行期间写入，需在失主恢复前撤掉这些供路。
+        roads.removeIf(road -> InitialNetworkAttachment.suppressed(level, road));
+        NetworkJunctionDependencies.restoreIndependentRoads(roads, dependencies, this::restoreIndependent,
+                donor -> saved.apply(RoadShardStorage.computeFingerprint(donor)), savedDonors::put);
         var excluded = new HashSet<PlannedPathKey>();
         var automatic = InitialNetworkAttachment.automaticEdges(level);
         for (var option : attachments) {
@@ -101,25 +147,16 @@ final class InitialRoadBatchPublisher {
         roads.removeIf(road -> excluded.contains(InitialPlanLifecycleOps.ownerKey(road))
                 || InitialNetworkAttachment.suppressed(level, road));
         var discarded = InitialNetworkAttachment.discardAlternatives(level, roads, attachments,
-                this::savedDonor, savedDonors::put);
+                saved, savedDonors::put);
         roads.removeIf(road -> discarded.contains(InitialPlanLifecycleOps.ownerKey(road)));
         // 只保留最终入选的支路，旁路失败回退原路时，不因被淘汰主路的编辑而撤销整批。
         var expected = new HashMap<Long, RoadData>();
         for (var road : roads) {
             var donor = savedDonors.get(road);
             if (donor == null) continue;
-            var previous = expected.putIfAbsent(RoadShardStorage.computeFingerprint(donor), donor);
-            if (previous != null && !previous.equals(donor)) throw new CancellationException("终验期间借用的主路已改写");
+            expected.put(RoadShardStorage.computeFingerprint(donor), donor);
         }
-        ThreadPoolManager.requireCurrentEpoch(epoch);
-        if (receipt != null) receipt.stage(level, roads);
-        ThreadPoolManager.requireCurrentEpoch(epoch);
-        return commit(level, roads, expected);
-    }
-
-    private RoadData savedDonor(long fingerprint) {
-        var road = RoadShardStorage.loadByFingerprint(level, fingerprint);
-        return InitialNetworkAttachment.suppressed(level, road) ? null : road;
+        return expected;
     }
 
     /** 未发布备选先与主网络隔离，终验完成后再由实际接通情况决定取舍。 */
@@ -170,7 +207,7 @@ final class InitialRoadBatchPublisher {
         return new MergeInputs(network, alternatives);
     }
 
-    /** 终验任务统一收集，主路变化导致的失接次路再按原路独立定稿。 */
+    /** 终验任务统一收集，保留全部通过验收的备选供提交时复核。 */
     private List<RoadData> finalizeRoads(List<RoadData> connected,
             ExistingRoadJunctionService.MergeBatchResult mergeBatch) {
         long startedAt = System.nanoTime();
@@ -188,23 +225,6 @@ final class InitialRoadBatchPublisher {
             if (result.road() != null) roadsToPersist.add(result.road());
             else if (result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT) missingInputEdges.add(result.owner());
         }
-        // 删除标记可能在终验执行期间写入，需在失主恢复前撤掉这些供路。
-        roadsToPersist.removeIf(road -> InitialNetworkAttachment.suppressed(level, road));
-        NetworkJunctionDependencies.restoreIndependentRoads(roadsToPersist, mergeBatch.dependencies(), original -> {
-            try {
-                var result = InitialRoutePersistOps.processFinalRoad(level, original, originalsByEdge, StreamsReflowingCompat.openSession(level),
-                        Set.of(), !playerOwners.contains(InitialPlanLifecycleOps.ownerKey(original)));
-                if (result.road() == null && result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT)
-                    missingInputEdges.add(result.owner());
-                return result.road();
-            } catch (RuntimeException failure) {
-                TaskFailures.rethrowIfCancelledOrFatal(failure);
-                if (RouteFailureScope.classify(failure) == RouteFailureScope.Reason.MISSING_INPUT)
-                    missingInputEdges.add(InitialPlanLifecycleOps.ownerKey(original));
-                InitialGenManager.LOGGER.error("【主路变化后独立原路定稿失败】 owners={}->{}", original.ownerA2dKey(), original.ownerB2dKey(), failure);
-                return null;
-            }
-        }, donor -> savedDonor(RoadShardStorage.computeFingerprint(donor)), savedDonors::put);
         int roadCount = Math.max(1, connected.size());
         InitialGenManager.LOGGER.info("【最终道路处理数量与耗时】 " + "RoadWeaver final road processing timing: roads={} changed={} rejected={} wallMs={} "
                         + "avgMs={} slowestMs={} threads={}",
@@ -213,6 +233,22 @@ final class InitialRoadBatchPublisher {
                 finalRoadSlowestNanos.get() / 1_000_000L, ThreadPoolManager.currentSharedRuntimeThreads());
         SamplingTelemetry.recordConstructionChunksDone(connected.size());
         return roadsToPersist;
+    }
+
+    private RoadData restoreIndependent(RoadData original) {
+        try {
+            var result = InitialRoutePersistOps.processFinalRoad(level, original, originalsByEdge, StreamsReflowingCompat.openSession(level),
+                    Set.of(), !playerOwners.contains(InitialPlanLifecycleOps.ownerKey(original)));
+            if (result.road() == null && result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT)
+                missingInputEdges.add(result.owner());
+            return result.road();
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            if (RouteFailureScope.classify(failure) == RouteFailureScope.Reason.MISSING_INPUT)
+                missingInputEdges.add(InitialPlanLifecycleOps.ownerKey(original));
+            InitialGenManager.LOGGER.error("【主路变化后独立原路定稿失败】 owners={}->{}", original.ownerA2dKey(), original.ownerB2dKey(), failure);
+            return null;
+        }
     }
 
     private FinalRoadWork processRoad(RoadData road, Set<Long> refinedRoadFingerprints) {
@@ -281,11 +317,10 @@ final class InitialRoadBatchPublisher {
 
     /** 入库回执决定最终发布集合，调用方后续只为其中的道路生成沿路内容。 */
     static PersistedBatch commit(ServerLevel level, List<RoadData> roads) {
-        return commit(level, roads, Map.of());
+        return publishedRoads(roads, RoadShardStorage.addConnectionRoads(level, roads, Map.of()));
     }
 
-    private static PersistedBatch commit(ServerLevel level, List<RoadData> roads, Map<Long, RoadData> expectedDonors) {
-        RoadChunkChanges committed = RoadShardStorage.addConnectionRoads(level, roads, expectedDonors);
+    private static PersistedBatch publishedRoads(List<RoadData> roads, RoadChunkChanges committed) {
         if (!roads.isEmpty() && committed.delivered().isEmpty())
             throw new CancellationException("道路批次未交付施工，取消发布开局结果");
         roads.removeIf(road -> !committed.acceptedRoads().contains(RoadShardStorage.computeFingerprint(road)));
