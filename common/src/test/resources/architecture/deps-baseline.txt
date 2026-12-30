@@ -1,4 +1,5 @@
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
+# 2026-12-30：后端接入可选走廊契约。走廊补接复用现有保护、村庄存储、异步求解和施工队列。
 # 2026-12-30：就绪分区索引复用 PlannedRoute.freeze，保留不可变草稿身份，避免每次到期重扫全线。
 # 2026-12-28：双巨构范围从兼容层交给规划、施工、清障和路边模板。路幅检查共用道路站点，异常复用输入未就绪类型。
 # 2026-12-28：局修圆窗和纵坡候选复用 RuntimeLoadPolicy 的后台时钟，独占后将剩余额度换回局搜的墙钟期限。
@@ -38,14 +39,14 @@
 (root) -> persistence 1
 (root) -> planning 1
 (root) -> structures 1
-apiimpl -> api 12
+apiimpl -> api 13
 apiimpl -> config 1
 apiimpl -> core 4
 apiimpl -> generation 4
 apiimpl -> map 1
 apiimpl -> pathlogic 2
 apiimpl -> persistence 3
-apiimpl -> planning 3
+apiimpl -> planning 4
 client -> apiimpl 1
 client -> config 24
 client -> core 11
@@ -142,24 +143,24 @@ persistence -> worldgen 4
 pipeline -> band 4
 pipeline -> metric 6
 pipeline -> topology 8
-planning -> compat 14
-planning -> config 75
-planning -> core 105
+planning -> compat 17
+planning -> config 76
+planning -> core 108
 planning -> decoration 1
-planning -> generation 15
+planning -> generation 16
 planning -> map 2
 planning -> metric 5
 planning -> network 1
 planning -> pathfinding 76
 planning -> pathlogic 69
-planning -> persistence 19
+planning -> persistence 21
 planning -> pipeline 2
 planning -> route 2
-planning -> runtime 33
+planning -> runtime 34
 planning -> search 1
 planning -> solverbridge 13
 planning -> topology 2
-planning -> util 30
+planning -> util 31
 route -> core 16
 route -> generation 1
 route -> pathfinding 2

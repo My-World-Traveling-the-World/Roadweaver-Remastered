@@ -15,6 +15,9 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.SpawnFirstRoutes;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex.RegionKey;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex.WorldKey;
+import net.shiroha233.roadweaver.planning.impl.PipelinePlannerSamplingTest;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.junit.jupiter.api.Test;
@@ -22,6 +25,53 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdaptivePlanningRetryTest {
+    @Test
+    void mergedChunkyRequestsKeepTheEdgeOfTheOriginalWindow() {
+        var world = new WorldKey("minecraft:overworld", 7);
+        var left = new RegionKey(world, 0, 0);
+        var right = new RegionKey(world, 1, 0);
+        var a = new BlockPos(470, 64, 200);
+        var b = new BlockPos(-1050, 64, 1000);
+        var outside = new BlockPos(-350, 64, 1576);
+        var config = ConfigService.get().snapshot();
+        config.planning().setPlanMaxEdgeLenBlocks(2048);
+        config.planning().setBridgeJoinLenBlocks(1536);
+        var planner = PipelinePlannerSamplingTest.flatPlanner();
+        var points = List.of(a, b, outside);
+        var core = ReadinessPlanningBatch.bounds(List.of(left, right)).toArray();
+        var merged = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                ThreadPoolManager.TaskRole.COORDINATOR, true, List.of());
+        // 整体重建主树会把 A-B 换成 A-C、B-C，随后 B-C 又被核心边界裁掉。
+        var baseline = merged.selectTopology(points, List.of(), config, sites -> planner.plan(sites, 2048));
+        assertEquals(1, baseline.size());
+        assertEquals(PlanningUtils.edgeKey(a, outside), PlanningUtils.edgeKey(baseline.getFirst().from(), baseline.getFirst().to()));
+        for (var keys : List.of(List.of(left, right), List.of(right, left))) {
+            var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(), core,
+                    ThreadPoolManager.TaskRole.COORDINATOR, true, List.of(), ReadinessPlanningBatch.topologyCores(keys));
+            var selected = session.selectTopology(points, List.of(), config, sites -> planner.plan(sites, 2048));
+            assertEquals(1, selected.size());
+            var edge = selected.getFirst();
+            assertEquals(PlanningUtils.edgeKey(a, b), PlanningUtils.edgeKey(edge.from(), edge.to()));
+        }
+    }
+
+    @Test
+    void identicalMemberInputsSolveTheTreeAndSubmitTheRouteOnce() {
+        var world = new WorldKey("minecraft:overworld", 9);
+        var batch = List.of(new RegionKey(world, -1, -1), new RegionKey(world, 0, -1),
+                new RegionKey(world, 0, 0), new RegionKey(world, -1, 0));
+        var session = new AdaptivePlanningSession(null, ThreadPoolManager.currentEpoch(),
+                ReadinessPlanningBatch.bounds(batch).toArray(), ThreadPoolManager.TaskRole.COORDINATOR,
+                true, List.of(), ReadinessPlanningBatch.topologyCores(batch));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var selected = session.selectTopology(List.of(FIRST.from(), FIRST.to()), List.of(), ConfigService.get(), sites -> {
+            calls.incrementAndGet();
+            return List.of(FIRST);
+        });
+        assertEquals(1, calls.get());
+        assertEquals(List.of(FIRST), selected);
+    }
+
     @Test
     void windowMergingHonorsZeroAndRetainsUnionBoundsAndGapHints() {
         var first = ConflictWindowOps.windowForConflictCenter(new BlockPos(0, 64, 0), 16);

@@ -47,7 +47,7 @@
 | --- | --- | --- | --- |
 | **运行环境** | Minecraft / Fabric Loader / Java | `1.21.1` / `>=0.16.10` / `Java 21` | 服务端与客户端均需安装 |
 | **必需前置** | Fabric API | 最新 `1.21.1` 兼容版 | 基础事件、网络与命令接口 |
-| **必需前置** | [PlainCraft Worldgen API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)（`roadweaver_api`） | `>=1.3.0` | 独立公共契约模组（主包已校验不内嵌该 API） |
+| **必需前置** | [PlainCraft Worldgen API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)（`roadweaver_api`） | `>=1.4.0` | 独立公共契约模组（主包已校验不内嵌该 API） |
 | **可选内置** | Cloth Config API（`cloth-config2`） | `15.0.130` | 构建产物已随主包内嵌（`include`），同时在依赖中声明 |
 | **可选联动** | Streams Reflowing / PlainCraft Great Wall / Tan's Huge Trees | 兼容版本 | 河流、长城与巨树占地保护及顺序启动 |
 | **可选底图** | Diorama（`0.11.x+1.21/1.21.1`） / Xaero's World Map（`xaeroworldmap`） | 对应兼容版本 | 为 H 道路地图提供原生斜视地形或俯视底图（未安装也可正常使用） |

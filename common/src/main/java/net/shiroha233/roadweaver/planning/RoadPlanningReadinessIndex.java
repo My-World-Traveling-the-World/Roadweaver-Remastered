@@ -367,7 +367,7 @@ public final class RoadPlanningReadinessIndex {
                     () -> prewarmRegionStreamsAsync(level, key), level.getServer()));
         }
         try {
-            AsyncPlanningOps.planRectForChunkyAsync(level, bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ())
+            AsyncPlanningOps.planBatchForChunkyAsync(level, bounds, batch)
                     .whenComplete((ignored, failure) -> {
                         if (failure == null) plan.complete(null);
                         else plan.completeExceptionally(failure);

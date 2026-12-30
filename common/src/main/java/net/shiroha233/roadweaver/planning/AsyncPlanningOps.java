@@ -29,6 +29,12 @@ public final class AsyncPlanningOps {
                 ThreadPoolManager.TaskRole.COORDINATOR, true);
     }
 
+    static CompletableFuture<Void> planBatchForChunkyAsync(ServerLevel level, AdaptiveCandidateBounds.Rect bounds,
+            List<RoadPlanningReadinessIndex.RegionKey> batch) {
+        return plan(level, bounds.toArray(), ThreadPoolManager.TaskRole.COORDINATOR, true,
+                ReadinessPlanningBatch.topologyCores(batch));
+    }
+
     /** 创建一次自适应规划会话，核心范围保持完整，只有额外枚举余量随轮次调整。 */
     public static CompletableFuture<Void> planRectAsync(
             ServerLevel level,
@@ -38,9 +44,15 @@ public final class AsyncPlanningOps {
             int maxBlockZ,
             ThreadPoolManager.TaskRole taskRole,
             boolean requireCompletePaths) {
+        int[] coreBounds = PlanningBoundsOps.normalizedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
+        return plan(level, coreBounds, taskRole, requireCompletePaths, List.of());
+    }
+
+    private static CompletableFuture<Void> plan(ServerLevel level, int[] coreBounds,
+            ThreadPoolManager.TaskRole taskRole, boolean requireCompletePaths,
+            List<AdaptiveCandidateBounds.Rect> topologyCores) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return CompletableFuture.completedFuture(null);
         long epoch = ThreadPoolManager.currentEpoch();
-        int[] coreBounds = PlanningBoundsOps.normalizedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
         final List<StructureConnection> existingSnapshot;
         {
             WorldDataProvider prov = WorldDataProvider.getInstance();
@@ -48,6 +60,7 @@ public final class AsyncPlanningOps {
             var current = ConnectionTopologyReconciler.reconcile(level, ex, List.of()).connections();
             existingSnapshot = PublishedPavement.planningView(level, current);
         }
-        return new AdaptivePlanningSession(level, epoch, coreBounds, taskRole, requireCompletePaths, existingSnapshot).run();
+        return new AdaptivePlanningSession(level, epoch, coreBounds, taskRole, requireCompletePaths,
+                existingSnapshot, topologyCores).run();
     }
 }

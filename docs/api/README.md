@@ -1,6 +1,6 @@
 # 公共 API 说明
 
-RoadWeaver Remastered 的外部公开 API **不在本仓库内定义或打包**，而是统一托管于独立的前置仓库 **`PlainCraft-Worldgen-API`**（模组 ID：`roadweaver_api`，版本要求 `>= 1.3.0`）。
+RoadWeaver Remastered 的外部公开 API **不在本仓库内定义或打包**，而是统一托管于独立的前置仓库 **`PlainCraft-Worldgen-API`**（模组 ID：`roadweaver_api`，版本要求 `>= 1.4.0`）。
 
 ---
 
@@ -10,7 +10,7 @@ RoadWeaver Remastered 的外部公开 API **不在本仓库内定义或打包**�
 
 - 道路主包 **不收录** `net.shiroha233.roadweaver.api.*` 下的任何 `.class` 文件；
 - 道路主包 **不得** 在 `META-INF/jars/` 中嵌套 `roadweaver_api`；
-- `fabric.mod.json` 必须显式声明 `"roadweaver_api": ">=1.3.0"` 硬依赖。
+- `fabric.mod.json` 必须显式声明 `"roadweaver_api": ">=1.4.0"` 硬依赖。
 
 ---
 

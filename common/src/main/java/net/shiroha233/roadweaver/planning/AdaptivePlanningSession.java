@@ -4,6 +4,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +28,8 @@ final class AdaptivePlanningSession {
     private final ServerLevel level;
     private final long epoch;
     private final int[] coreBounds;
+    private final List<AdaptiveCandidateBounds.Rect> topologyCores;
+    private final AdaptiveCandidateBounds.CandidateGuard guard;
     private final ThreadPoolManager.TaskRole taskRole;
     private final boolean requireCompletePaths;
     private final List<StructureConnection> existingSnapshot;
@@ -39,15 +42,24 @@ final class AdaptivePlanningSession {
     AdaptivePlanningSession(ServerLevel level, long epoch, int[] coreBounds,
             ThreadPoolManager.TaskRole taskRole, boolean requireCompletePaths,
             List<StructureConnection> existingSnapshot) {
+        this(level, epoch, coreBounds, taskRole, requireCompletePaths, existingSnapshot, List.of());
+    }
+
+    AdaptivePlanningSession(ServerLevel level, long epoch, int[] coreBounds,
+            ThreadPoolManager.TaskRole taskRole, boolean requireCompletePaths,
+            List<StructureConnection> existingSnapshot, List<AdaptiveCandidateBounds.Rect> topologyCores) {
         this.level = level;
         this.epoch = epoch;
         this.coreBounds = coreBounds;
+        this.topologyCores = topologyCores;
         this.taskRole = taskRole;
         this.requireCompletePaths = requireCompletePaths;
         this.existingSnapshot = existingSnapshot;
         this.startupProgress = taskRole == ThreadPoolManager.TaskRole.INITIAL;
         this.spawnFirst = startupProgress && !requireCompletePaths && ConfigService.routeSettings().performance().spawnFirst();
-        final AdaptiveCandidateBounds.CandidateGuard guard = AdaptiveCandidateBounds.guard(coreBounds);
+        // 同批成员等大。按单区对角线定余量，避免合并后额外引入外围端点。
+        int[] marginBasis = topologyCores.isEmpty() ? coreBounds : topologyCores.getFirst().toArray();
+        guard = AdaptiveCandidateBounds.guard(coreBounds, AdaptiveCandidateBounds.marginFor(marginBasis));
         if (guard.tripped()) {
             RoadPlanningService.LOGGER.warn("【异步规划前置条件未满足】 {} ({})", guard.describe(), guard.coreAloneExceedsCap()
                     ? "core 自身面积已超 cap，几何上无法压进；余量落到 MARGIN_FLOOR，core 仍完整枚举（红线）"
@@ -112,8 +124,8 @@ final class AdaptivePlanningSession {
             var existing = knownEdges(candidateBounds);
             var incoming = new ArrayList<>(existing.pending());
             if (points.size() >= 2) {
-                var primary = RoadPlanningService.planPrimaryEdges(level, points, cfg0);
-                incoming.addAll(selectNewConnections(points, existing.local(), primary, cfg0));
+                incoming.addAll(selectTopology(points, existing.local(), cfg0,
+                        sites -> RoadPlanningService.planPrimaryEdges(level, sites, cfg0)));
             }
             var allowed = StructureFileStorage.filterSuppressedConnections(level, incoming);
             var region = selectTerrainTasks(new PlannedRegionResult(state.connectionsNeedingPaths(allowed)));
@@ -136,6 +148,28 @@ final class AdaptivePlanningSession {
 
     record KnownEdges(List<StructureConnection> local, Set<StructureConnection> pending) {}
 
+    /** 结构预测和地形求解按批共享，主树与分量补边仍看各区原来的候选集和裁剪边界。 */
+    List<StructureConnection> selectTopology(List<BlockPos> points, List<StructureConnection> existing,
+            ModConfig config, Function<List<BlockPos>, List<StructureConnection>> planPrimary) {
+        if (topologyCores.isEmpty()) {
+            return selectNewConnections(points, existing, planPrimary.apply(points), config);
+        }
+        var trees = new HashMap<List<BlockPos>, List<StructureConnection>>();
+        var selected = new LinkedHashMap<PlannedPathKey, StructureConnection>();
+        for (var core : topologyCores) {
+            var window = AdaptiveCandidateBounds.boundsWithMargin(core.toArray(), state.margin());
+            Predicate<BlockPos> inside = pos -> window.contains(pos.getX(), pos.getZ());
+            var sites = points.stream().filter(inside).toList();
+            if (sites.size() < 2) continue;
+            var local = existing.stream().filter(edge -> inside.test(edge.from()) && inside.test(edge.to())).toList();
+            var primary = trees.computeIfAbsent(sites, planPrimary);
+            var edges = selectNewConnections(sites, local, primary, config, edge -> PlanningBoundsOps.edgeTouchesRect(
+                    edge, core.minX(), core.minZ(), core.maxX(), core.maxZ()));
+            for (var edge : edges) selected.putIfAbsent(PlanningUtils.topologyKey(edge), edge);
+        }
+        return List.copyOf(selected.values());
+    }
+
     KnownEdges knownEdges(int[] candidateBounds) {
         var local = new ArrayList<StructureConnection>();
         var pending = new LinkedHashSet<StructureConnection>();
@@ -154,8 +188,13 @@ final class AdaptivePlanningSession {
     /** 主树和补边各用自己的长度上限。只有能在本轮发布的边才能占用分量和接点。 */
     List<StructureConnection> selectNewConnections(List<BlockPos> points, List<StructureConnection> existingInRect,
             List<StructureConnection> primaryEdges, ModConfig config) {
+        return selectNewConnections(points, existingInRect, primaryEdges, config, this::touchesCore);
+    }
+
+    private List<StructureConnection> selectNewConnections(List<BlockPos> points, List<StructureConnection> existingInRect,
+            List<StructureConnection> primaryEdges, ModConfig config, Predicate<StructureConnection> touches) {
         var candidates = primaryEdges.stream()
-                .filter(this::touchesCore)
+                .filter(touches)
                 .filter(this::allowed).toList();
         var primary = ConnectionTopologyReconciler.reconcile(level, existingSnapshot, candidates).added();
         var base = new ArrayList<>(existingInRect);
@@ -163,7 +202,7 @@ final class AdaptivePlanningSession {
         var componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, primary);
         var planning = config.planning();
         var bridges = ComponentConnector.connectComponents(componentPoints, base, planning.bridgeJoinLenBlocks(),
-                planning.componentMinAngleDeg(), planning.componentDegreeCap(), this::touchesCore, this::allowed);
+                planning.componentMinAngleDeg(), planning.componentDegreeCap(), touches, this::allowed);
         if (bridges.isEmpty()) return primary;
         var selected = new ArrayList<>(primary);
         selected.addAll(bridges);
@@ -199,7 +238,7 @@ final class AdaptivePlanningSession {
     }
 
     /** 结构快照准备完成后提交地形任务，分别累计快照、排队与实际规划耗时。 */
-    private CompletableFuture<TerrainPlannedRegionResult> planTerrain(PlannedRegionResult region) {
+    CompletableFuture<TerrainPlannedRegionResult> planTerrain(PlannedRegionResult region) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (region.incoming().isEmpty()) {
             return CompletableFuture.completedFuture(new TerrainPlannedRegionResult(region, null));
@@ -303,7 +342,7 @@ final class AdaptivePlanningSession {
 
     /** 汇总本会话阶段耗时及扩域计数，诊断字段沿用原日志口径。 */
     private void log(Throwable failure) {
-        AdaptiveCandidateBounds.Rect initial = AdaptiveCandidateBounds.initial(coreBounds);
+        var initial = AdaptiveCandidateBounds.boundsWithMargin(coreBounds, Math.min(guard.finalMargin(), state.capMargin()));
         AdaptiveCandidateBounds.Rect expanded =
                 AdaptiveCandidateBounds.boundsWithMargin(coreBounds, state.margin());
         RoadPlanningService.LOGGER.info(
@@ -329,7 +368,7 @@ final class AdaptivePlanningSession {
                 expanded.minX(), expanded.minZ(), expanded.maxX(), expanded.maxZ(),
                 state.roadsExpanded(), state.expandedRounds(), state.structures(),
                 state.plannedConnections().size(),
-                AdaptiveCandidateBounds.guard(coreBounds).diagnostics(),
+                guard.diagnostics(),
                 state.margin(), state.capMargin());
     }
 

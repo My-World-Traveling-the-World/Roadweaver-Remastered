@@ -10,7 +10,7 @@
 
 | 模组 ID | 版本要求 | 来源说明 |
 | --- | --- | --- |
-| `roadweaver_api` | `>=1.3.0` | **独立外置前置**：`PlainCraft-Worldgen-API`，必须单独安装在 `mods/`。 |
+| `roadweaver_api` | `>=1.4.0` | **独立外置前置**：`PlainCraft-Worldgen-API`，必须单独安装在 `mods/`。 |
 | `fabricloader` | `>=0.16.10` | 开发基线为 `0.16.14`。 |
 | `minecraft` | `~1.21.1` | 严格面向 Minecraft `1.21.1`。 |
 | `java` | `>=21` | 使用 Java 21 工具链编译与运行。 |
@@ -45,6 +45,6 @@
 ## 3. API 分离构建守卫（`gradle/separate-road-api.gradle`）
 
 `fabric:check` 阶段会自动执行 `verifySeparateApi` 与 `separateApiRegression`，对 `remapJar` 产物进行严格检查：
-1. `fabric.mod.json` 中必须存在 `"id": "roadweaver"` 且 `depends.roadweaver_api == ">=1.3.0"`。
+1. `fabric.mod.json` 中必须存在 `"id": "roadweaver"` 且 `depends.roadweaver_api == ">=1.4.0"`。
 2. 道路主包及嵌套 `.jar` 中不得包含任何 `net/shiroha233/roadweaver/api/*.class`。
 3. 不得在 `META-INF/jars/` 中以改名嵌套 JAR 形式内嵌 `id == "roadweaver_api"`。

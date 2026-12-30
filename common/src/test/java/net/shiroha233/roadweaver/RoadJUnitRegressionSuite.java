@@ -114,6 +114,7 @@ public final class RoadJUnitRegressionSuite {
                         // 区域状态转换与统计独立于世界读写，防止计数优化绕过行为守卫。
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessRegionTableTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessIndexStateTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.CorridorPlannerTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessPathCacheTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessCoverageStoreTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessCoverageFaultTest"),

@@ -11,7 +11,7 @@
 2. 进入世界后按 **`H`** 打开道路地图 → 点击底部 Dock 最右侧的 **打开配置**（齿轮图标）
 
 ### Q2：必须单独安装 `PlainCraft Worldgen API`（`roadweaver_api`）吗？
-**是的**。`fabric.mod.json` 声明了 `"roadweaver_api": ">=1.3.0"` 硬依赖，且构建脚本通过 `separate-road-api.gradle` 禁止将 API 类打入道路主包。请从 [PlainCraft-Worldgen-API Releases](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases) 下载并放入 `mods/`。
+**是的**。`fabric.mod.json` 声明了 `"roadweaver_api": ">=1.4.0"` 硬依赖，且构建脚本通过 `separate-road-api.gradle` 禁止将 API 类打入道路主包。请从 [PlainCraft-Worldgen-API Releases](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases) 下载并放入 `mods/`。
 
 ---
 

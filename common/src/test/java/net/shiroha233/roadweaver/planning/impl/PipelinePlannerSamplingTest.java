@@ -17,7 +17,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class PipelinePlannerSamplingTest {
+public class PipelinePlannerSamplingTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void wideRoadAvoidsHighShouldersButKeepsTheOnlyPass(boolean bothSides) {
@@ -226,7 +226,7 @@ class PipelinePlannerSamplingTest {
         }
     }
 
-    private static PipelinePlanner flatPlanner() {
+    public static PipelinePlanner flatPlanner() {
         return new PipelinePlanner(8, () -> request -> {
             var heights = new int[request.sampleCount()];
             Arrays.fill(heights, 64);

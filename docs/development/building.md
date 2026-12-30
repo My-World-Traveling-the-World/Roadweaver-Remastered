@@ -60,7 +60,7 @@ RoadWeaver Remastered 使用 **Architectury Loom 1.7 + Gradle 8.8 + JDK 21** 构
   - 包含 `common` 与 `fabric` 重映射后的生产代码与资源
   - 通过 `include` 内嵌 `architectury-fabric:13.0.6` 与 `cloth-config-fabric:15.0.130`
   - 随包包含 `lwjgl:3.3.3` 与 `lwjgl-opencl:3.3.3` 跨平台原生支持（Windows / Windows ARM64 / Linux / Linux ARM64 / macOS / macOS ARM64）
-  - **不包含** `net.shiroha233.roadweaver.api.*`（外置运行依赖 `roadweaver_api >= 1.3.0`）
+  - **不包含** `net.shiroha233.roadweaver.api.*`（外置运行依赖 `roadweaver_api >= 1.4.0`）
 
 其他辅助任务：
 - `./gradlew :fabric:runClient`：启动开发测试客户端（玩家名读取 `gradle.properties` 中的 `minecraft_username`）

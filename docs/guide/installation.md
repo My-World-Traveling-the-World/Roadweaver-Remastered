@@ -20,7 +20,7 @@
 
 1. **RoadWeaver Remastered** 主包（`roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`）
 2. **Fabric API**（对应 Minecraft `1.21.1`）
-3. **PlainCraft Worldgen API（`roadweaver_api`）**：版本要求 **`>= 1.3.0`**，下载地址：[PlainCraft-Worldgen-API Releases](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)
+3. **PlainCraft Worldgen API（`roadweaver_api`）**：版本要求 **`>= 1.4.0`**，下载地址：[PlainCraft-Worldgen-API Releases](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)
    > **说明**：道路主包已通过构建守卫（`separate-road-api.gradle`）确保不内嵌 `roadweaver_api`，因此**必须独立安装一份**，与河流/长城等关联模组共用同一份前置。
 4. **Cloth Config API（`cloth-config2`）**：虽然 `fabric.mod.json` 声明了对 `cloth-config2` 的依赖，且正式构建的 `fabric/build.gradle` 已通过 `include` 将 `cloth-config-fabric:15.0.130` 与 `architectury-fabric:13.0.6` 内嵌于主包中，建议整合包仍保留标准版本兼容检查。
 
@@ -46,8 +46,8 @@
 
 - **单人游戏**：在客户端 `mods/` 安装全部必需模组及需要的可选模组即可。
 - **多人专用服务端**：
-  - **服务端**必须安装：RoadWeaver Remastered、Fabric API、`roadweaver_api >= 1.3.0`（以及服务端使用的世界生成联动模组）。
-  - **客户端**必须安装：RoadWeaver Remastered、Fabric API、`roadweaver_api >= 1.3.0`（否则无法使用 H 道路地图、J 键 3D 编辑器与网络同步包）。
+  - **服务端**必须安装：RoadWeaver Remastered、Fabric API、`roadweaver_api >= 1.4.0`（以及服务端使用的世界生成联动模组）。
+  - **客户端**必须安装：RoadWeaver Remastered、Fabric API、`roadweaver_api >= 1.4.0`（否则无法使用 H 道路地图、J 键 3D 编辑器与网络同步包）。
   - 纯客户端模组（如 Diorama、Xaero's World Map）只需安装在客户端，无需放入专用服务端。
 
 ---

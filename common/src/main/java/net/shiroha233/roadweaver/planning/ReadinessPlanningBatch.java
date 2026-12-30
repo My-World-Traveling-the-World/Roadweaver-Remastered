@@ -55,6 +55,12 @@ final class ReadinessPlanningBatch {
         return new RegionKey(key.world(), key.regionX() + dx, key.regionZ() + dz);
     }
 
+    /** 单区直接沿用原规划；合批时保留每个成员原有的选边窗口。 */
+    static List<Rect> topologyCores(List<RegionKey> keys) {
+        if (keys.size() == 1) return List.of();
+        return keys.stream().map(key -> bounds(List.of(key))).toList();
+    }
+
     /** 每边保留原来一个区域的接边余量，返回方块闭区间。只用于规划，余量不登记 READY。 */
     static Rect bounds(List<RegionKey> keys) {
         int minX = keys.getFirst().regionX(), maxX = minX;

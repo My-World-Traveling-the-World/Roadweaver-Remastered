@@ -4,6 +4,8 @@ package net.shiroha233.roadweaver.apiimpl;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -11,6 +13,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.api.RoadWeaverApi;
 import net.shiroha233.roadweaver.api.RoadWeaverBackend;
+import net.shiroha233.roadweaver.api.incoming.CorridorPlanning;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleListener;
 import net.shiroha233.roadweaver.api.incoming.ReadinessState;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -29,14 +32,26 @@ import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.AsyncPlanningOps;
+import net.shiroha233.roadweaver.planning.CorridorPlanner;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 
 /** 平台初始化时安装的道路后端。端点登记与连接状态发布统一在服务端线程执行。 */
-public final class ApiBackendImpl implements RoadWeaverBackend {
+public final class ApiBackendImpl implements RoadWeaverBackend, CorridorPlanning {
 
     /** 单例。由 mod 初始化注入到 {@link RoadWeaverApi#installBackend}。 */
     public static final ApiBackendImpl INSTANCE = new ApiBackendImpl();
+
+    @Override
+    public CompletableFuture<Void> prewarmCorridor(ServerLevel level, long[] chunks, BooleanSupplier current) {
+        return CorridorPlanner.prewarm(level, chunks, current);
+    }
+
+    @Override
+    public CompletableFuture<Void> connectCorridorVillages(ServerLevel level, long[] chunks, boolean wall,
+                                                           BooleanSupplier current) {
+        return CorridorPlanner.connect(level, chunks, wall, current);
+    }
 
     private static final Set<String> CAPABILITIES = Set.of(
             RoadWeaverApi.CAP_STRUCTURE_RESERVATION,

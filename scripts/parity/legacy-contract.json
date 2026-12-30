@@ -42,8 +42,8 @@
       "reason": "独立前置迁仓并改显示名，保留模组 ID、适用版本与依赖契约"
     },
     "fabric/src/main/resources/fabric.mod.json": {
-      "sha256": "9f9d33534bae60e3186e7830806c0a63de8e02f12f3076be52eb97e6841f72c6",
-      "reason": "去掉模板占位依赖，更新维护地址并注册可选 ModMenu 客户端配置入口。"
+      "sha256": "92ca59399fa59793ac3e761cfa0bed7a5e798e12af8e6556e5e02f49186c1ab8",
+      "reason": "道路后端实现独立 API 1.4.0 的 CorridorPlanning，加载时要求提供该接口。保留原有菜单入口。"
     },
     "fabric/src/main/resources/roadweaver.mixins.json": {
       "sha256": "20ca0a4a9d3f8736b8c62e38f0115d0f69a1882f00c0bd3ba8977eec1f8bea45",
