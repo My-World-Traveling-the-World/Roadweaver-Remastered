@@ -1,7 +1,10 @@
 /* 文件职责：对拍排序前后的灯座搜索，守住落点与世界探测量。 */
 package net.shiroha233.roadweaver.decoration.system;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -10,10 +13,13 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +35,7 @@ final class RoadsideLampSearchTest {
     @Test
     void pausedDecorationsConsumeOneCompleteItemAtATimeInOriginalOrder() {
         var placed = new java.util.ArrayList<BlockPos>();
-        var pending = new java.util.LinkedHashSet<Decoration>();
+        var pending = new LinkedHashSet<Decoration>();
         var positions = List.of(new BlockPos(4, 64, 8), new BlockPos(6, 64, 8), new BlockPos(8, 64, 8));
         for (var position : positions) {
             pending.add(new Decoration(position, null) {
@@ -48,40 +54,84 @@ final class RoadsideLampSearchTest {
         assertTrue(pending.isEmpty());
     }
 
-    @Test
-    void lampPlacementUsesThePlannedBaseWithoutReadingTheHeightmap() {
-        var writes = new java.util.HashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+    private WorldGenLevel flatWorld(ChunkPos chunk, Map<BlockPos, BlockState> writes) {
         var biome = Holder.direct(new Biome.BiomeBuilder()
                 .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
                 .specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0)
                         .waterFogColor(0).skyColor(0).build())
                 .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
-        var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
-                (proxy, method, arguments) -> switch (method.getName()) {
-                    case "getHeight" -> throw new AssertionError("规划灯座不能再次查询地表高度");
-                    case "isOutsideBuildHeight" -> false;
-                    case "getLevel" -> null;
-                    case "getSeaLevel" -> 63;
-                    case "getBiome" -> biome;
-                    case "getBlockState" -> ((BlockPos) arguments[0]).getY() < 90
-                            ? net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()
-                            : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
-                    case "setBlock" -> {
-                        writes.put(((BlockPos) arguments[0]).immutable(),
-                                (net.minecraft.world.level.block.state.BlockState) arguments[1]);
-                        yield true;
-                    }
-                    default -> throw new AssertionError("未约定的世界调用 " + method.getName());
-                });
+        return (WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{WorldGenLevel.class}, (proxy, method, arguments) -> {
+            if (arguments != null && arguments.length > 0 && arguments[0] instanceof BlockPos pos) {
+                assertEquals(chunk, new ChunkPos(pos), () -> "装饰越界 " + method.getName() + " " + pos);
+            }
+            return switch (method.getName()) {
+                case "getHeight" -> throw new AssertionError("规划灯座不能再次查询地表高度");
+                case "isOutsideBuildHeight" -> false;
+                case "getLevel" -> null;
+                case "getSeaLevel" -> 63;
+                case "getBiome" -> biome;
+                case "getBlockState" -> ((BlockPos) arguments[0]).getY() < 90
+                        ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                case "setBlock" -> {
+                    writes.put(((BlockPos) arguments[0]).immutable(), (BlockState) arguments[1]);
+                    yield true;
+                }
+                default -> throw new AssertionError("未约定的世界调用 " + method.getName());
+            };
+        });
+    }
+
+    @Test
+    void lampsAtChunkEdgesUseOnlyTheirOwnVolumeWithoutLoadingNeighbors() {
+        for (var center : List.of(new BlockPos(0, 90, 7), new BlockPos(-1, 90, -9))) {
+            var chunk = new ChunkPos(center);
+            for (var mode : DecorationPlanner.Mode.values()) {
+                var writes = new HashMap<BlockPos, BlockState>();
+                var world = flatWorld(chunk, writes);
+                var candidates = new LinkedHashSet<Decoration>();
+                DecorationPlanner.addDecoration(world, new DecorationPlanner.PlacementRequest(candidates, center, 0,
+                        center.east(), center.west(), List.of(center), 3, RandomSource.create(42), true, 32, mode));
+                assertEquals(1, candidates.size());
+                var base = candidates.iterator().next().getPos();
+                DecorationExecutor.tryPlaceDecorations(candidates, chunk, pos -> false);
+                if (mode == DecorationPlanner.Mode.ARTIFICIAL) {
+                    assertEquals(1, Math.abs(center.getX() - base.getX()), "灯罩越界时沿切线找下一个完整灯位");
+                    assertEquals(11, writes.size());
+                    assertTrue(writes.get(base.above(5)).is(Blocks.REDSTONE_LAMP));
+                } else {
+                    assertEquals(center.getX(), base.getX(), "单列灯笼可使用边界列");
+                    assertEquals(4, writes.size());
+                    assertTrue(writes.get(base.above(3)).is(Blocks.LANTERN));
+                }
+            }
+        }
+    }
+
+    @Test
+    void offsetSignsOutsideTheConstructionChunkAreSkippedBeforeWorldAccess() {
+        var center = new BlockPos(8, 90, 15);
+        var candidates = new LinkedHashSet<Decoration>();
+        DecorationPlanner.addDecoration(null, new DecorationPlanner.PlacementRequest(candidates, center, 8,
+                center.east(), center.west(), List.of(center), 3, RandomSource.create(42), true, 32,
+                DecorationPlanner.Mode.ARTIFICIAL));
+        SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(null, candidates, center, center.east(),
+                center.west(), 3, new boolean[]{true, false}, 1);
+        assertTrue(candidates.isEmpty());
+    }
+
+    @Test
+    void lampPlacementUsesThePlannedBaseWithoutReadingTheHeightmap() {
+        var writes = new HashMap<BlockPos, BlockState>();
+        var world = flatWorld(new ChunkPos(0, 0), writes);
         var base = new BlockPos(5, 90, 7);
         new net.shiroha233.roadweaver.decoration.types.LanternPostDecoration(base, new Vec3i(1, 0, 0), world).place();
-        assertTrue(writes.get(base.above(3)).is(net.minecraft.world.level.block.Blocks.LANTERN));
+        assertTrue(writes.get(base.above(3)).is(Blocks.LANTERN));
         writes.clear();
         new net.shiroha233.roadweaver.decoration.types.LamppostDecoration(base, new Vec3i(1, 0, 0), world).place();
-        assertTrue(writes.get(base.above(5)).is(net.minecraft.world.level.block.Blocks.REDSTONE_LAMP));
+        assertTrue(writes.get(base.above(5)).is(Blocks.REDSTONE_LAMP));
         writes.clear();
-        var candidates = new java.util.LinkedHashSet<Decoration>();
+        var candidates = new LinkedHashSet<Decoration>();
         var center = new BlockPos(7, 90, 7);
         for (int attempt = 0; attempt < 2; attempt++) {
             candidates.clear();

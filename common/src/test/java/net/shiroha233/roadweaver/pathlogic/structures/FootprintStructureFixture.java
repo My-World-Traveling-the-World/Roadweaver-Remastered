@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import net.minecraft.core.BlockPos;
@@ -18,7 +19,11 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.core.model.StructureLocationData;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 
 public final class FootprintStructureFixture {
     private FootprintStructureFixture() {
@@ -42,6 +47,21 @@ public final class FootprintStructureFixture {
     public static PlanningSnapshot snapshot(BlockPos buildingBlock, BlockState state) {
         // 实心块会中止落块扫描，沙砾类在同一位置会触发保护。
         return buildings(List.of(buildingBlock), state);
+    }
+
+    /** 走存档登记和端点解析入口。相同的谷仓模板可以是目的建筑，也可以只是沿途建筑。 */
+    public static PlanningSnapshot barnEntrance(StructureConnection connection, BlockPos floor, BlockPos wall,
+                                                boolean registered) {
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "mvs:barn");
+        var piece = new OwnedStructureBox(owner, BoundingBox.fromCorners(floor, wall),
+                Map.of(floor, Blocks.DIRT_PATH.defaultBlockState(), wall, Blocks.STONE_BRICKS.defaultBlockState()));
+        var infos = List.of(new StructureInfo(connection.from(), registered ? owner.structureId() : "test:marker"),
+                new StructureInfo(connection.to(), "test:destination"));
+        var locations = new StructureLocationData(List.of(connection.from(), connection.to()), infos);
+        var storage = new StructureFileStorage.StructureSnapshot(locations,
+                Map.of(CoordKeys.blockXz(connection.from()), StructureFileStorage.SOURCE_MANUAL));
+        var owners = EndpointOwnerResolver.resolveEndpointOwners(connection, storage, List.of(piece));
+        return PlanningSnapshot.forRoute(connection, List.of(piece), Set.of(), Set.of(), owners);
     }
 
     /** 端点模板会把原始空气填成落块链，上方另一座建筑仍需保护。 */

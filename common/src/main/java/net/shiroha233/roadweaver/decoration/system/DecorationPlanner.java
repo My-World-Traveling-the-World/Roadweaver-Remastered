@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.WorldGenLevel;
@@ -75,6 +76,7 @@ public final class DecorationPlanner {
             boolean isStart = isStartSign;
             BlockPos shifted = isStart ? placePos.offset(ortho.getX() * sideOffset, 0, ortho.getZ() * sideOffset)
                     : placePos.offset(-ortho.getX() * sideOffset, 0, -ortho.getZ() * sideOffset);
+            if (ChunkPos.asLong(shifted) != ChunkPos.asLong(placePos)) return;
             if (!clearsRoad(shifted, middlePositions, sideOffset)) {
                 LOGGER.info("【路牌避让完整路幅】 [ROAD-DECORATION-SITE] segment={} pos={} reason=road_footprint", segmentIndex, shifted);
                 return;
@@ -87,7 +89,7 @@ public final class DecorationPlanner {
         // 里程只决定候选，不提前取随机数或检查世界，避免改变施工时的装饰落点。
         if (distanceIntervalStation) {
             boolean left = random.nextBoolean();
-            BlockPos shifted = findRoadsideLampBase(world, placePos, ortho, sideOffset, left, middlePositions);
+            BlockPos shifted = findRoadsideLampBase(world, placePos, ortho, sideOffset, left, middlePositions, mode);
             // 路灯基座按道路高度在路侧寻找支撑，避免按地表重算后悬空或落到高架路下。
 
             if (shifted == null) return;
@@ -118,14 +120,15 @@ public final class DecorationPlanner {
                                                   Vec3i ortho,
                                                   int sideOffset,
                                                   boolean left,
-                                                  List<BlockPos> middlePositions) {
+                                                  List<BlockPos> middlePositions,
+                                                  Mode mode) {
         LampBaseTiming timing = LAMP_BASE_TIMINGS ? new LampBaseTiming() : null;
         BlockPos best = findRoadsideLampBase(roadPos, ortho, sideOffset, left, candidate -> {
             if (timing != null) timing.candidates++;
             if (!clearsRoad(candidate, middlePositions, sideOffset)) return false;
             // 已有完整灯柱占住原候选，避免补建选到旁边再立一柱。
             if (existingLamp(world, candidate, timing)) return true;
-            return isSupportedLampBase(world, candidate, timing);
+            return isSupportedLampBase(world, candidate, mode, timing);
         });
         if (timing != null) {
             long searchUs = (System.nanoTime() - timing.started) / 1000;
@@ -208,14 +211,23 @@ public final class DecorationPlanner {
         }
     }
 
-    private static boolean isSupportedLampBase(WorldGenLevel world, BlockPos base, LampBaseTiming timing) {
+    private static boolean isSupportedLampBase(WorldGenLevel world, BlockPos base, Mode mode, LampBaseTiming timing) {
+        // 红石灯的四面灯罩也必须在施工块内。越界时继续选址，避免先读邻块再被落块检查拒绝。
+        boolean hasShade = mode == Mode.ARTIFICIAL;
+        if (hasShade) {
+            int x = base.getX() & 15;
+            int z = base.getZ() & 15;
+            if (x == 0 || x == 15 || z == 0 || z == 15) return false;
+        }
         BlockState below = lampBlock(world, base.below(), timing);
         if (!below.isFaceSturdy(world, base.below(), Direction.UP)) return false;
         if (!below.getFluidState().isEmpty()) return false;
         if (!lampBlock(world, base, timing).canBeReplaced()) return false;
-        for (int y = 1; y <= 6; y++) {
+        int top = hasShade ? 6 : 3;
+        for (int y = 1; y <= top; y++) {
             if (!lampBlock(world, base.above(y), timing).canBeReplaced()) return false;
         }
+        if (!hasShade) return true;
         for (Direction side : Direction.Plane.HORIZONTAL) {
             if (!lampBlock(world, base.above(5).relative(side), timing).canBeReplaced()) return false;
         }

@@ -2,6 +2,12 @@
 package net.shiroha233.roadweaver.pathlogic.construction;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.decoration.base.Decoration;
+import net.shiroha233.roadweaver.decoration.system.DecorationExecutor;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -224,6 +230,42 @@ class ConstructionTransactionCursorTest {
         assertEquals(5, actual.oldNext); assertEquals(5, actual.newNext); assertEquals(3, actual.decorNext);
         assertTrue(actual.events.indexOf("decorate:2") < actual.events.indexOf("ledger"));
         assertEquals(1, Collections.frequency(actual.events, "ledger"));
+    }
+
+    @Test void optionalDecorationDeferralDoesNotReplayPavingAndCancellationCannotCommit() {
+        for (RuntimeException failure : List.of(new RoadChunkPlan.Deferred(), new CancellationException())) {
+            var pending = new LinkedHashSet<Decoration>();
+            var chunk = new ChunkPos(0, 0);
+            var access = new Fake(0, 1) {
+                @Override public boolean decorateSlice() {
+                    DecorationExecutor.tryPlaceNext(pending.iterator(), chunk, pos -> false);
+                    return pending.isEmpty();
+                }
+            };
+            pending.add(new Decoration(new BlockPos(4, 64, 8), null) {
+                @Override public void place() { access.event("first"); throw failure; }
+            });
+            pending.add(new Decoration(new BlockPos(8, 64, 8), null) {
+                @Override public void place() { access.event("second"); }
+            });
+            var cursor = new ConstructionTransactionCursor<>(access);
+            if (failure instanceof CancellationException) {
+                assertSame(failure, assertThrows(CancellationException.class, () -> cursor.advance(8)));
+                assertFalse(access.events.contains("second"));
+                assertFalse(access.events.contains("ledger"));
+                assertFalse(access.events.contains("finish:old:false"));
+            } else {
+                assertFalse(cursor.advance(5), "首件装饰缺输入后仍有下一件待处理");
+                assertFalse(access.events.contains("ledger"));
+                assertTrue(cursor.advance(2), "第二件完成后应能立即提交");
+                assertEquals(1, Collections.frequency(access.events, "second"));
+                assertEquals(1, Collections.frequency(access.events, "ledger"));
+                assertEquals(1, Collections.frequency(access.events, "finish:old:false"));
+            }
+            assertEquals(1, Collections.frequency(access.events, "process:old"));
+            assertEquals(1, Collections.frequency(access.events, "first"));
+            assertEquals(1, Collections.frequency(access.events, "release"));
+        }
     }
 
     @Test void overBudgetDecorationYieldsBeforeTheNextItemOrCommitAndRechecksThePlan() {

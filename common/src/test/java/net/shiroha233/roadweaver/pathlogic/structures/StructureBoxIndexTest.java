@@ -125,13 +125,16 @@ class StructureBoxIndexTest {
     }
 
     @Test
-    void mergeReusesNegativeBucketsButRecomputesEndpointExemption() {
+    void mergeReusesNegativeBucketsButOnlyGrantsAccessAboveTheEndpointFloor() {
         var owner = new StructureOwnerKey(11L, "test:remote");
         var building = new OwnedStructureBox(owner, new BoundingBox(-21, 60, -18, -17, 71, -15),
-                java.util.Map.of(new BlockPos(-19, 65, -16), Blocks.OAK_PLANKS.defaultBlockState()));
+                java.util.Map.of(new BlockPos(-19, 65, -16), Blocks.OAK_PLANKS.defaultBlockState(),
+                        new BlockPos(-20, 63, -16), Blocks.DIRT_PATH.defaultBlockState()));
         var far = new StructureConnection(new BlockPos(-100, 64, -20), new BlockPos(100, 64, -20));
         var base = PlanningSnapshot.forRoute(far, List.of(building), Set.of(), Set.of(), Set.of());
         assertSame(building, base.findCollision(-19, -16, 63, 68));
+        assertSame(building, base.findConstructionCollision(-20, -16, 62, 67, 64),
+                "没有端点归属时也要保护地板");
         assertNull(base.findCollision(-19, -16, 0, 5), "允许完全在地基下方的道路");
         var start = new PreparedStartKey("test", 4, ChunkPos.asLong(-2, -1), 0, null);
         var covered = Set.of(ChunkPos.asLong(-2, -1));
@@ -143,7 +146,9 @@ class StructureBoxIndexTest {
         assertEquals(Set.of(start), merged.resolvedStarts());
         assertEquals(covered, merged.coveredCandidateChunks());
         assertTrue(merged.ownsEndpoint(owner));
-        assertNull(merged.findCollision(-19, -16, 63, 68), "新端点归属立即豁免原建筑");
+        assertSame(building, merged.findCollision(-19, -16, 63, 68), "归属变化不能放行墙体");
+        assertNull(merged.findConstructionCollision(-20, -16, 62, 67, 64), "普通路允许平接门前地板");
+        assertSame(building, merged.findCollision(-20, -16, 63, 63), "逐格写入仍须保留原地板");
     }
 
     @Test

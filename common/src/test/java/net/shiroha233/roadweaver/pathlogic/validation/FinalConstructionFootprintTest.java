@@ -10,10 +10,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -43,6 +45,35 @@ final class FinalConstructionFootprintTest {
     private static final BlockPos OUTER_COLUMN = new BlockPos(-2, 64, -4);
     private static final RoadConstructionVolumePlanner.Context FLAT =
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
+
+    @Test
+    void registeredBarnAllowsLevelAccessButRejectsTheWallInTheActualRoadFootprint() {
+        var entry = new BlockPos(15, 64, 8);
+        var connection = new StructureConnection(new BlockPos(0, 0, 0), new BlockPos(16, 0, 64));
+        var wall = entry.east().above();
+        var barn = FootprintStructureFixture.barnEntrance(connection, entry.below(), wall, true);
+        var unrelated = FootprintStructureFixture.barnEntrance(connection, entry.below(), wall, false);
+        var piece = barn.boxes().iterator().next();
+        assertTrue(barn.endpointOwners().contains(piece.owner()));
+        assertFalse(unrelated.endpointOwners().contains(piece.owner()));
+        var centers = java.util.stream.IntStream.range(0, 20).mapToObj(entry::south).toList();
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var segments = new ArrayList<>(centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList());
+        long from = CoordKeys.blockXz(connection.from());
+        long to = CoordKeys.blockXz(connection.to());
+        var narrow = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), heights, from, to);
+        assertTrue(FinalRoadStructureValidator.validate(barn, narrow, FLAT).safe());
+        assertFalse(FinalRoadStructureValidator.validate(unrelated, narrow, FLAT).safe(),
+                "同区块其他结构的道路不能借用谷仓地板");
+        segments.set(0, new RoadSegmentPlacement(entry, List.of(entry.west(), entry, entry.east())));
+        var wide = new RoadData(3, 0, List.of(), List.of(), segments, List.of(), heights, from, to);
+        var rejected = FinalRoadStructureValidator.validate(barn, wide, FLAT);
+        assertFalse(rejected.safe());
+        assertEquals(0, rejected.collision().segmentIndex());
+        assertEquals(piece.owner(), rejected.collision().owner());
+        assertSame(piece, barn.findConstructionCollision(entry.getX(), entry.getZ(), 62, 67, 62),
+                "桥隧体积触及地板时仍应拒绝");
+    }
 
     @Test
     void gapRechecksReuseSafeQueryGeometryAndKeepCollisionAttribution() {

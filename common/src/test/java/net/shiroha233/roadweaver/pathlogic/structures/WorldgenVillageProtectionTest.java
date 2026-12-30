@@ -25,11 +25,18 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 施工时用已解码的模板验证村口占地，区块查询和挖填快照必须认出同一处建筑。 */
 class WorldgenVillageProtectionTest {
+    @BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
     @Test
     void constructionBatchKeepsBothSidesOfSharedPiecesAndPreviousEvidence() {
         long west = ChunkPos.asLong(-1, 12);
@@ -383,13 +390,61 @@ class WorldgenVillageProtectionTest {
     }
 
     @Test
-    void nonVillageEndpointRetainsItsAccessExemption() throws Exception {
-        var pos = new BlockPos(0, 65, 0);
-        var owner = new StructureOwnerKey(0L, "test:road_stop");
-        try (var scene = new Scene(owner, pos, Map.of(pos, Blocks.STONE_BRICKS.defaultBlockState()))) {
-            scene.assertProtected(pos, false);
-            assertTrue(WorldgenAvoidance.shouldAvoidPreparedExact(scene.level, pos, null),
-                    "无端点归属的道路仍要避开此处建筑");
+    void barnApproachKeepsTheDoorwayAndTrimsOnlyTheShoulderAcrossTheChunkBoundary() throws Exception {
+        var floor = new BlockPos(15, 63, 8);
+        var entry = floor.above();
+        var wall = entry.east();
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "mvs:barn");
+        try (var scene = new Scene(owner, floor, Map.of(floor, Blocks.DIRT_PATH.defaultBlockState(),
+                wall, Blocks.STONE_BRICKS.defaultBlockState()))) {
+            var stations = java.util.stream.IntStream.range(0, 6).mapToObj(entry::south)
+                    .map(p -> new RoadSegmentPlacement(p, List.of(p.west(), p, p.east()))).toList();
+            try (var scope = StructureAvoidanceService.activatePlanningSnapshot(scene.level, scene.connection);
+                 var mode = ObstacleJudge.withBuildingObstacleMode(
+                         StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
+                assertFalse(ObstacleJudge.blocksPlanningObstacle(entry, 0));
+                assertTrue(ObstacleJudge.blocksPlanningObstacle(wall, 0));
+                assertTrue(ObstacleJudge.blocksPlanningObstacle(entry, 1));
+                assertNotNull(ObstacleJudge.planningCollisionBox(entry, 1));
+                assertFalse(ObstacleJudge.blocksPlanningObstacle(entry.above(8), 1));
+            }
+            var narrow = ObstacleJudge.stopAtVillageBuilding(scene.level, scene.connection, stations);
+            assertEquals(List.of(entry.west(), entry), narrow.getFirst().positions());
+            assertEquals(stations.subList(1, stations.size()), narrow.subList(1, narrow.size()));
+            assertSame(narrow, ObstacleJudge.stopAtEndpointBuilding(scene.level, scene.connection, narrow));
+            assertEquals(narrow.reversed(), ObstacleJudge.stopAtEndpointBuilding(
+                    scene.level, scene.connection, narrow.reversed()));
+        }
+    }
+
+    @Test
+    void barnPavingReusesTheThresholdAndPreservesTheWallWithEitherSourceOfEvidence() throws Exception {
+        var floor = new BlockPos(8, 63, 8);
+        var wall = floor.east().above();
+        var owner = new StructureOwnerKey(new ChunkPos(floor).toLong(), "mvs:barn");
+        for (var material : List.of(Blocks.DIRT_PATH, Blocks.COARSE_DIRT, Blocks.STONE_BRICKS)) {
+            var initial = Map.of(floor, material.defaultBlockState(), wall, Blocks.STONE_BRICKS.defaultBlockState());
+            try (var scene = new Scene(owner, floor, initial)) {
+                var writes = new HashMap<BlockPos, BlockState>();
+                var world = pavingWorld(scene, floor, initial, writes);
+                scene.assertProtected(floor, true);
+                scene.assertProtected(floor.above(), false);
+                scene.assertProtected(wall, true);
+                var ownerless = new RoadData(1, 0, List.of(), List.of(), List.of(), List.of(), List.of(),
+                        RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+                assertTrue(WorldgenAvoidance.shouldAvoidPreparedExact(world, wall, ownerless));
+                assertTrue(WorldgenAvoidance.shouldAvoidPreparedExact(world, floor, null));
+                assertTrue(paveVillageColumn(scene, floor, world, 2), material::toString);
+                assertFalse(paveVillageColumn(scene, floor, world, 3));
+                assertFalse(writes.containsKey(floor));
+                assertFalse(writes.containsKey(wall));
+                var chunk = StructureAvoidanceCache.CHUNK_BBOX_CACHE.remove(scene.chunk);
+                scene.assertProtected(wall, true);
+                StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(scene.chunk, chunk);
+                StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(scene.route);
+                assertTrue(WorldgenAvoidance.shouldAvoidPreparedExact(world, wall, scene.road),
+                        "仅剩已准备区块时也要保护入口实墙");
+            }
         }
     }
 
@@ -403,6 +458,7 @@ class WorldgenVillageProtectionTest {
     private static final class Scene implements AutoCloseable {
         final TestLevel level;
         final RoadData road;
+        final StructureConnection connection;
         private final long chunk;
         private final RouteKey route;
         private final boolean enabled = ConfigService.get().structureAvoidanceEnabled();
@@ -414,7 +470,7 @@ class WorldgenVillageProtectionTest {
             var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
             field.setAccessible(true);
             level = (TestLevel) ((sun.misc.Unsafe) field.get(null)).allocateInstance(TestLevel.class);
-            var connection = new StructureConnection(new ChunkPos(owner.startChunkKey()).getWorldPosition(), pos.east(100));
+            connection = new StructureConnection(new ChunkPos(owner.startChunkKey()).getWorldPosition(), pos.east(100));
             road = new RoadData(3, 0, List.of(), List.of(), List.of(), List.of(), List.of(),
                     PlanningUtils.pos2dKey(connection.from()), PlanningUtils.pos2dKey(connection.to()));
             var box = BoundingBox.fromCorners(pos.offset(-8, -8, -8), pos.offset(8, 8, 8));

@@ -12,6 +12,7 @@ import java.util.function.IntBinaryOperator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -19,6 +20,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -185,14 +187,23 @@ class StructureRepairCandidateTest {
 
     @Test
     void endpointVillageWallIsActivelyDetouredBeforeFinalVolumeValidation() throws Exception {
+        assertEndpointWallDetour("ctov:small/village_plains");
+    }
+
+    @Test
+    void registeredBarnWallIsActivelyDetouredBeforeFinalVolumeValidation() throws Exception {
+        assertEndpointWallDetour("mvs:barn");
+    }
+
+    private static void assertEndpointWallDetour(String structureId) throws Exception {
         try (var scene = new RepairScene(wall(-2, 2, 64), 64)) {
-            var snapshot = scene.asEndpointVillage();
+            var snapshot = scene.asEndpoint(structureId);
             assertFalse(StructureAvoidanceService.forceVerticalObstacle(
-                    scene.level, scene.connection, snapshot.endpointOwners().iterator().next()),
-                    "村口竖向投影没有变化，不能据此重复同一轮局修");
+                    scene.level, scene.connection, snapshot.boxes().iterator().next().owner()),
+                    "入口竖向投影没有变化，不能据此重复同一轮局修");
             var repaired = scene.repair();
             assertNull(repaired.lastRejectedCenter());
-            assertNotEquals(scene.path, repaired.path(), "村口实墙必须在局修中主动避开");
+            assertNotEquals(scene.path, repaired.path(), "端点实墙必须在局修中主动避开");
             scene.assertClear(repaired.path());
             var path = PathPostProcessor.densifyStationGaps(repaired.path(), 2);
             var road = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(path, 5),
@@ -200,7 +211,7 @@ class StructureRepairCandidateTest {
             var context = new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
             assertTrue(RoadConstructionVolumePlanner.visit(road, context, volume ->
                     snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(), volume.maxY(),
-                            volume.villageMinY()) == null), "绕行后完整路幅须通过相同村口的实际施工体积检查");
+                            volume.villageMinY()) == null), "绕行后完整路幅须通过相同端点的实际施工体积检查");
         }
     }
 
@@ -308,11 +319,15 @@ class StructureRepairCandidateTest {
                     path, level, sampler, new PathfindingCostConfig(), connection, 32);
         }
 
-        PlanningSnapshot asEndpointVillage() {
-            var owner = new StructureOwnerKey(0L, "ctov:small/village_plains");
+        PlanningSnapshot asEndpoint(String structureId) {
+            var owner = new StructureOwnerKey(new ChunkPos(connection.from()).toLong(), structureId);
             var boxes = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(key).boxes().stream()
                     .map(piece -> new OwnedStructureBox(owner, piece.box(), piece.occupancy())).toList();
-            var snapshot = PlanningSnapshot.forRoute(connection, boxes, Set.of(), Set.of(), Set.of(owner));
+            var owners = EndpointOwnerResolver.resolveEndpointOwnersFromInfos(connection, List.of(
+                    new StructureInfo(connection.from(), structureId),
+                    new StructureInfo(connection.to(), "test:destination")), boxes);
+            assertTrue(owners.contains(owner));
+            var snapshot = PlanningSnapshot.forRoute(connection, boxes, Set.of(), Set.of(), owners);
             StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(key, snapshot);
             return snapshot;
         }

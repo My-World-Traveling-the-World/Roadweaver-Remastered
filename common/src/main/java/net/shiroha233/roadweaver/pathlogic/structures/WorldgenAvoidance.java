@@ -81,7 +81,7 @@ public final class WorldgenAvoidance {
         return intersectsPrepared(entry, world, pos, road, true);
     }
 
-    /** 村口仅放行空地和可清理覆盖物。既有村道、墙体和屋檐都按实际模板位置保留。 */
+    /** 端点仅放行空地和可清理覆盖物。既有铺面、墙体和屋檐都按实际模板位置保留。 */
     private static boolean intersectsPrepared(ChunkEntry entry, WorldGenLevel world, BlockPos pos,
                                               RoadData road, boolean exact) {
         int minY = exact ? pos.getY() : pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
@@ -92,8 +92,7 @@ public final class WorldgenAvoidance {
         Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) {
-                if (StructureAvoidanceService.isVillageStructure(owned.owner().structureId())
-                        && owned.intersectsSolid(pos.getX(), pos.getZ(), minY, maxY)) return true;
+                if (owned.intersectsSolid(pos.getX(), pos.getZ(), minY, maxY)) return true;
             } else if (StructureAvoidanceService.intersectsConstructionBand(
                     owned, pos.getX(), pos.getZ(), minY, maxY)) return true;
         }

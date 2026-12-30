@@ -4,6 +4,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.types.SeaQuestionSignDecoration;
@@ -46,6 +47,7 @@ public final class SkippedBridgeBankSignPlanner {
                 ? placePos.offset(ortho.getX() * sideOffset, 0, ortho.getZ() * sideOffset)
                 : placePos.offset(-ortho.getX() * sideOffset, 0, -ortho.getZ() * sideOffset);
 
+        if (ChunkPos.asLong(shifted) != ChunkPos.asLong(placePos)) return;
         if (WorldgenAvoidance.shouldAvoid(world, shifted)) return;
         out.add(new SeaQuestionSignDecoration(shifted, ortho, world, isStart));
     }
