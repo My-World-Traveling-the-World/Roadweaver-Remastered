@@ -19,14 +19,14 @@ public final class ConfigUiHonestyTest {
         Path ui = root.resolve("fabric/src/main/java/net/shiroha233/roadweaver/client/fabric");
         String factory = Files.readString(ui.resolve("ConfigScreenFactoryImpl.java"));
         String renderer = Files.readString(ui.resolve("MetadataConfigScreen.java"));
-        assertTrue(factory.contains("MetadataConfigScreen.populate(builder, draft)"));
-        assertTrue(factory.contains("ConfigService.get().snapshot()"));
-        assertTrue(factory.contains("ConfigService.applyAndSave(draft)"));
+        assertTrue(factory.contains("new MetadataConfigScreen(parent)"));
+        assertTrue(renderer.contains("ConfigService.get().snapshot()"));
+        assertTrue(renderer.contains("ConfigService.applyAndSave(latest)"));
         assertTrue(renderer.contains("ConfigOption.bind(draft)"));
-        assertTrue(renderer.contains("option::save"), "控件必须调用受测的真实保存绑定");
-        assertTrue(renderer.contains(".setExpanded(false)"));
-        assertTrue(renderer.contains("new OpenStructureSelectionEntry()"));
-        assertTrue(renderer.contains("new OpenPresetEditorEntry()"));
+        assertTrue(renderer.contains("edits.apply(ConfigOption.bind(latest))"), "保存时只提交已编辑的限定键");
+        assertTrue(renderer.contains("o.key().tier()"), "完整列表必须支持层级筛选");
+        assertTrue(renderer.contains("new StructureSelectionScreen(this)"));
+        assertTrue(renderer.contains("new MaterialPresetEditorScreen(this)"));
         assertFalse(renderer.contains("openclAccurateSamplingEnabled"));
         assertTrue(renderer.contains("config.roadweaver.accurate_cpu_fixed"));
         try (var files = Files.list(ui)) {

@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,16 +64,18 @@ public final class ConfigService {
     }
 
     public static synchronized void save() {
-        Path baseDir = Platform.getConfigFolder().resolve(BASE_DIR);
-        Path file = baseDir.resolve(FILE_NAME);
-        ensureDirectory(baseDir);
-
         try {
             INSTANCE.sanitize();
-            FileStorageIO.writeStringAtomic(file, GSON.toJson(INSTANCE));
+            persist(INSTANCE);
         } catch (Exception e) {
-            LOGGER.warn("配置文件写入失败: {}", file, e);
+            LOGGER.warn("配置文件写入失败: {}", FILE_NAME, e);
         }
+    }
+
+    private static void persist(ModConfig config) throws IOException {
+        Path baseDir = Platform.getConfigFolder().resolve(BASE_DIR);
+        Files.createDirectories(baseDir);
+        FileStorageIO.writeStringAtomic(baseDir.resolve(FILE_NAME), GSON.toJson(config));
     }
 
     public static ModConfig get() {
@@ -116,9 +119,14 @@ public final class ConfigService {
 
     /** 菜单编辑独立快照，点击取消不能提前污染后台任务；保存时一次发布完整配置。 */
     public static synchronized void applyAndSave(ModConfig edited) {
-        edited.sanitize();
-        INSTANCE = edited.snapshot();
-        save();
+        var next = edited.snapshot();
+        next.sanitize();
+        try {
+            persist(next);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("道路配置写入失败", failure);
+        }
+        INSTANCE = next;
     }
 
     /** 已在计算的草稿沿用本轮配置生成指纹，新提交的任务按最新配置查找。 */

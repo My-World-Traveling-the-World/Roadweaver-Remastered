@@ -7,7 +7,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `common/` | 跨平台核心逻辑、算法、配置、持久化、UI 与离线回归套件 |
-| `fabric/` | Fabric 入口、Mixin、网络注册、Cloth Config 适配器、Diorama 兼容与 GameTest |
+| `fabric/` | Fabric 入口、Mixin、网络注册、原生设置页、Diorama 兼容与 GameTest |
 | `gradle/` | 补充构建脚本（`separate-road-api.gradle`、`windows-test-classpath.gradle`） |
 | `scripts/` | 源码行数守卫（`audit/`）、旧契约校验（`parity/`）、日志汇总（`evidence/`）与微基准（`benchmarks/`） |
 | `.github/` | CI 工作流（`contract-check.yml`）与 Issue/PR 模板 |

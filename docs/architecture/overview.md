@@ -9,7 +9,7 @@ RoadWeaver Remastered 采用 Architectury 多模块分层设计：核心算法�
 | 模块 | 职责边界 |
 | --- | --- |
 | **`common`** | 纯 Java 与 Mojang 官方映射下的核心领域模型、配置元数据、MST 拓扑、Finsler/FMM/弹性带寻路、纵断面求坡、桥隧分类、分片存储、手绘路线编辑器、H 地图逻辑与 OpenCL 采样器。通过 `@ExpectPlatform` 向平台侧暴露最小桥接端口。 |
-| **`fabric`** | Fabric `ModInitializer` / `ClientModInitializer`、世界数据附件（`WorldDataAttachment`）、网络通道绑定（`MapNetworkFabric` / `MapClientNetworkFabric`）、Cloth Config 屏幕适配（`ConfigScreenFactoryImpl`）、Diorama 底图兼容、GameTest 与服务端 Mixin。 |
+| **`fabric`** | Fabric `ModInitializer` / `ClientModInitializer`、世界数据附件（`WorldDataAttachment`）、网络通道绑定（`MapNetworkFabric` / `MapClientNetworkFabric`）、原生设置页入口（`ConfigScreenFactoryImpl`）、Diorama 底图兼容、GameTest 与服务端 Mixin。 |
 
 ---
 

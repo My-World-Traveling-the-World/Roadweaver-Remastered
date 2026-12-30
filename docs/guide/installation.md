@@ -22,7 +22,6 @@
 2. **Fabric API**（对应 Minecraft `1.21.1`）
 3. **PlainCraft Worldgen API（`roadweaver_api`）**：版本要求 **`>= 1.4.0`**，下载地址：[PlainCraft-Worldgen-API Releases](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API/releases)
    > **说明**：道路主包已通过构建守卫（`separate-road-api.gradle`）确保不内嵌 `roadweaver_api`，因此**必须独立安装一份**，与河流/长城等关联模组共用同一份前置。
-4. **Cloth Config API（`cloth-config2`）**：虽然 `fabric.mod.json` 声明了对 `cloth-config2` 的依赖，且正式构建的 `fabric/build.gradle` 已通过 `include` 将 `cloth-config-fabric:15.0.130` 与 `architectury-fabric:13.0.6` 内嵌于主包中，建议整合包仍保留标准版本兼容检查。
 
 ---
 

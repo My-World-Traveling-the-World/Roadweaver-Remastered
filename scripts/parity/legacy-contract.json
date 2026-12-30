@@ -42,8 +42,8 @@
       "reason": "独立前置迁仓并改显示名，保留模组 ID、适用版本与依赖契约"
     },
     "fabric/src/main/resources/fabric.mod.json": {
-      "sha256": "92ca59399fa59793ac3e761cfa0bed7a5e798e12af8e6556e5e02f49186c1ab8",
-      "reason": "道路后端实现独立 API 1.4.0 的 CorridorPlanning，加载时要求提供该接口。保留原有菜单入口。"
+      "sha256": "1ab935e37da1ae5363ca45e2732c3b9735125275ddd480213d93508481728f76",
+      "reason": "道路保留 API 1.4.0 的 CorridorPlanning 与原有 Mod Menu 入口。配置页改用原生 Screen，移除 Cloth Config 强制依赖和内嵌包。"
     },
     "fabric/src/main/resources/roadweaver.mixins.json": {
       "sha256": "20ca0a4a9d3f8736b8c62e38f0115d0f69a1882f00c0bd3ba8977eec1f8bea45",

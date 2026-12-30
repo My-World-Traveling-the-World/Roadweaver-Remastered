@@ -12,13 +12,16 @@ import java.util.concurrent.CancellationException;
  */
 public final class CpuCoarseHeightBatchSampler implements CoarseHeightBatchSampler {
     private final FastHeightSampler sampler;
+    private final InitialCpuHeightCache warmup;
 
-    private CpuCoarseHeightBatchSampler(FastHeightSampler sampler) {
-        this.sampler = sampler;
+    private CpuCoarseHeightBatchSampler(ServerLevel level) {
+        var current = InitialGenManager.initialCpuHeights();
+        sampler = FastHeightSampler.create(level);
+        warmup = current != null && current.accepts(level, sampler) ? current : null;
     }
 
     public static CpuCoarseHeightBatchSampler create(ServerLevel level) {
-        return new CpuCoarseHeightBatchSampler(FastHeightSampler.create(level));
+        return new CpuCoarseHeightBatchSampler(level);
     }
 
     @Override
@@ -37,18 +40,30 @@ public final class CpuCoarseHeightBatchSampler implements CoarseHeightBatchSampl
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         for (int z = 0; z < request.sampleHeight(); z++) {
-            if (Thread.currentThread().isInterrupted()) throw new CancellationException("CPU 粗采样已中断");
+            checkCurrent();
             RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
-            if (Thread.currentThread().isInterrupted()) throw new CancellationException("CPU 粗采样已中断");
+            checkCurrent();
+            if (warmup != null) {
+                warmup.sampleRow(request, z, sampler, heights);
+                continue;
+            }
             int blockZ = request.blockZAt(z);
             for (int x = 0; x < request.sampleWidth(); x++) {
                 int blockX = request.blockXAt(x);
                 heights[z * request.sampleWidth() + x] = sampler.sampleHeight(blockX, blockZ);
             }
         }
+        checkCurrent();
         if (reportBatch) SamplingTelemetry.recordSampleBatch("CPU", request.sampleCount(),
                 System.currentTimeMillis() - startedAt, "CPU", null);
         return heights;
+    }
+
+    private void checkCurrent() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("CPU 粗采样已中断");
+        if (warmup != null && warmup != InitialGenManager.initialCpuHeights()) {
+            throw new CancellationException("开局粗高度采样已换代");
+        }
     }
 
     @Override

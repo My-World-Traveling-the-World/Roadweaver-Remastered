@@ -15,7 +15,6 @@
 | `minecraft` | `~1.21.1` | 严格面向 Minecraft `1.21.1`。 |
 | `java` | `>=21` | 使用 Java 21 工具链编译与运行。 |
 | `fabric-api` | `*` | 开发基线为 `0.104.0+1.21.1`。 |
-| `cloth-config2` | `*` | 开发基线为 `15.0.130`，已通过 `fabric/build.gradle` 的 `include` 打包内嵌。 |
 
 > `architectury-fabric`（`13.0.6`）同样已通过 `include` 内嵌在正式 Fabric 产物中。
 

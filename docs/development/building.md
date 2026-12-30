@@ -58,7 +58,7 @@ RoadWeaver Remastered 使用 **Architectury Loom 1.7 + Gradle 8.8 + JDK 21** 构
 
 - **`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar`**
   - 包含 `common` 与 `fabric` 重映射后的生产代码与资源
-  - 通过 `include` 内嵌 `architectury-fabric:13.0.6` 与 `cloth-config-fabric:15.0.130`
+  - 通过 `include` 内嵌 `architectury-fabric:13.0.6`
   - 随包包含 `lwjgl:3.3.3` 与 `lwjgl-opencl:3.3.3` 跨平台原生支持（Windows / Windows ARM64 / Linux / Linux ARM64 / macOS / macOS ARM64）
   - **不包含** `net.shiroha233.roadweaver.api.*`（外置运行依赖 `roadweaver_api >= 1.4.0`）
 

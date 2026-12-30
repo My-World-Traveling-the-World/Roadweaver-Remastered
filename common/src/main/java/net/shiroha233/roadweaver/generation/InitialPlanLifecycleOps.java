@@ -177,7 +177,7 @@ public final class InitialPlanLifecycleOps {
         // 收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
-        InitialGenManager.active = false;
+        InitialGenManager.endGeneration();
         update(level);
         SamplingTelemetry.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         SamplingTelemetry.finish();
@@ -217,7 +217,7 @@ public final class InitialPlanLifecycleOps {
                 phase, InitialGenManager.done.get(), InitialGenManager.total.get());
         InitialGenManager.roadGenerationWorkersActive = false;
         PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
-        InitialGenManager.active = false;
+        InitialGenManager.endGeneration();
         InitialGenManager.generating.set(0);
         InitialGenManager.failed.incrementAndGet();
         SamplingTelemetry.updateRetryStates(0, 0);

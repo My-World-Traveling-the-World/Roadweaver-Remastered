@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.sampling.InitialCpuHeightCache;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
@@ -55,6 +56,7 @@ public final class InitialGenManager {
     static final long INITIAL_ROUTE_WATCHDOG_LOG_MS = 5_000L;
 
     static volatile boolean active;
+    private static volatile InitialCpuHeightCache cpuHeights;
     private static final AtomicReference<ServerLevel> WAITING = new AtomicReference<>();
     private static volatile long warmupStartedNanos;
     static volatile boolean roadGenerationWorkersActive;
@@ -64,6 +66,19 @@ public final class InitialGenManager {
     static final AtomicInteger failed = new AtomicInteger(0);
 
     public static boolean isActive() { return active; }
+
+    /** 从拓扑粗搜到局修共享本轮高度页。重进同一个存档也另起一轮。 */
+    static void startGeneration(ServerLevel level) {
+        cpuHeights = new InitialCpuHeightCache(level);
+        active = true;
+    }
+
+    static void endGeneration() {
+        cpuHeights = null;
+        active = false;
+    }
+
+    public static InitialCpuHeightCache initialCpuHeights() { return cpuHeights; }
 
     /** 等待期间玩家也可能写入手绘连接，先标记新世界，原有断点保留原阶段和范围。 */
     public static void reserveStartup(ServerLevel level) {
@@ -84,7 +99,7 @@ public final class InitialGenManager {
     public static void resetForServerStop() {
         WAITING.set(null);
         warmupStartedNanos = 0L;
-        active = false;
+        endGeneration();
         roadGenerationWorkersActive = false;
         total.set(0);
         done.set(0);
@@ -135,7 +150,7 @@ public final class InitialGenManager {
                             + " resume_stage=" + (resumeStage == null ? "none" : resumeStage.name())
                             + " same_area=" + sameArea);
         }
-        active = true;
+        startGeneration(level);
         InitialGenerationCheckpointStore.begin(level, radius);
         total.set(0);
         done.set(0);

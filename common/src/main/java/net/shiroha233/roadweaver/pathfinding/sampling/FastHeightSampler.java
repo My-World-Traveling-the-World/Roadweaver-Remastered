@@ -48,12 +48,18 @@ public final class FastHeightSampler {
         Integer cached = heightCache.get(key);
         if (cached != null) return cached;
 
-        int height = computeHeight(alignedX, alignedZ);
+        int height = computeAlignedHeight(alignedX, alignedZ);
         heightCache.put(key, height);
         return height;
     }
 
-    private int computeHeight(int x, int z) {
+    boolean sameNoise(FastHeightSampler other) {
+        return initialDensity == other.initialDensity && minY == other.minY
+                && maxY == other.maxY && cellHeight == other.cellHeight;
+    }
+
+    /** 调用方已对齐四格坐标且自行缓存时，直接求值，避免每张粗瓦片重复装箱入表。 */
+    int computeAlignedHeight(int x, int z) {
         // 按初始密度随高度的单调性二分定位表面，减少高世界逐层扫描的密度计算。
 
         int steps = (maxY - minY) / cellHeight;

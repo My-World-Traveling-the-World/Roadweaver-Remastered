@@ -235,10 +235,10 @@ public final class UiFeatureGuardTest {
         // 按真实绑定与功能入口守卫，模板化渲染减少行数不应被误判为丢功能。
         String factory = Files.readString(impl, StandardCharsets.UTF_8);
         String renderer = Files.readString(dir.resolve("MetadataConfigScreen.java"), StandardCharsets.UTF_8);
-        assertTrue(factory.contains("MetadataConfigScreen.populate(builder, draft)"));
+        assertTrue(factory.contains("new MetadataConfigScreen(parent)"));
         assertTrue(renderer.contains("ConfigOption.bind(draft)"));
-        assertTrue(renderer.contains("new OpenStructureSelectionEntry()"));
-        assertTrue(renderer.contains("new OpenPresetEditorEntry()"));
+        assertTrue(renderer.contains("new StructureSelectionScreen(this)"));
+        assertTrue(renderer.contains("new MaterialPresetEditorScreen(this)"));
         assertTrue(!net.shiroha233.roadweaver.config.meta.ConfigOption.bind(
                 new net.shiroha233.roadweaver.config.ModConfig()).isEmpty());
         assertEquals(8, net.shiroha233.roadweaver.config.meta.ConfigCategory.values().length);

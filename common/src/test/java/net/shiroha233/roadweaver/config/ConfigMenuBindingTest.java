@@ -17,6 +17,52 @@ final class ConfigMenuBindingTest {
     private static final Gson GSON = new Gson();
 
     @Test
+    void quickEntriesAndNumericInputShareOneDraftAcrossRebinding() {
+        var original = new ModConfig();
+        var options = ConfigOption.bind(original);
+        for (String id : ConfigEdits.QUICK) assertNotNull(find(options, id));
+        var edits = new ConfigEdits();
+        var width = find(options, "roadAppearance.roadWidth");
+        var previous = width.value();
+        edits.number(width, "4");
+        assertFalse(edits.valid());
+        var reopened = find(ConfigOption.bind(original.snapshot()), width.id());
+        assertEquals("4", edits.input(reopened));
+        assertThrows(IllegalStateException.class, () -> edits.apply(options));
+        edits.number(reopened, "7");
+        edits.step(width, 1);
+        assertEquals(9, edits.value(reopened));
+        assertEquals(previous, width.value());
+        var merged = original.snapshot();
+        merged.setStructureWhitelist(List.of("example:gate"));
+        edits.apply(ConfigOption.bind(merged));
+        assertEquals(9, merged.roadAppearance().roadWidth());
+        assertEquals(List.of("example:gate"), merged.structureWhitelist());
+        edits.set(width, previous);
+        assertEquals(0, edits.size());
+    }
+
+    @Test
+    void stepButtonsRespectEveryNumericRangeAndJumpOverForbiddenGaps() {
+        var options = ConfigOption.bind(new ModConfig());
+        var edits = new ConfigEdits();
+        for (var option : options) {
+            if (option.key().type() != ConfigType.INT && option.key().type() != ConfigType.DOUBLE) continue;
+            edits.step(option, 1);
+            edits.step(option, -1);
+            assertTrue(option.accepts(edits.value(option)), option.id());
+        }
+        for (String id : List.of("planning.coarsePathWaitTimeoutMs", "planning.localRepairWindowClusterRadiusBlocks")) {
+            var option = find(options, id);
+            edits.number(option, "0");
+            edits.step(option, 1);
+            assertEquals(id.endsWith("Ms") ? 10000 : 8, edits.value(option));
+            edits.step(option, -1);
+            assertEquals(0, edits.value(option));
+        }
+    }
+
+    @Test
     void everyPersistedFieldHasExactlyOneQualifiedMenuBinding() throws Exception {
         var config = new ModConfig();
         var expected = new HashSet<String>();

@@ -48,7 +48,7 @@ apiimpl -> pathlogic 2
 apiimpl -> persistence 3
 apiimpl -> planning 4
 client -> apiimpl 1
-client -> config 24
+client -> config 27
 client -> core 11
 client -> generation 1
 client -> map 47
@@ -76,7 +76,7 @@ generation -> compat 5
 generation -> config 28
 generation -> core 89
 generation -> map 5
-generation -> pathfinding 7
+generation -> pathfinding 8
 generation -> pathlogic 34
 generation -> persistence 46
 generation -> planning 43
