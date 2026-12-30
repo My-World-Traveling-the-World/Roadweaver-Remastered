@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +44,43 @@ class ReadinessPersistenceCompletionTest {
     void clear() {
         RoadLifecycle.beginStarting();
         RoadPlanningReadinessIndex.clearRuntime();
+    }
+
+    @Test
+    void oneRegionsRiverFailureRetriesAloneAfterSharedPlanning(@TempDir Path root) throws Exception {
+        var store = ReadinessCoverageStore.open(root.resolve("regions.txt"), FINGERPRINT);
+        var world = new WorldKey("minecraft:overworld", 12L);
+        var first = new RegionKey(world, -1, 0);
+        var second = new RegionKey(world, 0, 0);
+        for (var key : List.of(first, second)) {
+            table().putIfAbsent(key, new Entry(State.QUEUED));
+            collection("QUEUE").add(key);
+        }
+        var batch = RoadPlanningReadinessIndex.claimBatch(store, world, 4);
+        assertEquals(List.of(first, second), batch);
+        var plan = new CompletableFuture<Void>();
+        var slow = new CompletableFuture<Void>();
+        for (var key : batch) {
+            var entry = table().get(key);
+            entry.planningEpoch = ThreadPoolManager.currentEpoch();
+            entry.attempts = 1;
+            entry.planningFuture = plan.thenCompose(ignored -> RoadPlanningReadinessIndex.prepareStreams(
+                    () -> true, () -> key.equals(first) ? CompletableFuture.completedFuture(null) : slow, Runnable::run));
+        }
+        plan.complete(null);
+        RoadPlanningReadinessIndex.drainCompleted(store, world, ignored -> true);
+        assertTrue(store.contains(pack(-1, 0)));
+        assertFalse(store.contains(pack(0, 0)));
+        assertEquals(State.PLANNING, table().get(second).state());
+        slow.completeExceptionally(new IOException("缺少邻区河流数据"));
+        RoadPlanningReadinessIndex.drainCompleted(store, world, ignored -> true);
+        var third = new RegionKey(world, 1, 0);
+        table().putIfAbsent(third, new Entry(State.QUEUED));
+        collection("QUEUE").add(third);
+        assertEquals(List.of(second), RoadPlanningReadinessIndex.claimBatch(store, world, 4));
+        assertEquals(List.of(third), RoadPlanningReadinessIndex.claimBatch(store, world, 4));
+        assertTrue(RoadPlanningReadinessIndex.claimBatch(store, world, 4).isEmpty());
+        assertEquals(1, store.size());
     }
 
     @Test

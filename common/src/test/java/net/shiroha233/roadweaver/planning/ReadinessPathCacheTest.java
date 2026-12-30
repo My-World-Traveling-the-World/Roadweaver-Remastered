@@ -4,7 +4,10 @@ package net.shiroha233.roadweaver.planning;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex.RegionKey;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex.WorldKey;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -19,6 +22,53 @@ class ReadinessPathCacheTest {
     private static final BlockPos START = new BlockPos(0, 64, 0);
     private static final BlockPos END = new BlockPos(32, 64, 0);
     private static final StructureConnection CONNECTION = new StructureConnection(START, END);
+    private static final WorldKey WORLD = new WorldKey("minecraft:overworld", 5L);
+
+    @Test
+    void regionsSubmitOnlyTheirOwnColumnsIncludingReturnsAndTerminalRoutes() {
+        var positions = List.of(new BlockPos(-513, 9, 511), new BlockPos(-512, 7, 0),
+                new BlockPos(0, 1, -1), new BlockPos(-1, 8, 511), new BlockPos(-1, 10, 511));
+        var route = new ReadinessPathCache.IndexedPath(positions);
+        var terminal = new StructureConnection(START, END, ConnectionStatus.FAILED);
+        var second = new ReadinessPathCache.IndexedPath(List.of(new BlockPos(-1, 0, 511),
+                new BlockPos(-2, 24, 5), new BlockPos(-1, 23, 512)));
+        var missing = new StructureConnection(START.above(), END);
+        var columns = RoadPlanningReadinessIndex.streamPositions(new RegionKey(WORLD, -1, 0),
+                List.of(CONNECTION, missing, terminal),
+                edge -> edge == CONNECTION ? route : edge == terminal ? second : null);
+        assertEquals(List.of(new BlockPos(-512, 0, 0), new BlockPos(-1, 0, 511), new BlockPos(-2, 0, 5)), columns);
+        assertEquals(List.of(positions.get(0)), route.inRegion(-2, 0));
+        assertEquals(List.of(positions.get(2)), route.inRegion(0, -1));
+        assertTrue(route.inRegion(0, 0).isEmpty());
+        assertThrows(UnsupportedOperationException.class, () -> route.inRegion(-1, 0).clear());
+    }
+
+    @Test
+    void longRouteUsesOneIndexAcrossRegionQueriesAndRefreshes() {
+        var clock = new AtomicLong();
+        var cache = new ReadinessPathCache(clock::get);
+        var points = java.util.stream.IntStream.range(-2048, 2048).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var path = new PlannedRoute(points, java.util.Collections.nCopies(points.size(), PlannedRoute.Mode.ROAD));
+        var version = new Object();
+        var first = cache.indexed(CONNECTION, key -> version, () -> path);
+        var collected = new ArrayList<BlockPos>();
+        for (int x = -4; x < 4; x++) {
+            clock.addAndGet(2_000L);
+            var next = cache.indexed(CONNECTION, key -> version, () -> path);
+            assertSame(first, next);
+            var columns = RoadPlanningReadinessIndex.streamPositions(new RegionKey(WORLD, x, 0),
+                    List.of(CONNECTION), edge -> next);
+            assertEquals(512, columns.size());
+            collected.addAll(columns);
+        }
+        assertEquals(points.stream().map(p -> p.atY(0)).toList(), collected);
+        var updated = new Object();
+        var detour = cache.indexed(CONNECTION, key -> updated, () -> List.of(START.north(600), END));
+        assertNotSame(first, detour);
+        assertTrue(detour.inRegion(-1, 0).isEmpty());
+        assertEquals(List.of(START.north(600)), detour.inRegion(0, -2));
+        assertNull(cache.indexed(CONNECTION, key -> null, () -> null));
+    }
 
     @Test
     void replacementAndDiscardInvalidateBothHitsAndMissesInsideTheRefreshWindow() {

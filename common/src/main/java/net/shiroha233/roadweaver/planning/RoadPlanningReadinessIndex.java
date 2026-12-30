@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -56,7 +57,6 @@ public final class RoadPlanningReadinessIndex {
     private static final boolean READINESS_TIMINGS = "on".equalsIgnoreCase(
             System.getProperty("roadweaver.chunkyReadinessTimings", "off"));
     private static final int READINESS_SCHEMA = ReadinessCoverageStore.SCHEMA;
-    private static final int PLAN_MARGIN_CHUNKS = REGION_CHUNKS;
     private static final int FALLBACK_CORRIDOR_CHUNKS = 12;
     private static final int MAX_PLAN_ATTEMPTS = 3;
     private static final String READY_FILE = "chunky-ready-regions-v2.txt";
@@ -201,18 +201,36 @@ public final class RoadPlanningReadinessIndex {
 
         int activeForWorld = activeCount(world);
         while (activeForWorld < desiredLanes) {
-            RegionKey activeKey = pollForWorld(world);
-            if (activeKey == null) return;
-            Entry entry = ENTRIES.get(activeKey);
-            if (entry == null || entry.state() != State.QUEUED || applyCoverage(store, activeKey, entry)) continue;
-            if (!ACTIVE.add(activeKey)) continue;
-            if (!ENTRIES.transitionFrom(activeKey, entry, State.QUEUED, State.PLANNING)) {
-                ACTIVE.remove(activeKey);
-                continue;
-            }
-            startPlanning(level, activeKey, entry);
-            activeForWorld++;
+            List<RegionKey> batch = claimBatch(store, world, desiredLanes - activeForWorld);
+            if (batch.isEmpty()) return;
+            startPlanning(level, batch);
+            activeForWorld += batch.size();
         }
+    }
+
+    /** 只认领当前世界已请求的区域。邻区的旧队列键出队时按状态跳过，重试一律单独规划。 */
+    static List<RegionKey> claimBatch(ReadinessCoverageStore store, WorldKey world, int lanes) {
+        while (lanes > 0) {
+            RegionKey first = pollForWorld(world);
+            if (first == null) break;
+            // 区域状态和计数共用短锁。这里只查内存，世界访问和异步任务均在锁外执行。
+            synchronized (ENTRIES) {
+                Entry seed = ENTRIES.get(first);
+                if (seed == null || seed.state() != State.QUEUED || ACTIVE.contains(first)
+                        || applyCoverage(store, first, seed)) continue;
+                List<RegionKey> batch = ReadinessPlanningBatch.select(first, seed.attempts == 0 ? lanes : 1, key -> {
+                    Entry entry = ENTRIES.get(key);
+                    return entry != null && entry.state() == State.QUEUED && entry.attempts == 0
+                            && !ACTIVE.contains(key) && !store.contains(packRegion(key.regionX, key.regionZ));
+                });
+                for (RegionKey key : batch) {
+                    ENTRIES.transitionFrom(key, ENTRIES.get(key), State.QUEUED, State.PLANNING);
+                    ACTIVE.add(key);
+                }
+                return batch;
+            }
+        }
+        return List.of();
     }
 
     /** 初始道路分片与状态提交后再发布覆盖，避免先报READY后存盘。 */
@@ -322,30 +340,42 @@ public final class RoadPlanningReadinessIndex {
         LOGGER.info("【离开主世界，暂停Chunky就绪规划】 " + "RoadWeaver Chunky readiness planning paused outside minecraft:overworld.");
     }
 
-    private static void startPlanning(ServerLevel level, RegionKey key, Entry entry) {
-        int attempt = ++entry.attempts;
-        entry.planningStartedAtNanos = System.nanoTime();
-        int minChunkX = key.regionX * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
-        int minChunkZ = key.regionZ * REGION_CHUNKS - PLAN_MARGIN_CHUNKS;
-        int maxChunkX = (key.regionX + 1) * REGION_CHUNKS - 1 + PLAN_MARGIN_CHUNKS;
-        int maxChunkZ = (key.regionZ + 1) * REGION_CHUNKS - 1 + PLAN_MARGIN_CHUNKS;
+    private static void startPlanning(ServerLevel level, List<RegionKey> batch) {
+        var bounds = ReadinessPlanningBatch.bounds(batch);
         long epoch = ThreadPoolManager.currentEpoch();
-        LOGGER.info("【开始准备Chunky区域，当前重试次数如下】 " + "RoadWeaver preparing Chunky region [{},{}], attempt={}/{} with guaranteed coordinator progress.",
-                key.regionX, key.regionZ, entry.attempts, MAX_PLAN_ATTEMPTS);
-        if (RoadFlowDiagnostics.enabled()) {
-            RoadFlowDiagnostics.log("readiness.region.begin", key.regionX + "," + key.regionZ,
-                    "attempt=" + entry.attempts + " epoch=" + epoch
-                            + " min_chunk=" + minChunkX + "," + minChunkZ
-                            + " max_chunk=" + maxChunkX + "," + maxChunkZ);
+        long started = System.nanoTime();
+        // 先为各区域绑定独立的完成任务，再取世界快照。换档或暂停可直接取消本轮子任务。
+        var plan = new CompletableFuture<Void>();
+        LOGGER.info("【Chunky区域道路规划】 regions={} min_chunk=[{},{}] max_chunk=[{},{}]",
+                batch.size(), bounds.minX() >> 4, bounds.minZ() >> 4, bounds.maxX() >> 4, bounds.maxZ() >> 4);
+        for (RegionKey key : batch) {
+            Entry entry = ENTRIES.get(key);
+            if (entry == null) continue;
+            int attempt = ++entry.attempts;
+            entry.planningStartedAtNanos = started;
+            entry.planningEpoch = epoch;
+            if (RoadFlowDiagnostics.enabled()) {
+                RoadFlowDiagnostics.log("readiness.region.begin", key.regionX + "," + key.regionZ,
+                        "attempt=" + attempt + " epoch=" + epoch + " batch=" + batch.size()
+                                + " min_chunk=" + (bounds.minX() >> 4) + "," + (bounds.minZ() >> 4)
+                                + " max_chunk=" + (bounds.maxX() >> 4) + "," + (bounds.maxZ() >> 4));
+            }
+            entry.planningFuture = plan.thenCompose(ignored -> prepareStreams(
+                    () -> !RoadLifecycle.isStopping() && ThreadPoolManager.isEpoch(epoch)
+                            && ENTRIES.get(key) == entry && entry.attempts == attempt && entry.state() == State.PLANNING
+                            && regionPlanningDataReady(level, key.regionX, key.regionZ),
+                    () -> prewarmRegionStreamsAsync(level, key), level.getServer()));
         }
-        entry.planningEpoch = epoch;
-        entry.planningFuture = AsyncPlanningOps.planRectForChunkyAsync(
-                level, minChunkX << 4, minChunkZ << 4, (maxChunkX << 4) + 15, (maxChunkZ << 4) + 15)
-                .thenCompose(ignored -> prepareStreams(
-                        () -> !RoadLifecycle.isStopping() && ThreadPoolManager.isEpoch(epoch)
-                                && ENTRIES.get(key) == entry && entry.attempts == attempt && entry.state() == State.PLANNING
-                                && regionPlanningDataReady(level, key.regionX, key.regionZ),
-                        () -> prewarmRegionStreamsAsync(level, key), level.getServer()));
+        try {
+            AsyncPlanningOps.planRectForChunkyAsync(level, bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ())
+                    .whenComplete((ignored, failure) -> {
+                        if (failure == null) plan.complete(null);
+                        else plan.completeExceptionally(failure);
+                    });
+        } catch (RuntimeException failure) {
+            // 快照加载也可能同步失败，所有已认领的区域都要进入原有的限次重试。
+            plan.completeExceptionally(failure);
+        }
     }
 
     /** 邻区可能刚好补齐走廊草稿。补齐后仍须串上真实河流任务，持续缺稿沿用区域重试额度。 */
@@ -361,23 +391,32 @@ public final class RoadPlanningReadinessIndex {
     private static CompletableFuture<Void> prewarmRegionStreamsAsync(
             ServerLevel level, RegionKey region) {
         if (!StreamsReflowingCompat.requiresPrewarm()) return CompletableFuture.completedFuture(null);
-        List<BlockPos> positions = new ArrayList<>();
-        var seen = new LongOpenHashSet();
-        // 已结案的连接也可能保留穿过本区域的草稿，河流预热仍按完整表取路径。
-        for (var connection : WorldDataProvider.getInstance().connectionSnapshot(level).all()) {
-            List<BlockPos> path = plannedPath(level, connection);
-            if (path == null || !pathTouchesRegion(path, region)) continue;
-            for (BlockPos position : path) {
-                if (position == null) continue;
-                long key = ((long) position.getX() << 32) ^ (position.getZ() & 0xffffffffL);
-                if (seen.add(key)) positions.add(new BlockPos(position.getX(), 0, position.getZ()));
-            }
-        }
+        // 已结案的连接也可能保留穿过本区域的草稿。按完整表取路径，板块邻域仍由河流接口计算。
+        var cache = PLANNED_PATHS.computeIfAbsent(region.world, ignored -> new ReadinessPathCache());
+        var reader = PlannedPathCache.batchReader(level, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                ConfigService.get().pathfindingCost());
+        var connections = WorldDataProvider.getInstance().connectionSnapshot(level).all();
+        var positions = streamPositions(region, connections, connection -> cache.indexed(connection,
+                key -> PlannedPathCache.revision(level, key), () -> reader.apply(connection)));
         if (positions.isEmpty()) return CompletableFuture.completedFuture(null);
         LOGGER.info("【Chunky区域河流预热开始】 " + "RoadWeaver Chunky prewarm phase=PREWARM region=[{},{}] positions={}",
                 region.regionX, region.regionZ, positions.size());
         return StreamsReflowingCompat.prewarmRoutesAsync(level, positions,
                 "chunky-region-" + region.regionX + "," + region.regionZ);
+    }
+
+    static List<BlockPos> streamPositions(RegionKey region, List<StructureConnection> connections,
+            Function<StructureConnection, ReadinessPathCache.IndexedPath> lookup) {
+        List<BlockPos> positions = new ArrayList<>();
+        var seen = new LongOpenHashSet();
+        for (var connection : connections) {
+            var path = lookup.apply(connection);
+            if (path == null) continue;
+            for (BlockPos pos : path.inRegion(region.regionX, region.regionZ)) {
+                if (seen.add(PlanningUtils.pos2dKey(pos))) positions.add(pos.atY(0));
+            }
+        }
+        return positions;
     }
 
     private static boolean adoptCompletedInitialCoverage(ServerLevel level, int regionX, int regionZ) {
@@ -438,9 +477,9 @@ public final class RoadPlanningReadinessIndex {
     }
 
     /** 草稿发布或撤回时刷新。同批路径最多复用两秒，随后按当前采样模式和配置重查。 */
-    private static List<BlockPos> plannedPath(ServerLevel level, StructureConnection connection) {
+    private static ReadinessPathCache.IndexedPath plannedPath(ServerLevel level, StructureConnection connection) {
         return PLANNED_PATHS.computeIfAbsent(worldKey(level), ignored -> new ReadinessPathCache())
-                .get(connection, key -> PlannedPathCache.revision(level, key), () -> PlannedPathCache.find(
+                .indexed(connection, key -> PlannedPathCache.revision(level, key), () -> PlannedPathCache.find(
                         level,
                         connection,
                         TerrainSamplingSessions.forLevel(level).effectiveMode(),
@@ -451,16 +490,9 @@ public final class RoadPlanningReadinessIndex {
             ServerLevel level,
             StructureConnection connection,
             RegionKey key) {
-        List<BlockPos> planned = plannedPath(level, connection);
-        return planned == null ? corridorTouchesRegion(connection, key) : pathTouchesRegion(planned, key);
-    }
-
-    private static boolean pathTouchesRegion(List<BlockPos> path, RegionKey key) {
-        for (BlockPos position : path) {
-            if (Math.floorDiv(position.getX() >> 4, REGION_CHUNKS) == key.regionX
-                    && Math.floorDiv(position.getZ() >> 4, REGION_CHUNKS) == key.regionZ) return true;
-        }
-        return false;
+        var planned = plannedPath(level, connection);
+        return planned == null ? corridorTouchesRegion(connection, key)
+                : !planned.inRegion(key.regionX, key.regionZ).isEmpty();
     }
 
     /** 仅缺草稿时用端点外扩的走廊估算影响区域。 */
@@ -665,7 +697,7 @@ public final class RoadPlanningReadinessIndex {
         return new WorldKey(level.dimension().location().toString(), level.getSeed());
     }
 
-    private static long packRegion(int regionX, int regionZ) {
+    static long packRegion(int regionX, int regionZ) {
         return ((long) regionX << 32) ^ (regionZ & 0xffffffffL);
     }
 

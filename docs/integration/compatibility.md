@@ -45,6 +45,8 @@
 ## 3. 性能与世界预生成模组
 
 ### Chunky AutoGen / HyperSpeed
+- **扩区预检**。`RoadPlanningReadinessIndex` 按 32×32 区块接收请求。首次请求可与相邻请求组成完整 2×2 或一排最多 4 个区域，共用一次道路规划，单边留 32 区块接边。结构候选搜索另有自适应外延。每个区域独立检查草稿、等待河流补采并提交覆盖，失败时按单区重试。
+- **按区补采**。`ReadinessPathCache` 按路线版本保存各区站点，包含绕回本区的各段。仅本区去重后的 XZ 坐标进入河流预热，各点仍查询 64 格邻域。开局预热顺序为河流 → 长城 → 道路，Chunky 扩区使用已规划道路补采周边河流。
 - **机制**：外部模组通过 `RoadLoadSignalsRegistry` 注册 `RoadLoadSignals`（含旧身份 `"chunky-autogen"`、`"hyperspeed"`，也支持任意自定义 `ownerId` 参与统一投票）。
 - **协同动作**：
   - `LoadSignalBridge.RuntimeSignals` 汇总所有提供方的 `shouldPauseAuxiliaryWorldgen`、`shouldPauseRoadCoordinator`、`foregroundInteraction`、`cpuProtection` 保护标记，并对推荐线程数与规划道数取最小值（保守限流）。
