@@ -96,6 +96,7 @@ public final class StoredRoadJunctionCoordinator {
                     var a = RoadSnapService.roadBounds(primary);
                     var b = RoadSnapService.roadBounds(secondary);
                     if (a != null && b != null && a.gap(b) > RoadConstants.ROAD_SNAP_THRESHOLD * 4) continue;
+                    if (shareBridge(level, primary, secondary, current, second, published, cache, streams)) continue;
                     RoadData candidate = JunctionConnector.connectSecondaryToPrimary(primary, secondary);
                     if (!RoadSnapService.preferReuseCandidate(candidate, secondary)) continue;
                     try {
@@ -127,6 +128,26 @@ public final class StoredRoadJunctionCoordinator {
             long elapsed = (System.nanoTime() - started) / 1_000_000L;
             if (elapsed >= 1000) LOGGER.info(
                     "【存量道路接驳耗时】 roads={} published={} elapsedMs={}", roads.size(), published.size(), elapsed);
+        }
+    }
+
+    private static boolean shareBridge(ServerLevel level, RoadData primary, RoadData secondary,
+            List<RoadData> current, int second, LinkedHashMap<Long, RoadData> published,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        try {
+            var candidate = ParallelBridgeReuse.connect(primary, secondary);
+            if (candidate == null || validate(level, candidate, cache, streams, false) == null) return false;
+            if (!RoadShardStorage.commitJunction(level, primary, secondary, primary, candidate)) return false;
+            current.set(second, candidate);
+            published.remove(RoadShardStorage.computeFingerprint(secondary));
+            published.put(RoadShardStorage.computeFingerprint(candidate), candidate);
+            LOGGER.info("【存量道路共桥】 owner={} branch={}", RoadShardStorage.computeFingerprint(primary),
+                    RoadShardStorage.computeFingerprint(candidate));
+            return true;
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【共桥未完成，继续检查普通接驳】", failure);
+            return false;
         }
     }
 

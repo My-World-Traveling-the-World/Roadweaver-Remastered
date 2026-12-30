@@ -1,6 +1,7 @@
 /* 文件职责：粗规划阶段的 3D 高度感知候选寻路。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
+import it.unimi.dsi.fastutil.HashCommon;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -116,7 +117,7 @@ final class CoarseHeightAwarePlanner {
         String outcome = path != null ? "found" : Thread.currentThread().isInterrupted() ? "cancelled"
                 : candidates[0] >= PINNED_APPROACH_CANDIDATES ? "candidate_limit"
                 : count.expanded >= states + count.addedStates ? "state_budget"
-                : count.expanded == 0 ? "blocked_start" : "frontier_exhausted";
+                : count.expanded == 0 ? "blocked_endpoint" : "frontier_exhausted";
         return new ClimbSearch(path, count.expanded, candidates[0], outcome, count.addedStates, count.missingEdges);
     }
 
@@ -324,9 +325,9 @@ final class CoarseHeightAwarePlanner {
                     Math.min(startX, goalX) - margin, Math.min(startZ, goalZ) - margin,
                     Math.max(startX, goalX) + margin, Math.max(startZ, goalZ) + margin, roadRadius) : null;
             hasTrees = trees != null && !trees.isEmpty();
-            // 搜索复用一次判据，避免每展开一个坡度状态都新建捕获对象。
-            blocks = avoidBuildings ? pos -> blocksBuilding(pos, roadRadius)
-                    : pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius);
+            // 同一条三维边可能由不同来向和坡度状态反复展开。判据和保护快照仅在本次搜索内共用。
+            blocks = new ObstacleProbes(avoidBuildings ? pos -> blocksBuilding(pos, roadRadius)
+                    : pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius));
             started = surfaceOnly ? System.nanoTime() : 0L;
             budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
             quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
@@ -334,8 +335,8 @@ final class CoarseHeightAwarePlanner {
         }
 
         private List<BlockPos> run() {
-            // 起点建筑保护在展开前判定，水端点已由入口排除。
-            if (avoidBuildings && !surfaceOnly && blocks.test(new BlockPos(startX, startY, startZ))) return null;
+            // 硬避让要求每条入边都通过锁定的终点，受阻时无需搜完整个走廊。软避让仍允许留保护缺口。
+            if (avoidBuildings && !surfaceOnly && (blocks.test(request.start()) || blocks.test(request.goal()))) return null;
             while (!open.isEmpty()) {
                 if (!canExpand()) return null;
                 Node current = open.poll();
@@ -498,11 +499,8 @@ final class CoarseHeightAwarePlanner {
                     if (!CoarseStationSlope.isReachable(slopeExcess)) continue;
                 }
 
-                BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
-                // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
-                boolean obstacle = edges.intersects(currentPos, nextPos);
-                if (avoidBuildings && obstacle) continue;
-                double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
+                // 无粗稿补搜必须实际找到无建筑冲突的边，受阻时不再读水文。
+                if (avoidBuildings && edges.intersects(currentPos, new BlockPos(nextX, nextY, nextZ))) continue;
 
                 if (!sampledWater) {
                     PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
@@ -522,19 +520,45 @@ final class CoarseHeightAwarePlanner {
                         + grade * grade * GRADE_COST
                         + waterPenalty
                         + turnPenalty
-                        + deviation
-                        + obstaclePenalty;
+                        + deviation;
 
                 // 一格站的上界等于下界，状态键用空出的字段区分仍有不同接坡余量的路线。
                 StateKey key = new StateKey(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
                 Double old = best.get(key);
                 if (old != null && old <= nextCost) continue;
+                // 软避让只增加代价。连无障碍下界也不能改写状态的边，无需逐格扫描建筑。
+                if (!avoidBuildings && edges.intersects(currentPos, new BlockPos(nextX, nextY, nextZ))) {
+                    nextCost += PathfindingConstants.PLANNING_OBSTACLE_COST;
+                    if (old != null && old <= nextCost) continue;
+                }
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
                         nextCost + heuristic.estimate(nextX, nextZ, nextY), current, current.length + horizontal,
                         low, high, slopeExcess);
                 best.put(key, nextCost);
                 open.add(next);
             }
+        }
+    }
+
+    /** 固定容量、单次搜索独占。散列冲突只替换旧值，须逐坐标一致才能沿用，洞身与地表各自判定。 */
+    static final class ObstacleProbes implements Predicate<BlockPos> {
+        private static final int CAPACITY = 16_384;
+        private final BlockPos[] positions = new BlockPos[CAPACITY];
+        private final boolean[] blocked = new boolean[CAPACITY];
+        private final Predicate<BlockPos> check;
+
+        ObstacleProbes(Predicate<BlockPos> check) {
+            this.check = check;
+        }
+
+        @Override
+        public boolean test(BlockPos pos) {
+            int index = (int) HashCommon.mix(pos.asLong()) & (CAPACITY - 1);
+            if (!pos.equals(positions[index])) {
+                blocked[index] = check.test(pos);
+                positions[index] = pos.immutable();
+            }
+            return blocked[index];
         }
     }
 

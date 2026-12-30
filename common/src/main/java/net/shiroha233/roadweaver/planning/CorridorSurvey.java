@@ -4,13 +4,37 @@ package net.shiroha233.roadweaver.planning;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 final class CorridorSurvey {
     private CorridorSurvey() {}
+
+    /** 优先预热村口，再按 64 格间距取弦线。共用端点和正反向重复的列只取一次。 */
+    static List<BlockPos> connectionSamples(List<StructureConnection> connections) {
+        var points = new LinkedHashSet<BlockPos>();
+        for (var edge : connections) {
+            points.add(edge.from().atY(0));
+            points.add(edge.to().atY(0));
+        }
+        for (var edge : connections) {
+            var a = edge.from();
+            long dx = (long) edge.to().getX() - a.getX();
+            long dz = (long) edge.to().getZ() - a.getZ();
+            // 超长手绘边也只占一片提示预算。正式走廊按实际站点全部检查。
+            int steps = Math.min(1024, (int) Math.ceil(Math.hypot(dx, dz) / 64));
+            for (int i = 1; i < steps; i++) {
+                int x = (int) Math.floorDiv(a.getX() * (long) steps + dx * i, steps);
+                int z = (int) Math.floorDiv(a.getZ() * (long) steps + dz * i, steps);
+                points.add(new BlockPos(x, 0, z));
+            }
+        }
+        return List.copyOf(points);
+    }
 
     /** 每个命中的 2×2 区块格只取一个中心。到任一区块中心最多 √128 格，64 格覆盖所需的 48 格邻域。 */
     static List<BlockPos> riverSamples(long[] chunks) {

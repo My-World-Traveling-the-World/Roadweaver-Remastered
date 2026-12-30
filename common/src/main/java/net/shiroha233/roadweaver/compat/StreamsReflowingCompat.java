@@ -378,27 +378,25 @@ public final class StreamsReflowingCompat {
         }
 
         public void prewarm(List<BlockPos> positions) {
-            prewarm(positions, "route", true);
+            prewarm(positions, "route", true, false);
         }
 
         void prewarmStrict(List<BlockPos> positions, String scope) {
             prewarm(positions, scope, true, true);
         }
 
-        private void schedulePrewarm(List<BlockPos> positions, String scope) {
-            prewarm(positions, scope, false);
+        /** 弦线只用于提前发起河网构建。正式发布前仍要按实际道路严格等待。 */
+        public CompletableFuture<Void> schedulePrewarm(List<BlockPos> positions, String scope) {
+            if (prewarmPausedForDimension) return CompletableFuture.completedFuture(null);
+            return prewarm(positions, scope, false, false);
         }
 
-        private void prewarm(List<BlockPos> positions, String scope, boolean await) {
-            prewarm(positions, scope, await, false);
-        }
-
-        private void prewarm(List<BlockPos> positions, String scope, boolean await, boolean strict) {
-            if (positions == null || positions.isEmpty()) return;
+        private CompletableFuture<Void> prewarm(List<BlockPos> positions, String scope, boolean await, boolean strict) {
+            if (positions == null || positions.isEmpty()) return CompletableFuture.completedFuture(null);
             if (strict && isFailed()) {
                 throw new CompletionException(new IllegalStateException("河流计划会话不可用，预热范围 " + scope));
             }
-            if (!isAvailable()) return;
+            if (!isAvailable()) return CompletableFuture.completedFuture(null);
 
             Set<Object> plates = new LinkedHashSet<>();
             var queriedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
@@ -413,17 +411,24 @@ public final class StreamsReflowingCompat {
             } catch (Throwable failure) {
                 logFailure(failure);
                 if (strict) throw new CompletionException(failure);
-                return;
+                return CompletableFuture.completedFuture(null);
             }
-            if (plates.isEmpty()) return;
+            if (plates.isEmpty()) return CompletableFuture.completedFuture(null);
 
             long started = System.nanoTime();
-            List<CompletableFuture<Void>> futures = prewarmCoordinator.schedule(plates);
-            if (await) awaitPrewarm(CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])),
-                    strict, STREAMS_PREWARM_TIMEOUT_MS);
+            CompletableFuture<Void> completion;
+            if (await) {
+                var futures = prewarmCoordinator.schedule(plates);
+                awaitPrewarm(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)),
+                        strict, STREAMS_PREWARM_TIMEOUT_MS);
+                completion = CompletableFuture.completedFuture(null);
+            } else {
+                completion = prewarmCoordinator.scheduleAhead(plates);
+            }
             LOGGER.info("【河流板块预热范围与耗时】 " + "RoadWeaver Streams plate prewarm: scope={} positions={} requiredPlates={} workers={} await={} elapsedMs={}",
                     scope, positions.size(), plates.size(), PREWARM_WORKERS, await,
                     Math.round((System.nanoTime() - started) / 1_000_000.0D));
+            return completion;
         }
 
         /** {@link #bounded} 里"等超时了"的哨兵。不能用 null:null 本来就是"这里没有河"的正常答案。 */
@@ -504,6 +509,10 @@ public final class StreamsReflowingCompat {
         private final java.util.concurrent.Executor executor;
         private final ConcurrentHashMap<Object, CompletableFuture<Void>> plateFutures =
                 new ConcurrentHashMap<>();
+        // 同一引擎的全部预检批次共用上限，给单列查询与正式预热留出至少一半线程。
+        private final List<CompletableFuture<Void>> ahead = new ArrayList<>(java.util.Collections.nCopies(
+                PREWARM_WORKERS / 2, CompletableFuture.completedFuture(null)));
+        private int nextLane;
 
         private PrewarmCoordinator(StreamsPlanAccess access, Object engine, long generation) {
             this(access, engine, generation, prewarmExecutor());
@@ -529,6 +538,27 @@ public final class StreamsReflowingCompat {
                 futures.add(future);
             }
             return futures;
+        }
+
+        /** 只在前一块结束时提交下一块，真实请求可越过尚未提交的候选并共享已提交的任务。 */
+        private synchronized CompletableFuture<Void> scheduleAhead(Iterable<?> plates) {
+            var submitted = new ArrayList<CompletableFuture<Void>>();
+            for (Object plate : plates) {
+                var existing = plateFutures.get(plate);
+                if (existing != null) {
+                    submitted.add(existing);
+                    continue;
+                }
+                var previous = ahead.get(nextLane);
+                var next = previous.handle((ignored, failure) -> null).thenCompose(ignored -> {
+                    if (generation != PREWARM_GENERATION.get()) return CompletableFuture.completedFuture(null);
+                    return schedule(List.of(plate)).getFirst();
+                });
+                ahead.set(nextLane, next);
+                submitted.add(next);
+                nextLane = (nextLane + 1) % ahead.size();
+            }
+            return CompletableFuture.allOf(submitted.toArray(CompletableFuture[]::new));
         }
 
         private CompletableFuture<Void> submit(Object plate) {

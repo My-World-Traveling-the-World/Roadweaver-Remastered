@@ -209,18 +209,24 @@ public final class PlanningBoundsOps {
      */
     static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
             RoadTerrainPlanningPort.Request request, ModConfig settings, long epoch, long[] partsOut) {
+        return planRoadTerrainWithPreparedSnapshots(request, settings, epoch, partsOut, RoadPlanningService.TERRAIN_PLANNING);
+    }
+
+    static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
+            RoadTerrainPlanningPort.Request request, ModConfig settings, long epoch, long[] partsOut,
+            RoadTerrainPlanningPort planner) {
         // 登记路径时仍要使用求解时的路宽、坡限和桥涵设置。菜单可能已发布另一份配置。
         try (var scope = ConfigService.useRouteSettings(settings)) {
-            return planAndRegister(request, epoch, partsOut);
+            return planAndRegister(request, epoch, partsOut, planner);
         }
     }
 
     private static RoadTerrainPlanningPort.Result planAndRegister(
-            RoadTerrainPlanningPort.Request request, long epoch, long[] partsOut) {
+            RoadTerrainPlanningPort.Request request, long epoch, long[] partsOut, RoadTerrainPlanningPort planner) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (request.connections().isEmpty()) return null;
         long phaseStartedAt = partsOut == null ? 0 : System.nanoTime();
-        RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
+        RoadTerrainPlanningPort.Result result = planner.plan(request);
         if (partsOut != null && partsOut.length > 0) {
             partsOut[0] = System.nanoTime() - phaseStartedAt;
         }

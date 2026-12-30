@@ -27,6 +27,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -411,6 +412,7 @@ public final class PathFinalizeOps {
                     connection.from(), connection.to());
             return working;
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             RoadPathCalculator.LOGGER.error("【精确结构走廊解析失败】 " + "RoadWeaver failed to resolve the exact structure corridor connection={}->{}",
                     connection.from(), connection.to(), failure);
             throw failure;

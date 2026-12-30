@@ -86,6 +86,22 @@ final class CoarseSurfacePreferenceTest {
         assertEquals(shelf, alternatives.getFirst());
     }
 
+    @Test void blockedGoalOnlyStopsHardSearchAndSoftSearchStillHandsOffTheGap() {
+        var start = new BlockPos(0, 64, 0);
+        var goal = new BlockPos(32, 64, 0);
+        var terrain = new Field((x, z) -> 64, false);
+        var snapshot = FootprintStructureFixture.snapshot(goal);
+        var hard = FootprintStructureFixture.withSnapshot(snapshot, () -> CoarseHeightAwarePlanner.findCoarseClimb(
+                null, start, goal, terrain, config(), 1_000, 0, path -> true));
+        assertEquals(0, hard.expanded());
+        assertNull(hard.path());
+        var soft = FootprintStructureFixture.withSnapshot(snapshot, () ->
+                CoarseHeightAwarePlanner.find(start, goal, terrain, config(), 10_000, 0));
+        assertNotNull(soft);
+        assertEquals(start, soft.getFirst());
+        assertEquals(goal, soft.getLast());
+    }
+
     @Test void foldedRoadLegNeedsSpaceFromBothAllowedHeightIntervals() {
         assertTrue(CoarseHeightAwarePlanner.overlappingFoldHeights(70, 72, 77, 79, 8));
         assertFalse(CoarseHeightAwarePlanner.overlappingFoldHeights(77, 79, 67, 69, 8));

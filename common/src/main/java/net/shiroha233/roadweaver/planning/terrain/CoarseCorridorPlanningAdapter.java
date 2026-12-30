@@ -53,8 +53,23 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     static final int RETRY_RADIUS = 640;
     private static final int MAX_FRONTIER_TILES = 6;
 
+    /** 冷采只依赖端点、边界和精度。视图交给同一份请求，保护快照就绪后才会进入 plan。 */
+    CoarseTerrainRegion prepareInitial(Request request, BooleanSupplier snapshotsReady) {
+        long started = System.nanoTime();
+        var corridors = request.connections().stream().distinct().map(CoarseCorridorPlanningAdapter::corridor).toList();
+        var sampled = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(), window(request),
+                InitialGenerationCoarseSamplingProgress.alongsideStructures(snapshotsReady), corridors, FIRST_RADIUS);
+        LOGGER.info("【开局粗采样预取】 connections={} elapsedMs={} snapshotsReady={}",
+                corridors.size(), elapsedMillis(started), snapshotsReady.getAsBoolean());
+        return sampled;
+    }
+
     @Override
     public Result plan(Request request) {
+        return plan(request, null);
+    }
+
+    Result plan(Request request, CoarseTerrainRegion prepared) {
         if (request.connections().isEmpty()) {
             return Result.empty(TerrainSamplingMode.COARSE_CORRIDOR);
         }
@@ -65,8 +80,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var cache = new TerrainSamplingCache();
         long startedAt = System.nanoTime();
         var corridors = connections.stream().map(CoarseCorridorPlanningAdapter::corridor).toList();
-        var sampled = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(), window(request),
-                InitialGenerationCoarseSamplingProgress.INSTANCE, corridors, FIRST_RADIUS);
+        if (prepared != null) SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_SAMPLING, "sampling_coarse_tiles");
+        var sampled = prepared != null ? prepared : CoarseTerrainRegionSampler.sampleRoadDisks(request.level(),
+                window(request), InitialGenerationCoarseSamplingProgress.INSTANCE, corridors, FIRST_RADIUS);
         var coarseConfig = initialSearchConfig(request.pathfinding());
         long samplingMillis = elapsedMillis(startedAt);
         checkActive(cancelled);
@@ -131,10 +147,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         restoreTimedOutDrafts(selected.paths, selected.tendencies, batch.timedOut(), progress.timedOutDrafts,
                 request.initialSolvePass(), replay ? connection -> PlannedPathCache.find(
                         request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding()) : null);
-        LOGGER.info("【粗规划采样与寻路阶段耗时】 " + "RoadWeaver coarse planning timing: dimension={} step={} samples={} connections={} resolvedPaths={} samplingMs={} pathfindingMs={} totalMs={}",
+        LOGGER.info("【粗规划采样与寻路阶段耗时】 " + "RoadWeaver coarse planning timing: dimension={} step={} samples={} connections={} resolvedPaths={} samplingMs={} pathfindingMs={} totalMs={} tilesPrepared={}",
                 request.level().dimension().location(), terrain.step(), terrain.bounds().sampleCount(),
                 connections.size(), selected.paths.size(), samplingMillis, elapsedMillis(pathfindingStartedAt),
-                elapsedMillis(startedAt));
+                elapsedMillis(startedAt), prepared != null);
         // 粗稿和倾向同时交给精采。停服或换世界后，已经结束的候选也不能回写。
         checkActive(cancelled);
         if (request.initialSolvePass() == InitialSolvePass.CAPTURE) {

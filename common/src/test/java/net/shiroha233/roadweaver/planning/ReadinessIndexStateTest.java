@@ -17,6 +17,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -79,6 +80,42 @@ class ReadinessIndexStateTest {
     }
 
     @Test
+    void sixAdjacentRegionsShareAnExactWindowOnlyWhenSixLanesAreFree(@TempDir Path dir) throws Exception {
+        var world = new WorldKey("minecraft:overworld", 21L);
+        for (int width : List.of(2, 3)) {
+            var keys = new java.util.ArrayList<RegionKey>();
+            for (int x = 0; x < width; x++) {
+                for (int z = 0; z < 6 / width; z++) keys.add(new RegionKey(world, x + 2, z - 7));
+            }
+            for (var first : keys) {
+                var six = ReadinessPlanningBatch.select(first, 8, keys::contains);
+                assertEquals(first, six.getFirst());
+                assertEquals(6, six.size());
+                assertEquals(Set.copyOf(keys), Set.copyOf(six));
+                assertEquals(6, ReadinessPlanningBatch.topologyCores(six).size());
+                // 旧的四区加两区会扫描 16 + 12 个区域，合批后只需 4×5。
+                assertEquals(20L * 512 * 512, ReadinessPlanningBatch.bounds(six).area());
+                for (int lanes : List.of(1, 2, 4, 5)) {
+                    var partial = ReadinessPlanningBatch.select(first, lanes, keys::contains);
+                    assertEquals(Math.min(lanes, 4), partial.size());
+                }
+            }
+        }
+
+        var store = ReadinessCoverageStore.open(dir.resolve("ready.txt"), "test");
+        for (int x = 2; x <= 5; x++) {
+            enqueue(new RegionKey(world, x, -6));
+            enqueue(new RegionKey(world, x, -7));
+        }
+        assertEquals(6, RoadPlanningReadinessIndex.claimBatch(store, world, 8).size());
+        assertEquals(2, RoadPlanningReadinessIndex.claimBatch(store, world, 2).size());
+        assertEquals(new Snapshot(0, 8, 0, 0), supply(world));
+        assertEquals(0, store.size());
+        RoadPlanningReadinessIndex.setRuntimePausedForDimension(true);
+        assertEquals(new Snapshot(8, 0, 0, 0), supply(world));
+    }
+
+    @Test
     void retriesOtherWorldsCoveredRegionsAndHolesDoNotJoinTheBatch(@TempDir Path dir) throws Exception {
         var store = ReadinessCoverageStore.open(dir.resolve("ready.txt"), "test");
         var world = new WorldKey("minecraft:overworld", 1L);
@@ -121,7 +158,7 @@ class ReadinessIndexStateTest {
             var requested = new HashSet<RegionKey>();
             requested.add(center);
             for (int i = 0; i < neighbors.size(); i++) if ((mask & (1 << i)) != 0) requested.add(neighbors.get(i));
-            for (int lanes = 1; lanes <= 4; lanes++) {
+            for (int lanes = 1; lanes <= 8; lanes++) {
                 var batch = ReadinessPlanningBatch.select(center, lanes, requested::contains);
                 assertEquals(center, batch.getFirst());
                 assertTrue(requested.containsAll(batch));

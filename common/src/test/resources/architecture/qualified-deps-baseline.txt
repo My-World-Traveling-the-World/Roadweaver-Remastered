@@ -1,3 +1,4 @@
+# 2026-12-30：原生结构列经 compat 隔离。跨批共桥复用核心道路模型，预热与扩区使用既有运行策略及取消传播。
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
 (root) -> generation 1
 (root) -> map 1
@@ -57,7 +58,7 @@ planning -> pathfinding 5
 planning -> pathlogic 2
 planning -> route 3
 planning -> runtime 3
-planning -> util 3
+planning -> util 4
 route -> config 4
 route -> pathlogic 1
 route -> planning 1

@@ -1,3 +1,4 @@
+# 2026-12-30：原生结构列经 compat 隔离。跨批共桥复用核心道路模型，预热与扩区使用既有运行策略及取消传播。
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
 # 2026-12-30：后端接入可选走廊契约。走廊补接复用现有保护、村庄存储、异步求解和施工队列。
 # 2026-12-30：就绪分区索引复用 PlannedRoute.freeze，保留不可变草稿身份，避免每次到期重扫全线。
@@ -95,7 +96,7 @@ map -> runtime 2
 map -> util 3
 map -> worldgen 2
 mixin -> client 3
-mixin -> compat 6
+mixin -> compat 7
 mixin -> config 3
 mixin -> decoration 3
 mixin -> generation 1
@@ -117,9 +118,9 @@ pathfinding -> pathlogic 14
 pathfinding -> persistence 3
 pathfinding -> runtime 15
 pathfinding -> util 5
-pathlogic -> compat 32
+pathlogic -> compat 33
 pathlogic -> config 92
-pathlogic -> core 383
+pathlogic -> core 388
 pathlogic -> decoration 31
 pathlogic -> generation 19
 pathlogic -> pathfinding 97
@@ -129,7 +130,7 @@ pathlogic -> runtime 31
 pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 61
+pathlogic -> util 62
 pathlogic -> worldgen 4
 persistence -> config 3
 persistence -> core 41
@@ -145,7 +146,7 @@ pipeline -> metric 6
 pipeline -> topology 8
 planning -> compat 17
 planning -> config 76
-planning -> core 108
+planning -> core 109
 planning -> decoration 1
 planning -> generation 16
 planning -> map 2
@@ -156,11 +157,11 @@ planning -> pathlogic 69
 planning -> persistence 21
 planning -> pipeline 2
 planning -> route 2
-planning -> runtime 34
+planning -> runtime 35
 planning -> search 1
 planning -> solverbridge 13
 planning -> topology 2
-planning -> util 32
+planning -> util 33
 route -> core 16
 route -> generation 1
 route -> pathfinding 2

@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.RoadQueueOps;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
 
@@ -31,6 +32,20 @@ public final class CorridorPlanner {
     private static final int LOOKUP_RADIUS = 1152;
 
     private CorridorPlanner() {}
+
+    /** 拓扑已知后沿候选连接提前提交河网。建板完成再取结构快照，实际路径仍单独核验。 */
+    static CompletableFuture<Void> prewarmConnections(ServerLevel level, List<StructureConnection> incoming,
+                                                        long epoch) {
+        if (!RuntimeLoadPolicy.isChunkyPreflightActive() || !StreamsReflowingCompat.requiresPrewarm()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.COORDINATOR, () -> {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            if (!RuntimeLoadPolicy.isChunkyPreflightActive()) return CompletableFuture.<Void>completedFuture(null);
+            var points = CorridorSurvey.connectionSamples(incoming);
+            return StreamsReflowingCompat.openSession(level).schedulePrewarm(points, "chunky-connections");
+        }).thenCompose(completion -> completion);
+    }
 
     /** 先按实际清单取邻板。长线分片等待，避免所有远端板块共用一次等待期限。 */
     public static CompletableFuture<Void> prewarm(ServerLevel level, long[] chunks, BooleanSupplier current) {

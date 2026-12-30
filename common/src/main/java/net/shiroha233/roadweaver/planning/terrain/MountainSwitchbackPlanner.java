@@ -191,11 +191,18 @@ final class MountainSwitchbackPlanner {
                 || !terrain.contains(goal.getX(), goal.getZ())) {
             return SearchResult.empty("coincident endpoints or outside terrain");
         }
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         Corridor corridor = Corridor.forRoute(start, goal, step, direct);
+        var columns = new ContourColumns(terrain, config, corridor, step);
+        // 每条首尾边都必须通过同一地表列。锁定端点可能高于地面，沿用实际搜边的高度和路幅。
+        var firstColumn = columns.at(start.getX(), start.getZ());
+        var lastColumn = columns.at(goal.getX(), goal.getZ());
+        if (firstColumn == null || lastColumn == null || firstColumn.blocked || lastColumn.blocked) {
+            return SearchResult.empty("blocked endpoint");
+        }
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         var best = new Long2DoubleOpenHashMap();
         best.defaultReturnValue(Double.POSITIVE_INFINITY);
-        var columns = new ContourColumns(terrain, config, corridor, step);
         Node first = new Node(start.getX(), start.getZ(), -1, 0.0D,
                 heuristic(start.getX(), start.getZ(), goal.getX(), goal.getZ(), config), null);
         open.add(first);

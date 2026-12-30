@@ -35,6 +35,13 @@ public final class PrepareTiming {
     private volatile int obstacleTiles;
     private final java.util.concurrent.atomic.LongAdder generationNanos = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder occupancyNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder heightHits = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder columnHits = new java.util.concurrent.atomic.LongAdder();
+
+    void recordNativeReuse(int heights, int columns) {
+        heightHits.add(heights);
+        columnHits.add(columns);
+    }
 
     /** 原生生成和实物占地提取属于解析窗口内部，并行累计耗时另列，不能再加进串行总和。 */
     void recordGeneration(Holder<StructureSet> set, long nanos) {
@@ -228,6 +235,7 @@ public final class PrepareTiming {
                 + " obstacleTiles=" + obstacleTiles
                 + " excludedFossilColumns=" + excludedFossils.sum()
                 + " nativeGenerationWorkMs=" + generationNanos.sum() / 1_000_000L
+                + " nativeHeightHits=" + heightHits.sum() + " nativeColumnHits=" + columnHits.sum()
                 + " occupancyExtractionWorkMs=" + occupancyNanos.sum() / 1_000_000L
                 + " corridorNote=corridor-snapshot-not-on-this-path";
     }

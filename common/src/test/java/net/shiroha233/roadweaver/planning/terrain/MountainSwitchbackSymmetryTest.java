@@ -110,6 +110,27 @@ final class MountainSwitchbackSymmetryTest {
     }
 
     @Test
+    void blockedContourGoalRejectsBeforeExpansionUsingTheSampledHeightInEitherDirection() {
+        var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
+        var config = CoarseSurfacePreferenceTest.config();
+        var start = new BlockPos(5, 64, -3);
+        var end = new BlockPos(28, 128, 2);
+        var ground = FootprintStructureFixture.snapshot(end.atY(64));
+        for (var endpoints : List.of(List.of(start, end), List.of(end, start))) {
+            var result = FootprintStructureFixture.withSnapshot(ground, () ->
+                    MountainSwitchbackPlanner.findContourRoute(endpoints.getFirst(), endpoints.getLast(),
+                            terrain, config, 4_000, 10_000_000_000L));
+            assertEquals(0, result.expanded());
+            assertEquals("blocked endpoint", result.reason());
+        }
+        var above = FootprintStructureFixture.snapshot(end);
+        var clear = FootprintStructureFixture.withSnapshot(above, () ->
+                MountainSwitchbackPlanner.findContourRoute(start, end, terrain, config, 4_000, 10_000_000_000L));
+        assertNotNull(clear.path());
+        assertEquals(end.atY(64), clear.path().getLast());
+    }
+
+    @Test
     void shortOffGridApproachCanPassInBothDirections() {
         var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
         var config = CoarseSurfacePreferenceTest.config();

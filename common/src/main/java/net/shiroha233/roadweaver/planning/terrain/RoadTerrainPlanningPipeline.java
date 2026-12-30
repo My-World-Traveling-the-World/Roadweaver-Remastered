@@ -6,11 +6,12 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * 道路地形规划用例入口。
  */
-public final class RoadTerrainPlanningPipeline {
+public final class RoadTerrainPlanningPipeline implements RoadTerrainPlanningPort {
     private final RoadTerrainPlanningPort coarseCorridor;
     private final RoadTerrainPlanningPort fullRegion;
     private final RoadTerrainPlanningPort legacyDirect;
@@ -27,6 +28,34 @@ public final class RoadTerrainPlanningPipeline {
         this.legacyDirect = Objects.requireNonNull(legacyDirect, "legacyDirect");
     }
 
+    /** 提前采样的视图只交给本次开局请求。同一会话只能从全区域模式降到粗采，反向切换需要新会话。 */
+    public RoadTerrainPlanningPort prepareInitial(Request request, BooleanSupplier snapshotsReady) {
+        if (request.initialSolvePass() != RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
+                || request.hasCircularSamplingMask() || request.connections().isEmpty()
+                || !(coarseCorridor instanceof CoarseCorridorPlanningAdapter adapter)) {
+            return this;
+        }
+        var session = TerrainSamplingSessions.forLevel(request.level());
+        if (session.effectiveMode() != TerrainSamplingMode.COARSE_CORRIDOR) return this;
+        SamplingTelemetry.setSamplingMode(session.effectiveMode().name());
+        var sampler = beginSampling(request, session);
+        var sampled = adapter.prepareInitial(request, snapshotsReady);
+        return next -> {
+            if (next != request || session != TerrainSamplingSessions.forLevel(next.level())) return plan(next);
+            var result = adapter.plan(next, sampled);
+            session.recordBackend(sampler.backendName(), sampler.deviceName());
+            return result;
+        };
+    }
+
+    private static AccurateHeightSampler beginSampling(Request request, TerrainSamplingSession session) {
+        var sampler = AccurateHeightSampler.create(request.level());
+        session.recordBackend(sampler.backendName(), sampler.deviceName());
+        SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), "");
+        return sampler;
+    }
+
+    @Override
     public RoadTerrainPlanningPort.Result plan(RoadTerrainPlanningPort.Request request) {
         Objects.requireNonNull(request, "request");
         TerrainSamplingSession session = TerrainSamplingSessions.forLevel(request.level());
@@ -35,9 +64,7 @@ public final class RoadTerrainPlanningPipeline {
         if (!request.hasCircularSamplingMask() && session.effectiveMode() == TerrainSamplingMode.LEGACY_DIRECT) {
             return legacyDirect.plan(request);
         }
-        AccurateHeightSampler sampler = AccurateHeightSampler.create(request.level());
-        session.recordBackend(sampler.backendName(), sampler.deviceName());
-        SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), "");
+        AccurateHeightSampler sampler = beginSampling(request, session);
 
         if (request.hasCircularSamplingMask()) {
             try {

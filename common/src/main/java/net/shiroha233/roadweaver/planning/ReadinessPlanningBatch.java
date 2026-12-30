@@ -11,15 +11,21 @@ import java.util.function.Predicate;
 import static net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex.REGION_CHUNKS;
 
 final class ReadinessPlanningBatch {
-    private static final int MAX_REGIONS = 4;
+    private static final int MAX_STRIP = 4;
     private static final int REGION_BLOCKS = REGION_CHUNKS * 16;
 
     private ReadinessPlanningBatch() {}
 
-    /** 优先凑齐 2×2，否则沿较长的连续轴合并。遇到空洞、拐角或已就绪区域就分批。 */
+    /** 余量足够时先尝试六区紧凑矩形，每区仍占一个通道。长条最多合并四区。 */
     static List<RegionKey> select(RegionKey first, int lanes, Predicate<RegionKey> available) {
-        int limit = Math.min(lanes, MAX_REGIONS);
-        if (limit <= 1) return List.of(first);
+        if (lanes <= 1) return List.of(first);
+        if (lanes >= 6) {
+            var wide = rectangle(first, 3, 2, available);
+            if (!wide.isEmpty()) return wide;
+            var tall = rectangle(first, 2, 3, available);
+            if (!tall.isEmpty()) return tall;
+        }
+        int limit = Math.min(lanes, MAX_STRIP);
         if (limit == 4) {
             for (int dx = 1; dx >= -1; dx -= 2) {
                 RegionKey across = offset(first, dx, 0);
@@ -35,6 +41,28 @@ final class ReadinessPlanningBatch {
         if (horizontal.size() == limit) return horizontal;
         var vertical = strip(first, 0, 1, limit, available);
         return vertical.size() > horizontal.size() ? vertical : horizontal;
+    }
+
+    /** 队首也可能在长边中间。只认领全部位置均可用的矩形，避免填进未请求区域。 */
+    private static List<RegionKey> rectangle(RegionKey first, int width, int height,
+                                             Predicate<RegionKey> available) {
+        for (int left = 0; left > -width; left--) {
+            candidate:
+            for (int top = 0; top > -height; top--) {
+                var keys = new ArrayList<RegionKey>(width * height);
+                keys.add(first);
+                for (int x = left; x < left + width; x++) {
+                    for (int z = top; z < top + height; z++) {
+                        if (x == 0 && z == 0) continue;
+                        RegionKey key = offset(first, x, z);
+                        if (!available.test(key)) continue candidate;
+                        keys.add(key);
+                    }
+                }
+                return keys;
+            }
+        }
+        return List.of();
     }
 
     private static List<RegionKey> strip(RegionKey first, int dx, int dz, int limit, Predicate<RegionKey> available) {

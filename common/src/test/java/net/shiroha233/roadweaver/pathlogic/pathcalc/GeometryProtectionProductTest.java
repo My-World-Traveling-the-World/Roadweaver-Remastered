@@ -1,6 +1,8 @@
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -169,6 +171,18 @@ class GeometryProtectionProductTest {
         org.junit.jupiter.api.Assertions.assertSame(road.getLast(), adjusted.getLast());
         org.junit.jupiter.api.Assertions.assertNull(
                 PathFinalizeOps.applyVerticalRepair(road, java.util.List.of(first.west(), second)));
+    }
+
+    @Test
+    void cancelledStructureRepairPropagatesTheOriginalCancellation() {
+        var original = List.of(START, END);
+        var stopped = new CancellationException("退出世界");
+        var replay = new StructureDetourReplay(List.of(original), candidate -> {
+            throw new CompletionException(stopped);
+        });
+        assertSame(stopped, assertThrows(CancellationException.class,
+                () -> PathFinalizeOps.repairStructureIntersections(original, CONNECTION, replay)));
+        assertEquals(1, replay.attempts);
     }
 
     @Test

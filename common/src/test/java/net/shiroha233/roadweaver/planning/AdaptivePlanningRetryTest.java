@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -25,6 +27,42 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdaptivePlanningRetryTest {
+    @Test
+    void overlappingInputsRequireBothTheSameTerrainAndSuccessfulStructurePreparation() {
+        for (boolean tilesFirst : List.of(true, false)) {
+            var structures = new CompletableFuture<Void>();
+            var tiles = new CompletableFuture<Object>();
+            var terrain = new Object();
+            var ready = AdaptivePlanningSession.readyForTerrain(structures, tiles);
+            if (tilesFirst) tiles.complete(terrain);
+            else structures.complete(null);
+            assertFalse(ready.isDone());
+            if (tilesFirst) structures.complete(null);
+            else tiles.complete(terrain);
+            assertSame(terrain, ready.join());
+        }
+    }
+
+    @Test
+    void failedOrCancelledPreparationStopsTheOtherInputWithoutWaitingForServerCallbacks() {
+        for (boolean tilesFirst : List.of(true, false)) {
+            var structures = new CompletableFuture<Void>();
+            var tiles = new CompletableFuture<Object>();
+            var ready = AdaptivePlanningSession.readyForTerrain(structures, tiles);
+            var cause = new IllegalStateException("input failure");
+            (tilesFirst ? tiles : structures).completeExceptionally(cause);
+            assertTrue(ready.isCompletedExceptionally());
+            assertSame(cause, assertThrows(CompletionException.class, ready::join).getCause());
+            assertTrue((tilesFirst ? structures : tiles).isCancelled());
+        }
+        var structures = new CompletableFuture<Void>();
+        var tiles = new CompletableFuture<Object>();
+        var ready = AdaptivePlanningSession.readyForTerrain(structures, tiles);
+        ready.cancel(true);
+        assertTrue(structures.isCancelled());
+        assertTrue(tiles.isCancelled());
+    }
+
     @Test
     void mergedChunkyRequestsKeepTheEdgeOfTheOriginalWindow() {
         var world = new WorldKey("minecraft:overworld", 7);

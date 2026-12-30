@@ -15,6 +15,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CorridorPlannerTest {
     @Test
+    void candidatePrewarmPrioritizesSharedVillageEntrancesAndSkipsTheEmptyRectangle() {
+        var a = new BlockPos(-127, 80, -32);
+        var b = new BlockPos(129, 67, -32);
+        var c = new BlockPos(129, 85, -160);
+        var samples = CorridorSurvey.connectionSamples(List.of(new StructureConnection(a, b),
+                new StructureConnection(b, c), new StructureConnection(b.atY(72), a),
+                new StructureConnection(c, c.above())));
+        assertEquals(List.of(a.atY(0), b.atY(0), c.atY(0),
+                new BlockPos(-63, 0, -32), new BlockPos(1, 0, -32),
+                new BlockPos(65, 0, -32), new BlockPos(129, 0, -96)), samples);
+    }
+
+    @Test
     void allActualChunksHaveTheirFortyEightBlockNeighborhoodEvenWithoutRoads() {
         var chunks = LongStream.range(-90, 91).flatMap(x -> LongStream.range(-10, 11)
                 .map(z -> ChunkPos.asLong((int) x, (int) (x + z)))).toArray();

@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
+import net.shiroha233.roadweaver.util.TaskFutures;
 
 /** 一次请求只创建一个会话，所有扩域轮次共用原连接快照、纪元和累计计时。 */
 final class AdaptivePlanningSession {
@@ -69,8 +70,9 @@ final class AdaptivePlanningSession {
     }
 
     CompletableFuture<Void> run() {
-        return planRound().thenCompose(this::continueRounds)
-                .whenComplete((ignored, failure) -> log(failure));
+        var plan = TaskFutures.compose(planRound(), this::continueRounds);
+        plan.whenComplete((ignored, failure) -> log(failure));
+        return plan;
     }
 
     /** 本轮候选范围始终包含核心，扩域只改变额外枚举的区域。 */
@@ -80,9 +82,8 @@ final class AdaptivePlanningSession {
             SamplingTelemetry.beginPlanningRound(state.rounds());
             SamplingTelemetry.setPlanningTilePlan(1, "discovering_structures");
         }
-        return ComputeService.supplyAsync(taskRole, () -> discoverTopology(candidateBounds))
-                .thenCompose(this::planTerrain)
-                .thenCompose(this::prepareCorridor);
+        var topology = ComputeService.supplyAsync(taskRole, () -> discoverTopology(candidateBounds));
+        return TaskFutures.compose(TaskFutures.compose(topology, this::planTerrain), this::prepareCorridor);
     }
 
     private ArrayList<BlockPos> collectPoints(int[] candidateBounds) {
@@ -237,35 +238,95 @@ final class AdaptivePlanningSession {
         return region.orderedBy(split);
     }
 
-    /** 结构快照准备完成后提交地形任务，分别累计快照、排队与实际规划耗时。 */
+    /** 与结构解析并行准备独立输入。两者都成功后再启动寻路，快照计时只覆盖结构工作。 */
     CompletableFuture<TerrainPlannedRegionResult> planTerrain(PlannedRegionResult region) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (region.incoming().isEmpty()) {
             return CompletableFuture.completedFuture(new TerrainPlannedRegionResult(region, null));
         }
-        long phaseStartedAt = System.nanoTime();
-        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.incoming(), prepTiming)
-                .thenCompose(ignored -> {
-                    long submittedAt = System.nanoTime();
-                    timing.terrainSnapshotPrepNanos += submittedAt - phaseStartedAt;
-                    return ComputeService.supplyAsync(taskRole, () -> solveTerrain(region, submittedAt))
-                            .whenComplete((completed, failure) -> timing.terrainNanos += System.nanoTime() - phaseStartedAt);
-                });
+        if (taskRole == ThreadPoolManager.TaskRole.COORDINATOR) {
+            return TaskFutures.compose(CorridorPlanner.prewarmConnections(level, region.incoming(), epoch),
+                    ignored -> prepareSnapshotsAndTerrain(region));
+        }
+        return prepareSnapshotsAndTerrain(region);
     }
 
-    private TerrainPlannedRegionResult solveTerrain(PlannedRegionResult region, long submittedAt) {
+    private CompletableFuture<TerrainPlannedRegionResult> prepareSnapshotsAndTerrain(PlannedRegionResult region) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
+        long phaseStartedAt = System.nanoTime();
+        var snapshots = SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, region.incoming(), prepTiming);
+        snapshots.whenComplete((ignored, failure) -> timing.terrainSnapshotPrepNanos += System.nanoTime() - phaseStartedAt);
+        CompletableFuture<TerrainInputs> inputs;
+        try {
+            inputs = prepareTerrainInputs(region, snapshots);
+        } catch (RuntimeException | Error failure) {
+            snapshots.cancel(true);
+            throw failure;
+        }
+        var plan = TaskFutures.compose(readyForTerrain(snapshots, inputs), prepared -> {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            long submittedAt = System.nanoTime();
+            return ComputeService.supplyAsync(taskRole, () -> solveTerrain(region, submittedAt, prepared));
+        });
+        plan.whenComplete((completed, failure) -> timing.terrainNanos += System.nanoTime() - phaseStartedAt);
+        return plan;
+    }
+
+    /** 两个独占任务任一失败就终止另一项，换档时无需再等待旧世界的服务端回投。 */
+    static <T> CompletableFuture<T> readyForTerrain(CompletableFuture<Void> snapshots, CompletableFuture<T> inputs) {
+        var ready = snapshots.thenCombine(inputs, (ignored, prepared) -> prepared);
+        ready.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                snapshots.cancel(true);
+                inputs.cancel(true);
+            }
+        });
+        snapshots.whenComplete((ignored, failure) -> {
+            if (failure != null) ready.completeExceptionally(failure);
+        });
+        inputs.whenComplete((ignored, failure) -> {
+            if (failure != null) ready.completeExceptionally(failure);
+        });
+        return ready;
+    }
+
+    private record TerrainInputs(RoadTerrainPlanningPort.Request request, ModConfig settings,
+                                 RoadTerrainPlanningPort planner) {}
+
+    private CompletableFuture<TerrainInputs> prepareTerrainInputs(PlannedRegionResult region,
+                                                                   CompletableFuture<Void> snapshots) {
+        if (!startupProgress || snapshots.isDone()) return CompletableFuture.completedFuture(null);
+        return ComputeService.supplyAsync(taskRole, () -> {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            if (snapshots.isDone()) return null;
+            var inputs = terrainInputs(region);
+            try (var scope = ConfigService.useRouteSettings(inputs.settings())) {
+                var planner = RoadPlanningService.TERRAIN_PLANNING.prepareInitial(inputs.request(),
+                        () -> snapshots.state() == java.util.concurrent.Future.State.SUCCESS);
+                return new TerrainInputs(inputs.request(), inputs.settings(), planner);
+            }
+        });
+    }
+
+    private TerrainInputs terrainInputs(PlannedRegionResult region) {
         int[] terrainBounds = PlanningBoundsOps.boundsIncludingConnections(
                 coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.incoming());
-        timing.terrainQueueNanos += System.nanoTime() - submittedAt;
-        long[] terrainParts = new long[2];
         var settings = ConfigService.captureRouteSettings();
         var request = new RoadTerrainPlanningPort.Request(level,
                 new RoadTerrainPlanningPort.Bounds(terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3]),
                 region.incoming(), settings.pathfindingCost(), null, 0,
                 startupProgress ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
                         : RoadTerrainPlanningPort.InitialSolvePass.NONE);
-        var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, settings, epoch, terrainParts);
+        return new TerrainInputs(request, settings, RoadPlanningService.TERRAIN_PLANNING);
+    }
+
+    private TerrainPlannedRegionResult solveTerrain(PlannedRegionResult region, long submittedAt, TerrainInputs prepared) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        timing.terrainQueueNanos += System.nanoTime() - submittedAt;
+        long[] terrainParts = new long[2];
+        var inputs = prepared != null ? prepared : terrainInputs(region);
+        var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(
+                inputs.request(), inputs.settings(), epoch, terrainParts, inputs.planner());
         timing.terrainCoreNanos += terrainParts[0];
         timing.terrainTailNanos += terrainParts[1];
         return new TerrainPlannedRegionResult(region, terrain);

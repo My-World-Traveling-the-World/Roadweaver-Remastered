@@ -6,6 +6,8 @@
   "plugin": "net.shiroha233.roadweaver.mixin.MixinConfigPlugin",
   "mixins": [
     "fabric.MinecraftServerMixin",
+    "fabric.NoiseColumnAccessor",
+    "fabric.StructureTerrainMixin",
     "fabric.TreeFeatureMixin",
     "fabric.HugeMushroomFeatureMixin",
     "fabric.HugeFungusFeatureMixin",

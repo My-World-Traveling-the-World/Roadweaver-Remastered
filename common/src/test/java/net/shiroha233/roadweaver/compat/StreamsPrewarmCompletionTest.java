@@ -115,6 +115,39 @@ class StreamsPrewarmCompletionTest {
         assertEquals(1, builds.get());
     }
 
+    @Test void speculativePlatesLeaveQueryCapacityAndStrictRequestsCanOvertakeThem() throws Exception {
+        var tasks = new ArrayList<Runnable>();
+        var built = new ArrayList<Object>();
+        var coordinator = create(tasks::add, built::add, generation());
+        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class);
+        ahead.setAccessible(true);
+        var candidates = java.util.stream.IntStream.range(0, 12).boxed().toList();
+        var barrier = (CompletableFuture<?>) ahead.invoke(coordinator, candidates);
+        var waitingForExisting = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(0));
+        assertFalse(barrier.isDone());
+        assertFalse(waitingForExisting.isDone());
+        int initial = tasks.size();
+        assertTrue(initial >= 1 && initial <= 4);
+        var now = schedule(coordinator, List.of(0, 11));
+        assertEquals(initial + 1, tasks.size(), "第一个板块已提交，最后一个可以提前认领");
+        tasks.removeLast().run();
+        assertTrue(now.getLast().isDone());
+        assertFalse(barrier.isDone(), "末板被提前领走，也要等其余沿线河网完成");
+        assertFalse(now.getFirst().isDone());
+        while (!tasks.isEmpty()) {
+            tasks.removeFirst().run();
+            assertTrue(tasks.size() <= initial);
+        }
+        assertTrue(now.getFirst().isDone());
+        assertDoesNotThrow(barrier::join);
+        assertDoesNotThrow(waitingForExisting::join);
+        assertEquals(candidates.size(), built.size());
+        assertTrue(built.containsAll(candidates), "已抢先完成的真实请求必须复用");
+        var stale = create(tasks::add, built::add, generation() - 1);
+        ahead.invoke(stale, candidates);
+        assertTrue(tasks.isEmpty(), "暂停前的提示任务不能跨代提交");
+    }
+
     @Test void cancellationAndObsoleteGenerationDoNotBuildOrRemoveFreshEntry() throws Exception {
         var tasks = new ArrayList<Runnable>();
         var builds = new AtomicInteger();
@@ -144,14 +177,20 @@ class StreamsPrewarmCompletionTest {
     }
 
     private static Object create(Executor executor, AtomicInteger builds, boolean failFirst, long generation) {
+        return create(executor, plate -> {
+            assertEquals("板块", plate);
+            if (builds.incrementAndGet() == 1 && failFirst) throw new IllegalStateException("首次构建失败");
+        }, generation);
+    }
+
+    private static Object create(Executor executor, java.util.function.Consumer<Object> build, long generation) {
         var access = new StreamsPlanAccess() {
             public Object open(net.minecraft.server.level.ServerLevel level) { return null; }
             public StreamsReflowingCompat.RiverColumn column(Object session, int x, int z) { throw new AssertionError(); }
             public StreamsReflowingCompat.LakeColumn lake(Object session, int x, int z) { throw new AssertionError(); }
             public List<?> platesNear(Object session, double x, double z, double radius) { throw new AssertionError(); }
             public void prewarm(Object session, Object plate) {
-                assertEquals("板块", plate);
-                if (builds.incrementAndGet() == 1 && failFirst) throw new IllegalStateException("首次构建失败");
+                build.accept(plate);
             }
         };
         try {
@@ -162,12 +201,16 @@ class StreamsPrewarmCompletionTest {
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
 
-    @SuppressWarnings("unchecked")
     private static List<CompletableFuture<Void>> schedule(Object coordinator) {
+        return schedule(coordinator, List.of("板块"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<CompletableFuture<Void>> schedule(Object coordinator, List<?> plates) {
         try {
             var method = coordinator.getClass().getDeclaredMethod("schedule", Iterable.class);
             method.setAccessible(true);
-            return (List<CompletableFuture<Void>>) method.invoke(coordinator, List.of("板块"));
+            return (List<CompletableFuture<Void>>) method.invoke(coordinator, plates);
         } catch (InvocationTargetException failure) {
             if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
             throw new AssertionError(failure.getCause());

@@ -229,6 +229,12 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.structures.PredictedStartIdentityTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.compat.StructureTerrainReadsTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.CoarseObstacleProbesTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.pathlogic.junction.ParallelBridgeReuseTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.profile.SpanWritebackTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.architecture.SourceLineEndingGuardTest"),

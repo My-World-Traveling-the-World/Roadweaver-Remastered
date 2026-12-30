@@ -46,8 +46,8 @@
       "reason": "道路保留 API 1.4.0 的 CorridorPlanning 与原有 Mod Menu 入口。配置页改用原生 Screen，移除 Cloth Config 强制依赖和内嵌包。"
     },
     "fabric/src/main/resources/roadweaver.mixins.json": {
-      "sha256": "20ca0a4a9d3f8736b8c62e38f0115d0f69a1882f00c0bd3ba8977eec1f8bea45",
-      "reason": "Mixin 兼容级别与 Java 21 对齐，登记邻块地物跨界写入时的已铺路面保护。"
+      "sha256": "690d536408120b5219936c8f3c5b644556a7e78d0c54459280a09a4b4856d62c",
+      "reason": "Mixin 兼容级别与 Java 21 对齐，登记邻块地物跨界写入时的已铺路面保护。原生结构试摆新增噪声列只读访问和同一结构集抽签内的地形复用。"
     },
     "common/src/main/resources/data/roadweaver/worldgen/structure/bridge_bridge_0.json": {
       "sha256": "88d3476c1fe602856e39d950856b026a4066024f59dc9823257f118ddfcab08b",

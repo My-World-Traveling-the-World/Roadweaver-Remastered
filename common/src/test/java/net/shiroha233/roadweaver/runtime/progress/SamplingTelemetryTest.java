@@ -134,6 +134,31 @@ final class SamplingTelemetryTest {
     }
 
     @Test
+    void overlappingTilesKeepStructureProgressVisibleAndHandOffAlreadyFinishedTiles() {
+        SamplingTelemetry.reset();
+        SamplingTelemetry.setPlanningStartPlan(30, "loading_exact_structure_starts");
+        SamplingTelemetry.recordPlanningStartDone(false);
+        var ready = new java.util.concurrent.atomic.AtomicBoolean();
+        var tiles = InitialGenerationCoarseSamplingProgress.alongsideStructures(ready::get);
+        tiles.onPlan(3, 300);
+        tiles.onTileCompleted(1, 3);
+        var during = SamplingTelemetry.snapshot(true);
+        assertEquals(InitialGenerationStage.PLANNING, during.stage());
+        assertEquals("loading_exact_structure_starts", during.currentOperation());
+        assertEquals(1, during.planningStartsDone());
+        assertEquals(1, during.tilesLoaded());
+
+        SamplingTelemetry.completePlanningSnapshots("structure_snapshots_ready");
+        ready.set(true);
+        tiles.onTileCompleted(2, 3);
+        var after = SamplingTelemetry.snapshot(true);
+        assertEquals(InitialGenerationStage.COARSE_SAMPLING, after.stage());
+        assertEquals(2, after.tilesLoaded());
+        assertEquals(3, after.tilesTotal());
+        assertEquals(300, after.samplesTotal());
+    }
+
+    @Test
     void cacheOnlySamplingDoesNotDisplayThePreviousBatchSampleCount() {
         SamplingTelemetry.reset();
         SamplingTelemetry.recordSampleBatch("CPU", 18769, 500, "CPU", "");

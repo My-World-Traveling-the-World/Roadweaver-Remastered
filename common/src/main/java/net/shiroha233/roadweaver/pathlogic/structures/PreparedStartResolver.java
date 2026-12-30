@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
+import net.shiroha233.roadweaver.compat.StructureTerrainReads;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -395,6 +396,17 @@ public final class PreparedStartResolver {
         if (!placementChecked && !structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
         List<StructureSet.StructureSelectionEntry> entries = structureSet.structures();
         if (entries.isEmpty()) return List.of();
+        try (var reads = entries.size() > 1
+                ? new StructureTerrainReads(chunks.getGenerator(), generatorState.randomState(), level,
+                        timing == null ? null : timing::recordNativeReuse) : null) {
+            return resolveCandidates(level, pos, structureSetHolder, timing, entries);
+        }
+    }
+
+    private static List<OwnedStructureBox> resolveCandidates(ServerLevel level, ChunkPos pos,
+            Holder<StructureSet> structureSetHolder, PrepareTiming timing, List<StructureSet.StructureSelectionEntry> entries) {
+        var chunks = level.getChunkSource();
+        var generatorState = chunks.getGeneratorState();
         long scanStarted = TRACE_OVERLAP ? System.nanoTime() : 0;
         long seed = generatorState.getLevelSeed();
         // 单条目结构集直接生成。多条目按原版顺序加权抽取，每次失败只扣除被移除项的权重。
