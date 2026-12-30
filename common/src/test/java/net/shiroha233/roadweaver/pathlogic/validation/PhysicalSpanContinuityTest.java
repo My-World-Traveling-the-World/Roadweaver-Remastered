@@ -1,8 +1,12 @@
 /* 文件职责：验证跨度协调保留定稿水工结构，隧道裁切后仍输出可验收的跨水余段。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -12,6 +16,8 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.route.PlayerRoute;
 import net.shiroha233.roadweaver.route.RouteKind;
@@ -27,6 +33,91 @@ class PhysicalSpanContinuityTest {
     static void bootstrap() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void adjacentCulvertAndShortCrossingShareBothApproaches() throws Exception {
+        // 12 月 30 日扩区第 2 条路，1856..1950 站。原始路幅、精采列及河网水位均按原站序冻结。
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var heights = new ArrayList<Integer>();
+        var ground = new HashMap<BlockPos, Integer>();
+        var water = new HashMap<BlockPos, FinalRoadWaterValidator.WaterColumn>();
+        try (var rows = new BufferedReader(new InputStreamReader(
+                getClass().getResourceAsStream("/bridges/culvert-approach.csv"), StandardCharsets.UTF_8))) {
+            for (String row : rows.lines().skip(1).toList()) {
+                var fields = row.split(",");
+                assertEquals(1856 + stations.size(), Integer.parseInt(fields[0]));
+                var center = new BlockPos(Integer.parseInt(fields[1]), Integer.parseInt(fields[2]), Integer.parseInt(fields[3]));
+                heights.add(Integer.parseInt(fields[4]));
+                var columns = new ArrayList<BlockPos>();
+                for (int i = 5; i < fields.length; i++) {
+                    var sample = fields[i].split(":");
+                    var pos = center.atY(1).offset(Integer.parseInt(sample[0]), 0, Integer.parseInt(sample[1]));
+                    columns.add(pos);
+                    ground.put(pos, Integer.parseInt(sample[2]));
+                    if (sample.length == 5) water.put(pos, FinalRoadWaterValidator.WaterColumn.wet(
+                            Integer.parseInt(sample[3]), Integer.parseInt(sample[4])));
+                }
+                stations.add(new RoadSegmentPlacement(center, columns));
+            }
+        }
+        var points = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var retained = List.of(new RoadSpan(points.get(56), points.get(57), SpanType.CULVERT),
+                new RoadSpan(points.get(59), points.get(66), SpanType.ROAD_CROSSING),
+                new RoadSpan(points.get(85), points.get(94), SpanType.ROAD_CROSSING));
+        var spans = new ArrayList<>(retained);
+        for (int i : List.of(57, 59, 66)) {
+            spans.add(new RoadSpan(points.get(i), points.get(i), SpanType.PROTECTED_GAP, "profile-conflict"));
+        }
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, spans, heights, 1, 2);
+        java.util.function.Predicate<RoadData> safe = candidate -> FinalRoadWaterValidator.validate(candidate, 5, 2,
+                (x, z) -> water.getOrDefault(new BlockPos(x, 1, z), FinalRoadWaterValidator.WaterColumn.dry())).safe();
+        var result = RoadPlanConsistencyService.restoreConnectedProfiles(road, RoadData::spans, safe);
+        assertEquals(retained, result.spans(), "共同接坡保留两种工法，不额外架桥");
+        assertEquals(75, result.targetY().get(56));
+        assertTrue(result.targetY().get(66) >= 73);
+        assertTrue(RoadDataValidator.validateForPublication(result).valid());
+        var masks = ConstructionSpanMasks.of(result, 0);
+        var profile = result.targetY().stream().mapToInt(Integer::intValue).toArray();
+        for (int i = 0; i < profile.length; i++) {
+            assertTrue(profile[i] >= heights.get(i));
+            if (i >= 2) assertTrue(Math.abs(profile[i] - profile[i - 2]) <= 1);
+            if (masks.preserveGradeAt(i)) continue;
+            var paving = RoadConstructionVolumePlanner.ordinaryRoadHeights(points, profile, masks, stations.get(i), i);
+            assertNull(OrdinaryFillPreflight.deepestConflict(points.get(i), stations.get(i).positions(), paving, ground::get));
+        }
+        // 另一处固定断点无法接回时，拆组也要把夹一站的涵洞和短跨放在一起。
+        var failed = new RoadSpan(points.get(92), points.get(92), SpanType.PROTECTED_GAP, "profile-conflict");
+        spans.add(failed);
+        Collections.swap(spans, 1, 2);
+        var abrupt = new ArrayList<>(heights);
+        abrupt.set(92, 89);
+        var mixed = new RoadData(5, 0, List.of(), List.of(), stations, spans, abrupt, 1, 2);
+        var partial = RoadPlanConsistencyService.restoreConnectedProfiles(mixed, RoadData::spans, safe);
+        assertEquals(List.of(failed), partial.spans().stream().filter(s -> s.type() == SpanType.PROTECTED_GAP).toList());
+        assertEquals(89, partial.targetY().get(92));
+        // 涵洞外肩的新水位高一格，接坡后必须复验这一列。
+        var edge = new BlockPos(-3063, 1, 803);
+        assertEquals(74, water.get(edge).waterSurfaceY());
+        water.put(edge, FinalRoadWaterValidator.WaterColumn.wet(75, 73));
+        assertSame(road, RoadPlanConsistencyService.restoreConnectedProfiles(road, RoadData::spans, safe));
+    }
+
+    @Test
+    void culvertRepairCannotMoveThePinnedEntranceOrProtectedNeighbor() {
+        // 另一条实测路的村口锁在 64，涵洞外肩过水至少需要 65，第二站已升到 66。
+        var entrance = new RoadSpan(centers.getFirst(), centers.getFirst(), SpanType.PROTECTED_GAP, "profile-conflict");
+        var pinned = new RoadData(3, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 3),
+                List.of(span(0, 1, SpanType.CULVERT), entrance), List.of(64, 66, 66, 66, 67, 67, 67, 67, 67, 67), 1, 2);
+        assertSame(pinned, RoadPlanConsistencyService.restoreConnectedProfiles(pinned, RoadData::spans, ignored -> true));
+
+        var gap = new RoadSpan(centers.get(4), centers.get(4), SpanType.PROTECTED_GAP, "profile-conflict");
+        for (var reason : List.of("building-protection", "wall-biome")) {
+            var stop = new RoadSpan(centers.get(3), centers.get(3), SpanType.PROTECTED_GAP, reason);
+            var blocked = new RoadData(3, 0, List.of(), List.of(), pinned.roadSegmentList(),
+                    List.of(span(4, 5, SpanType.CULVERT), gap, stop), List.of(64, 64, 64, 64, 66, 65, 65, 65, 64, 64), 1, 2);
+            assertSame(blocked, RoadPlanConsistencyService.restoreConnectedProfiles(blocked, RoadData::spans, ignored -> true));
+        }
     }
 
     @Test

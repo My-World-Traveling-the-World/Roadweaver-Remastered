@@ -81,6 +81,12 @@ public final class StreamsReflowingCompat {
         return access() != null;
     }
 
+    /** 预测建筑只核对已发布河网，避免外沿试摆另起一批河流计算。 */
+    static <T> java.util.function.Predicate<T> surveyBiomes(java.util.function.Predicate<T> validBiome) {
+        return access() instanceof StreamsPlanContractAccess
+                ? StreamsPlanContractAccess.survey(validBiome) : validBiome;
+    }
+
     /** 只有未安装提供方才能跳过预热。已安装但初始化失败时，交给严格预热报告失败。 */
     public static boolean requiresPrewarm() {
         return isAvailable() || accessFailure;

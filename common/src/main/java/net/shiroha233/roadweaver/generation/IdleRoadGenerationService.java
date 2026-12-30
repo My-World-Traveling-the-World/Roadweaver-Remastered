@@ -117,7 +117,7 @@ public final class IdleRoadGenerationService {
         if (RuntimeLoadPolicy.pauseScheduling()) return;
 
         ServerLevel level = player.serverLevel();
-        if (!Level.OVERWORLD.equals(level.dimension())) return;
+        if (!Level.OVERWORLD.equals(level.dimension()) || InitialGenManager.startupFailed(level)) return;
         ModConfig cfg = ConfigService.get();
         if (!cfg.roadAppearance().roadsEnabled()) return;
 
@@ -199,6 +199,7 @@ public final class IdleRoadGenerationService {
 
     public static void tick(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
+        if (InitialGenManager.startupFailed(level)) return;
         if (runtimePausedForDimension || net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()
                 || RuntimeLoadPolicy.pauseScheduling()) return;
 

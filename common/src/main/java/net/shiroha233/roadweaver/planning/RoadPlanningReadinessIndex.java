@@ -92,6 +92,7 @@ public final class RoadPlanningReadinessIndex {
         ReadinessCoverageStore world = worldState(level);
         long packed = packRegion(regionX, regionZ);
         if (world.contains(packed)) return State.READY.name();
+        if (InitialGenManager.startupFailed(level)) return State.FAILED.name();
 
         RegionKey key = key(level, regionX, regionZ);
 
@@ -137,6 +138,7 @@ public final class RoadPlanningReadinessIndex {
             return State.UNSUPPORTED.name();
         }
         if (worldState(level).contains(packRegion(regionX, regionZ))) return State.READY.name();
+        if (InitialGenManager.startupFailed(level)) return State.FAILED.name();
         Entry entry = ENTRIES.get(key(level, regionX, regionZ));
         return entry == null ? State.UNPLANNED.name() : entry.state().name();
     }
@@ -178,7 +180,7 @@ public final class RoadPlanningReadinessIndex {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         // 暂停期间也推进诊断时钟；状态计数随每次转换立即更新。
         long tick = CURRENT_TICK.incrementAndGet();
-        if (runtimePausedForDimension) return;
+        if (runtimePausedForDimension || InitialGenManager.startupFailed(level)) return;
         var store = worldState(level);
         WorldKey world = worldKey(level);
         // 先发布上一刻已完成的区域，再按剩余积压补位。没有空闲通道也要收取结果。

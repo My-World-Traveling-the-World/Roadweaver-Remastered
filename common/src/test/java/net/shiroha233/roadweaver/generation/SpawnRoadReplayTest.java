@@ -43,6 +43,33 @@ class SpawnRoadReplayTest {
     private static final BlockPos NORTH = JOIN.north(40);
     private static final StructureConnection ORIGINAL = new StructureConnection(VILLAGE, SPAWN);
 
+    @Test void failedPrerequisiteRetainsCheckpointWithoutAffectingTheNextSession(@TempDir Path root) throws Exception {
+        var old = new java.util.concurrent.atomic.AtomicReference<net.minecraft.server.level.ServerLevel>();
+        inTemporaryWorld(root, level -> {
+            old.set(level);
+            InitialGenManager.reserveStartup(level);
+            try {
+                InitialGenManager.failStartup(level);
+                assertFalse(InitialGenManager.waitingForStartup());
+                assertTrue(InitialGenManager.startupFailed(level));
+                assertFalse(InitialGenManager.releaseStartup(level));
+                assertTrue(InitialGenManager.shouldRunInitialGeneration(level));
+            } finally {
+                InitialGenManager.resetForServerStop();
+            }
+        });
+        inTemporaryWorld(root, level -> {
+            InitialGenManager.reserveStartup(level);
+            try {
+                InitialGenManager.failStartup(old.get());
+                assertFalse(InitialGenManager.startupFailed(level));
+                assertTrue(InitialGenManager.releaseStartup(level));
+            } finally {
+                InitialGenManager.resetForServerStop();
+            }
+        });
+    }
+
     @Test void waitingForStartupRetainsTheCheckpointWhenAPlayerAddsAConnection(@TempDir Path root) throws Exception {
         var previous = new java.util.concurrent.atomic.AtomicReference<net.minecraft.server.level.ServerLevel>();
         inTemporaryWorld(root, level -> {

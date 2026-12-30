@@ -7,6 +7,19 @@ import net.minecraft.server.level.ServerLevel;
 
 /** 仅检测到公开契约后加载；读计划不再反射ColumnPlan/Lake/PlateKey内部类。 */
 final class StreamsPlanContractAccess implements StreamsPlanAccess {
+    private static volatile boolean surveySupported = true;
+
+    /** 兼容尚未提供试摆标记的 v1 契约，只探测一次。 */
+    static <T> java.util.function.Predicate<T> survey(java.util.function.Predicate<T> validBiome) {
+        if (!surveySupported) return validBiome;
+        try {
+            return RiverPlanApi.structureSurvey(validBiome);
+        } catch (NoSuchMethodError olderContract) {
+            surveySupported = false;
+            return validBiome;
+        }
+    }
+
     @Override public Object open(ServerLevel level) {
         return openHandle(level);
     }

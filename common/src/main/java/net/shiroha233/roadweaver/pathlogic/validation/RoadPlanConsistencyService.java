@@ -165,7 +165,9 @@ public final class RoadPlanConsistencyService {
         }
     }
 
-    /** 短跨甲板高于两岸时，跨内和紧邻两端的断点必须连同引道一起试铺。 */
+    private record CrossingTrial(RoadSpan span, int first, int last) {}
+
+    /** 涵洞和短跨共用路面。只联修碰到断点的跨度，其他已验收的桥涵继续锁高。 */
     private static RoadData restoreCrossingApproaches(RoadData road, List<BlockPos> centers,
             RoadSpanStationIndex index, ProfileChecks checks) {
         var broken = new BitSet();
@@ -175,25 +177,28 @@ public final class RoadPlanConsistencyService {
             if (station != null && !continuousGrade(road.targetY(), station, station)) broken.set(station);
         }
         if (broken.isEmpty()) return road;
-        var crossings = new ArrayList<RoadSpan>();
+        var crossings = new ArrayList<CrossingTrial>();
         for (var span : road.spans()) {
-            if (span.type() != SpanType.ROAD_CROSSING) continue;
+            if (span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT) continue;
             Integer a = index.findExact(span.start()), b = index.findExact(span.end());
             if (a == null || b == null) continue;
-            int gap = broken.nextSetBit(Math.max(0, Math.min(a, b) - 1));
-            if (gap >= 0 && gap <= Math.max(a, b) + 1) crossings.add(span);
+            int first = Math.min(a, b), last = Math.max(a, b);
+            int gap = broken.nextSetBit(Math.max(0, first - 1));
+            if (gap >= 0 && gap <= last + 1) crossings.add(new CrossingTrial(span, first, last));
         }
         if (crossings.isEmpty()) return road;
         // 整批共用两次承托扫描，只有复验失败才拆组。已验收的桥和断点不回退。
-        var groups = new ArrayDeque<List<RoadSpan>>();
+        crossings.sort(java.util.Comparator.comparingInt(CrossingTrial::first));
+        var groups = new ArrayDeque<List<CrossingTrial>>();
         groups.add(crossings);
         for (int attempt = 0; attempt <= MAX_GROUP_RETRIES && !groups.isEmpty(); attempt++) {
             TaskFailures.throwIfInterrupted();
             var group = groups.removeFirst();
             var targets = new BitSet();
-            for (var span : group) {
-                int a = index.findExact(span.start()), b = index.findExact(span.end());
-                targets.set(Math.min(a, b), Math.max(a, b) + 1);
+            var selected = new ArrayList<RoadSpan>(group.size());
+            for (var crossing : group) {
+                targets.set(crossing.first(), crossing.last() + 1);
+                selected.add(crossing.span());
             }
             var retained = new ArrayList<RoadSpan>();
             for (var item : road.spans()) {
@@ -205,7 +210,7 @@ public final class RoadPlanConsistencyService {
             }
             if (retained.size() == road.spans().size()) continue;
             var open = withSpans(road, retained);
-            var candidate = FinalRoadHeightRepair.raiseCrossings(open, centers, group, targets, checks::supported,
+            var candidate = FinalRoadHeightRepair.raiseCrossings(open, centers, selected, targets, checks::supported,
                     trial -> RoadDataValidator.validateForPublication(trial).valid() && checks.verify.test(trial));
             if (candidate != null) {
                 LOGGER.info("【短跨引道复验通过并接回纵坡】 [ROAD-PROFILE-GAP] owners={}->{} crossings={} restored={} addedSpans={}",
@@ -213,7 +218,7 @@ public final class RoadPlanConsistencyService {
                         candidate.spans().size() - retained.size());
                 road = candidate;
             } else if (group.size() > 1) {
-                int middle = group.size() / 2;
+                int middle = splitCrossings(group);
                 groups.addLast(group.subList(0, middle));
                 groups.addLast(group.subList(middle, group.size()));
             }
@@ -224,6 +229,22 @@ public final class RoadPlanConsistencyService {
                     groups.stream().mapToInt(List::size).sum(), MAX_GROUP_RETRIES);
         }
         return road;
+    }
+
+    /** 两个引道相接或仅隔一站时，优先在别处拆组，避免各自把另一侧锁死。 */
+    private static int splitCrossings(List<CrossingTrial> group) {
+        int middle = group.size() / 2;
+        int split = middle, distance = group.size();
+        int end = group.getFirst().last();
+        for (int i = 1; i < group.size(); i++) {
+            var next = group.get(i);
+            if (next.first() > end + 2 && Math.abs(i - middle) < distance) {
+                split = i;
+                distance = Math.abs(i - middle);
+            }
+            end = Math.max(end, next.last());
+        }
+        return split;
     }
 
     private static RoadData reconnect(RoadData road, List<RoadSpan> spans, BitSet singles, ProfileChecks checks) {

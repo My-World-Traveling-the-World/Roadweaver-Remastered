@@ -34,9 +34,11 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.flat.FlatLayerInfo;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.storage.LevelResource;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey;
 import net.shiroha233.roadweaver.persistence.WorldgenFingerprintService;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -64,6 +66,21 @@ final class CoarseTerrainTileFileStorageTest {
                 return provider.createSerializationContext(ops);
             }
         };
+    }
+
+    @Test void failedPrerequisiteDoesNotQueueRegionsOrPersistFailureForTheSameGenerator() throws Exception {
+        var level = world(42, flat(4));
+        try {
+            InitialGenManager.reserveStartup(level);
+            InitialGenManager.failStartup(level);
+            assertEquals("FAILED", RoadPlanningReadinessIndex.requestRegion(level, -9, 4));
+            assertEquals("FAILED", RoadPlanningReadinessIndex.regionState(level, -9, 4));
+            InitialGenManager.resetForServerStop();
+            assertEquals("UNPLANNED", RoadPlanningReadinessIndex.regionState(world(42, flat(4)), -9, 4));
+        } finally {
+            InitialGenManager.resetForServerStop();
+            RoadPlanningReadinessIndex.clearRuntime();
+        }
     }
 
     @Test
@@ -233,6 +250,7 @@ final class CoarseTerrainTileFileStorageTest {
         @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
         @Override public RegistryAccess registryAccess() { return registry; }
         @Override public long getSeed() { return seed; }
+        @Override public net.minecraft.core.BlockPos getSharedSpawnPos() { return net.minecraft.core.BlockPos.ZERO; }
     }
 
     private static final class TestChunks extends ServerChunkCache {

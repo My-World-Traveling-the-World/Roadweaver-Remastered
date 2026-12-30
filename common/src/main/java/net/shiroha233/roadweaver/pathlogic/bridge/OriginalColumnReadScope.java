@@ -2,6 +2,10 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.HashSet;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.NoiseColumn;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
@@ -15,6 +19,8 @@ public final class OriginalColumnReadScope implements AutoCloseable {
     private final BridgeConstructionWater.OriginalColumns source;
     private final Batch batch;
     private long batchHits;
+    private long batchWaits;
+    private long batchWaitNanos;
     private final int worldHeight;
     private final OriginalColumnCache columns;
     private long failures;
@@ -27,22 +33,70 @@ public final class OriginalColumnReadScope implements AutoCloseable {
     private long bridgeComputeNanos;
     private boolean closed;
 
-    /** 只传递生成器的只读列。长世界按高度缩减留存列数，满额后照常计算，避免同序复验时逐列挤掉待用数据。 */
+    /** 只传递生成器的只读列。按裁掉顶部普通空气后的实际槽数和条目数同时限额。 */
     public static final class Batch {
         private static final int BATCH_STATES = 8 * 1024 * 1024;
-        private final int capacity;
+        private static final int MAX_COLUMNS = 8192;
+        private final int worldHeight;
+        private int remainingSlots = BATCH_STATES;
         private final Long2ObjectOpenHashMap<OriginalColumnCache.Entry> retained = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<CompletableFuture<OriginalColumnCache.Entry>> pending =
+                new Long2ObjectOpenHashMap<>();
+        private final HashSet<Thread> producers = new HashSet<>();
 
         public Batch(int worldHeight) {
-            capacity = Math.min(8192, BATCH_STATES / Math.max(1, worldHeight));
+            this.worldHeight = Math.max(1, worldHeight);
         }
 
-        synchronized OriginalColumnCache.Entry find(long key) {
-            return retained.get(key);
-        }
-
-        synchronized void remember(long key, OriginalColumnCache.Entry column) {
-            if (retained.size() < capacity) retained.putIfAbsent(key, column);
+        /** 并行终验遇到同一冷列只回源一次。生成器及等待均在锁外，递归取列不等自己或别的生产者。 */
+        private OriginalColumnCache.Entry read(long key, int x, int z, boolean bridge, OriginalColumnReadScope scope) {
+            var thread = Thread.currentThread();
+            CompletableFuture<OriginalColumnCache.Entry> future;
+            while (true) {
+                synchronized (this) {
+                    var cached = retained.get(key);
+                    if (cached != null) {
+                        scope.batchHits++;
+                        return cached;
+                    }
+                    if (producers.contains(thread)) {
+                        future = null;
+                        break;
+                    }
+                    future = pending.get(key);
+                    if (future == null) {
+                        future = new CompletableFuture<>();
+                        pending.put(key, future);
+                        producers.add(thread);
+                        break;
+                    }
+                }
+                var shared = scope.await(future);
+                if (shared != null) {
+                    scope.batchHits++;
+                    return shared;
+                }
+                // 另一条路线取消或回源失败，重新争取一次独立取列的机会。
+            }
+            if (future == null) return scope.compute(x, z, bridge);
+            OriginalColumnCache.Entry loaded = null;
+            try {
+                loaded = scope.compute(x, z, bridge);
+                return loaded;
+            } finally {
+                synchronized (this) {
+                    producers.remove(thread);
+                    pending.remove(key);
+                    future.complete(loaded);
+                    if (loaded != null && retained.size() < MAX_COLUMNS) {
+                        int slots = scope.worldHeight == worldHeight ? loaded.slots() : Math.max(worldHeight, loaded.slots());
+                        if (slots <= remainingSlots) {
+                            retained.put(key, loaded);
+                            remainingSlots -= slots;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -102,23 +156,32 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         long key = CoordKeys.blockXz(x, z);
         var column = columns.get(key);
         if (column != null) return column;
-        if (batch != null) {
-            var shared = batch.find(key);
-            if (shared != null) {
-                batchHits++;
-                columns.remember(key, shared);
-                return shared.column();
-            }
+        var entry = batch == null ? compute(x, z, bridge) : batch.read(key, x, z, bridge, this);
+        columns.remember(key, entry);
+        return entry.column();
+    }
+
+    private OriginalColumnCache.Entry await(CompletableFuture<OriginalColumnCache.Entry> future) {
+        long started = System.nanoTime();
+        batchWaits++;
+        try {
+            return future.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("等待同批原始列时任务中断");
+        } catch (ExecutionException failure) {
+            throw new IllegalStateException("同批原始列交接失败", failure.getCause());
+        } finally {
+            batchWaitNanos += System.nanoTime() - started;
         }
-        // 生成器可能耗时很长，各条路只在查表和发布时短暂互斥。
+    }
+
+    private OriginalColumnCache.Entry compute(int x, int z, boolean bridge) {
         long started = System.nanoTime();
         computations++;
         try {
-            column = java.util.Objects.requireNonNull(source.get(x, z), "原始列不可为空");
-            var entry = columns.compact(column);
-            columns.remember(key, entry);
-            if (batch != null) batch.remember(key, entry);
-            return entry.column();
+            var column = java.util.Objects.requireNonNull(source.get(x, z), "原始列不可为空");
+            return columns.compact(column);
         } catch (RuntimeException | Error failure) {
             failures++;
             throw failure;
@@ -147,12 +210,12 @@ public final class OriginalColumnReadScope implements AutoCloseable {
         LoggerFactory.getLogger("roadweaver").info(
                 "【终验天然列复用】 [ROAD-ORIGINAL-COLUMNS] requests={} unique={} hits={} computations={} failed={} computeMs={} thread={} batchHits={} "
                         + "bridgeChecks={} bridgeAirSkips={} bridgeComputations={} bridgeComputeMs={} otherComputeMs={} "
-                        + "worldHeight={} peakColumns={} peakStateSlots={} evictions={}",
+                        + "worldHeight={} peakColumns={} peakStateSlots={} evictions={} batchWaits={} batchWaitMs={}",
                 requests, uniqueColumns(), requests - computations, computations,
                 failures, computeNanos / 1_000_000L,
                 Thread.currentThread().getName(), batchHits, bridgeChecks, bridgeAirSkips, bridgeComputations,
                 bridgeComputeNanos / 1_000_000L, (computeNanos - bridgeComputeNanos) / 1_000_000L,
-                worldHeight, retainedColumns(), columns.peakSlots(), evictions());
+                worldHeight, retainedColumns(), columns.peakSlots(), evictions(), batchWaits, batchWaitNanos / 1_000_000L);
         columns.clear();
     }
 }

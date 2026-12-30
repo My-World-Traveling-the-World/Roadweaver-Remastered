@@ -57,7 +57,8 @@ public final class InitialGenManager {
 
     static volatile boolean active;
     private static volatile InitialCpuHeightCache cpuHeights;
-    private static final AtomicReference<ServerLevel> WAITING = new AtomicReference<>();
+    private record Startup(ServerLevel level, boolean failed) {}
+    private static final AtomicReference<Startup> STARTUP = new AtomicReference<>();
     private static volatile long warmupStartedNanos;
     static volatile boolean roadGenerationWorkersActive;
     static final AtomicInteger total = new AtomicInteger(0);
@@ -83,21 +84,37 @@ public final class InitialGenManager {
     /** 等待期间玩家也可能写入手绘连接，先标记新世界，原有断点保留原阶段和范围。 */
     public static void reserveStartup(ServerLevel level) {
         if (!InitialGenerationCheckpointStore.isActive(level)) InitialGenerationCheckpointStore.begin(level);
-        WAITING.set(level);
+        STARTUP.set(new Startup(level, false));
     }
 
     /** 前置条件完成后还要排队回到服务端线程，期间仍由开局独占第一次规划。 */
     public static boolean waitingForStartup() {
-        return WAITING.get() != null;
+        var startup = STARTUP.get();
+        return startup != null && !startup.failed();
     }
 
     public static boolean releaseStartup(ServerLevel level) {
-        return WAITING.compareAndSet(level, null);
+        var startup = STARTUP.get();
+        return startup != null && startup.level() == level && !startup.failed()
+                && STARTUP.compareAndSet(startup, null);
+    }
+
+    /** 等待结束和前置失败一次发布，避免空闲扩区在两个状态之间抢跑。旧世界的回调不能封住新档。 */
+    public static void failStartup(ServerLevel level) {
+        var startup = STARTUP.get();
+        if (startup != null && startup.level() == level && !startup.failed()) {
+            STARTUP.compareAndSet(startup, new Startup(level, true));
+        }
+    }
+
+    public static boolean startupFailed(ServerLevel level) {
+        var startup = STARTUP.get();
+        return startup != null && startup.level() == level && startup.failed();
     }
 
     /** 停服时清除本次开局的活动标记和进度，使下一次加载能重新调度。模组监听器跨存档保留。 */
     public static void resetForServerStop() {
-        WAITING.set(null);
+        STARTUP.set(null);
         warmupStartedNanos = 0L;
         endGeneration();
         roadGenerationWorkersActive = false;
@@ -131,7 +148,7 @@ public final class InitialGenManager {
 
     public static void begin(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        if (active) return;
+        if (active || startupFailed(level)) return;
         if (!shouldRunInitialGeneration(level)) return;
         warmupStartedNanos = System.nanoTime();
         RoadWorldgenPlanCache.prewarmClasses(level);

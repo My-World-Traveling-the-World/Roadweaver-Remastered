@@ -72,7 +72,7 @@ public abstract class MinecraftServerMixin {
             InitialGenManager.reserveStartup(level);
             prerequisites.whenComplete((ignored, failure) -> {
                 if (failure != null) {
-                    InitialGenManager.releaseStartup(level);
+                    InitialGenManager.failStartup(level);
                     LOGGER.warn("【前置条件失败或取消，初始道路尚未启动】 " + "ROAD_INITIAL_GEN_NOT_STARTED reason=prerequisite-failed-or-cancelled", failure);
                     return;
                 }

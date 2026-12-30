@@ -443,7 +443,7 @@ public final class PreparedStartResolver {
                 try {
                     start = structure.generate(level.registryAccess(), generator, source,
                             generatorState.randomState(), level.getStructureManager(), seed, pos, 0, level,
-                            allowedBiomes::contains);
+                            StructureTerrainReads.surveyBiomes(allowedBiomes::contains));
                 } finally {
                     if (timing != null) timing.recordGeneration(structureSetHolder, System.nanoTime() - started);
                 }

@@ -19,6 +19,11 @@ public final class StructureTerrainReads implements AutoCloseable {
     private final java.util.function.BiConsumer<Integer, Integer> timing;
     private int savedStates, heightHits, columnHits;
 
+    /** 单模板与多模板都只读已发布河网，查询范围由本次原生试摆的群系条件携带。 */
+    public static <T> java.util.function.Predicate<T> surveyBiomes(java.util.function.Predicate<T> validBiome) {
+        return StreamsReflowingCompat.surveyBiomes(validBiome);
+    }
+
     public StructureTerrainReads(Object generator, Object random, Object level, java.util.function.BiConsumer<Integer, Integer> timing) {
         this.generator = generator;
         this.random = random;

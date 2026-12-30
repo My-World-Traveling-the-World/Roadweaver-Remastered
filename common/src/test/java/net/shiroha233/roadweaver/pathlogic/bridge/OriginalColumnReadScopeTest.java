@@ -2,6 +2,10 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSession;
 import java.util.HashMap;
 import java.util.List;
@@ -111,10 +115,90 @@ final class OriginalColumnReadScopeTest {
             assertEquals(0, scope.evictions());
         }
         try (var merge = new OriginalColumnReadScope(null, source, batch, 6064)) {
-            assertTrue(BridgeConstructionWater.originalColumns(null).get(0, 0).getBlock(255).is(Blocks.WATER));
-            assertEquals(1, merge.batchHits());
-            assertEquals(length, calls.get());
+            var reader = BridgeConstructionWater.originalColumns(null);
+            for (int i = 0; i < length; i++) {
+                assertTrue(reader.get(i, -i).getBlock(255).is(Blocks.WATER));
+            }
+            assertEquals(8192, merge.batchHits(), "按压缩后的列占用计量，并保留批内条目上限");
+            assertEquals(length * 2 - 8192, calls.get());
         }
+    }
+
+    @Test void simultaneousColdReadsShareOnlyTheSameColumnAndRetryAFailedOwner() throws Exception {
+        for (boolean failFirst : new boolean[]{false, true}) {
+            var batch = new OriginalColumnReadScope.Batch(384);
+            var column = new NoiseColumn(0, new BlockState[]{Blocks.STONE.defaultBlockState()});
+            var calls = new AtomicInteger();
+            var started = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            BridgeConstructionWater.OriginalColumns source = (x, z) -> {
+                if (x == 1 && calls.incrementAndGet() == 1) {
+                    started.countDown();
+                    try {
+                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    if (failFirst) throw new IllegalStateException("读取中断");
+                }
+                return column;
+            };
+            try (var executor = Executors.newFixedThreadPool(2)) {
+                var owner = executor.submit(() -> {
+                    try (var scope = new OriginalColumnReadScope(null, source, batch)) {
+                        return BridgeConstructionWater.originalColumns(null).get(1, -8);
+                    }
+                });
+                var waiter = new AtomicReference<Thread>();
+                assertTrue(started.await(3, TimeUnit.SECONDS));
+                var other = executor.submit(() -> {
+                    try (var scope = new OriginalColumnReadScope(null, source, batch)) {
+                        var columns = BridgeConstructionWater.originalColumns(null);
+                        assertSame(column, columns.get(2, -8), "其他列独立回源");
+                        waiter.set(Thread.currentThread());
+                        return columns.get(1, -8);
+                    }
+                });
+                try {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while (!other.isDone() && System.nanoTime() < deadline
+                            && (waiter.get() == null || waiter.get().getState() != Thread.State.WAITING)) {
+                        Thread.yield();
+                    }
+                    assertNotNull(waiter.get());
+                    assertFalse(other.isDone());
+                    assertEquals(Thread.State.WAITING, waiter.get().getState());
+                } finally {
+                    release.countDown();
+                }
+                if (failFirst) {
+                    var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                            () -> owner.get(3, TimeUnit.SECONDS));
+                    assertInstanceOf(IllegalStateException.class, failure.getCause());
+                } else {
+                    assertSame(column, owner.get(3, TimeUnit.SECONDS));
+                }
+                assertSame(column, other.get(3, TimeUnit.SECONDS));
+                try (var later = new OriginalColumnReadScope(null, source, batch)) {
+                    assertSame(column, BridgeConstructionWater.originalColumns(null).get(1, -8));
+                    assertEquals(1, later.batchHits(), "首次失败后，补回的有效列可供本批其他路复用");
+                }
+                assertEquals(failFirst ? 2 : 1, calls.get());
+            }
+        }
+    }
+
+    @Test void nestedScopesSharingABatchCanReadThroughTheirParent() {
+        var batch = new OriginalColumnReadScope.Batch(384);
+        var column = new NoiseColumn(0, new BlockState[]{Blocks.STONE.defaultBlockState()});
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> {
+            try (var parent = new OriginalColumnReadScope(null, (x, z) -> column, batch);
+                 var nested = OriginalColumnReadScope.open(null, batch)) {
+                assertSame(column, BridgeConstructionWater.originalColumns(null).get(-3, 7));
+                assertEquals(1, parent.uniqueColumns());
+                assertEquals(1, nested.uniqueColumns());
+            }
+        });
     }
 
     @Test void emptyColumnsStillHaveABoundedIndex() {

@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import it.unimi.dsi.fastutil.HashCommon;
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -18,9 +20,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.function.Predicate;
 
@@ -248,13 +248,14 @@ final class CoarseHeightAwarePlanner {
         private final int axialAllowance, diagonalAllowance;
         private final RemainingCost heuristic;
         private final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
-        private final Map<StateKey, Double> best = new HashMap<>();
+        private final StateCosts best;
         private final List<List<BlockPos>> tried;
         private final CorridorBan ban;
         private final boolean hasBan, hasTrees;
         private final int roadRadius, foldClearance;
         private final HugeTreeReservation.PlanningMask trees;
         private final Predicate<BlockPos> blocks;
+        private final TerrainColumn[] columns = new TerrainColumn[4096];
         private final long started, budget;
         private final int quantization;
         private final RawPathSearch.MissingTerrain missingTerrain;
@@ -312,7 +313,8 @@ final class CoarseHeightAwarePlanner {
                     heuristic.estimate(startX, startZ, startY),
                     null, 0.0D);
             open.add(first);
-            best.put(first.key(singleBlockStations), 0.0D);
+            best = new StateCosts(startX, startZ, singleBlockStations);
+            best.put(first);
             tried = acceptApproach == null ? null : new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES);
             ban = config.corridorBan();
             hasBan = ban != null && !ban.isEmpty();
@@ -340,8 +342,8 @@ final class CoarseHeightAwarePlanner {
             while (!open.isEmpty()) {
                 if (!canExpand()) return null;
                 Node current = open.poll();
-                Double known = best.get(current.key(singleBlockStations));
-                if (known == null || current.cost() > known + 0.0001D) continue;
+                double known = best.get(current);
+                if (Double.isNaN(known) || current.cost() > known + 0.0001D) continue;
                 if (current.x() == goalX && current.z() == goalZ) {
                     var accepted = acceptCandidate(current);
                     if (accepted != null) return accepted;
@@ -452,15 +454,14 @@ final class CoarseHeightAwarePlanner {
 
         private void expandColumn(Node current, int direction, int nextX, int nextZ,
                                   double horizontal, int riseBudget, PathfindingHelper.PlanningEdges edges, double lateral) {
-            int terrainY = terrain.height(nextX, nextZ);
             boolean goalColumn = nextX == goalX && nextZ == goalZ;
             boolean startColumn = nextX == startX && nextZ == startZ;
             boolean fixed = goalColumn || startColumn;
+            var column = terrainColumn(nextX, nextZ, fixed);
+            int terrainY = column.height;
             int top = goalColumn ? goalY : startColumn ? startY : terrainY;
             int firstDepth = 0, lastDepth = 0, depthStep = layers.step();
-            // 允许在旱地先垫坡再入洞。湿列仍使用后续跨越判定，不把填土当桥面。
-            int fill = !fixed && layers.maxFill() > 0 && !terrain.isRoutingWater(nextX, nextZ)
-                    ? layers.maxFill() : 0;
+            int fill = column.fill;
             if (!fixed && singleBlockStations) {
                 // 一格站具备真实整数高程，定深和量化地表都只枚举可达的三格范围。
                 int bottom = surfaceOnly ? top : Math.max(COARSE_MIN_BUILD_Y, top - layers.maxDepth());
@@ -481,8 +482,6 @@ final class CoarseHeightAwarePlanner {
             BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
             double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
             double deviation = lateral * config.deviationWeight() / step;
-            double waterPenalty = 0.0D;
-            boolean sampledWater = false;
             for (int depth = firstDepth; depth <= lastDepth; depth += depthStep) {
                 int nextY = top - depth;
                 int surfaceTop = fixed || singleBlockStations ? nextY : nextY + quantization;
@@ -502,13 +501,12 @@ final class CoarseHeightAwarePlanner {
                 // 无粗稿补搜必须实际找到无建筑冲突的边，受阻时不再读水文。
                 if (avoidBuildings && edges.intersects(currentPos, new BlockPos(nextX, nextY, nextZ))) continue;
 
-                if (!sampledWater) {
+                if (Double.isNaN(column.waterPenalty)) {
                     PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
-                    waterPenalty = sample != null && sample.columnWater()
+                    column.waterPenalty = sample != null && sample.columnWater()
                             ? 2400.0D + sample.waterDepth() * Math.max(1.0D, config.waterDepthWeight())
                             : (terrain.isNearWater(nextX, nextZ, step)
                             ? 120.0D + config.nearWaterCost() : 0.0D);
-                    sampledWater = true;
                 }
                 // 拟建路基也有造价，避免把可以贴地施工的道路无故抬高。
                 double earthworkPenalty = Math.abs((double) terrainY - nextY) * 2.5D;
@@ -518,33 +516,58 @@ final class CoarseHeightAwarePlanner {
                         + rise * RISE_UNIT_COST
                         + earthworkPenalty
                         + grade * grade * GRADE_COST
-                        + waterPenalty
+                        + column.waterPenalty
                         + turnPenalty
                         + deviation;
 
-                // 一格站的上界等于下界，状态键用空出的字段区分仍有不同接坡余量的路线。
-                StateKey key = new StateKey(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
-                Double old = best.get(key);
-                if (old != null && old <= nextCost) continue;
+                double old = best.get(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
+                if (old <= nextCost) continue;
                 // 软避让只增加代价。连无障碍下界也不能改写状态的边，无需逐格扫描建筑。
                 if (!avoidBuildings && edges.intersects(currentPos, new BlockPos(nextX, nextY, nextZ))) {
                     nextCost += PathfindingConstants.PLANNING_OBSTACLE_COST;
-                    if (old != null && old <= nextCost) continue;
+                    if (old <= nextCost) continue;
                 }
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
                         nextCost + heuristic.estimate(nextX, nextZ, nextY), current, current.length + horizontal,
                         low, high, slopeExcess);
-                best.put(key, nextCost);
+                best.put(next);
                 open.add(next);
+            }
+        }
+
+        /** 同一份只读地形上，不同来向、洞深和折返状态共用列高和水文。碰撞仍逐边逐层检查。 */
+        private TerrainColumn terrainColumn(int x, int z, boolean fixed) {
+            long key = ((long) x << 32) | (z & 0xffffffffL);
+            int slot = (int) HashCommon.mix(key) & (columns.length - 1);
+            var column = columns[slot];
+            if (column == null || column.key != key) {
+                int height = terrain.height(x, z);
+                // 只在旱地垫坡，湿列和两端的固定高程均不允许填土。
+                int fill = !fixed && layers.maxFill() > 0 && !terrain.isRoutingWater(x, z)
+                        ? layers.maxFill() : 0;
+                column = new TerrainColumn(key, height, fill);
+                columns[slot] = column;
+            }
+            return column;
+        }
+
+        private static final class TerrainColumn {
+            final long key;
+            final int height, fill;
+            double waterPenalty = Double.NaN;
+
+            TerrainColumn(long key, int height, int fill) {
+                this.key = key;
+                this.height = height;
+                this.fill = fill;
             }
         }
     }
 
-    /** 固定容量、单次搜索独占。散列冲突只替换旧值，须逐坐标一致才能沿用，洞身与地表各自判定。 */
+    /** 单次搜索按列分组，同一列的每个高程独立记录已查、受阻两位。散列冲突只淘汰旧组。 */
     static final class ObstacleProbes implements Predicate<BlockPos> {
         private static final int CAPACITY = 16_384;
-        private final BlockPos[] positions = new BlockPos[CAPACITY];
-        private final boolean[] blocked = new boolean[CAPACITY];
+        private final Column[] columns = new Column[CAPACITY];
         private final Predicate<BlockPos> check;
 
         ObstacleProbes(Predicate<BlockPos> check) {
@@ -553,12 +576,32 @@ final class CoarseHeightAwarePlanner {
 
         @Override
         public boolean test(BlockPos pos) {
-            int index = (int) HashCommon.mix(pos.asLong()) & (CAPACITY - 1);
-            if (!pos.equals(positions[index])) {
-                blocked[index] = check.test(pos);
-                positions[index] = pos.immutable();
+            // 海面附近的路面、桥和洞身尽量留在同一组。
+            int group = (pos.getY() + 32) >> 6;
+            int index = (int) HashCommon.mix((pos.asLong() + 32L) & ~63L) & (CAPACITY - 1);
+            var column = columns[index];
+            if (column == null) {
+                column = new Column();
+                columns[index] = column;
             }
-            return blocked[index];
+            if (column.x != pos.getX() || column.z != pos.getZ() || column.group != group) {
+                column.x = pos.getX();
+                column.z = pos.getZ();
+                column.group = group;
+                column.known = 0L;
+                column.blocked = 0L;
+            }
+            long bit = 1L << (pos.getY() & 63);
+            if ((column.known & bit) == 0L) {
+                if (check.test(pos)) column.blocked |= bit;
+                column.known |= bit;
+            }
+            return (column.blocked & bit) != 0L;
+        }
+
+        private static final class Column {
+            int x, z, group;
+            long known, blocked;
         }
     }
 
@@ -622,6 +665,53 @@ final class CoarseHeightAwarePlanner {
     }
 
     private record StateKey(int x, int low, int upperOrExcess, int z, int direction) {
+    }
+
+    /** 单高程状态压成相对坐标各 22 位、高程 16 位、来向 4 位。量化区间和超界坐标仍用完整键。 */
+    static final class StateCosts {
+        private static final int HALF_RANGE = 1 << 21;
+        private static final long FULL_KEY = -1L;
+        private final int originX, originZ;
+        private final boolean singleBlockStations;
+        private final Long2DoubleOpenHashMap compact = new Long2DoubleOpenHashMap();
+        private final Object2DoubleOpenHashMap<StateKey> full = new Object2DoubleOpenHashMap<>();
+
+        StateCosts(int x, int z, boolean singleBlockStations) {
+            originX = x;
+            originZ = z;
+            this.singleBlockStations = singleBlockStations;
+            compact.defaultReturnValue(Double.NaN);
+            full.defaultReturnValue(Double.NaN);
+        }
+
+        private double get(Node node) {
+            return get(node.x, node.low, singleBlockStations ? node.slopeExcess : node.high, node.z, node.direction);
+        }
+
+        double get(int x, int low, int upper, int z, int direction) {
+            long packed = pack(x, low, upper, z, direction);
+            if (packed != FULL_KEY) return compact.get(packed);
+            return full.getDouble(new StateKey(x, low, upper, z, direction));
+        }
+
+        private void put(Node node) {
+            // 逐格模式使用接坡余量作为第三维，其余用高程区间上界。
+            put(node.x, node.low, singleBlockStations ? node.slopeExcess : node.high, node.z, node.direction, node.cost);
+        }
+
+        void put(int x, int low, int upper, int z, int direction, double cost) {
+            long packed = pack(x, low, upper, z, direction);
+            if (packed == FULL_KEY) full.put(new StateKey(x, low, upper, z, direction), cost);
+            else compact.put(packed, cost);
+        }
+
+        private long pack(int x, int low, int upper, int z, int direction) {
+            if (low != upper || low != (short) low || direction < 0 || direction >= 15) return FULL_KEY;
+            long dx = (long) x - originX + HALF_RANGE;
+            long dz = (long) z - originZ + HALF_RANGE;
+            if (dx < 0 || dx >= 2 * HALF_RANGE || dz < 0 || dz >= 2 * HALF_RANGE) return FULL_KEY;
+            return (dx << 42) | (dz << 20) | ((low & 0xffffL) << 4) | direction;
+        }
     }
 
     private static final class ExpansionCount {
@@ -759,9 +849,6 @@ final class CoarseHeightAwarePlanner {
         private double cost() { return cost; }
         private double score() { return score; }
         private Node parent() { return parent; }
-        private StateKey key(boolean singleBlockStations) {
-            return new StateKey(x, low, singleBlockStations ? slopeExcess : high, z, direction);
-        }
     }
 
     static boolean overlappingFoldHeights(int aLow, int aHigh, int bLow, int bHigh, int clearance) {

@@ -8,6 +8,15 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import org.junit.jupiter.api.Test;
 
 class StructureTerrainReadsTest {
+    @Test void onlyThePredictionCarriesThePublishedRiverSurveyMarker() {
+        java.util.function.Predicate<String> allowed = "minecraft:plains"::equals;
+        var prediction = StructureTerrainReads.surveyBiomes(allowed);
+        assertTrue(dev.streamsreflowing.api.RiverPlanApi.isStructureSurvey(prediction));
+        assertFalse(dev.streamsreflowing.api.RiverPlanApi.isStructureSurvey(allowed));
+        assertTrue(prediction.test("minecraft:plains"));
+        assertFalse(prediction.test("minecraft:ocean"));
+    }
+
     @Test void sharingEndsAtTheCurrentLotteryEvenOnFailure() {
         Object generator = new Object(), random = new Object(), level = new Object();
         var type = Heightmap.Types.WORLD_SURFACE_WG;
