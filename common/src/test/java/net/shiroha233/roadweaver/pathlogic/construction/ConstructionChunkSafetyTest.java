@@ -243,6 +243,48 @@ class ConstructionChunkSafetyTest {
         }
     }
 
+    @Test void drySideNotchKeepsTheCenterAndCutsTheOppositeSlopeAcrossChunkBoundary() {
+        var stations = java.util.stream.IntStream.range(-228, -220).mapToObj(z -> {
+            var point = new BlockPos(-426, 68, z);
+            return new RoadSegmentPlacement(point, List.of(point.west(), point.north(), point,
+                    point.east(), point.east(2), point.west(2)));
+        }).toList();
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                stations, List.of(), java.util.Collections.nCopies(stations.size(), 68), 1, 2);
+        for (var order : List.of(List.of(-15, -14), List.of(-14, -15))) {
+            var site = new Site(68);
+            for (int z : List.of(-225, -224)) {
+                site.initialGround.put(columnKey(new BlockPos(-428, 0, z)), 70);
+                site.initialGround.put(columnKey(new BlockPos(-427, 0, z)), 69);
+                site.initialGround.put(columnKey(new BlockPos(-426, 0, z)), z == -225 ? 66 : 68);
+                site.initialGround.put(columnKey(new BlockPos(-425, 0, z)), z == -225 ? 61 : 66);
+                site.initialGround.put(columnKey(new BlockPos(-424, 0, z)), 61);
+            }
+            for (int chunkZ : order) {
+                site.current = new ChunkPos(-27, chunkZ);
+                for (int station : List.of(3, 4)) {
+                    var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+                    var section = stations.get(station);
+                    int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+                    var grade = SegmentPaver.planGrade(site.world(), section, station, centers, profile, false, false, site.current);
+                    var request = new SegmentPaver.PaveRequest(road, section, station, centers, profile, grade,
+                            0, road.materials(), road.slabMaterials(), RandomSource.create(309), new ModConfig(),
+                            new HashMap<>(), false, false, site.current);
+                    var work = new SegmentPavingWork(site.world(), request, p -> false, (x,z) -> 68);
+                    assertTrue(work.pave(section, station, grade, false, false));
+                }
+            }
+            for (int z : List.of(-225, -224)) {
+                for (int x = -428; x <= -424; x++) {
+                    assertTrue(site.state(new BlockPos(x, 67, z)).is(Blocks.STONE_BRICKS));
+                    assertTrue(site.state(new BlockPos(x, 68, z)).isAir());
+                }
+                assertTrue(site.state(new BlockPos(-424, 66, z)).is(Blocks.STONE_BRICKS));
+                assertTrue(site.state(new BlockPos(-424, 65, z)).isAir());
+            }
+        }
+    }
+
     private static RoadData dryRoute() {
         var stations = java.util.stream.IntStream.range(0, 12).mapToObj(i -> {
             var point = new BlockPos(11 + i, 64, 4);

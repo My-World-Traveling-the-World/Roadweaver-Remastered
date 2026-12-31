@@ -47,6 +47,17 @@ public final class CorridorPlanner {
         }).thenCompose(completion -> completion);
     }
 
+    /** 村口可能跨过开局河网边界。提前合并端点需求，避免首次建板占用锁高查询的期限。 */
+    static CompletableFuture<Void> prewarmInitialEndpoints(ServerLevel level, List<StructureConnection> incoming) {
+        if (level == null || !StreamsReflowingCompat.requiresPrewarm()) return CompletableFuture.completedFuture(null);
+        var endpoints = new java.util.LinkedHashSet<BlockPos>();
+        for (var edge : incoming) {
+            endpoints.add(edge.from().atY(0));
+            endpoints.add(edge.to().atY(0));
+        }
+        return StreamsReflowingCompat.openSession(level).schedulePrewarm(List.copyOf(endpoints), "initial-endpoints");
+    }
+
     /** 先按实际清单取邻板。长线分片等待，避免所有远端板块共用一次等待期限。 */
     public static CompletableFuture<Void> prewarm(ServerLevel level, long[] chunks, BooleanSupplier current) {
         if (!StreamsReflowingCompat.requiresPrewarm()) return CompletableFuture.completedFuture(null);

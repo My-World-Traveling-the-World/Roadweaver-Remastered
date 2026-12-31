@@ -263,7 +263,12 @@ final class AdaptivePlanningSession {
             snapshots.cancel(true);
             throw failure;
         }
-        var plan = TaskFutures.compose(readyForTerrain(snapshots, inputs), prepared -> {
+        var ready = readyForTerrain(snapshots, inputs);
+        if (startupProgress) {
+            var water = CorridorPlanner.prewarmInitialEndpoints(level, region.incoming());
+            ready = ready.thenCombine(water, (prepared, ignored) -> prepared);
+        }
+        var plan = TaskFutures.compose(ready, prepared -> {
             ThreadPoolManager.requireCurrentEpoch(epoch);
             long submittedAt = System.nanoTime();
             return ComputeService.supplyAsync(taskRole, () -> solveTerrain(region, submittedAt, prepared));
