@@ -13,8 +13,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -54,65 +56,52 @@ public final class OpenCLRuntime implements AutoCloseable {
             if (current != null) {
                 return current;
             }
-            try {
-                OpenCLRuntime runtime = open(safePreference);
-                if (runtime == null) {
-                    OpenCLAvailability.disable("未发现支持 FP64 的匹配 OpenCL 设备");
-                    OpenCLAvailability.logDisabledOnce(null);
-                    return null;
-                }
+            OpenCLRuntime runtime = tryOpen(safePreference, OpenCLBridge::open);
+            if (runtime != null) {
                 RUNTIMES.put(safePreference, runtime);
                 LOGGER.info("OpenCL 地形采样运行时已初始化 preference={} device={} fp64={}",
                         safePreference,
                         runtime.deviceName(),
                         runtime.deviceInfo().fp64());
-                return runtime;
-            } catch (Throwable failure) {
-                OpenCLAvailability.disable(runtimeFailureReason(failure), failure);
-                return null;
             }
+            return runtime;
         }
     }
 
     /** 独立粗采样会话隔离命令队列，缓存会话仍要求单所有者使用。 */
     static OpenCLRuntime tryCreateIndependent(OpenCLDevicePreference preference) {
-        if (!OpenCLAvailability.isAvailable()) return null;
         OpenCLDevicePreference safePreference = preference == null
                 ? OpenCLDevicePreference.AUTO : preference;
+        OpenCLRuntime runtime = tryOpen(safePreference, OpenCLBridge::open);
+        if (runtime != null) EXTRA_RUNTIMES.add(runtime);
+        return runtime;
+    }
+
+    /** 共享和独立会话统一记录无设备、缺少运行库和内核编译失败，后续瓦片直接走 CPU。 */
+    static OpenCLRuntime tryOpen(OpenCLDevicePreference preference,
+                                 Function<OpenCLBridge.OpenRequest, OpenCLBridge.Session> openSession) {
+        if (!OpenCLAvailability.isAvailable()) return null;
         try {
-            OpenCLRuntime runtime = open(safePreference);
-            if (runtime != null) EXTRA_RUNTIMES.add(runtime);
-            return runtime;
-        } catch (Throwable failure) {
-            // 0.8.371 修复：**失败必须落进 OpenCLAvailability，否则会无限重试刷日志。**
-            //
-            // 真机事故（Linux 共创者机器，2026-09-18）：该发行版只装了
-            // libOpenCL.so.1（运行时库），没有 libOpenCL.so（开发符号链接），
-            // 于是 LWJGL 加载 org.lwjgl.opencl 时抛
-            // 原生加载器自身会输出堆栈，此处避免重复诊断。
-            //
-            // 本方法此前只 catch 住异常、打印一行 info 就返回 null，**没有调用
-            // OpenCLAvailability.disable(...)**，导致 isAvailable() 始终为 true，
-            // 于是每次粗采样请求都会再次走到这里、再次触发那一整坨 LWJGL 堆栈 ——
-            // 日志里表现为每 2 分钟重复一轮（实测 21:37:17 / 21:39:08 / 21:41:29），
-            // 累计 323 errors + 507 warns 绝大部分都是它。
-            //
-            // 修复方式与其他失败路径保持一致（如 tryCreate 的 catch 分支）：
-            // 记录禁用原因 + 只打一次汇总日志，后续请求在 isAvailable() 处直接短路，
-            // 不再触碰 LWJGL，噪音彻底消失。功能不受影响：粗采样会自动回落到 CPU。
+            var request = new OpenCLBridge.OpenRequest(preference, false, true,
+                    readKernelSource(), List.of(COARSE_HEIGHT_KERNEL));
+            var session = openSession.apply(request);
+            if (session == null) {
+                OpenCLAvailability.disable("未发现支持 FP64 的匹配 OpenCL 设备", null);
+                return null;
+            }
+            return new OpenCLRuntime(preference, session);
+        } catch (CancellationException cancelled) {
+            throw cancelled;
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            // 打开设备是同步操作，中断不能计为整轮世界的设备故障。
+            if (Thread.currentThread().isInterrupted()) {
+                var cancelled = new CancellationException("初始化 OpenCL 时被中断");
+                cancelled.initCause(failure);
+                throw cancelled;
+            }
             OpenCLAvailability.disable(runtimeFailureReason(failure), failure);
             return null;
         }
-    }
-
-    private static OpenCLRuntime open(OpenCLDevicePreference preference) throws IOException {
-        OpenCLBridge.Session session = OpenCLBridge.open(new OpenCLBridge.OpenRequest(
-                preference,
-                false,
-                true,
-                readKernelSource(),
-                List.of(COARSE_HEIGHT_KERNEL)));
-        return session == null ? null : new OpenCLRuntime(preference, session);
     }
 
     private static OpenCLRuntime findReusable(OpenCLDevicePreference preference) {
@@ -151,8 +140,11 @@ public final class OpenCLRuntime implements AutoCloseable {
         // 发行版通常只装运行时库 libOpenCL.so.1（由 ocl-icd 提供），而 LWJGL 按
         // SONAME 之外的名字 libOpenCL.so 查找，于是加载失败。装 ocl-icd-opencl-dev
         // （或手工建一个指向 libOpenCL.so.1 的软链接）即可解决。
-        if (message.contains("Failed to locate library") || message.contains("libOpenCL")) {
+        if (message.contains("libOpenCL.so")) {
             return "OpenCL 运行库未找到（Linux 需安装 libOpenCL.so，如 ocl-icd-opencl-dev）";
+        }
+        if (failure instanceof LinkageError || message.contains("Failed to locate library")) {
+            return "OpenCL 运行库加载失败";
         }
         return "OpenCL 初始化失败";
     }
@@ -233,7 +225,7 @@ public final class OpenCLRuntime implements AutoCloseable {
     }
 
     public boolean isUsable() {
-        return !failed.get();
+        return !failed.get() && OpenCLAvailability.isAvailable();
     }
 
     public void invalidate(Throwable failure) {

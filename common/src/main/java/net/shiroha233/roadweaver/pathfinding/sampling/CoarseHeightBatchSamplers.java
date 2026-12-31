@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLAvailability;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLCoarseHeightBatchSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLDevicePreference;
+import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLWorldSupport;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ public final class CoarseHeightBatchSamplers {
             return opencl;
         }
         String reason = OpenCLAvailability.disabledReason();
+        if (reason == null) reason = OpenCLWorldSupport.unsupportedReason();
         SamplingTelemetry.setBackend("CPU", "CPU", reason);
         if (FALLBACK_LOGGED.compareAndSet(false, true)) {
             LOGGER.info("粗高度采样使用 CPU{}", reason == null ? "" : ": " + reason);
@@ -51,7 +53,10 @@ public final class CoarseHeightBatchSamplers {
                 }
                 return null;
             }
-            if (request == null) {
+            // 先检查启动策略和设备偏好，避免在纯 CPU 模式编译密度图或复用已开的 GPU 通道。
+            OpenCLDevicePreference preference = OpenCLDevicePreference.valueOf(performance.openclDevicePreference());
+            if (request == null || preference == OpenCLDevicePreference.CPU
+                    || !OpenCLAvailability.isAvailable() || OpenCLWorldSupport.isUnsupported()) {
                 return null;
             }
             if (level == null || !net.minecraft.world.level.Level.OVERWORLD.equals(level.dimension())) {
@@ -86,9 +91,7 @@ public final class CoarseHeightBatchSamplers {
                         performance.openclValidateSamples(),
                         performance.openclMinSamples());
             }
-            return OpenCLCoarseHeightBatchSampler.tryCreate(
-                    level,
-                    OpenCLDevicePreference.valueOf(performance.openclDevicePreference()));
+            return OpenCLCoarseHeightBatchSampler.tryCreate(level, preference);
         } catch (Throwable t) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.info("OpenCL 粗采样入口失败，使用 CPU: {}", t.getMessage(), t);

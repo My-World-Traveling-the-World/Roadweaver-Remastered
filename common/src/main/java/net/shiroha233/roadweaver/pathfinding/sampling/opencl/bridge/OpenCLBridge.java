@@ -5,6 +5,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLDevicePrefere
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.opencl.CL;
 import org.lwjgl.opencl.CL10;
+import org.lwjgl.opencl.CL11;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -30,7 +31,7 @@ import java.util.concurrent.locks.LockSupport;
 public final class OpenCLBridge {
     private static final int CL_DEVICE_DOUBLE_FP_CONFIG = 0x1032;
     private static final Object INIT_LOCK = new Object();
-    private static boolean initialized;
+    private static volatile boolean initialized;
 
     private OpenCLBridge() {}
 
@@ -109,7 +110,11 @@ public final class OpenCLBridge {
                                                 boolean gpuOnly,
                                                 boolean requireFp64) {
         OpenCLDevicePreference safePreference = preference == null ? OpenCLDevicePreference.AUTO : preference;
-        long[] types = gpuOnly ? new long[]{CL10.CL_DEVICE_TYPE_GPU} : deviceTypes(safePreference);
+        String policy = System.getProperty("plaincraft.autotune.computePreference", "");
+        boolean managed = policy.equals("auto") || policy.equals("gpu");
+        // 整合包找不到合适显卡时直接交给道路的 Java CPU 实现，独立安装保留 OpenCL CPU 探测。
+        long[] types = gpuOnly || managed && safePreference != OpenCLDevicePreference.CPU
+                ? new long[]{CL10.CL_DEVICE_TYPE_GPU} : deviceTypes(safePreference);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer count = stack.mallocInt(1);
             int platformResult = CL10.clGetPlatformIDs((PointerBuffer) null, count);
@@ -122,6 +127,7 @@ public final class OpenCLBridge {
             }
 
             for (long type : types) {
+                GpuCandidate best = null;
                 for (int platformIndex = 0; platformIndex < platforms.capacity(); platformIndex++) {
                     long platform = platforms.get(platformIndex);
                     count.put(0, 0);
@@ -135,13 +141,47 @@ public final class OpenCLBridge {
                     }
                     for (int deviceIndex = 0; deviceIndex < devices.capacity(); deviceIndex++) {
                         long device = devices.get(deviceIndex);
-                        if (!requireFp64 || supportsFp64(device)) {
-                            return new DeviceSelection(platform, device, type);
-                        }
+                        if (requireFp64 && !supportsFp64(device)) continue;
+                        if (type != CL10.CL_DEVICE_TYPE_GPU) return new DeviceSelection(platform, device, type);
+                        long memory = infoLong(device, CL10.CL_DEVICE_GLOBAL_MEM_SIZE);
+                        boolean limited = unifiedMemory(device) || memory > 0 && memory <= (3L << 30)
+                                || managed && lowEndModel(device);
+                        var candidate = new GpuCandidate(platform, device, memory, limited);
+                        if (candidate.preferredOver(best, policy.equals("auto"))) best = candidate;
                     }
                 }
+                if (best != null) return new DeviceSelection(best.platform(), best.device(), type);
             }
             return null;
+        }
+    }
+
+    /** 双显卡机器的枚举顺序由驱动决定。优先可用独显，同档选择显存较大的设备。 */
+    record GpuCandidate(long platform, long device, long memory, boolean limited) {
+        boolean preferredOver(GpuCandidate other, boolean automatic) {
+            if (automatic && limited) return false;
+            if (other == null) return true;
+            if (limited != other.limited) return !limited;
+            return memory > other.memory;
+        }
+    }
+
+    private static boolean unifiedMemory(long device) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer value = stack.mallocInt(1);
+            return CL10.clGetDeviceInfo(device, CL11.CL_DEVICE_HOST_UNIFIED_MEMORY, value, null) == CL10.CL_SUCCESS
+                    && value.get(0) != 0;
+        }
+    }
+
+    /** 只在 AutoTune 已发布策略时使用它的型号表，兼容旧版和独立安装。 */
+    private static boolean lowEndModel(long device) {
+        String name = infoString((size, value) -> CL10.clGetDeviceInfo(device, CL10.CL_DEVICE_NAME, value, size));
+        try {
+            var policy = Class.forName("local.plaincraftautotune.HardwareCompatibility");
+            return Boolean.TRUE.equals(policy.getMethod("isLowEndGpu", String.class).invoke(null, name));
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return false;
         }
     }
 

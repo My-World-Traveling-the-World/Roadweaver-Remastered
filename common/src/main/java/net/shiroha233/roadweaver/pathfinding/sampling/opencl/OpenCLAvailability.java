@@ -18,10 +18,14 @@ public final class OpenCLAvailability {
     private OpenCLAvailability() {}
 
     public static boolean isAvailable() {
-        return DISABLED_REASON.get() == null;
+        return disabledReason() == null;
     }
 
     public static String disabledReason() {
+        // AutoTune 在启动时发布硬件策略。独立安装仍由道路自身配置决定。
+        if (!Boolean.parseBoolean(System.getProperty("plaincraft.autotune.openclAllowed", "true"))) {
+            return "启动策略已关闭 OpenCL";
+        }
         return DISABLED_REASON.get();
     }
 

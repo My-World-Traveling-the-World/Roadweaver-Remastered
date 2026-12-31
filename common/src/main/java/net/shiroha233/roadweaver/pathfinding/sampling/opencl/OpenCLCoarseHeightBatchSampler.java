@@ -71,7 +71,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) {
             return null;
         }
-        if (OpenCLWorldSupport.isUnsupported()) {
+        if (devicePreference == OpenCLDevicePreference.CPU
+                || !OpenCLAvailability.isAvailable() || OpenCLWorldSupport.isUnsupported()) {
             return null;
         }
         CachedCompileResult graph = compileInitialDensity(level);
@@ -184,8 +185,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         try {
             boolean fullValidation = shouldValidateSamples();
             int[] heights = sessionValidation.sample(fullValidation,
-                    () -> OpenCLWorldSupport.isUnsupported()
-                            ? sampleCpu(request) : sampleHeightsOpenCL(request), actual -> {
+                    () -> isAccelerated() ? sampleHeightsOpenCL(request) : sampleCpu(request), actual -> {
                     ValidationResult validation = fullValidation
                             ? validateFullRequest(request, actual)
                             : validateSessionSpotCheck(request, actual);
@@ -218,7 +218,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                     System.currentTimeMillis() - startedAt, runtime.deviceName(), null);
             return heights;
         } catch (Throwable t) {
-            TaskFailures.rethrowIfCancelledOrFatal(t);
+            if (!(t instanceof LinkageError)) TaskFailures.rethrowIfCancelledOrFatal(t);
             OpenCLAvailability.disable("OpenCL kernel 执行失败", t);
             SamplingTelemetry.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
             return sampleCpu(request);
@@ -247,6 +247,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             }
             int index = Math.floorMod(NEXT_COARSE_LANE.getAndIncrement(), COARSE_LANE_RUNTIMES.size());
             OpenCLRuntime selected = COARSE_LANE_RUNTIMES.get(index);
+            if (preference == OpenCLDevicePreference.GPU && !selected.deviceInfo().gpu()) return null;
             return selected.isUsable() ? selected : null;
         }
     }
@@ -331,23 +332,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         long requiredScratchBytes = payload.scratchBytes();
         long budget = coarseScratchBudgetBytes();
         if (budget > 0L && requiredScratchBytes > budget) {
-            // 单批 scratch 超过显存预算时本批走 CPU 兜底（结果完全一致，只是慢），
-            // 而不是向驱动申请一块过大的缓冲区。
-            //
-            // ⚠️ 0.8.342 修正（独立审计 A3 已实测证伪，见 RoadWeaver-0.8.340-0.8.341-独立审计报告.md）：
-            // 本闸门在**当前整合包参数下基本不触发**，近似形同虚设。原注释声称
-            // 「20 万样本的瓦片就要约 1 GiB，这正是吃满显存的根因」是**错误推论**：
-            //   - scratch = samples × nodes × 8，本包 nodes=677 → 约 5.3 KiB/样本；
-            //   - 但单批样本数有硬上限：tileSizeChunks=32 固定 → 每瓦片
-            //     expandedSamplesPerTile = 18769（真机日志实测），对应 scratch ≈ 96.9 MiB；
-            //   - 而闸门额度 ≈ 4096 MiB（第 2 层 min(8188×0.70, 4096)），是单批需求的 **42 倍**；
-            //   - 反解触发条件：需 free < 96.9/0.70 ≈ 138 MiB，即 8GB 卡上显存占用 **>98.3%**。
-            // 真正有用的条件只有把 pathGridStep 从 4 降到 1（需求 → 约 1533 MiB，占用 >73% 即触发），
-            // 或把 gpuBudgetHardCapMiB 压到 ~128。
-            //
-            // 保留理由：①对本包「step 调小」以及 nodes 更大的整合包是真实保险；
-            // ②若要在本包生效，应改为比较「单批实际申请量（scratch+heights+params）」
-            // 与「当前剩余空闲」，而不是拿总预算去比单批需求（两者量纲不一致，天然不触发）。
+            // 申请前只让超限批次走 CPU，避免一次过大的分配使后续小批次也永久停用设备。
             if (BUDGET_DIVERT_LOGGED.compareAndSet(false, true)) {
                 LOGGER.info("【粗采样所需显存超过预算，转用CPU；后续同类细节仅记调试日志】 " + "OpenCL coarse sampling diverted to CPU: batch scratch {} MiB exceeds GPU budget {} MiB "
                                 + "(samples={} nodes={}); further diversions are logged at debug level",
@@ -377,7 +362,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     }
 
     /**
-     * 本批允许占用的 GPU 显存上限（字节）；&lt;=0 表示不限制。
+     * 单块缓冲不能超过设备分配上限，即使剩余显存充足也要提前让本批回退。
      *
      * <p>走 {@link GpuMemoryProbe#configBudgetBytes(long)} —— 优先用 PDH 实时空闲显存
      * （总显存 - 全卡已用，含游戏本体），读不到时退化为「总显存 x 配置占比」，
@@ -386,12 +371,19 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private long coarseScratchBudgetBytes() {
         try {
             OpenCLBridge.DeviceInfo info = runtime.deviceInfo();
-            if (info == null || !info.gpu()) return 0L;
-            return GpuMemoryProbe.configBudgetBytes(info.globalMemoryBytes());
+            if (info == null) return 0L;
+            long budget = info.gpu() ? GpuMemoryProbe.configBudgetBytes(info.globalMemoryBytes()) : 0L;
+            return scratchLimitBytes(budget, info.maxAllocationBytes());
         } catch (Throwable ignored) {
             TaskFailures.rethrowIfCancelledOrFatal(ignored);
             return 0L;
         }
+    }
+
+    static long scratchLimitBytes(long budget, long maxAllocation) {
+        if (budget <= 0L) return maxAllocation;
+        if (maxAllocation <= 0L) return budget;
+        return Math.min(budget, maxAllocation);
     }
 
     private static long intBytes(int count) {

@@ -17,6 +17,7 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.KeyDispatchDataCodec;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -28,6 +29,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchRequest;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchSamplers;
 import net.shiroha233.roadweaver.pathfinding.sampling.CpuCoarseHeightBatchSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLWorldSupport;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,6 +62,43 @@ final class InitialCpuHeightCacheTest {
     void stop() {
         InitialGenManager.resetForServerStop();
         ConfigService.get().performance().setOpenclCoarseSamplingEnabled(gpu);
+    }
+
+    @Test
+    void startupPolicyAndRoadPreferencesBypassOpenClBeforeGraphCompilation() throws Exception {
+        var dimension = Level.class.getDeclaredField("dimension");
+        dimension.setAccessible(true);
+        dimension.set(level, Level.OVERWORLD);
+        var performance = ConfigService.get().performance();
+        String preference = performance.openclDevicePreference();
+        String property = "plaincraft.autotune.openclAllowed";
+        String previous = System.getProperty(property);
+        var request = tile(-1, 0, 4);
+        try {
+            System.setProperty(property, "false");
+            performance.setOpenclCoarseSamplingEnabled(true);
+            for (String device : List.of("GPU", "AUTO")) {
+                performance.setOpenclDevicePreference(device);
+                verify(request);
+            }
+            assertEquals("CPU", SamplingTelemetry.snapshot(true).backend());
+            assertEquals("启动策略已关闭 OpenCL", SamplingTelemetry.snapshot(true).fallbackReason());
+            System.setProperty(property, "true");
+            performance.setOpenclDevicePreference("CPU");
+            verify(request);
+            performance.setOpenclCoarseSamplingEnabled(false);
+            performance.setOpenclDevicePreference("GPU");
+            verify(request);
+            // 测试密度函数无法编译为 OpenCL 图。任何一次误入都会把主世界标为不支持。
+            assertFalse(OpenCLWorldSupport.isUnsupported());
+            assertEquals(request.sampleCount(), density.evaluations.sum());
+            assertEquals(4L * request.sampleCount(), SamplingTelemetry.snapshot(true).samplesDone());
+        } finally {
+            performance.setOpenclDevicePreference(preference);
+            if (previous == null) System.clearProperty(property);
+            else System.setProperty(property, previous);
+            OpenCLWorldSupport.clear();
+        }
     }
 
     @Test

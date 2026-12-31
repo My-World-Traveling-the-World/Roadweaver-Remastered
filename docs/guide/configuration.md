@@ -261,12 +261,12 @@
 | `threadDutyCycle` | Int | `50` | `1..100` % | 高级 | 工作线程占空比。 |
 | `idleGenerationEnabled` | Boolean | `false` | — | 高级 | 允许后台空闲主动领取常规待建边（开局预热和手绘施工独立调度）。 |
 | `idleThreadDutyCycle` | Int | `20` | `1..100` % | 高级 | 空闲生成线程占空比。 |
-| `openclCoarseSamplingEnabled` | Boolean | `true` | — | 高级 | 启用 OpenCL GPU 粗地形批量采样（精确采样固定使用 CPU）。 |
-| `openclDevicePreference` | String | `"AUTO"` | `AUTO` / `GPU` / `CPU` | 专家 | OpenCL 设备偏好。 |
+| `openclCoarseSamplingEnabled` | Boolean | `true` | — | 高级 | 允许粗高度批次使用 OpenCL。关闭时直接用 Java CPU。精确采样固定使用 CPU。 |
+| `openclDevicePreference` | String | `"AUTO"` | `AUTO` / `GPU` / `CPU` | 专家 | `AUTO` 优先查找支持双精度的 GPU，独立安装时还可尝试 OpenCL CPU。`GPU` 只尝试 GPU。`CPU` 直接使用 Java 采样器。 |
 | `openclMinSamples` | Int | `1024` | `0..1100000` 样本 | 专家 | 低于此样本量时直接走 CPU，避免 GPU 调度开销得不偿失。 |
 | `openclValidateSamples` | Boolean | `false` | — | 专家 | 开启后逐点比对 GPU 与 CPU 采样结果（仅排查问题时使用，极慢）。 |
 | `openclCoarseGpuConcurrencyCap` | Int | `0` | `0..16` | 专家 | GPU 粗采样并发上限（`0` 交运行策略决定）。 |
-| `runtimeCoarseUseCpuInGameplay` | Boolean | `true` | — | 高级 | 游玩期粗采样切回 CPU，避免与游戏渲染争抢显卡资源。 |
+| `runtimeCoarseUseCpuInGameplay` | Boolean | `true` | — | 高级 | 普通游玩时出现前台压力就切回 CPU 粗采样，为游戏渲染让路。 |
 | `runtimeCoarseMaxThreads` | Int | `2` | `0..16` 线程 | 高级 | 游玩期粗采样最大线程数。 |
 | `runtimeCoarseMinThreads` | Int | `1` | `1..16` 线程 | 高级 | 游玩期粗采样最小保留线程数。 |
 | `runtimeCoarseGpuMinIntervalMs` | Int | `1500` | `0..60000` ms | 专家 | 游玩期两次 GPU 粗采样最小间隔。 |
@@ -278,6 +278,8 @@
 | `runtimeRoadCompletionMinIntervalMs` | Int | `1500` | `0..60000` ms | 专家 | 两次触发道路完成回调的最小间隔。 |
 | `gpuBudgetFreeFraction` | Double | `0.70` | `0.01..1.0` | 专家 | OpenCL 允许使用的空闲显存比例。 |
 | `gpuBudgetHardCapMiB` | Int | `4096` | `0..65536` MiB | 专家 | OpenCL 显存预算硬上限。 |
+
+PlainCraft AutoTune 的 CPU 模式或 JVM 参数 `-Dplaincraft.autotune.openclAllowed=false` 会让道路直接使用 Java CPU，包括开局和 Chunky 预热。允许加速时，道路按上表设置选设备，多显卡优先独显。AutoTune 自动模式会跳过共享内存、已知容量不超过 3 GiB 或型号受限的显卡。显卡优先模式允许尝试这些设备。找不到匹配显卡、运行库加载失败或内核执行失败时，本轮世界切回 Java CPU，重新打开世界后再检测。
 
 ---
 

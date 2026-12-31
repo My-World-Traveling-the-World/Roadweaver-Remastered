@@ -39,10 +39,18 @@ RoadWeaver Remastered 针对主世界“开局等待”、“游玩期卡顿”�
 - **精确地形采样**：**固定在 CPU 运行**，保证与原版 `NoiseChunk`、含水层及方块级高度逻辑 100% 一致，不提供不可靠的 GPU 开关。
 
 ### 安全守卫与自动回退
+
+道路独立管理 OpenCL 设备。与 C2ME 合装时，密度图编译器可通过 `getFallback()` 读取 C2ME DFC 编译前的密度函数。道路切换到 CPU 时，C2ME 继续使用自己的区块生成调度。
+
+`CoarseHeightBatchSamplers` 在编译密度图之前检查 `plaincraft.autotune.openclAllowed`、道路开关和设备偏好。启动策略为 `false`、道路开关关闭或设备选 `CPU` 时，直接创建 `CpuCoarseHeightBatchSampler`。缺省启动策略允许道路独立选设备。
+
+`OpenCLBridge` 枚举各平台支持双精度的显卡，优先选择独显，同档选择显存较大者。AutoTune 发布 `plaincraft.autotune.computePreference=auto` 时，逐设备检查共享内存、显存容量和 AutoTune 型号表，排除受限设备。`gpu` 允许尝试受限显卡。两种模式找不到合适显卡都交给 Java CPU。独立安装时，`AUTO` 保留对 OpenCL CPU 的支持。
+
 1. **样本门槛**：批次样本数小于 `openclMinSamples`（默认 `1024`）时直接走 CPU。
 2. **显存预算与 Lane 并发**：读取设备空闲显存并受 `gpuBudgetFreeFraction`（`0.70`）与 `gpuBudgetHardCapMiB`（`4096 MiB`）双重约束；计算并行 lane 数时采用四舍五入边界修正（修复 `8188 MiB` 等略低于整 GiB 时的并行度腰斩问题）。
-3. **游玩期防卡顿切换**：`runtimeCoarseUseCpuInGameplay` 默认开启，游玩期粗采样默认走 CPU；同时打开道路地图（`pauseCoarseGpuWhileMapOpen`）或任意 GUI（`pauseCoarseGpuWhileGuiOpen`）时立即暂停 GPU 粗采样，将显存与 GPU 时间让给渲染。
-4. **单批超预算/失败回退**：任一设备不可用、内核编译不支持或单批 scratch 超预算时，自动平滑回退到 `CpuCoarseHeightBatchSampler`，不阻塞寻路流程。
+3. **游玩期让路**。`runtimeCoarseUseCpuInGameplay` 默认开启，普通游玩时出现前台压力就用 CPU 粗采样。`pauseCoarseGpuWhileMapOpen` 和 `pauseCoarseGpuWhileGuiOpen` 分别控制地图和其他界面打开时的 GPU 暂停。
+4. **单批回退**。工作缓冲区超出显存预算或设备单次分配上限时，当前批次交给 Java CPU，后续小批次仍可使用设备。
+5. **本轮世界回退**。设备枚举找不到匹配的 FP64 设备、加载原生库失败、内核编译或执行失败、采样校验不一致时，后续瓦片走 Java CPU。开局预热的失败记录保留到游玩阶段，在下次 `SERVER_STARTING` 时清除。任务取消和线程中断继续向上传递。
 
 ---
 

@@ -41,6 +41,10 @@ public final class CacheManager {
     /** 预热前跨周目清理；预热获得的同周目区块计划要留到施工。 */
     public static void onServerStarting() {
         RoadWorldgenPlanCache.clearAll();
+        // prepareLevels 中的开局预热早于 SERVER_STARTED。保留本轮设备失败和校验结论至停服。
+        OpenCLAvailability.reset();
+        OpenCLCoarseHeightBatchSampler.clearProgramCache();
+        OpenCLWorldSupport.clear();
     }
 
     /**
@@ -51,9 +55,6 @@ public final class CacheManager {
         BridgeTemplateStructureRegistry.clearCache();
         TerrainSamplingStats.reset();
         AccurateSamplingStats.reset();
-        OpenCLAvailability.reset();
-        OpenCLCoarseHeightBatchSampler.clearProgramCache();
-        OpenCLWorldSupport.clear();
         TerrainSamplingSessions.clearAll();
 
         RoadTunnelBuilder.clearAll();
