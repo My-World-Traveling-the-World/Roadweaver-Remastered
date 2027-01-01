@@ -85,7 +85,7 @@ final class ProtectedGapHeightContinuityTest {
     }
 
     @Test
-    void laterGapAtBridgeHeadRollsBackAnEarlierRamp() {
+    void lockedBridgeHeadKeepsItsOwnHeightWithoutRollingBackAnIndependentRamp() {
         var base = gapRoad(80, 64, 68, 12, 14);
         var stations = base.roadSegmentList();
         var heights = new ArrayList<>(base.targetY());
@@ -97,11 +97,61 @@ final class ProtectedGapHeightContinuityTest {
         assertEquals(64, repaired.targetY().get(15));
         assertEquals(68, repaired.targetY().get(51));
 
-        // 第二个缺口高侧与桥头共站，整批回退也要撤销第一个缺口的接坡。
+        // 第二个缺口高侧与桥头共站，保留桥面和接近段原有的高度。
         var spans = new ArrayList<>(gaps);
         spans.add(new RoadSpan(stations.get(51).middlePos(), stations.get(55).middlePos(), SpanType.BRIDGE));
         var locked = new RoadData(4, 1, List.of(), List.of(), stations, spans, heights, 1L, 2L);
-        assertSame(locked, FinalRoadStructureValidator.smoothProtectedGapApproaches(locked));
+        var partial = FinalRoadStructureValidator.smoothProtectedGapApproaches(locked);
+        assertEquals(64, partial.targetY().get(15));
+        assertEquals(locked.targetY().subList(40, 80), partial.targetY().subList(40, 80));
+        assertEquals(locked.spans(), partial.spans());
+        assertTrue(RoadDataValidator.validateFinalRoad(partial).valid());
+        var reversed = new RoadData(4, 1, List.of(), List.of(), stations, spans.reversed(), heights, 1L, 2L);
+        assertEquals(partial.targetY(), FinalRoadStructureValidator.smoothProtectedGapApproaches(reversed).targetY());
+    }
+
+    @Test
+    void fixedLowEndpointAlreadyAtSeatAllowsTheOppositeSideToDescend() {
+        var road = gapRoad(40, 64, 70, 1, 3);
+        var result = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
+        assertEquals(64, result.targetY().getFirst());
+        assertEquals(64, result.targetY().get(4));
+        assertEquals(70, result.targetY().getLast());
+        assertEquals(0, ordinarySteps(result.targetY(), 1, 3));
+        assertTrue(RoadDataValidator.validateFinalRoad(result).valid());
+    }
+
+    @Test
+    void descendingFromTheLeftStopsBeforeAFixedStation() {
+        var road = gapRoad(40, 70, 64, 18, 19);
+        var result = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
+        assertEquals(64, result.targetY().get(17));
+        assertEquals(65, result.targetY().get(16));
+        assertEquals(70, result.targetY().get(11));
+        assertEquals(0, ordinarySteps(result.targetY(), 18, 19));
+        var stations = road.roadSegmentList();
+        var spans = List.of(road.spans().getFirst(),
+                new RoadSpan(stations.get(9).middlePos(), stations.get(14).middlePos(), SpanType.BRIDGE));
+        var blocked = new RoadData(4, 1, List.of(), List.of(), stations, spans, road.targetY(), 1L, 2L);
+        assertSame(blocked, FinalRoadStructureValidator.smoothProtectedGapApproaches(blocked));
+    }
+
+    @Test
+    void contiguousReasonsShareTheSamePhysicalGapAndKeepTheirSeparateSpans() {
+        var base = gapRoad(48, 64, 70, 11, 14);
+        var stations = base.roadSegmentList();
+        var spans = List.of(new RoadSpan(stations.get(12).middlePos(), stations.get(11).middlePos(),
+                        SpanType.PROTECTED_GAP, "building"),
+                new RoadSpan(stations.get(13).middlePos(), stations.get(14).middlePos(),
+                        SpanType.PROTECTED_GAP, "sanctuary"));
+        var heights = new ArrayList<>(base.targetY());
+        heights.set(13, 69);
+        heights.set(14, 69);
+        var road = new RoadData(4, 1, List.of(), List.of(), stations, spans, heights, 1L, 2L);
+        var result = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
+        assertEquals(result.targetY().get(10), result.targetY().get(15));
+        assertEquals(spans, result.spans());
+        assertEquals(0, ordinarySteps(result.targetY(), 11, 14));
     }
 
     @Test

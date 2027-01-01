@@ -5,7 +5,7 @@
 
 沿路寻村与遗迹，过桥渡河，穿隧翻山；集成 BAND 测地寻路、OpenCL GPU 粗采样与三维手绘路网编辑。
 
-![Version](https://img.shields.io/badge/Version-2.3.1--1.21.1--plaincraft--direct--core.0.9.322-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-2.3.1--1.21.1--plaincraft--direct--core.0.9.323-blue?style=flat-square)
 ![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-brightgreen?style=flat-square)
 ![Fabric](https://img.shields.io/badge/Fabric-%3E%3D0.16.10-beige?style=flat-square)
 ![Java](https://img.shields.io/badge/Java-21-orange?style=flat-square)

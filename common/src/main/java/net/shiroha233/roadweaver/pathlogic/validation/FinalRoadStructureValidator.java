@@ -438,61 +438,37 @@ public final class FinalRoadStructureValidator {
         };
     }
 
-    /** 依跨度顺序接坡。所有缺口共用一份试算剖面，任一缺口仍有断层时整批回退。 */
+    /** 按站序逐处接坡。相连的保护跨度共用两缘，原始停铺原因保存在各自跨度中。 */
     static RoadData smoothProtectedGapApproaches(RoadData road) {
         if (road == null || road.roadSegmentList().size() < 3
                 || road.targetY().size() != road.roadSegmentList().size() || !road.hasProtectedGap()) return road;
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         int n = segments.size();
         var indices = RoadSpanStationIndex.firstMatch(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
-        var ranges = protectedGapRanges(road, indices);
-        if (ranges.isEmpty()) return road;
-        int[] profile = new int[n];
-        for (int i = 0; i < n; i++) profile[i] = road.targetY().get(i);
-        boolean[] gapMask = new boolean[n];
-        for (var gap : ranges) Arrays.fill(gapMask, gap.from(), gap.to() + 1, true);
-        boolean[] frozen = fixedApproachStations(road, indices);
-        int stepsBefore = ordinaryHeightSteps(profile, gapMask, 0, n - 1);
-        int affectedStart = n;
-        int affectedEnd = -1;
-        for (var gap : ranges) {
-            var window = lowerGapApproaches(gap, profile, frozen, gapMask);
-            if (window == null) continue;
-            affectedStart = Math.min(affectedStart, window.from());
-            affectedEnd = Math.max(affectedEnd, window.to());
-        }
-        if (affectedEnd < 0) return road;
-
-        // 统计所有改动窗口之间的普通站和外侧邻边，避免在窗口交界处留下断层。
-        int stepsAfter = ordinaryHeightSteps(profile, gapMask, affectedStart - 1, affectedEnd + 1);
-        if (stepsAfter != 0 || !gapEdgesConnected(ranges, profile)) {
-            LOGGER.warn("【坡道窗口不足以消除全部缺口高差，保留原纵断面】 " + "RoadWeaver protected-gap smoothing could not flatten every gap "
-                            + "(descent does not fit the ramp window); keeping the original profile "
-                            + "heightSteps={} -> affectedSteps={}",
-                    stepsBefore, stepsAfter);
-            return road;
-        }
-        List<Integer> newTargetY = new ArrayList<>(n);
-        for (int value : profile) newTargetY.add(value);
-        LOGGER.info("【保护缺口接近段平滑结果】 " + "RoadWeaver protected-gap approaches smoothed gaps={} heightSteps={} -> {}",
-                ranges.size(), stepsBefore, stepsAfter);
-        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                segments, road.spans(), newTargetY,
-                road.ownerA2dKey(), road.ownerB2dKey());
-    }
-
-    /** 首尾均包含在内，接坡窗口可延伸至道路端点之外。 */
-    private record StationRange(int from, int to) {}
-
-    private static List<StationRange> protectedGapRanges(RoadData road, RoadSpanStationIndex indices) {
-        List<StationRange> ranges = new ArrayList<>();
+        var gaps = new BitSet(n);
         for (RoadSpan span : road.spans()) {
             if (span.type() != SpanType.PROTECTED_GAP) continue;
             Integer start = indices.find(span.start());
             Integer end = indices.find(span.end());
-            if (start != null && end != null) ranges.add(new StationRange(Math.min(start, end), Math.max(start, end)));
+            if (start != null && end != null) gaps.set(Math.min(start, end), Math.max(start, end) + 1);
         }
-        return ranges;
+        if (gaps.isEmpty()) return road;
+        int[] profile = new int[n];
+        for (int i = 0; i < n; i++) profile[i] = road.targetY().get(i);
+        boolean[] frozen = fixedApproachStations(road, indices);
+        int repaired = 0;
+        for (int start = gaps.nextSetBit(0); start >= 0; ) {
+            int right = gaps.nextClearBit(start);
+            if (lowerGapApproach(start - 1, right, profile, frozen, gaps)) repaired++;
+            start = gaps.nextSetBit(right);
+        }
+        if (repaired == 0) return road;
+        List<Integer> newTargetY = new ArrayList<>(n);
+        for (int value : profile) newTargetY.add(value);
+        LOGGER.info("【保护缺口接近段平滑结果】 RoadWeaver protected-gap approaches smoothed gaps={}", repaired);
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                segments, road.spans(), newTargetY,
+                road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /** 端点、桥涵、隧道、借道和路口都已有工程高度，降坡时保留这些站。 */
@@ -510,56 +486,31 @@ public final class FinalRoadStructureValidator {
         return frozen;
     }
 
-    /** 缺口与两缘先对齐到低侧，返回两侧接坡的检查范围。固定站与座面冲突时跳过本次试算。 */
-    private static StationRange lowerGapApproaches(StationRange gap, int[] profile, boolean[] frozen, boolean[] gapMask) {
-        int left = gap.from() - 1;
-        int right = gap.to() + 1;
-        if (left < 0 || right >= profile.length || frozen[left] || frozen[right]) return null;
+    /** 从高侧向外找原路接点，找到可接的一格坡后再落笔。低侧已在目标高度，允许它是固定站。 */
+    private static boolean lowerGapApproach(int left, int right, int[] profile, boolean[] frozen, BitSet gaps) {
+        if (left < 0 || right >= profile.length) return false;
         int seat = Math.min(profile[left], profile[right]);
-        int descent = Math.max(profile[left], profile[right]) - seat;
-        if (descent <= 1) return null;
-        for (int i = gap.from(); i <= gap.to(); i++) {
-            if (frozen[i] && profile[i] != seat) return null;
+        int high = profile[left] > profile[right] ? left : right;
+        int descent = profile[high] - seat;
+        if (descent <= 1) return false;
+        for (int i = left; i <= right; i++) {
+            if (frozen[i] && profile[i] != seat) return false;
         }
-        Arrays.fill(profile, left, right + 1, seat);
+        int direction = high == right ? 1 : -1;
         int window = Math.max(8, Math.min(48, descent + 2));
-        rampOntoSeat(profile, left - window, left, frozen, gapMask);
-        rampOntoSeat(profile, right, right + window, frozen, gapMask);
-        return new StationRange(left - window, right + window);
-    }
-
-    private static boolean gapEdgesConnected(List<StationRange> ranges, int[] profile) {
-        for (var gap : ranges) {
-            int left = gap.from() - 1;
-            int right = gap.to() + 1;
-            if (left >= 0 && right < profile.length && Math.abs(profile[left] - profile[right]) > 1) return false;
+        for (int distance = 1; distance <= window + 1; distance++) {
+            int index = high + direction * distance;
+            if (index < 0 || index >= profile.length || gaps.get(index)) return false;
+            if (profile[index] > seat + distance) {
+                if (frozen[index]) return false;
+                continue;
+            }
+            if (profile[index] < seat + distance - 2) return false;
+            Arrays.fill(profile, left, right + 1, seat);
+            for (int step = 1; step < distance; step++) profile[high + direction * step] = seat + step;
+            return true;
         }
-        return true;
-    }
-
-    /** 双向压低普通站，把相邻高差限制在一格。扫坡跳过其他缺口和固定站。 */
-    private static void rampOntoSeat(int[] profile, int from, int to, boolean[] frozen, boolean[] gapMask) {
-        int start = Math.max(0, from);
-        int end = Math.min(profile.length - 1, to);
-        for (int i = end - 1; i >= start; i--) {
-            if (frozen[i] || gapMask[i]) continue;
-            profile[i] = Math.min(profile[i], profile[i + 1] + 1);
-        }
-        for (int i = start + 1; i <= end; i++) {
-            if (frozen[i] || gapMask[i]) continue;
-            profile[i] = Math.min(profile[i], profile[i - 1] + 1);
-        }
-    }
-
-    /** 接坡窗口要求普通邻站高差至多一格，缺口相邻边另按两缘高度检查。 */
-    private static int ordinaryHeightSteps(int[] profile, boolean[] gapMask, int from, int to) {
-        int steps = 0;
-        int start = Math.max(1, from);
-        int end = Math.min(profile.length - 1, to);
-        for (int i = start; i <= end; i++) {
-            if (Math.abs(profile[i] - profile[i - 1]) > 1 && !gapMask[i] && !gapMask[i - 1]) steps++;
-        }
-        return steps;
+        return false;
     }
 
     private static RoadData withProtectedGaps(RoadData road, BitSet additions, BitSet sanctuaryHits) {
