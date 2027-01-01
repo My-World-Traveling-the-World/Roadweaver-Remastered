@@ -111,4 +111,16 @@ public final class TunnelConstructionFootprint {
             visitStationColumns(station, false, visitor);
         }
     }
+
+    /** 区块占地位图按 XZ 自行去重，直接交付原始列。仅在路内存在洞身或洞内路口时建立索引。 */
+    public static void visitIndexedConstructionColumns(RoadData road, Consumer<BlockPos> visitor) {
+        if (road.spans().stream().noneMatch(
+                span -> span.type() == SpanType.TUNNEL || span.type() == SpanType.TUNNEL_JUNCTION)) return;
+        var footprint = of(road);
+        var tunnel = footprint.tunnel;
+        for (int station = tunnel.nextSetBit(0); station >= 0; station = tunnel.nextSetBit(station + 1)) {
+            var section = footprint.section(station, false);
+            if (section != null) visitRawColumns(section, visitor);
+        }
+    }
 }

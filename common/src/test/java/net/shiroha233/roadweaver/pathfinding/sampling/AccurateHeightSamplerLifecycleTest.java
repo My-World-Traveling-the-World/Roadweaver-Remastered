@@ -81,6 +81,15 @@ final class AccurateHeightSamplerLifecycleTest {
     }
 
     @Test
+    void directClaimCancellationStillStopsTheWaiter() {
+        var claim = new CompletableFuture<Integer>();
+        var claims = new ConcurrentHashMap<>(Map.of(7L, claim));
+        assertTrue(claim.cancel(false));
+        assertThrows(CancellationException.class, () ->
+                SamplerStatics.joinWaiting(Map.of(7L, claim), claims, 3_000, (key, value) -> fail()));
+    }
+
+    @Test
     void expiredWaitStillReceivesReadyResultsAndKeepsTheNewOwner() {
         var waiting = new LinkedHashMap<Long, CompletableFuture<Integer>>();
         waiting.put(1L, new CompletableFuture<>());

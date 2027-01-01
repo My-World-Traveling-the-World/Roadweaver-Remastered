@@ -4,6 +4,6 @@ package net.shiroha233.roadweaver.util;
 public final class RoadPlanningTimeoutException extends RoadInputUnavailableException {
     public RoadPlanningTimeoutException(String message) {
         super(message);
-        RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+        RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);
     }
 }

@@ -255,7 +255,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend, CorridorPlanning
         var provider = WorldDataProvider.getInstance();
         registerConnectionEndpoints(level, provider, planned);
         if (!ensurePlanned(level, provider, planned)) return;
-        if (generateImmediately && ConfigService.get().roadAppearance().roadsEnabled()) {
+        if (generateImmediately && RoadGenerationService.runtimeGenerationEnabled(level)) {
             generateConnection(level, provider, planned);
         }
     }
@@ -341,7 +341,12 @@ public final class ApiBackendImpl implements RoadWeaverBackend, CorridorPlanning
             }
             return;
         }
-        provider.setStructureConnections(level, latest);
+        if (result.missingInput() && !result.success()) {
+            if (StructureFileStorage.updateStructureConnectionResult(
+                    level, active, finished, true, ConnectionStatus.GENERATING) == null) return;
+        } else {
+            provider.setStructureConnections(level, latest);
+        }
         RoadShardStorage.acceptJunction(level, result.road());
         if (PlanningUtils.sameEdge(active, finished)) MapPatchService.publishConnection(level, finished);
         else MapPatchService.publishConnectionReplacement(level, active, finished);

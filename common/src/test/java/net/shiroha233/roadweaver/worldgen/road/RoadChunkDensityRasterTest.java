@@ -27,6 +27,30 @@ final class RoadChunkDensityRasterTest {
     }
 
     @Test
+    void emptyTerrainRetainsOnlyItsOwnOccupancy() {
+        boolean[] occupied = new boolean[256];
+        occupied[19] = true;
+        var bridge = RoadDensityStamp.empty(CHUNK, 6, occupied);
+        occupied[19] = false;
+        var empty = RoadDensityStamp.empty(CHUNK, 6);
+        assertTrue(bridge.isOccupied(3, 1));
+        assertFalse(empty.isOccupied(3, 1));
+        assertEquals(Integer.MIN_VALUE, bridge.targetY(3, 1));
+        assertEquals(0.0D, bridge.density(-13, 65, -15));
+        assertTrue(bridge.isEmpty());
+    }
+
+    @Test
+    void sharedDepthWeightsMatchThePreviousCompilerForAllClearances() {
+        var roads = List.of(road(1, 4, -14, -8, 1, 0, 12, 64, 0, null));
+        for (int clearance = 0; clearance <= 16; clearance++) {
+            var original = FrozenRoadChunkPlanCompiler.compile(CHUNK, roads, false, clearance, 1).densityStamp();
+            var current = RoadChunkPlanCompiler.compile(CHUNK, roads, false, clearance, 1).densityStamp();
+            for (int y = 55; y <= 81; y++) assertEquals(original.density(-8, y, -8), current.density(-8, y, -8));
+        }
+    }
+
+    @Test
     void diagonalFromOutsideChunkPreservesItsBankAndInterpolatedHeight() {
         // 起点在区块外，因此用站点而非扩大后的整段包围盒裁剪会漏掉左上角。
         RoadData slope = road(1, 4, -18, -18, 1, 1, 21, 62, 1, null);

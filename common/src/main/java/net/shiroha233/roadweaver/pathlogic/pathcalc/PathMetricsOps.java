@@ -461,9 +461,7 @@ public final class PathMetricsOps {
                     List.of(planningConnection),
                     pathCfg));
         } catch (RuntimeException failure) {
-            TaskFailures.rethrowIfCancelledOrFatal(failure);
-            RoadPathCalculator.LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
-                    ownerConnection.from(), ownerConnection.to(), dGrid, failure);
+            recordDirectPlanningFailure(ownerConnection, dGrid, failure);
             return null;
         }
         List<BlockPos> rawPath = planned.paths().get(planningConnection);
@@ -482,6 +480,20 @@ public final class PathMetricsOps {
             return null;
         }
         return rawPath;
+    }
+
+    /** 缺稿重搜沿用原连接预算。该路耗尽时限可结案，其它取消仍须终止所属任务。 */
+    public static void recordDirectPlanningFailure(StructureConnection connection, int step,
+                                                   RuntimeException failure) {
+        if (TaskFailures.unwrap(failure) instanceof RoadTerrainPlanningPort.CoarsePathTimeout timeout) {
+            timeout.recordDirectTimeout();
+            RoadPathCalculator.LOGGER.warn("【直连粗搜超时】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=timeout reason={}",
+                    connection.from(), connection.to(), step, timeout.getMessage());
+            return;
+        }
+        TaskFailures.rethrowIfCancelledOrFatal(failure);
+        RoadPathCalculator.LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
+                connection.from(), connection.to(), step, failure);
     }
 
     public static DirectRouteConnections directRouteConnections(BlockPos startIn, BlockPos endIn) {

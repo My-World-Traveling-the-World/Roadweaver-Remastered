@@ -2,9 +2,15 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import it.unimi.dsi.fastutil.longs.LongSets;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -92,6 +98,7 @@ class PlanningSnapshotActivationTest {
         var initial = net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole.INITIAL;
         try {
             field.setBoolean(null, true);
+            assertEquals(TaskRole.SNAPSHOT, PreparedStartResolver.resolutionRole(TaskRole.SNAPSHOT));
             assertEquals(initial, PreparedStartResolver.resolutionRole(null));
             assertEquals(initial, PreparedStartResolver.resolutionRole(structure),
                     "开局补扫和不回写主进度的走廊仍使用开局解析窗口");
@@ -102,6 +109,49 @@ class PlanningSnapshotActivationTest {
                     "显式调度角色仍由调用批次保留，实际许可另按当前会话核对");
         } finally {
             field.setBoolean(null, previous);
+        }
+    }
+
+    @Test
+    void allRouteWorkersCanWaitForCorridorAndEndpointRefreshTogether() throws Exception {
+        var active = InitialGenManager.class.getDeclaredField("active");
+        var workers = InitialGenManager.class.getDeclaredField("roadGenerationWorkersActive");
+        active.setAccessible(true);
+        workers.setAccessible(true);
+        boolean previousActive = active.getBoolean(null);
+        boolean previousWorkers = workers.getBoolean(null);
+        boolean stopping = RoadLifecycle.isStopping();
+        var queue = new CorridorSnapshotQueue();
+        try {
+            RoadLifecycle.beginStarting();
+            active.setBoolean(null, true);
+            workers.setBoolean(null, true);
+            for (int capacity : List.of(1, 12, 24)) {
+                ThreadPoolManager.resizeInitialPool(capacity);
+                var started = new CountDownLatch(capacity);
+                var parents = new ArrayList<Future<?>>();
+                for (int i = 0; i < capacity; i++) {
+                    parents.add(ThreadPoolManager.submit(TaskRole.INITIAL, () -> {
+                        started.countDown();
+                        assertTrue(started.await(5, TimeUnit.SECONDS));
+                        var role = PreparedStartResolver.resolutionRole(TaskRole.SNAPSHOT);
+                        var corridor = queue.submit(() -> ThreadPoolManager.runAsync(role,
+                                () -> assertEquals(TaskRole.SNAPSHOT, ThreadPoolManager.currentTaskRole())));
+                        corridor.get(5, TimeUnit.SECONDS);
+                        var endpoint = ThreadPoolManager.supplyAsync(PreparedStartResolver.resolutionRole(null),
+                                ThreadPoolManager::currentTaskRole);
+                        assertEquals(TaskRole.SNAPSHOT, endpoint.get(5, TimeUnit.SECONDS));
+                        return null;
+                    }));
+                }
+                for (var parent : parents) parent.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            queue.cancelAll();
+            ThreadPoolManager.onServerStopping();
+            workers.setBoolean(null, previousWorkers);
+            active.setBoolean(null, previousActive);
+            if (stopping) RoadLifecycle.beginStopping();
         }
     }
 

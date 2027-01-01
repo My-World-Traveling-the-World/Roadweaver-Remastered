@@ -1,6 +1,10 @@
 /* 文件职责：保存道路聚合根及其区块倒排索引的不可变、线程安全快照。 */
 package net.shiroha233.roadweaver.persistence.chunk;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.longs.LongSets;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
@@ -20,7 +24,8 @@ public final class RoadSnapshot {
     private static final RoadSnapshot EMPTY = new RoadSnapshot(new LinkedHashMap<>());
 
     private final Map<Long, Entry> entries;
-    private final Map<Long, long[]> chunkReferences;
+    private final Long2ObjectLinkedOpenHashMap<long[]> chunkReferences;
+    private final Map<Long, long[]> readOnlyReferences;
 
     private RoadSnapshot(LinkedHashMap<Long, Entry> source) {
         this(source, null, Set.of());
@@ -31,7 +36,7 @@ public final class RoadSnapshot {
         this.entries = Collections.unmodifiableMap(copiedEntries);
 
         if (previous != null) {
-            var chunks = new LinkedHashMap<>(previous.chunkReferences);
+            var chunks = new Long2ObjectLinkedOpenHashMap<>(previous.chunkReferences);
             var updated = new ArrayList<Entry>();
             for (var entry : copiedEntries.entrySet()) {
                 if (previous.entries.get(entry.getKey()) != entry.getValue()) updated.add(entry.getValue());
@@ -55,21 +60,28 @@ public final class RoadSnapshot {
                 if (frozen.length == 0) chunks.remove(chunk);
                 else chunks.put(chunk, frozen);
             }
-            this.chunkReferences = Collections.unmodifiableMap(chunks);
+            this.chunkReferences = chunks;
+            this.readOnlyReferences = Collections.unmodifiableMap(chunks);
             return;
         }
 
-        LinkedHashMap<Long, LongArrayBuilder> mutableChunks = new LinkedHashMap<>();
+        var mutableChunks = new Long2ObjectLinkedOpenHashMap<LongArrayBuilder>();
         for (Entry entry : copiedEntries.values()) {
             for (long chunkKey : entry.footprint().chunkKeys()) {
-                mutableChunks.computeIfAbsent(chunkKey, ignored -> new LongArrayBuilder()).add(entry.fingerprint());
+                var references = mutableChunks.get(chunkKey);
+                if (references == null) {
+                    references = new LongArrayBuilder();
+                    mutableChunks.put(chunkKey, references);
+                }
+                references.add(entry.fingerprint());
             }
         }
-        LinkedHashMap<Long, long[]> frozenChunks = new LinkedHashMap<>(mutableChunks.size());
-        for (Map.Entry<Long, LongArrayBuilder> entry : mutableChunks.entrySet()) {
-            frozenChunks.put(entry.getKey(), entry.getValue().toArray());
+        var frozenChunks = new Long2ObjectLinkedOpenHashMap<long[]>(mutableChunks.size());
+        for (var entry : mutableChunks.long2ObjectEntrySet()) {
+            frozenChunks.put(entry.getLongKey(), entry.getValue().toArray());
         }
-        this.chunkReferences = Collections.unmodifiableMap(frozenChunks);
+        this.chunkReferences = frozenChunks;
+        this.readOnlyReferences = Collections.unmodifiableMap(frozenChunks);
     }
 
     public static RoadSnapshot empty() {
@@ -172,17 +184,17 @@ public final class RoadSnapshot {
 
         // 单块引用在创建快照时已按全网顺序写入。跨块只命中一条路时也无需再扫描整张表。
         if (firstChunkX == lastChunkX && firstChunkZ == lastChunkZ) return queryChunk(firstChunkX, firstChunkZ);
-        Set<Long> candidateFingerprints = candidateFingerprints(
+        LongSet candidateFingerprints = candidateFingerprints(
                 firstChunkX, firstChunkZ, lastChunkX, lastChunkZ);
         if (candidateFingerprints.isEmpty()) return List.of();
         if (candidateFingerprints.size() == 1) {
-            Entry only = entries.get(candidateFingerprints.iterator().next());
+            Entry only = entries.get(candidateFingerprints.iterator().nextLong());
             return only == null ? List.of() : List.of(only.road());
         }
 
         ArrayList<RoadData> roads = new ArrayList<>(candidateFingerprints.size());
         for (Map.Entry<Long, Entry> orderedEntry : entries.entrySet()) {
-            if (!candidateFingerprints.contains(orderedEntry.getKey())) continue;
+            if (!candidateFingerprints.contains(orderedEntry.getKey().longValue())) continue;
             Entry entry = orderedEntry.getValue();
             // 区块分片中的道路引用是查询依据；合并后旧宽包围盒可能尚未同步，仍须与逐块查询保持一致。
 
@@ -211,11 +223,7 @@ public final class RoadSnapshot {
         return false;
     }
 
-    private Set<Long> candidateFingerprints(int firstChunkX,
-                                            int firstChunkZ,
-                                            int lastChunkX,
-                                            int lastChunkZ) {
-        LinkedHashSet<Long> candidates = new LinkedHashSet<>();
+    private LongSet candidateFingerprints(int firstChunkX, int firstChunkZ, int lastChunkX, int lastChunkZ) {
         long width = (long) lastChunkX - firstChunkX + 1L;
         long height = (long) lastChunkZ - firstChunkZ + 1L;
         long indexedScanThreshold = Math.max(64L, (long) chunkReferences.size() * 4L);
@@ -223,8 +231,9 @@ public final class RoadSnapshot {
                 || width > Long.MAX_VALUE / height
                 || width * height > indexedScanThreshold;
         if (scanIndex) {
-            for (Map.Entry<Long, long[]> chunk : chunkReferences.entrySet()) {
-                RoadChunkKey key = RoadChunkKey.fromPacked(chunk.getKey());
+            var candidates = new LongOpenHashSet();
+            for (var chunk : chunkReferences.long2ObjectEntrySet()) {
+                RoadChunkKey key = RoadChunkKey.fromPacked(chunk.getLongKey());
                 if (key.x() < firstChunkX || key.x() > lastChunkX
                         || key.z() < firstChunkZ || key.z() > lastChunkZ) continue;
                 for (long fingerprint : chunk.getValue()) candidates.add(fingerprint);
@@ -232,14 +241,26 @@ public final class RoadSnapshot {
             return candidates;
         }
 
+        // 常规编译每次查 5×5 个区块，先记首条路，实际遇到第二条才建去重表。
+        long[] first = null;
+        LongSet candidates = null;
         for (long chunkX = firstChunkX; chunkX <= (long) lastChunkX; chunkX++) {
             for (long chunkZ = firstChunkZ; chunkZ <= (long) lastChunkZ; chunkZ++) {
                 long[] references = chunkReferences.get(RoadChunkKey.pack((int) chunkX, (int) chunkZ));
                 if (references == null) continue;
-                for (long fingerprint : references) candidates.add(fingerprint);
+                if (first == null) first = references;
+                for (long fingerprint : references) {
+                    if (fingerprint == first[0]) continue;
+                    if (candidates == null) {
+                        candidates = new LongOpenHashSet(4);
+                        candidates.add(first[0]);
+                    }
+                    candidates.add(fingerprint);
+                }
             }
         }
-        return candidates;
+        if (candidates != null) return candidates;
+        return first == null ? LongSets.EMPTY_SET : LongSets.singleton(first[0]);
     }
 
     public Map<Long, Entry> entries() {
@@ -252,7 +273,7 @@ public final class RoadSnapshot {
     }
 
     Map<Long, long[]> chunkReferences() {
-        return chunkReferences;
+        return readOnlyReferences;
     }
 
     /** 失去路面支撑的站必与旧供体同列，先按其施工占地筛选可能借道或接替的道路。 */
@@ -318,34 +339,18 @@ public final class RoadSnapshot {
     }
 
     static RoadData freezeForStorage(RoadData source) {
-        List<RoadSegmentPlacement> sourceSegments = source.roadSegmentList();
-        ArrayList<RoadSegmentPlacement> segments = new ArrayList<>(sourceSegments == null ? 0 : sourceSegments.size());
-        if (sourceSegments != null) {
-            for (RoadSegmentPlacement segment : sourceSegments) {
-                if (segment == null) {
-                    segments.add(null);
-                } else {
-                    // 分站已经冻结坐标和列表；正常项直接复用，只有原有null列表归一仍需新建。
-                    segments.add(segment.positions() == null
-                            ? new RoadSegmentPlacement(segment.middlePos(), List.of()) : segment);
-                }
-            }
+        // RoadData 已冻结所有列表与坐标，只有旧站的空路幅还需要归一。
+        var stations = source.roadSegmentList();
+        ArrayList<RoadSegmentPlacement> normalized = null;
+        for (int i = 0; i < stations.size(); i++) {
+            var station = stations.get(i);
+            if (station.positions() != null) continue;
+            if (normalized == null) normalized = new ArrayList<>(stations);
+            normalized.set(i, new RoadSegmentPlacement(station.middlePos(), List.of()));
         }
-        return new RoadData(
-                source.width(),
-                source.roadType(),
-                copyList(source.materials()),
-                copyList(source.slabMaterials()),
-                Collections.unmodifiableList(segments),
-                copyList(source.spans()),
-                copyList(source.targetY()),
-                source.ownerA2dKey(),
-                source.ownerB2dKey());
-    }
-
-    private static <T> List<T> copyList(List<T> source) {
-        if (source == null || source.isEmpty()) return List.of();
-        return Collections.unmodifiableList(new ArrayList<>(source));
+        if (normalized == null) return source;
+        return new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
+                normalized, source.spans(), source.targetY(), source.ownerA2dKey(), source.ownerB2dKey());
     }
 
     private static final class LongArrayBuilder {

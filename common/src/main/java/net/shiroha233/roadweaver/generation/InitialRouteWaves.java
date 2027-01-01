@@ -276,7 +276,7 @@ final class InitialRouteWaves {
         InitialGenManager.LOGGER.warn("【建筑局修无可用原稿，交给路网补边检查】 connection={}->{}", task.from(), task.to());
         routes.resolved.putIfAbsent(key, new GenResult(key, task,
                 RoadGenerationService.InitialTaskResult.FAILED, null, routes.profileFailures.get(key),
-                result == null ? RouteFailureScope.Reason.SEARCH_EXHAUSTED : result.failureReason()));
+                routes.failureReasons.getOrDefault(key, RouteFailureScope.Reason.SEARCH_EXHAUSTED)));
         return "FAILED(building conflict)";
     }
 

@@ -8,9 +8,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.shorts.ShortArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -430,6 +432,46 @@ public final class RouteRefinementOps {
                 RoadTerrainPlanningPort.InitialSolvePass.REPLAY);
     }
 
+    /** 对应采样器 256×256 的认领瓦片。位图跨窗去重，16 位局部列号保留瓦片内首次遇到的顺序。 */
+    private static final class PrefetchTile {
+        static final int SIDE = 256;
+        static final int CAPACITY = SIDE * SIDE;
+        private final BitSet seen = new BitSet(CAPACITY);
+        private final ShortArrayList columns = new ShortArrayList();
+
+        void add(int x, int z) {
+            int index = Math.floorMod(z, SIDE) * SIDE + Math.floorMod(x, SIDE);
+            if (seen.get(index)) return;
+            seen.set(index);
+            columns.add((short) index);
+        }
+
+        void appendTo(long tileKey, List<BlockPos> positions) {
+            int originX = ChunkPos.getX(tileKey) * SIDE;
+            int originZ = ChunkPos.getZ(tileKey) * SIDE;
+            for (int i = 0; i < columns.size(); i++) {
+                int index = Short.toUnsignedInt(columns.getShort(i));
+                positions.add(new BlockPos(originX + index % SIDE, 0, originZ + index / SIDE));
+            }
+        }
+    }
+
+    /** 只带不可变圆心和半径进工作线程，主线程无需先展开全部冲突列。 */
+    private record ConflictMask(BlockPos center, int radius) {
+        void collect(int step, Long2ObjectLinkedOpenHashMap<PrefetchTile> tiles) {
+            int minX = PlanningBoundsOps.saturatingAdd(center.getX(), -radius);
+            int maxX = PlanningBoundsOps.saturatingAdd(center.getX(), radius);
+            int minZ = PlanningBoundsOps.saturatingAdd(center.getZ(), -radius);
+            int maxZ = PlanningBoundsOps.saturatingAdd(center.getZ(), radius);
+            var bounds = AccurateTerrainRegionSampler.alignedBounds(minX, minZ, maxX, maxZ, step);
+            // 离网接点由实际切片按原坐标补采。
+            AccurateTerrainRegionSampler.forEachMaskedColumn(bounds, center, radius, (x, z) -> {
+                long key = net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics.tileKey(x, z);
+                tiles.computeIfAbsent(key, ignored -> new PrefetchTile()).add(x, z);
+            });
+        }
+    }
+
     public static CompletableFuture<Void> prefetchConflictWindowsAsync(
             ServerLevel level,
             Map<StructureConnection, List<LocalSamplingWindow>> windowsByConnection,
@@ -437,46 +479,60 @@ public final class RouteRefinementOps {
         if (level == null || windowsByConnection == null || windowsByConnection.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        var unique = new LongOpenHashSet();
-        var positions = new ArrayList<BlockPos>();
-        int localStep = Math.max(1, step);
+        int routes = windowsByConnection.size();
+        var masks = new ArrayList<ConflictMask>();
         for (List<LocalSamplingWindow> windows : windowsByConnection.values()) {
             if (windows == null) continue;
             for (LocalSamplingWindow window : windows) {
                 if (window == null || window.center() == null || window.radius() <= 0) continue;
-                int radius = window.radius();
-                int minX = PlanningBoundsOps.saturatingAdd(window.center().getX(), -radius);
-                int maxX = PlanningBoundsOps.saturatingAdd(window.center().getX(), radius);
-                int minZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), -radius);
-                int maxZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), radius);
-                var bounds = AccurateTerrainRegionSampler.alignedBounds(minX, minZ, maxX, maxZ, localStep);
-                // 与局部规划共用世界对齐圆窗，离网接点由实际切片按原坐标补采。
-                for (BlockPos position : AccurateTerrainRegionSampler.maskedPositions(
-                        bounds, window.center(), radius, null, null)) {
-                    if (unique.add(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(
-                            position.getX(), position.getZ()))) {
-                        positions.add(position);
-                    }
-                }
+                masks.add(new ConflictMask(window.center().immutable(), window.radius()));
             }
         }
-        if (unique.isEmpty()) return CompletableFuture.completedFuture(null);
+        if (masks.isEmpty()) return CompletableFuture.completedFuture(null);
+        TaskFailures.throwIfInterrupted();
+        int localStep = Math.max(1, step);
         long epoch = ThreadPoolManager.currentEpoch();
         var config = ConfigService.captureRouteSettings();
         return submitLocalWork(config, () -> {
+            var tiles = new Long2ObjectLinkedOpenHashMap<PrefetchTile>();
+            for (var mask : masks) {
+                ThreadPoolManager.requireCurrentEpoch(epoch);
+                mask.collect(localStep, tiles);
+            }
             ThreadPoolManager.requireCurrentEpoch(epoch);
+            if (tiles.isEmpty()) return;
+            long uniqueColumns = tiles.values().stream().mapToLong(tile -> tile.columns.size()).sum();
             AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
             long started = System.nanoTime();
-            sampler.samplePositions(positions, batch -> RoadPlanningService.LOGGER.debug(
-                    "【统一局部冲突采样批次进度】 " + "RoadWeaver unified local conflict sampling progress: completed={} total={} batch={} backend={} device={}",
-                    batch.completedColumns(), batch.totalColumns(), batch.batchColumns(),
-                    sampler.backendName(), sampler.deviceName()));
+            sampleConflictTiles(sampler, tiles, uniqueColumns, epoch);
             RoadPlanningService.LOGGER.info("【统一局部冲突采样完成】 " + "RoadWeaver unified local conflict sampling complete: routes={} windows={} uniqueColumns={} step={} elapsedMs={} backend={} device={}",
-                    windowsByConnection.size(),
-                    windowsByConnection.values().stream().mapToInt(List::size).sum(),
-                    positions.size(), localStep, (System.nanoTime() - started) / 1_000_000L,
+                    routes, masks.size(), uniqueColumns, localStep, (System.nanoTime() - started) / 1_000_000L,
                     sampler.backendName(), sampler.deviceName());
         });
+    }
+
+    /** 一批最多容纳一整张满瓦片。相邻稀疏瓦片合批，同一瓦片只认领、计算和保存一次。 */
+    private static void sampleConflictTiles(AccurateHeightSampler sampler,
+            Long2ObjectLinkedOpenHashMap<PrefetchTile> tiles, long total, long epoch) {
+        var positions = new ArrayList<BlockPos>((int) Math.min(total, PrefetchTile.CAPACITY));
+        long completed = 0;
+        while (!tiles.isEmpty()) {
+            positions.clear();
+            while (!tiles.isEmpty()) {
+                long key = tiles.firstLongKey();
+                var tile = tiles.get(key);
+                if (positions.size() + tile.columns.size() > PrefetchTile.CAPACITY) break;
+                tiles.removeFirst();
+                tile.appendTo(key, positions);
+            }
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            sampler.samplePositions(positions);
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            completed += positions.size();
+            RoadPlanningService.LOGGER.debug(
+                    "【统一局部冲突采样批次进度】 " + "RoadWeaver unified local conflict sampling progress: completed={} total={} batch={} backend={} device={}",
+                    completed, total, positions.size(), sampler.backendName(), sampler.deviceName());
+        }
     }
 
     /** 借道由多个接点组成，一个接点超时不能让其它接点失去终验机会。 */

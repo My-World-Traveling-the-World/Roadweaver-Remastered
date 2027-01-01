@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 /** 共享采样器的生命周期、在途等待和坐标分组。瓦片键沿用区块坐标的低位 X、高位 Z。 */
 public final class SamplerStatics {
@@ -53,15 +54,49 @@ public final class SamplerStatics {
         }
     }
 
-    /** 整批认领已同时在途，共用一个等待期限。到期仍接收已完成项，只撤回尚未完成的原认领。 */
+    /** 只标记采样者自身的取消。共享 Future 被直接取消时，等待者仍须退出。 */
+    private static final class OwnerCancelled extends RuntimeException {
+        OwnerCancelled(Throwable cause) { super(cause); }
+    }
+
+    /** 粗采和精采共用认领失败的交接。原任务继续传播自己的取消，等待者只收到可接管标记。 */
+    public static void failOwned(Collection<? extends CompletableFuture<?>> owned, Throwable failure) {
+        Throwable reported = failure;
+        try {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+        } catch (CancellationException cancelled) {
+            reported = new OwnerCancelled(cancelled);
+            throw cancelled;
+        } finally {
+            for (var future : owned) future.completeExceptionally(reported);
+        }
+    }
+
+    public static final class ClaimWait {
+        private final BooleanSupplier cancelled = CpuSamplingWork.captureCancellation();
+
+        public <T> T await(CompletableFuture<T> future, long timeoutNanos)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            return CpuSamplingWork.awaitShared(future, timeoutNanos);
+        }
+
+        public boolean canTakeOver(ExecutionException failure) {
+            if (!(failure.getCause() instanceof OwnerCancelled)) return false;
+            if (cancelled.getAsBoolean()) throw new CancellationException("采样等待任务已取消");
+            return true;
+        }
+    }
+
+    /** 整批认领共用一个等待期限。已完成项照常交付，超时或原采样者取消的键留给外层重查。 */
     static <T> void joinWaiting(Map<Long, CompletableFuture<T>> waiting,
                                 ConcurrentHashMap<Long, CompletableFuture<T>> coalescer,
                                 long timeoutMs, BiConsumer<Long, T> completed) {
+        var wait = new ClaimWait();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         for (var entry : waiting.entrySet()) {
             try {
                 long remaining = Math.max(0, deadline - System.nanoTime());
-                completed.accept(entry.getKey(), entry.getValue().get(remaining, TimeUnit.NANOSECONDS));
+                completed.accept(entry.getKey(), wait.await(entry.getValue(), remaining));
             } catch (TimeoutException timedOut) {
                 coalescer.remove(entry.getKey(), entry.getValue());
             } catch (InterruptedException interrupted) {
@@ -70,6 +105,10 @@ public final class SamplerStatics {
                 throw new CancellationException("等待精确采样时被中断");
             } catch (ExecutionException failure) {
                 Throwable cause = failure.getCause();
+                if (wait.canTakeOver(failure)) {
+                    coalescer.remove(entry.getKey(), entry.getValue());
+                    continue;
+                }
                 if (cause instanceof RuntimeException runtime) throw runtime;
                 if (cause instanceof Error error) throw error;
                 throw new IllegalStateException("精确采样失败", cause);

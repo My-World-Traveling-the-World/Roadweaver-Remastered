@@ -43,6 +43,9 @@ class GenerationFailurePropagationTest {
         assertFalse(result.success());
         assertNull(result.profileConflict());
         assertEquals(RouteFailureScope.Reason.MISSING_INPUT, result.failureReason());
+        var reply = new RoadGenerationService.GenerationAttempt(CONNECTION, result).result();
+        assertTrue(reply.missingInput());
+        assertFalse(reply.success());
     }
 
     private static FailingLevel level(RuntimeException failure) throws Exception {

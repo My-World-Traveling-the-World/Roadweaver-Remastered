@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
@@ -52,11 +54,21 @@ final class InitialRouteBatch {
     /** 同一原路线保留最早的实测剖面拒绝，后续尝试和补边不能覆盖。 */
     void rememberProfileConflict(GenResult result) {
         if (result != null && result.result() == RoadGenerationService.InitialTaskResult.FAILED) {
-            failureReasons.put(result.originalKey(), result.failureReason());
+            // 另一份局修稿失败时，原稿仍可能只差一次结构快照。保留其重试资格。
+            failureReasons.merge(result.originalKey(), result.failureReason(), (previous, current) ->
+                    previous == RouteFailureScope.Reason.MISSING_INPUT ? previous : current);
         }
         if (result != null && result.profileConflict() != null) {
             profileFailures.putIfAbsent(result.originalKey(), result.profileConflict());
         }
+    }
+
+    /** 暂选借道仍可能被终验撤下，原边的缺输入凭据随批次交给发布端。 */
+    Set<PlannedPathKey> missingInputOriginals() {
+        return failureReasons.entrySet().stream()
+                .filter(entry -> entry.getValue() == RouteFailureScope.Reason.MISSING_INPUT)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /** 已结案失败与可用道路分别计数，仍待补边的连接继续保留待办身份。 */

@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.planning;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.ResourceKey;
@@ -10,6 +11,9 @@ import net.minecraft.world.level.biome.Biome;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,7 +31,9 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.AccurateTerrainRegionSampler;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
@@ -40,23 +46,90 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
     @Test
-    @SuppressWarnings("unchecked")
     void conflictPrefetchUsesTheWorldGridEvenWhenWindowCentersAreOffGrid() throws Exception {
+        var connection = new StructureConnection(point(-8, 0), point(8, 0));
+        for (int[] scene : List.of(new int[]{1, 1, 12, 2}, new int[]{-3, -7, 13, 4},
+                new int[]{5, -6, 7, 1}, new int[]{Integer.MAX_VALUE - 2, Integer.MIN_VALUE + 2, 8, 3})) {
+            var center = new BlockPos(scene[0], 64, scene[1]);
+            int radius = scene[2];
+            int step = scene[3];
+            var expected = new HashSet<Long>();
+            // 独立逐格枚举世界网格，避免与被测预取共用同一个边界实现。
+            for (long x = Math.max(Integer.MIN_VALUE, (long) scene[0] - radius);
+                    x <= Math.min(Integer.MAX_VALUE, (long) scene[0] + radius); x++) {
+                for (long z = Math.max(Integer.MIN_VALUE, (long) scene[1] - radius);
+                        z <= Math.min(Integer.MAX_VALUE, (long) scene[1] + radius); z++) {
+                    long dx = x - scene[0];
+                    long dz = z - scene[1];
+                    if (Math.floorMod(x, step) == 0 && Math.floorMod(z, step) == 0
+                            && dx * dx + dz * dz <= (long) radius * radius) {
+                        expected.add(AccurateHeightSample.key((int) x, (int) z));
+                    }
+                }
+            }
+            var batches = prefetchBatches(Map.of(connection,
+                    List.of(ConflictWindowOps.windowForConflictCenter(center, radius))), step);
+            var columns = new HashSet<Long>();
+            for (var batch : batches) {
+                for (var pos : batch) columns.add(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+            }
+            assertEquals(expected, columns, "预取必须与正式规划使用相同的世界网格 " + java.util.Arrays.toString(scene));
+        }
+    }
+
+    @Test
+    void overlappingConflictWindowsShareWholeTilesInBoundedBatches() throws Exception {
+        var windows = new LinkedHashMap<StructureConnection, List<RoadPlanningService.LocalSamplingWindow>>();
+        // 首窗覆盖一整张负坐标瓦片，含局部列号 0 和 65535。后路重复首窗并向东补列。
+        var first = ConflictWindowOps.windowForConflictCenter(point(-128, -128), 182);
+        var second = ConflictWindowOps.windowForConflictCenter(point(16, -128), 96);
+        windows.put(new StructureConnection(point(-256, -128), point(0, -128)), List.of(first));
+        windows.put(new StructureConnection(point(-64, -128), point(128, -128)), List.of(second, first));
+
+        // 原先整批补采按瓦片和瓦片内列首次出现的顺序交给后端。
+        var byTile = new LinkedHashMap<Long, LinkedHashSet<BlockPos>>();
+        for (var window : List.of(first, second, first)) {
+            int[] box = window.bounds();
+            var bounds = AccurateTerrainRegionSampler.alignedBounds(box[0], box[1], box[2], box[3], 1);
+            for (var pos : AccurateTerrainRegionSampler.maskedPositions(bounds, window.center(), window.radius(), null, null)) {
+                long key = SamplerStatics.tileKey(pos.getX(), pos.getZ());
+                byTile.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(pos);
+            }
+        }
+        var expected = byTile.values().stream().flatMap(LinkedHashSet::stream).toList();
+        var batches = prefetchBatches(windows, 1);
+        assertTrue(batches.size() > 1);
+        var submittedTiles = new HashSet<Long>();
+        for (var batch : batches) {
+            assertTrue(batch.size() <= 65_536);
+            var tiles = new HashSet<Long>();
+            for (var pos : batch) tiles.add(SamplerStatics.tileKey(pos.getX(), pos.getZ()));
+            for (long key : tiles) assertTrue(submittedTiles.add(key), "同一瓦片不可拆到多个批次");
+        }
+        var actual = batches.stream().flatMap(List::stream).toList();
+        assertEquals(expected.size(), actual.size());
+        assertTrue(expected.equals(actual), "所有采样列及后端列序须与整批补采一致");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<List<BlockPos>> prefetchBatches(
+            Map<StructureConnection, List<RoadPlanningService.LocalSamplingWindow>> windows, int step) throws Exception {
         var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         unsafe.setAccessible(true);
         var level = (DraftLevel) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(DraftLevel.class);
-        var columns = new java.util.HashSet<Long>();
+        var batches = new ArrayList<List<BlockPos>>();
         var backend = new AccurateHeightBackend() {
             public Map<Long, AccurateHeightChunk> sampleChunks(
                     java.util.Collection<Long> chunks) { throw new AssertionError("圆窗只按列采样"); }
             public Map<Long, AccurateHeightSample> samplePositions(
                     java.util.Collection<BlockPos> positions) {
-                var samples = new java.util.HashMap<Long, AccurateHeightSample>();
+                batches.add(List.copyOf(positions));
+                var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(positions.size());
+                var sample = new AccurateHeightSample(64, 64, 64);
                 for (var position : positions) {
                     long key = AccurateHeightSample.key(
                             position.getX(), position.getZ());
-                    columns.add(key);
-                    samples.put(key, new AccurateHeightSample(64, 64, 64));
+                    samples.put(key, sample);
                 }
                 return samples;
             }
@@ -69,44 +142,16 @@ final class LocalRouteSpliceTest {
         var field = type.getDeclaredField("SHARED_SAMPLERS");
         field.setAccessible(true);
         var shared = (Map<ServerLevel, AccurateHeightSampler>) field.get(null);
-        var previous = shared.remove(level);
-        var connection = new StructureConnection(point(-8, 0), point(8, 0));
+        var sampler = constructor.newInstance(null, backend);
+        synchronized (shared) {
+            shared.put(level, sampler);
+        }
         try {
-            for (int[] scene : List.of(new int[]{1, 1, 12, 2}, new int[]{-3, -7, 13, 4},
-                    new int[]{5, -6, 7, 1}, new int[]{Integer.MAX_VALUE - 2, Integer.MIN_VALUE + 2, 8, 3})) {
-                columns.clear();
-                var sampler = constructor.newInstance(null, backend);
-                shared.put(level, sampler);
-                var center = new BlockPos(scene[0], 64, scene[1]);
-                int radius = scene[2];
-                int step = scene[3];
-                var expected = new java.util.HashSet<Long>();
-                // 独立逐格枚举世界网格，避免与被测预取共用同一个边界实现。
-                for (long x = Math.max(Integer.MIN_VALUE, (long) scene[0] - radius);
-                        x <= Math.min(Integer.MAX_VALUE, (long) scene[0] + radius); x++) {
-                    for (long z = Math.max(Integer.MIN_VALUE, (long) scene[1] - radius);
-                            z <= Math.min(Integer.MAX_VALUE, (long) scene[1] + radius); z++) {
-                        long dx = x - scene[0];
-                        long dz = z - scene[1];
-                        if (Math.floorMod(x, step) == 0 && Math.floorMod(z, step) == 0
-                                && dx * dx + dz * dz <= (long) radius * radius) {
-                            expected.add(AccurateHeightSample.key((int) x, (int) z));
-                        }
-                    }
-                }
-                try {
-                    RouteRefinementOps.prefetchConflictWindowsAsync(level, Map.of(connection,
-                            List.of(ConflictWindowOps.windowForConflictCenter(center, radius))), step)
-                            .get(10, java.util.concurrent.TimeUnit.SECONDS);
-                    assertEquals(expected, columns, "预取必须与正式规划使用相同的世界网格 " + java.util.Arrays.toString(scene));
-                } finally {
-                    shared.remove(level);
-                    sampler.clear();
-                }
-            }
+            RouteRefinementOps.prefetchConflictWindowsAsync(level, windows, step)
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS);
+            return batches;
         } finally {
-            shared.remove(level);
-            if (previous != null) shared.put(level, previous);
+            SamplerStatics.clearForLevel(level);
         }
     }
 

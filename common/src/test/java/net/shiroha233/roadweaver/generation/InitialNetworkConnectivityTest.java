@@ -215,5 +215,15 @@ final class InitialNetworkConnectivityTest {
         assertFalse(InitialConnectivityRepair.usable(edge, new InitialGenManager.GenResult(key, edge, result, gap)));
         assertFalse(InitialConnectivityRepair.usable(new StructureConnection(edge.from(), edge.to().east()),
                 new InitialGenManager.GenResult(key, edge, result, full)));
+
+        var raised = new StructureConnection(edge.to().atY(64), edge.from().atY(64));
+        var upper = new StructureConnection(raised.from().above(16), raised.to().above(16));
+        var raisedKey = PlannedPathKey.of(raised);
+        var built = new InitialGenManager.GenResult(raisedKey, raised, result, full);
+        var blocked = new InitialGenManager.GenResult(raisedKey, raised, result, gap);
+        assertTrue(InitialConnectivityRepair.usable(raised, built));
+        assertTrue(InitialConnectivityRepair.provenRejection(raised, blocked));
+        assertFalse(InitialConnectivityRepair.usable(upper, built));
+        assertFalse(InitialConnectivityRepair.provenRejection(upper, blocked));
     }
 }

@@ -121,6 +121,11 @@ final class RuntimeConnectionUpdates {
         return result(level, connection, connection, status, allowedFrom);
     }
 
+    static void fail(ServerLevel level, StructureConnection original, RouteFailureScope.Reason reason) {
+        result(level, original, original, ConnectionStatus.FAILED,
+                reason == RouteFailureScope.Reason.MISSING_INPUT, ConnectionStatus.GENERATING);
+    }
+
     static boolean result(ServerLevel level, StructureConnection original, StructureConnection effective,
             ConnectionStatus status, ConnectionStatus... allowedFrom) {
         return result(level, original, effective, status, false, allowedFrom);

@@ -92,7 +92,7 @@ final class AccurateTileClaims {
 
         void succeed() { owned.values().forEach(future -> future.complete(null)); }
 
-        void fail(Throwable failure) { owned.values().forEach(future -> future.completeExceptionally(failure)); }
+        void fail(Throwable failure) { SamplerStatics.failOwned(owned.values(), failure); }
 
         @Override
         public void close() {

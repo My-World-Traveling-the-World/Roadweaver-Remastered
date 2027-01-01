@@ -26,7 +26,32 @@ import net.shiroha233.roadweaver.util.FileStorageIO;
 record InitialRoadReceipt(List<StructureConnection> originals, List<StructureConnection> supplements,
                           Map<PlannedPathKey, InitialGenManager.GenResult> results) {
     private static final Gson GSON = new Gson();
-    private record Entry(long from, long to, long actualFrom, long actualTo, long fingerprint, boolean supplement) {}
+    /** 旧回执使用原版压缩坐标。高度无法完整写入时，另存该端点的 Y。 */
+    private record Entry(long from, long to, long actualFrom, long actualTo, long fingerprint, boolean supplement,
+                         Integer fromY, Integer toY, Integer actualFromY, Integer actualToY) {
+        Entry(StructureConnection original, StructureConnection actual, long fingerprint, boolean supplement) {
+            this(original.from().asLong(), original.to().asLong(), actual.from().asLong(), actual.to().asLong(),
+                    fingerprint, supplement, extendedY(original.from()), extendedY(original.to()),
+                    extendedY(actual.from()), extendedY(actual.to()));
+        }
+
+        private static Integer extendedY(BlockPos pos) {
+            return BlockPos.of(pos.asLong()).getY() == pos.getY() ? null : pos.getY();
+        }
+
+        private static BlockPos position(long packed, Integer y) {
+            var position = BlockPos.of(packed);
+            return y == null ? position : position.atY(y);
+        }
+
+        StructureConnection original() {
+            return new StructureConnection(position(from, fromY), position(to, toY));
+        }
+
+        StructureConnection actual() {
+            return new StructureConnection(position(actualFrom, actualFromY), position(actualTo, actualToY));
+        }
+    }
 
     /** 终验前保留原连接编号。合路重建对象后，只有唯一归属才能用平面端点认领原编号。 */
     static final class OriginalRoutes {
@@ -74,13 +99,17 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
                     throw new CancellationException("提交前原连接已变更，按新连接表重选");
                 }
             }
-            add(entries, byOwner, original, effective, false);
+            if (result != null && result.result() == RoadGenerationService.InitialTaskResult.FAILED) continue;
+            var fingerprint = byOwner.get(InitialNetworkAttachment.flatKey(effective));
+            if (fingerprint != null) entries.add(new Entry(original, effective, fingerprint, false));
         }
         for (var edge : supplements) {
-            if (recheckOwnership && byOwner.containsKey(InitialNetworkAttachment.flatKey(edge)) && !automatic.test(edge)) {
+            var road = InitialPlanLifecycleOps.supplementRoad(edge, roads);
+            if (road == null) continue;
+            if (recheckOwnership && !automatic.test(edge)) {
                 throw new CancellationException("提交前候补连接归属已变更");
             }
-            add(entries, byOwner, edge, edge, true);
+            entries.add(new Entry(edge, edge, RoadShardStorage.computeFingerprint(road), true));
         }
         try {
             FileStorageIO.writeStringAtomic(path(level), GSON.toJson(entries));
@@ -94,13 +123,6 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
         var indices = new HashMap<PlannedPathKey, Integer>();
         for (int i = 0; i < connections.size(); i++) indices.put(PlannedPathKey.of(connections.get(i)), i);
         return indices;
-    }
-
-    private static void add(List<Entry> entries, Map<PlannedPathKey, Long> byOwner,
-                            StructureConnection original, StructureConnection actual, boolean supplement) {
-        var fingerprint = byOwner.get(InitialNetworkAttachment.flatKey(actual));
-        if (fingerprint != null) entries.add(new Entry(original.from().asLong(), original.to().asLong(),
-                actual.from().asLong(), actual.to().asLong(), fingerprint, supplement));
     }
 
     /** 缺分片时继续计算；只有指纹和所有者均吻合，且原边仍归自动生成时才补交状态。 */
@@ -126,8 +148,8 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
                     RoadGenerationService.LOGGER.warn("【跳过损坏的开局道路回执项】 file={}", file, malformed);
                     continue;
                 }
-                var original = new StructureConnection(BlockPos.of(entry.from()), BlockPos.of(entry.to()));
-                var actual = new StructureConnection(BlockPos.of(entry.actualFrom()), BlockPos.of(entry.actualTo()));
+                var original = entry.original();
+                var actual = entry.actual();
                 var key = PlannedPathKey.of(original);
                 var index = indices.get(key);
                 if (index == null && !entry.supplement()) continue;
@@ -135,6 +157,7 @@ record InitialRoadReceipt(List<StructureConnection> originals, List<StructureCon
                 if (!automatic.test(original) || !automatic.test(actual)) continue;
                 var road = RoadShardStorage.loadByFingerprint(level, entry.fingerprint());
                 if (road == null || !InitialPlanLifecycleOps.ownerKey(road).equals(InitialNetworkAttachment.flatKey(actual))) continue;
+                if (entry.supplement() && !actual.equals(PublishedPavement.atRoadHeight(actual, road))) continue;
                 var finalKey = PlannedPathKey.of(actual);
                 if (!finalKey.equals(key)) {
                     if (indices.containsKey(finalKey) || !RoadTaskExecutor.reachesOriginalEndpoints(level, original, road)) continue;

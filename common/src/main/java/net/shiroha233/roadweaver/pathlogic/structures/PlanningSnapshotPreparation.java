@@ -69,7 +69,7 @@ final class PlanningSnapshotPreparation {
         storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
         epoch = ThreadPoolManager.currentEpoch();
         counters = new CounterBaseline(epoch);
-        predictionRole = startup ? ThreadPoolManager.TaskRole.INITIAL : ThreadPoolManager.TaskRole.STRUCTURE;
+        predictionRole = PreparedStartResolver.resolutionRole(null);
     }
 
     /** 只处理服务端线程已固定实时视图的路线，按连接顺序汇总本批起点。 */

@@ -1,6 +1,7 @@
 /* 文件职责：把结构起点解析成「已准备」的方块盒 —— 只解析与缓存，不做避让判定。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import net.shiroha233.roadweaver.compat.StructureTerrainReads;
 import net.minecraft.world.level.ChunkPos;
@@ -23,7 +24,9 @@ import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -45,6 +48,45 @@ public final class PreparedStartResolver {
     private static final boolean TRACE_OVERLAP = Boolean.getBoolean("plaincraft.structureScanOverlap");
     private static final Object NATIVE_LANES = new Object();
     private static int activeNative;
+    private static final StartupEmptyStarts STARTUP_EMPTY = new StartupEmptyStarts();
+
+    /** 大范围首轮的空起点远多于建筑。按世界和结构集记录已确认的空区块，避免挤掉昂贵的已解析建筑。 */
+    private static final class StartupEmptyStarts {
+        private static final int CAPACITY = 262_144;
+        private record Group(String dimension, long seed, Holder<StructureSet> set) {
+            Group(PreparedStartKey start) {
+                this(start.dimension(), start.seed(), start.structureSet());
+            }
+        }
+        private Map<Group, LongSet> chunks = new HashMap<>();
+        private int size;
+        private boolean closed;
+
+        synchronized boolean record(PreparedStartKey start) {
+            if (closed || size >= CAPACITY) return false;
+            var group = chunks.computeIfAbsent(new Group(start), ignored -> new LongOpenHashSet());
+            if (group.add(start.chunkKey())) size++;
+            return true;
+        }
+
+        synchronized boolean contains(PreparedStartKey start) {
+            var group = chunks.get(new Group(start));
+            return group != null && group.contains(start.chunkKey());
+        }
+
+        synchronized int clear(boolean close) {
+            int previous = size;
+            chunks = new HashMap<>();
+            size = 0;
+            // 收尾到 active 归零之间仍可能收到迟到结果，直到世界会话重置前都走常规有界缓存。
+            closed = close;
+            return previous;
+        }
+    }
+
+    static void resetStartupEmptyStarts() {
+        STARTUP_EMPTY.clear(false);
+    }
 
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(
             ServerLevel level, List<PreparedStartKey> starts, boolean trackInitialProgress) {
@@ -59,8 +101,11 @@ public final class PreparedStartResolver {
         return resolvePreparedStartsAsync(level, starts, trackInitialProgress, role, timing);
     }
 
-    /** 角色取决于实际启动阶段，是否回写主界面进度不参与调度决策。 */
+    /** 逐路任务会同步等待走廊和端点补扫，子任务必须能在道路池满载时独立执行。 */
     static ThreadPoolManager.TaskRole resolutionRole(ThreadPoolManager.TaskRole requested) {
+        if (requested == ThreadPoolManager.TaskRole.SNAPSHOT || InitialGenManager.isRoadGenerationWorkersActive()) {
+            return ThreadPoolManager.TaskRole.SNAPSHOT;
+        }
         return InitialGenManager.isActive() ? ThreadPoolManager.TaskRole.INITIAL
                 : requested == null ? ThreadPoolManager.TaskRole.STRUCTURE : requested;
     }
@@ -108,7 +153,8 @@ public final class PreparedStartResolver {
         var result = new CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>>();
         window.whenComplete((ignored, failure) -> {
             if (trackInitialProgress) SamplingTelemetry.setPlanningActiveWorkers(0);
-            if (failure == null) result.complete(Map.copyOf(resolvedStarts));
+            // 所有批次已交付，工作表只由本次窗口持有，直接交付只读视图。
+            if (failure == null) result.complete(Collections.unmodifiableMap(resolvedStarts));
             else result.completeExceptionally(failure);
         });
         result.whenComplete((ignored, failure) -> {
@@ -559,7 +605,11 @@ public final class PreparedStartResolver {
         if (resolved.isEmpty()) StructureAvoidanceDiagnostics.PREPARED_EMPTY_RESULTS.incrementAndGet();
         else StructureAvoidanceDiagnostics.PREPARED_EXACT_BOXES.addAndGet(resolved.size());
         List<OwnedStructureBox> existing;
-        if (InitialGenManager.isActive()
+        boolean startup = InitialGenManager.isActive();
+        if (startup && startKey.source() == StructureFileStorage.SOURCE_PREDICTED
+                && startKey.structureSet() != null && resolved.isEmpty() && STARTUP_EMPTY.record(startKey)) {
+            existing = null;
+        } else if (startup
                 && (startKey.source() == StructureFileStorage.SOURCE_MANUAL
                 || startKey.structureSet() == null)) {
             existing = StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.putIfAbsent(startKey, resolved);
@@ -603,7 +653,12 @@ public final class PreparedStartResolver {
 
     public static List<OwnedStructureBox> cachedPreparedStart(PreparedStartKey start) {
         List<OwnedStructureBox> pinned = StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.get(start);
-        return pinned != null ? pinned : StructureAvoidanceCache.PREPARED_START_BOXES.get(start);
+        if (pinned != null) return pinned;
+        var cached = StructureAvoidanceCache.PREPARED_START_BOXES.get(start);
+        if (cached != null) return cached;
+        if (InitialGenManager.isActive() && start.source() == StructureFileStorage.SOURCE_PREDICTED
+                && start.structureSet() != null && STARTUP_EMPTY.contains(start)) return List.of();
+        return null;
     }
 
     /** 兼容旧诊断入口。并发填充也会使未命中的键再次可见，只报告复查时的实际状态。 */
@@ -631,6 +686,7 @@ public final class PreparedStartResolver {
 
     /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。 */
     public static void compactPreparedStartCacheAfterInitialGeneration() {
+        int empty = STARTUP_EMPTY.clear(true);
         int before = StructureAvoidanceCache.PREPARED_START_BOXES.size();
         int pinned = StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.size();
         for (Map.Entry<PreparedStartKey, List<OwnedStructureBox>> entry : StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.entrySet()) {
@@ -639,8 +695,8 @@ public final class PreparedStartResolver {
         }
         StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.clear();
         StructureAvoidanceService.trimBounded(StructureAvoidanceCache.PREPARED_START_BOXES, StructureAvoidanceCache.PREPARED_START_ORDER, StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
-        StructureAvoidanceService.LOGGER.info("【初始生成结束后精确结构缓存已压缩】 " + "RoadWeaver exact structure cache compacted after initial generation: before={} pinned={} after={} capacity={}",
-                before, pinned, StructureAvoidanceCache.PREPARED_START_BOXES.size(), StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
+        StructureAvoidanceService.LOGGER.info("【初始生成结束后精确结构缓存已压缩】 RoadWeaver exact structure cache compacted after initial generation: before={} pinned={} after={} capacity={} releasedEmpty={}",
+                before, pinned, StructureAvoidanceCache.PREPARED_START_BOXES.size(), StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY, empty);
         logPreparedStartDiagnostics();
     }
 

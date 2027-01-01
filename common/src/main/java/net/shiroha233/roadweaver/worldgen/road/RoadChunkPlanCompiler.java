@@ -44,9 +44,6 @@ public final class RoadChunkPlanCompiler {
     private static final int COLUMN_COUNT = 256;
     static final int BANK_WIDTH = 2;
     static final int BRIDGE_TEMPLATE_MARGIN_BLOCKS = 10;
-    private static final int FILL_DEPTH = 6;
-    private static final float MAX_FILL = 0.5F;
-    private static final float MAX_CARVE = 0.6F;
 
     private final ChunkPos chunkPos;
     private final int chunkMinX;
@@ -92,7 +89,7 @@ public final class RoadChunkPlanCompiler {
                 int surface = surfaceAtProjection(segment, projection);
                 int upper = projection.distanceSq() <= deckRadiusSq && clear >= 2
                         ? surface + clear - 1 : surface - 1;
-                visitor.accept(x, z, surface - 1 - FILL_DEPTH, upper);
+                visitor.accept(x, z, surface - 1 - RoadDensityStamp.FILL_DEPTH, upper);
             }
         }
     }
@@ -411,20 +408,8 @@ public final class RoadChunkPlanCompiler {
             }
         }
 
-        float[] fillDepth = new float[FILL_DEPTH + 1];
-        for (int i = 0; i < fillDepth.length; i++) {
-            double depthT = Mth.clamp((i + 0.5D) / (FILL_DEPTH + 1.0D), 0.0D, 1.0D);
-            fillDepth[i] = MAX_FILL * (float) Math.pow(1.0D - depthT, 2.2D);
-        }
-        float[] carveDepth = new float[clearHeight + 1];
-        for (int i = 0; i < carveDepth.length; i++) {
-            double clearT = Mth.clamp(i / (double) Math.max(1, clearHeight), 0.0D, 1.0D);
-            carveDepth[i] = -MAX_CARVE * (float) Math.pow(1.0D - clearT, 1.8D);
-        }
-
-        // 数组均为本次编译独占且不再写入，直接移交给不可变的列数据。
-        return new RoadDensityStamp(chunkPos, fillTargetY, carveTargetY,
-                fillLateral, carveLateral, fillDepth, carveDepth, occupied, false);
+        return RoadDensityStamp.compiled(chunkPos, clearHeight, fillTargetY, carveTargetY,
+                fillLateral, carveLateral, occupied);
     }
 
     private static ColumnBounds columnBounds(RasterSegment segment, int minX, int minZ, int radius) {

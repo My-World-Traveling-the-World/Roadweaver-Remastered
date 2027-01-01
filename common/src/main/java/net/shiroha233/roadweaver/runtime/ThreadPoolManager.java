@@ -666,7 +666,7 @@ public final class ThreadPoolManager {
         } finally { PoolRetirements.drain(); }
     }
 
-    /** 游玩快照独立于共享池QoS收缩，开局预测走INITIAL通道；小池不承诺所有请求无排队。 */
+    /** 开局逐路补扫与游玩快照共用独立池，避免同步等待的道路占完子任务需要的线程。 */
     private static void rebuildSnapshotPool() {
         shutdownQuietly(SNAPSHOT_WORKERS.get());
         SNAPSHOT_WORKERS.set(new LifecycleWorkerPool(

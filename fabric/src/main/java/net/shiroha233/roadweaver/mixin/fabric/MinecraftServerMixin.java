@@ -53,37 +53,35 @@ public abstract class MinecraftServerMixin {
         if (level == null) return;
         RoadShardStorage.preload(level);
         RoadConstructionLedger.preload(level);
-        if (InitialGenManager.shouldRunInitialGeneration(level)) {
-            // API 的就绪是前置条件，不能用 Mixin 的优先级或“没装长城”推断河流已完成。
-            boolean riversInstalled = net.fabricmc.loader.api.FabricLoader.getInstance()
-                    .isModLoaded("streamsreflowing");
-            var prerequisites = RoadStartupGate.await(
-                    RoadRiverStartupProbe.forWorld(level, riversInstalled),
-                    GreatWallPrewarmCompat::isPrewarmComplete,
-                    () -> GreatWallPrewarmCompat.awaitPrewarmForInitialGeneration(level));
-            if (prerequisites.isDone() && !prerequisites.isCompletedExceptionally()) {
+        boolean initial = InitialGenManager.shouldRunInitialGeneration(level);
+        boolean riversInstalled = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("streamsreflowing");
+        var prerequisites = RoadStartupGate.await(
+                RoadRiverStartupProbe.forWorld(level, riversInstalled),
+                GreatWallPrewarmCompat::isPrewarmComplete,
+                () -> GreatWallPrewarmCompat.awaitPrewarmForInitialGeneration(level));
+        if (prerequisites.isDone() && !prerequisites.isCompletedExceptionally()) {
+            if (initial) {
                 LOGGER.info("【河流已就绪且长城就绪或缺席，开始初始道路生成】 " + "ROAD_INITIAL_GEN_START path=server-thread rivers=ready wall=ready-or-absent");
                 InitialGenManager.begin(level);
                 InitialGenManager.blockUntilDone(level);
+            }
+            return;
+        }
+        // 重进档只异步约束新增规划，避免重写检查点或等待一次完整的开局。
+        LOGGER.info("【道路异步等待河流和长城】 ROAD_INITIAL_GEN_WAIT path=async prerequisites=river-then-wall initial={}", initial);
+        InitialGenManager.reserveStartup(level, initial);
+        prerequisites.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                InitialGenManager.failStartup(level);
+                LOGGER.warn("【前置条件失败或取消，暂停新增道路】 ROAD_INITIAL_GEN_NOT_STARTED reason=prerequisite-failed-or-cancelled", failure);
                 return;
             }
-            // 让当前注入返回，河流/长城自己的后续启动钩子才能运行，避免同线程相互等候。
-            LOGGER.info("【初始道路异步等待前置条件，顺序为河流再长城】 " + "ROAD_INITIAL_GEN_WAIT path=async prerequisites=river-then-wall");
-            InitialGenManager.reserveStartup(level);
-            prerequisites.whenComplete((ignored, failure) -> {
-                if (failure != null) {
-                    InitialGenManager.failStartup(level);
-                    LOGGER.warn("【前置条件失败或取消，初始道路尚未启动】 " + "ROAD_INITIAL_GEN_NOT_STARTED reason=prerequisite-failed-or-cancelled", failure);
-                    return;
-                }
-                server.execute(() -> {
-                    // 完成通知可能排在停服之后，不能向旧服务端重新投放初始道路任务。
-                    if (!InitialGenManager.releaseStartup(level) || roadweaver$stopping(server) || prerequisites.isCancelled()) return;
-                    InitialGenManager.begin(level);
-                    InitialGenManager.blockUntilDone(level);
-                });
+            server.execute(() -> {
+                if (!InitialGenManager.releaseStartup(level) || !initial || roadweaver$stopping(server)) return;
+                InitialGenManager.begin(level);
+                InitialGenManager.blockUntilDone(level);
             });
-        }
+        });
     }
 
 
@@ -91,9 +89,9 @@ public abstract class MinecraftServerMixin {
     @Inject(method = "prepareLevels", at = @At("RETURN"))
     private void roadweaver$awaitInitialNetwork(ChunkProgressListener listener, CallbackInfo ci) {
         MinecraftServer server = (MinecraftServer) (Object) this;
-        if (!InitialGenManager.waitingForStartup()) return;
+        if (!InitialGenManager.waitingForInitialGeneration()) return;
         // 回调会向本线程提交开局任务，等待时必须继续处理队列。
-        server.managedBlock(() -> !InitialGenManager.waitingForStartup() || roadweaver$stopping(server));
+        server.managedBlock(() -> !InitialGenManager.waitingForInitialGeneration() || roadweaver$stopping(server));
     }
 
     @Unique

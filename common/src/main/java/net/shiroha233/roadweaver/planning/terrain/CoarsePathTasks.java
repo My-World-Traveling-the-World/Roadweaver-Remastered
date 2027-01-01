@@ -76,6 +76,7 @@ final class CoarsePathTasks {
     /** 开局和共桥优化的超时只丢本次候选。Future 的返回值才可以进入定稿，避免迟到的草稿写回。 */
     static <K, T> Batch<K, T> collect(Map<K, Future<T>> futures, long timeoutMs,
                                      boolean keepCompletedOnTimeout, boolean parallelWait, Consumer<K> onTimeout) {
+        long epoch = ThreadPoolManager.currentEpoch();
         var finished = new LinkedHashMap<K, T>();
         var timedOut = new LinkedHashSet<K>();
         var failed = new LinkedHashSet<K>();
@@ -86,7 +87,8 @@ final class CoarsePathTasks {
                     finished.put(entry.getKey(), await(entry.getValue(), timeoutMs));
                 } catch (TimeoutException timeout) {
                     if (!keepCompletedOnTimeout) {
-                        throw new CancellationException("coarse path planning timed out after " + timeoutMs + "ms");
+                        throw new RoadTerrainPlanningPort.CoarsePathTimeout(timeoutMs,
+                                () -> ThreadPoolManager.requireCurrentEpoch(epoch));
                     }
                     entry.getValue().cancel(true);
                     timedOut.add(entry.getKey());

@@ -38,13 +38,25 @@ public final class InitialPlanLifecycleOps {
         var changes = applyBatch(level, updated, batch);
         if (changes.isEmpty()) return;
         var missingInput = new HashSet<PlannedPathKey>();
-        for (var entry : batch.results().entrySet()) {
-            var result = entry.getValue();
-            if (result.result() == RoadGenerationService.InitialTaskResult.FAILED
-                    && result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT) missingInput.add(entry.getKey());
-            var effective = result.effectiveConnection();
-            if (effective != null && batch.persisted().missingInputEdges().contains(InitialNetworkAttachment.flatKey(effective)))
-                missingInput.add(entry.getKey());
+        for (var change : changes) {
+            if (change.updated().status() != ConnectionStatus.FAILED) continue;
+            var original = change.original();
+            var key = PlannedPathKey.of(original);
+            var result = batch.results().get(key);
+            if (needsInputRetry(result, batch)) {
+                missingInput.add(key);
+                InitialGenManager.LOGGER.warn("【暂缺道路输入，保留原连接供退避重试】 connection={}->{}",
+                        original.from(), original.to());
+            } else if (result.road() == null) {
+                InitialGenManager.LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
+                                + "[all precision tiers, local repair and fallbacks were exhausted] profileConflict={}",
+                        original.from(), original.to(),
+                        result.profileConflict() == null ? "-" : result.profileConflict());
+            } else {
+                InitialGenManager.LOGGER.warn("【已算出路线但未持久化，连接标记失败】 " + "RoadWeaver initial connection FAILED (route computed but not persisted, "
+                                + "likely failed a final validator): {} -> {}",
+                        original.from(), original.to());
+            }
         }
         StructureFileStorage.setStructureConnectionResults(level, updated, missingInput);
         for (var change : changes) {
@@ -79,10 +91,13 @@ public final class InitialPlanLifecycleOps {
         var filtered = new HashSet<PlannedPathKey>();
         for (var edge : batch.filtered()) filtered.add(PlannedPathKey.of(edge));
         for (var supplemental : batch.supplements()) {
-            var key = PlannedPathKey.of(supplemental);
-            if (!persisted.edges().contains(key) || (automatic != null && !automatic.test(supplemental))) continue;
-            if (updated.stream().anyMatch(existing -> PlannedPathKey.of(existing).equals(key))) continue;
-            var completed = new StructureConnection(supplemental.from(), supplemental.to(), terminalStatus(true, key, persisted));
+            var owner = InitialNetworkAttachment.flatKey(supplemental);
+            if (!persisted.edges().contains(owner) || (automatic != null && !automatic.test(supplemental))) continue;
+            if (updated.stream().anyMatch(existing -> PlanningUtils.sameEdge(existing, supplemental))) continue;
+            var road = supplementRoad(supplemental, persisted.roads());
+            if (road == null) continue;
+            var status = road.hasProtectedGap() ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
+            var completed = new StructureConnection(supplemental.from(), supplemental.to(), status);
             updated.add(completed);
             changes.add(new ConnectionChange(null, completed));
             InitialGenManager.LOGGER.info("【已加入保留的候补路网边】 RoadWeaver added retained candidate network edge {} -> {}",
@@ -105,18 +120,7 @@ public final class InitialPlanLifecycleOps {
             changes.add(new ConnectionChange(original, changedConnection));
             if (skipped) continue;
             var newStatus = changedConnection.status();
-            if (newStatus == ConnectionStatus.FAILED) {
-                if (result.road() == null) {
-                    InitialGenManager.LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
-                                    + "[all precision tiers, local repair and fallbacks were exhausted] profileConflict={}",
-                            original.from(), original.to(),
-                            result.profileConflict() == null ? "-" : result.profileConflict());
-                } else {
-                    InitialGenManager.LOGGER.warn("【已算出路线但未持久化，连接标记失败】 " + "RoadWeaver initial connection FAILED (route computed but not persisted, "
-                                    + "likely failed a final validator): {} -> {}",
-                            original.from(), original.to());
-                }
-            } else {
+            if (newStatus != ConnectionStatus.FAILED) {
                 InitialGenManager.LOGGER.info("【初始道路连接处理结果】 RoadWeaver initial connection {} : {} -> {} (stations={} beforeMergeStations={})",
                         newStatus, changedConnection.from(), changedConnection.to(),
                         savedStations.getOrDefault(InitialNetworkAttachment.flatKey(changedConnection), -1),
@@ -124,6 +128,18 @@ public final class InitialPlanLifecycleOps {
             }
         }
         return changes;
+    }
+
+    private static boolean needsInputRetry(GenResult result, InitialRoadGenerationCoordinator.PublishedBatch batch) {
+        if (result.failureReason() == RouteFailureScope.Reason.MISSING_INPUT) return true;
+        // 暂选支路会覆盖原边的生成结果。两稿均未交付时，仍须保留原边的生成与终验原因。
+        if (batch.missingInputOriginals().contains(result.originalKey())) return true;
+        if (result.result() != RoadGenerationService.InitialTaskResult.COMPLETED) return false;
+        var missing = batch.persisted().missingInputEdges();
+        var attachment = batch.attachments().get(result.originalKey());
+        if (attachment != null && missing.contains(InitialNetworkAttachment.flatKey(attachment.original()))) return true;
+        var effective = result.effectiveConnection();
+        return effective != null && missing.contains(InitialNetworkAttachment.flatKey(effective));
     }
 
     /** 原线和暂选支路分别终验。恢复原线时取回请求中的完整端点，保留原来的高度与方向。 */
@@ -148,6 +164,17 @@ public final class InitialPlanLifecycleOps {
     static ConnectionStatus terminalStatus(boolean calculated, PlannedPathKey key, PersistedBatch persisted) {
         if (!calculated || !persisted.edges().contains(key)) return ConnectionStatus.FAILED;
         return persisted.protectedEdges().contains(key) ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
+    }
+
+    /** 候补入选时已记下两端实际铺面高度，发布与回执都按这两个高度认领终稿。 */
+    static RoadData supplementRoad(StructureConnection edge, List<RoadData> roads) {
+        long from = PlanningUtils.pos2dKey(edge.from());
+        long to = PlanningUtils.pos2dKey(edge.to());
+        for (var road : roads) {
+            if (road.containsOwner(from) && road.containsOwner(to)
+                    && PlanningUtils.sameEdge(edge, PublishedPavement.atRoadHeight(edge, road))) return road;
+        }
+        return null;
     }
 
     public static PlannedPathKey ownerKey(RoadData road) {

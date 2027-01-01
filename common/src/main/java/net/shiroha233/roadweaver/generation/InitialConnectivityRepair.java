@@ -171,18 +171,23 @@ final class InitialConnectivityRepair {
 
     /** 求坡冲突与可修复建筑缺口才影响后续选边，长城停铺单独保留。 */
     static boolean provenRejection(StructureConnection candidate, GenResult result) {
-        return result != null && ((result.failureReason() == RouteFailureScope.Reason.NO_FEASIBLE
-                && result.profileConflict() != null) || (result.road() != null
-                && result.road().hasOwnerPair()
-                && !ProtectedGapEvaluator.repairableGapMetrics(result.road()).ranges().isEmpty()
-                && PlannedPathKey.of(candidate).equals(InitialPlanLifecycleOps.ownerKey(result.road()))));
+        if (result == null || !PlannedPathKey.of(candidate).equals(result.originalKey())) return false;
+        if (result.failureReason() == RouteFailureScope.Reason.NO_FEASIBLE && result.profileConflict() != null) return true;
+        return matchesCandidate(candidate, result)
+                && !ProtectedGapEvaluator.repairableGapMetrics(result.road()).ranges().isEmpty();
     }
 
     /** 候选几何必须与实际提交端点相符，带缺口的候选不能用来证明接通。 */
     static boolean usable(StructureConnection candidate, GenResult result) {
-        return result != null && result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
-                && result.road() != null && result.road().hasOwnerPair() && !result.road().hasProtectedGap()
-                && PlannedPathKey.of(candidate).equals(InitialPlanLifecycleOps.ownerKey(result.road()));
+        return completed(result) && PlannedPathKey.of(candidate).equals(result.originalKey())
+                && !result.road().hasProtectedGap() && matchesCandidate(candidate, result);
+    }
+
+    /** 请求按三维端点认领，分片所有者只记录平面坐标。 */
+    private static boolean matchesCandidate(StructureConnection candidate, GenResult result) {
+        return result.road() != null && result.road().hasOwnerPair()
+                && InitialNetworkAttachment.flatKey(candidate).equals(InitialPlanLifecycleOps.ownerKey(result.road()))
+                && (result.effectiveConnection() == null || result.originalKey().equals(PlannedPathKey.of(result.effectiveConnection())));
     }
 
     /** 使用本轮已跑过的结果覆盖待办状态，禁止用还没完成的边做连通证据。 */

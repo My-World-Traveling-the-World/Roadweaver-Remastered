@@ -10,11 +10,13 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -489,7 +491,7 @@ class CoarsePathTasksTest {
         var pending = new CompletableFuture<Void>();
         var failure = assertThrows(net.shiroha233.roadweaver.util.RoadPlanningTimeoutException.class, () ->
                 AccurateGradeRepairPlanner.awaitLocalSnapshot(pending, null, TimeUnit.MILLISECONDS.toNanos(1)));
-        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.DEADLINE,
+        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.MISSING_INPUT,
                 net.shiroha233.roadweaver.util.RouteFailureScope.classify(failure));
         var sibling = CompletableFuture.completedFuture(PATH);
         var batch = CoarsePathTasks.collect(twoPaths(CompletableFuture.failedFuture(failure), sibling),
@@ -510,7 +512,7 @@ class CoarsePathTasksTest {
         var failure = assertThrows(net.shiroha233.roadweaver.util.RoadPlanningTimeoutException.class,
                 () -> net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.awaitPlanningSnapshot(snapshot));
         assertTrue(snapshot.isCancelled());
-        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.DEADLINE,
+        assertEquals(net.shiroha233.roadweaver.util.RouteFailureScope.Reason.MISSING_INPUT,
                 net.shiroha233.roadweaver.util.RouteFailureScope.classify(failure));
         var sibling = CompletableFuture.completedFuture(PATH);
         var batch = CoarsePathTasks.collect(twoPaths(CompletableFuture.failedFuture(failure), sibling),
@@ -603,6 +605,44 @@ class CoarsePathTasksTest {
         assertEquals(Set.of("first"), batch.timedOut());
         assertEquals(List.of("first"), reported);
         assertFalse(Thread.currentThread().isInterrupted());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void directSearchTimeoutOnlyEndsTheCurrentRoute(boolean wrapped) {
+        var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        var slow = immediateTimeout();
+        try (var scope = RouteFailureScope.open()) {
+            var timeout = assertThrows(RoadTerrainPlanningPort.CoarsePathTimeout.class, () ->
+                    CoarsePathTasks.collectInitialPass(Map.of(edge, slow), 180_000L,
+                            RoadTerrainPlanningPort.InitialSolvePass.NONE, false, ignored -> fail()));
+            assertTrue(slow.isCancelled());
+            PathMetricsOps.recordDirectPlanningFailure(edge, 4,
+                    wrapped ? new CompletionException(timeout) : timeout);
+            assertEquals(RouteFailureScope.Reason.DEADLINE, RouteFailureScope.reason(null));
+            assertFalse(Thread.currentThread().isInterrupted());
+        }
+    }
+
+    @Test void directSearchKeepsExternalCancellationAndWorldChanges() {
+        var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        long epoch = ThreadPoolManager.currentEpoch();
+        var timeout = new RoadTerrainPlanningPort.CoarsePathTimeout(180_000L,
+                () -> ThreadPoolManager.requireCurrentEpoch(epoch));
+        var cancelled = new CancellationException(timeout.getMessage());
+        assertSame(cancelled, assertThrows(CancellationException.class, () ->
+                PathMetricsOps.recordDirectPlanningFailure(edge, 4, new CompletionException(cancelled))));
+        var stale = new RoadTerrainPlanningPort.CoarsePathTimeout(180_000L,
+                () -> ThreadPoolManager.requireCurrentEpoch(epoch - 1));
+        assertThrows(CancellationException.class, () ->
+                PathMetricsOps.recordDirectPlanningFailure(edge, 4, stale));
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(CancellationException.class, () ->
+                    PathMetricsOps.recordDirectPlanningFailure(edge, 4, timeout));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test void nonStartupTimeoutStillReturnsControlToTheRegionRetry() {

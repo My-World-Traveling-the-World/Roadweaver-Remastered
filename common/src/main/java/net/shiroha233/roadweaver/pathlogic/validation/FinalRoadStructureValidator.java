@@ -46,6 +46,7 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 /** 落盘前检查最终带跨度的三维施工体积，不能只检查原始路线。 */
 public final class FinalRoadStructureValidator {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final int MAX_APPROACH_STATIONS_AFTER_EDGE = 48;
     private static final boolean AUDIT_FINAL_FOOTPRINT = "on".equalsIgnoreCase(
             System.getProperty("roadweaver.finalFootprintAudit", "off"));
     private FinalRoadStructureValidator() {
@@ -497,8 +498,8 @@ public final class FinalRoadStructureValidator {
             if (frozen[i] && profile[i] != seat) return false;
         }
         int direction = high == right ? 1 : -1;
-        int window = Math.max(8, Math.min(48, descent + 2));
-        for (int distance = 1; distance <= window + 1; distance++) {
+        // 高侧原路也可能在爬坡。逐站找第一个接点，窗口外多读一站以核对末端坡差。
+        for (int distance = 1; distance <= MAX_APPROACH_STATIONS_AFTER_EDGE + 1; distance++) {
             int index = high + direction * distance;
             if (index < 0 || index >= profile.length || gaps.get(index)) return false;
             if (profile[index] > seat + distance) {

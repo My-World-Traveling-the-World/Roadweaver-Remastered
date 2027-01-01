@@ -217,6 +217,29 @@ final class AccurateColumnBatchTest {
     }
 
     @Test
+    void cancelledGridOwnerLetsWaitingColumnsSampleTheirOwnInput() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var joining = new CountDownLatch(1);
+        Harness h = new Harness(() -> { joining.countDown(); return 30_000; });
+        h.backend.onGrid = () -> { entered.countDown(); await(release); };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var owner = pool.submit(() -> h.grid(GRID));
+            try {
+                await(entered);
+                var waiter = pool.submit(() -> h.columns(List.of(P)));
+                await(joining);
+                assertTrue(owner.cancel(true));
+                assertSamples(List.of(P), waiter.get(5, TimeUnit.SECONDS));
+                assertEquals(List.of(P), h.backend.lastColumns);
+                assertEquals(1, h.store.saves.get());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void timedOutGridOwnerCanBeTakenOverWithoutDroppingColumns() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

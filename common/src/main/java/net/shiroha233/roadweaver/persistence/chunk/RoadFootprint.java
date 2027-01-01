@@ -1,6 +1,7 @@
 /* 文件职责：把道路实际占用的 XZ 方块编译为不可变的区块位图，供无磁盘查询使用。 */
 package net.shiroha233.roadweaver.persistence.chunk;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -9,7 +10,6 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +29,6 @@ public final class RoadFootprint {
             Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE);
 
     private final Map<Long, ChunkMask> chunks;
-    private final Set<Long> chunkKeys;
     private final int minX;
     private final int minZ;
     private final int maxX;
@@ -37,7 +36,6 @@ public final class RoadFootprint {
 
     private RoadFootprint(Map<Long, ChunkMask> chunks, int minX, int minZ, int maxX, int maxZ) {
         this.chunks = Collections.unmodifiableMap(chunks);
-        this.chunkKeys = Collections.unmodifiableSet(new LinkedHashSet<>(chunks.keySet()));
         this.minX = minX;
         this.minZ = minZ;
         this.maxX = maxX;
@@ -88,7 +86,7 @@ public final class RoadFootprint {
         if (forConstruction) {
             BridgeSegment.visitIndexedConstructionColumns(road, builder::add);
             // 洞壁可独占铺面之外的邻块，施工派发和完工台账也必须看到这些实际落块列。
-            TunnelConstructionFootprint.of(road).visitColumns(builder::add);
+            TunnelConstructionFootprint.visitIndexedConstructionColumns(road, builder::add);
         }
         return builder.build();
     }
@@ -99,7 +97,7 @@ public final class RoadFootprint {
 
     /** 索引把 X 放在高位，Minecraft 区块队列把 X 放在低位。存档保留原键，只在交给世界时转换。 */
     public Set<Long> worldChunkKeys() {
-        return toWorldKeys(chunkKeys);
+        return toWorldKeys(chunkKeys());
     }
 
     static Set<Long> toWorldKeys(Set<Long> storageKeys) {
@@ -110,7 +108,7 @@ public final class RoadFootprint {
     }
 
     public Set<Long> chunkKeys() {
-        return chunkKeys;
+        return chunks.keySet();
     }
 
     public Map<Long, ChunkMask> chunks() {
@@ -145,10 +143,20 @@ public final class RoadFootprint {
         int maxZ = Math.max(queryMinZ, queryMaxZ);
         if (maxX < this.minX || minX > this.maxX || maxZ < this.minZ || minZ > this.maxZ) return false;
 
-        int firstChunkX = Math.floorDiv(minX, 16);
-        int lastChunkX = Math.floorDiv(maxX, 16);
-        int firstChunkZ = Math.floorDiv(minZ, 16);
-        int lastChunkZ = Math.floorDiv(maxZ, 16);
+        int firstChunkX = Math.floorDiv(Math.max(minX, this.minX), 16);
+        int lastChunkX = Math.floorDiv(Math.min(maxX, this.maxX), 16);
+        int firstChunkZ = Math.floorDiv(Math.max(minZ, this.minZ), 16);
+        int lastChunkZ = Math.floorDiv(Math.min(maxZ, this.maxZ), 16);
+        // 长斜路跨过的区块只占矩形的一小部分，大范围查询按实际占地逐块核对。
+        if ((long) (lastChunkX - firstChunkX + 1) * (lastChunkZ - firstChunkZ + 1) > chunks.size()) {
+            for (var entry : chunks.entrySet()) {
+                var chunk = RoadChunkKey.fromPacked(entry.getKey());
+                if (chunk.x() >= firstChunkX && chunk.x() <= lastChunkX
+                        && chunk.z() >= firstChunkZ && chunk.z() <= lastChunkZ
+                        && entry.getValue().intersects(chunk.x(), chunk.z(), minX, minZ, maxX, maxZ)) return true;
+            }
+            return false;
+        }
         for (long cx = firstChunkX; cx <= (long) lastChunkX; cx++) {
             for (long cz = firstChunkZ; cz <= (long) lastChunkZ; cz++) {
                 ChunkMask mask = chunks.get(RoadChunkKey.pack((int) cx, (int) cz));
@@ -164,11 +172,9 @@ public final class RoadFootprint {
 
     /** 区块内 16x16 列位图，公开为只读值对象以便未来 stamp 编译复用。 */
     public static final class ChunkMask {
-        private final long[] words;
+        private final long[] words = new long[WORD_COUNT];
 
-        private ChunkMask(long[] words) {
-            this.words = words.clone();
-        }
+        private ChunkMask() {}
 
         public boolean isEmpty() {
             for (long word : words) if (word != 0L) return false;
@@ -205,7 +211,7 @@ public final class RoadFootprint {
     }
 
     private static final class Builder {
-        private final Map<Long, MutableMask> chunks = new LinkedHashMap<>();
+        private final Long2ObjectLinkedOpenHashMap<ChunkMask> chunks = new Long2ObjectLinkedOpenHashMap<>(4);
         private int minX = Integer.MAX_VALUE;
         private int minZ = Integer.MAX_VALUE;
         private int maxX = Integer.MIN_VALUE;
@@ -217,7 +223,11 @@ public final class RoadFootprint {
 
         void add(int x, int z) {
             long chunkKey = RoadChunkKey.pack(Math.floorDiv(x, 16), Math.floorDiv(z, 16));
-            MutableMask mask = chunks.computeIfAbsent(chunkKey, ignored -> new MutableMask());
+            ChunkMask mask = chunks.get(chunkKey);
+            if (mask == null) {
+                mask = new ChunkMask();
+                chunks.put(chunkKey, mask);
+            }
             int localX = x & 15;
             int localZ = z & 15;
             int bit = (localZ << 4) | localX;
@@ -248,21 +258,8 @@ public final class RoadFootprint {
 
         RoadFootprint build() {
             if (chunks.isEmpty()) return EMPTY;
-            LinkedHashMap<Long, ChunkMask> immutable = new LinkedHashMap<>(chunks.size());
-            for (Map.Entry<Long, MutableMask> entry : chunks.entrySet()) {
-                if (!entry.getValue().isEmpty()) immutable.put(entry.getKey(), new ChunkMask(entry.getValue().words));
-            }
-            if (immutable.isEmpty()) return EMPTY;
-            return new RoadFootprint(immutable, minX, minZ, maxX, maxZ);
-        }
-    }
-
-    private static final class MutableMask {
-        private final long[] words = new long[WORD_COUNT];
-
-        boolean isEmpty() {
-            for (long word : words) if (word != 0L) return false;
-            return true;
+            // 每个键在首次置位时创建。私有构建器到此结束，按首次命中顺序移交只读视图。
+            return new RoadFootprint(chunks, minX, minZ, maxX, maxZ);
         }
     }
 }

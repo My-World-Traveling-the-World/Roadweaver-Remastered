@@ -8,12 +8,13 @@ import net.minecraft.world.level.ChunkPos;
  * 道路密度 stamp。几何投影和曲线计算在编译阶段完成，NOISE 热路径只做数组读取。
  */
 public final class RoadDensityStamp {
+    static final int FILL_DEPTH = 6;
     private static final int COLUMN_COUNT = 16 * 16;
     private static final int EMPTY_Y = Integer.MIN_VALUE;
     private static final int[] EMPTY_TARGETS = emptyTargets();
     private static final float[] EMPTY_LATERAL = new float[COLUMN_COUNT];
     private static final boolean[] EMPTY_OCCUPIED = new boolean[COLUMN_COUNT];
-    private static final DepthProfile[] EMPTY_PROFILES = createEmptyProfiles();
+    private static final DepthProfile[] DEPTH_PROFILES = createDepthProfiles();
 
     private final ChunkPos chunkPos;
     private final int[] fillTargetY;
@@ -54,28 +55,30 @@ public final class RoadDensityStamp {
         this.carveDepth = copyArrays ? carveDepth.clone() : carveDepth;
         this.occupied = copyArrays ? occupied.clone() : occupied;
         validate(this.fillTargetY, this.carveTargetY, this.fillLateral, this.carveLateral, this.occupied);
-        this.empty = allZero(this.fillLateral) && allZero(this.carveLateral);
+        this.empty = (this.fillLateral == EMPTY_LATERAL || allZero(this.fillLateral))
+                && (this.carveLateral == EMPTY_LATERAL || allZero(this.carveLateral));
     }
 
     public static RoadDensityStamp empty(ChunkPos chunkPos, int clearHeight) {
-        return empty(chunkPos, clearHeight, EMPTY_OCCUPIED, false);
+        return compiled(chunkPos, clearHeight, EMPTY_TARGETS, EMPTY_TARGETS, EMPTY_LATERAL, EMPTY_LATERAL,
+                EMPTY_OCCUPIED);
     }
 
     static RoadDensityStamp empty(ChunkPos chunkPos,
                                   int clearHeight,
                                   boolean[] occupied) {
-        return empty(chunkPos, clearHeight, occupied, true);
+        // 桥隧可以占地但没有填挖。仅调用方传入的占地需要隔离，其余数组全局只读。
+        return compiled(chunkPos, clearHeight, EMPTY_TARGETS, EMPTY_TARGETS, EMPTY_LATERAL, EMPTY_LATERAL,
+                occupied.clone());
     }
 
-    private static RoadDensityStamp empty(ChunkPos chunkPos,
-                                          int clearHeight,
-                                          boolean[] occupied,
-                                          boolean copyOccupied) {
+    /** 编译器移交私有列数组。相同净空高度的所有区块共用同一组纵向权重。 */
+    static RoadDensityStamp compiled(ChunkPos chunkPos, int clearHeight, int[] fillTargetY, int[] carveTargetY,
+                                     float[] fillLateral, float[] carveLateral, boolean[] occupied) {
         int safeClearHeight = Math.max(0, Math.min(16, clearHeight));
-        DepthProfile profile = EMPTY_PROFILES[safeClearHeight];
-        return new RoadDensityStamp(chunkPos, EMPTY_TARGETS, EMPTY_TARGETS,
-                EMPTY_LATERAL, EMPTY_LATERAL, profile.fillDepth(), profile.carveDepth(),
-                occupied, copyOccupied);
+        DepthProfile profile = DEPTH_PROFILES[safeClearHeight];
+        return new RoadDensityStamp(chunkPos, fillTargetY, carveTargetY, fillLateral, carveLateral,
+                profile.fillDepth(), profile.carveDepth(), occupied, false);
     }
 
     public ChunkPos chunkPos() {
@@ -161,18 +164,18 @@ public final class RoadDensityStamp {
         return targets;
     }
 
-    private static DepthProfile[] createEmptyProfiles() {
+    private static DepthProfile[] createDepthProfiles() {
         DepthProfile[] profiles = new DepthProfile[17];
+        float[] fillDepth = new float[FILL_DEPTH + 1];
+        for (int i = 0; i < fillDepth.length; i++) {
+            double depth = (i + 0.5D) / fillDepth.length;
+            fillDepth[i] = 0.5F * (float) Math.pow(1.0D - depth, 2.2D);
+        }
         for (int clearHeight = 0; clearHeight < profiles.length; clearHeight++) {
-            float[] fillDepth = new float[7];
             float[] carveDepth = new float[clearHeight + 1];
-            for (int i = 0; i < fillDepth.length; i++) {
-                fillDepth[i] = 0.5F * (float) Math.pow(
-                        1.0D - Math.min(1.0D, (i + 0.5D) / 7.0D), 2.2D);
-            }
             for (int i = 0; i < carveDepth.length; i++) {
-                carveDepth[i] = clearHeight == 0 ? 0.0F : -0.6F * (float) Math.pow(
-                        1.0D - Math.min(1.0D, i / (double) clearHeight), 1.8D);
+                double height = i / (double) Math.max(1, clearHeight);
+                carveDepth[i] = -0.6F * (float) Math.pow(1.0D - height, 1.8D);
             }
             profiles[clearHeight] = new DepthProfile(fillDepth, carveDepth);
         }

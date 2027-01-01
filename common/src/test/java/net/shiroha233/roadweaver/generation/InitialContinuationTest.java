@@ -18,11 +18,45 @@ import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static net.shiroha233.roadweaver.generation.RoadCommitReplayTest.inTemporaryWorld;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialContinuationTest {
+    @Test void snapshotTimeoutKeepsEveryOriginalEdgeRetryableAfterRestart(@TempDir Path root) throws Exception {
+        var edges = java.util.stream.IntStream.range(0, 124)
+                .mapToObj(i -> new StructureConnection(SPAWN.north(i + 1), SPAWN.east(i + 1)))
+                .toList();
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, edges);
+            var failures = new java.util.HashMap<StructureConnection, RouteFailureScope.Reason>();
+            var routes = new InitialRouteBatch(level, edges);
+            for (var edge : edges) {
+                var key = PlannedPathKey.of(edge);
+                try (var scope = RouteFailureScope.open()) {
+                    var timeout = new net.shiroha233.roadweaver.util.RoadPlanningTimeoutException("结构走廊快照等待超时");
+                    assertEquals(RouteFailureScope.Reason.MISSING_INPUT, RouteFailureScope.classify(timeout));
+                    routes.rememberProfileConflict(new InitialGenManager.GenResult(key, edge,
+                            RoadGenerationService.InitialTaskResult.FAILED, null));
+                }
+                routes.rememberProfileConflict(new InitialGenManager.GenResult(key, edge,
+                        RoadGenerationService.InitialTaskResult.FAILED, null, null, RouteFailureScope.Reason.SEARCH_EXHAUSTED));
+            }
+            var results = routes.finish().results();
+            for (var edge : edges) failures.put(edge, results.get(PlannedPathKey.of(edge)).failureReason());
+            publishFailures(level, failures);
+        });
+        inTemporaryWorld(root, level -> {
+            var retried = StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE);
+            assertEquals(edges.size(), retried.size());
+            assertEquals(Set.copyOf(edges), Set.copyOf(retried));
+            assertEquals(edges, StructureFileStorage.getStructureConnections(level));
+            assertTrue(StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE).isEmpty());
+        });
+    }
+
     @Test void finalMissingInputPublicationReactivatesOnlyTheMissingEdge(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             StructureFileStorage.setStructureConnections(level, List.of(NEAR, FAR));
@@ -193,6 +227,52 @@ class InitialContinuationTest {
                                     Set.of(InitialNetworkAttachment.flatKey(NEAR))), List.of(), Map.of()));
             assertEquals(List.of(NEAR), StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE));
             assertEquals(ConnectionStatus.FAILED, StructureFileStorage.getStructureConnections(level).getLast().status());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"首轮快照超时", "原线终验缺输入", "借道成功", "确定拒绝"})
+    void provisionalBranchPreservesTheOriginalRetryOnlyIfNeitherRouteWasDelivered(String outcome, @TempDir Path root)
+            throws Exception {
+        var key = PlannedPathKey.of(NEAR);
+        var branch = new StructureConnection(SPAWN, SPAWN.east(80));
+        var road = SpawnRoadReplayTest.road(branch.from(), branch.to());
+        var donor = SpawnRoadReplayTest.road(SPAWN.east(40), NEAR.to());
+        var option = new InitialNetworkAttachment.Candidate(NEAR, branch, InitialPlanLifecycleOps.ownerKey(donor),
+                0, branch.to(), 0, 100, donor);
+        boolean delivered = outcome.equals("借道成功");
+        boolean retry = outcome.equals("首轮快照超时") || outcome.equals("原线终验缺输入");
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(NEAR));
+            var players = ServerLevel.class.getDeclaredField("players");
+            players.setAccessible(true);
+            players.set(level, List.of());
+            var routes = new InitialRouteBatch(level, List.of(NEAR));
+            if (outcome.equals("首轮快照超时") || delivered) {
+                routes.rememberProfileConflict(new InitialGenManager.GenResult(key, NEAR,
+                        RoadGenerationService.InitialTaskResult.FAILED, null, null, RouteFailureScope.Reason.MISSING_INPUT));
+            }
+            routes.resolved.put(key, new InitialGenManager.GenResult(key, branch,
+                    RoadGenerationService.InitialTaskResult.COMPLETED, road));
+            var local = new InitialGenManager.GenResult(key, NEAR, RoadGenerationService.InitialTaskResult.FAILED,
+                    null, null, RouteFailureScope.Reason.SEARCH_EXHAUSTED);
+            new InitialRouteWaves(null, routes).collectLocalResults(
+                    new InitialGenManager.BatchGenerationResult(Map.of(key, local), List.of()), Set.of());
+            assertTrue(routes.remaining.isEmpty());
+            var published = new InitialGenManager.PersistedBatch(delivered ? Set.of(InitialNetworkAttachment.flatKey(branch)) : Set.of(),
+                    Set.of(), Set.of(), delivered ? List.of(road) : List.of(),
+                    outcome.equals("原线终验缺输入") ? Set.of(InitialNetworkAttachment.flatKey(NEAR)) : Set.of());
+            InitialPlanLifecycleOps.batchUpdateConnectionStatus(new FileProvider(), level,
+                    new InitialRoadGenerationCoordinator.PublishedBatch(List.of(), routes.finish().results(), published,
+                            List.of(), Map.of(key, option), routes.missingInputOriginals()));
+        });
+        inTemporaryWorld(root, level -> {
+            var effective = delivered ? branch : NEAR;
+            var status = delivered ? ConnectionStatus.COMPLETED : ConnectionStatus.FAILED;
+            assertEquals(List.of(new StructureConnection(effective.from(), effective.to(), status)),
+                    StructureFileStorage.getStructureConnections(level));
+            assertEquals(retry ? List.of(NEAR) : List.of(),
+                    StructureFileStorage.reactivateMissingInputFailures(level, Long.MAX_VALUE));
         });
     }
 

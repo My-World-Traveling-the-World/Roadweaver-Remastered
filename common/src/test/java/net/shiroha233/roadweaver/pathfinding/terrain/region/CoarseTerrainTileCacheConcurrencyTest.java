@@ -306,7 +306,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
         CoarseTerrainTileKey shared = key(3);
         CountDownLatch ownerStarted = new CountDownLatch(1);
         CountDownLatch releaseOwner = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<CoarseTerrainTile> owner = pool.submit(() ->
                     CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
@@ -319,6 +319,11 @@ final class CoarseTerrainTileCacheConcurrencyTest {
                         return tile(shared, (short) 64);
                     }));
             assertTrue(ownerStarted.await(5, TimeUnit.SECONDS));
+            var before = CoarseTerrainTileCache.timingSnapshot();
+            var waiter = pool.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                throw new AssertionError("旧世界的等待者不能接管新世界的采样");
+            }));
+            awaitWaiter(before);
             // 加载途中切换代次，旧结果应取消，不再发布或等待。
 
             CoarseTerrainTileCache.clearAll();
@@ -326,10 +331,52 @@ final class CoarseTerrainTileCacheConcurrencyTest {
             var failure = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> owner.get(5, TimeUnit.SECONDS));
             org.junit.jupiter.api.Assertions.assertInstanceOf(java.util.concurrent.CancellationException.class, failure.getCause());
+            var cancelled = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> waiter.get(5, TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertInstanceOf(java.util.concurrent.CancellationException.class, cancelled.getCause());
         } finally {
             releaseOwner.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void cancelledRouteLeavesTheSharedTileToItsWaitingNeighbour() throws Exception {
+        var shared = key(7);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var before = CoarseTerrainTileCache.timingSnapshot();
+        var expected = tile(shared, (short) 81);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var owner = workers.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return tile(shared, (short) 62);
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var waiter = workers.submit(() -> CoarseTerrainTileCache.coordinateInFlight(shared, () -> expected));
+                awaitWaiter(before);
+                assertTrue(owner.cancel(true));
+                assertSame(expected, waiter.get(5, TimeUnit.SECONDS));
+                var timing = CoarseTerrainTileCache.timingSnapshot().minus(before);
+                assertEquals(1, timing.inFlightTakeovers());
+                assertEquals(0, timing.duplicateLoads());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    private static void awaitWaiter(CoarseTerrainTileCache.TimingSnapshot before) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (CoarseTerrainTileCache.timingSnapshot().inFlightWaits() == before.inFlightWaits()
+                && System.nanoTime() < deadline) Thread.sleep(1);
+        assertTrue(CoarseTerrainTileCache.timingSnapshot().inFlightWaits() > before.inFlightWaits());
     }
 
     @Test

@@ -116,6 +116,38 @@ final class AccurateChunkBatchTest {
     }
 
     @Test
+    void cancelledOwnerLeavesOnlyTheMissingChunkForItsWaiter() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var joining = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        Harness h = new Harness(keys -> {
+            int call = calls.incrementAndGet();
+            assertEquals(List.of(call == 2 ? B : A), List.copyOf(keys));
+            if (call == 1) {
+                entered.countDown();
+                await(release);
+            }
+            return chunks(keys);
+        }, new Store(), () -> { joining.countDown(); return 30_000; });
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var owner = pool.submit(() -> h.batch.sample(List.of(A)));
+            try {
+                await(entered);
+                var waiter = pool.submit(() -> h.batch.sample(List.of(B, A)));
+                await(joining);
+                assertTrue(owner.cancel(true));
+                var result = waiter.get(5, TimeUnit.SECONDS);
+                assertEquals(List.of(B, A), List.copyOf(result.keySet()));
+                assertEquals(A, result.get(A).chunkKey());
+                assertEquals(3, calls.get());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void interruptedWaiterDoesNotCancelSharedOwnerOrHealthyWaiter() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

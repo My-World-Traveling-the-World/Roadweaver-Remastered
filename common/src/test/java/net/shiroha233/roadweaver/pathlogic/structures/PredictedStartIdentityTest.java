@@ -26,6 +26,7 @@ import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructurePredictor.AvoidanceStructureCandidate;
@@ -33,6 +34,49 @@ import org.junit.jupiter.api.Test;
 
 class PredictedStartIdentityTest {
     private static final long SEED = 544010L;
+
+    @Test void startupEmptyStartsKeepRareResultsAcrossAFullCacheAndExpireTogether() throws Exception {
+        var active = InitialGenManager.class.getDeclaredField("active");
+        active.setAccessible(true);
+        boolean wasActive = active.getBoolean(null);
+        var set = holder(placement(0, 0));
+        var rare = new PreparedStartKey("test:large", SEED, ChunkPos.asLong(505, -212),
+                StructureFileStorage.SOURCE_PREDICTED, set);
+        var occupied = new PreparedStartKey(rare.dimension(), SEED, 0, rare.source(), set);
+        var boxes = List.copyOf(FootprintStructureFixture.fortEntrance().boxes());
+        int count = StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY + 16;
+        try {
+            active.setBoolean(null, true);
+            PreparedStartResolver.resetStartupEmptyStarts();
+            PreparedStartResolver.resolveOnce(rare, () -> CompletableFuture.completedFuture(List.of())).join();
+            PreparedStartResolver.resolveOnce(occupied, () -> CompletableFuture.completedFuture(boxes)).join();
+            for (int i = 1; i <= count; i++) {
+                var key = new PreparedStartKey(rare.dimension(), SEED, i, rare.source(), set);
+                PreparedStartResolver.storePreparedStart(key, List.of(), false);
+            }
+            assertTrue(PreparedStartResolver.resolveOnce(rare, () -> fail("扩域不应重新生成已确认空起点")).join().isEmpty());
+            assertSame(boxes, PreparedStartResolver.resolveOnce(occupied, () -> fail("空记录挤掉已确认的建筑")).join());
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(
+                    "test:other", SEED, rare.chunkKey(), rare.source(), set)));
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(
+                    rare.dimension(), SEED + 1, rare.chunkKey(), rare.source(), set)));
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(
+                    rare.dimension(), SEED, rare.chunkKey(), StructureFileStorage.SOURCE_MANUAL, set)));
+            assertNull(PreparedStartResolver.cachedPreparedStart(new PreparedStartKey(
+                    rare.dimension(), SEED, rare.chunkKey(), rare.source(), holder(placement(16, 0)))));
+            PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
+            assertNull(PreparedStartResolver.cachedPreparedStart(rare));
+            PreparedStartResolver.storePreparedStart(rare, List.of(), false);
+            assertTrue(StructureAvoidanceCache.PREPARED_START_BOXES.containsKey(rare));
+            release(rare);
+            assertNull(PreparedStartResolver.cachedPreparedStart(rare));
+        } finally {
+            PreparedStartResolver.resetStartupEmptyStarts();
+            release(rare);
+            release(occupied);
+            active.setBoolean(null, wasActive);
+        }
+    }
 
     @Test void rareStructuresRunBeforeTheTailOfACommonSingleEntrySet() {
         var entries = List.of(new StructureSet.StructureSelectionEntry(null, 1));

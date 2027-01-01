@@ -34,6 +34,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EndpointVillageLazyVerificationTest {
     @Test
+    void completedDistanceSkipsRemainingHousesButStillChecksTiedVillages() throws Exception {
+        var lamp = villageJigsaws("plains_lamp_1");
+        var decoded = new AtomicInteger();
+        Supplier<StructureTemplate> probe = () -> {
+            decoded.incrementAndGet();
+            return lamp;
+        };
+        var owner = new StructureOwnerKey(1L, "minecraft:village_plains");
+        var other = new StructureOwnerKey(2L, "minecraft:village_plains");
+        var houses = new java.util.ArrayList<OwnedStructureBox>();
+        for (int x = 3; x < 131; x++) houses.add(lazyHouse(owner, x, probe));
+        var inferred = EndpointOwnerResolver.inferNearbyEndpointOwner(BlockPos.ZERO, houses);
+        assertEquals(owner, inferred.owner());
+        assertEquals(9L, inferred.distanceSquared());
+        assertEquals(1, decoded.get());
+        houses.add(lazyHouse(other, -5, probe));
+        org.junit.jupiter.api.Assertions.assertNull(EndpointOwnerResolver.inferNearbyEndpointOwner(BlockPos.ZERO, houses));
+        assertEquals(2, decoded.get());
+        assertEquals("template-blocks", houses.getLast().occupancyKind());
+        assertEquals("template-blocks", houses.get(100).occupancyKind());
+        assertEquals(3, decoded.get(), "后续路幅碰撞检查仍可按需取证");
+    }
+
+    @Test
     void endpointInferenceUsesWholeVillageBeforeDecodingAndVerifiedHousesAfterwards() throws Exception {
         var lamp = villageJigsaws("plains_lamp_1");
         var decoded = new AtomicInteger();

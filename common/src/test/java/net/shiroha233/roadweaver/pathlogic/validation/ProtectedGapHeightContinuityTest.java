@@ -7,13 +7,19 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -82,6 +88,44 @@ final class ProtectedGapHeightContinuityTest {
         RoadData road = gapRoad(40, 64, 64, 20, 22);
         RoadData smoothed = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
         assertSame(road, smoothed, "no delta means no rewrite");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void risingRoadRejoinsAfterItsFirstPlateauInEitherDirection(boolean reverse) {
+        // 建筑覆盖 x=11..13。两缘相差 4 格，高侧还要再爬 8 格才转平。
+        var centers = IntStream.range(0, 36)
+                .mapToObj(x -> new BlockPos(x, 64 + Math.clamp(x - 10, 0, 12), 0)).toList();
+        var snapshot = FootprintStructureFixture.buildings(centers.subList(11, 14));
+        var context = new RoadConstructionVolumePlanner.Context(null,
+                (x, z) -> 64 + Math.clamp(x - 10, 0, 12), (x, z) -> false, null);
+        var path = reverse ? centers.reversed() : centers;
+        var segments = path.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(),
+                path.stream().map(BlockPos::getY).toList(), 1L, 2L);
+
+        var result = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, context);
+        assertNotNull(result);
+        assertEquals(1, result.spans().size());
+        assertEquals(SpanType.PROTECTED_GAP, result.spans().getFirst().type());
+        var heights = reverse ? result.targetY().reversed() : result.targetY();
+        assertEquals(heights.get(10), heights.get(14));
+        for (int x = 0; x < centers.size(); x++) {
+            assertEquals(64 + Math.clamp(x - 14, 0, 12), heights.get(x));
+        }
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, result, context).safe());
+        assertTrue(RoadDataValidator.validateFinalRoad(result).valid());
+    }
+
+    @Test
+    void risingApproachCannotCrossAFixedBridgeToReachThePlateau() {
+        var base = gapRoad(36, 64, 68, 11, 13);
+        var stations = base.roadSegmentList();
+        var heights = IntStream.range(0, 36).map(x -> 64 + Math.clamp(x - 10, 0, 12)).boxed().toList();
+        var spans = List.of(base.spans().getFirst(),
+                new RoadSpan(stations.get(24).middlePos(), stations.get(29).middlePos(), SpanType.BRIDGE));
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, spans, heights, 1L, 2L);
+        assertSame(road, FinalRoadStructureValidator.smoothProtectedGapApproaches(road));
     }
 
     @Test

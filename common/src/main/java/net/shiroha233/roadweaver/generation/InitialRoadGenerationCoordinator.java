@@ -208,7 +208,8 @@ final class InitialRoadGenerationCoordinator {
         InitialGenManager.LOGGER.info("【开局道路批次耗时】 [INITIAL-BATCH] background=false routes={} prepareUs={} originalUs={} repairUs={} persistUs={}",
                 routes.tasks.size(), (startedAt - batchStart) / 1_000L, (originalEnd - startedAt) / 1_000L,
                 (persistStart - originalEnd) / 1_000L, (System.nanoTime() - persistStart) / 1_000L);
-        return new PublishedBatch(filter.filtered(), finalBatch.results(), persisted, supplements, attachments);
+        return new PublishedBatch(filter.filtered(), finalBatch.results(), persisted, supplements, attachments,
+                routes.missingInputOriginals());
     }
 
     /** 与玩家改线和运行期发布串行，始终在服务端线程读取最新连接表。 */
@@ -259,7 +260,14 @@ final class InitialRoadGenerationCoordinator {
 
     record PublishedBatch(List<StructureConnection> filtered, Map<PlannedPathKey, GenResult> results,
                           PersistedBatch persisted, List<StructureConnection> supplements,
-                          Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments) {
+                          Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments,
+                          Set<PlannedPathKey> missingInputOriginals) {
+        PublishedBatch(List<StructureConnection> filtered, Map<PlannedPathKey, GenResult> results,
+                       PersistedBatch persisted, List<StructureConnection> supplements,
+                       Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments) {
+            this(filtered, results, persisted, supplements, attachments, Set.of());
+        }
+
         static PublishedBatch filteredOnly(List<StructureConnection> filtered) {
             return new PublishedBatch(filtered, Map.of(), new PersistedBatch(Set.of(), Set.of(), Set.of()), List.of(), Map.of());
         }

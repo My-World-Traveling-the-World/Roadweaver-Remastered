@@ -21,6 +21,10 @@ final class SearchBudgetPolicy {
         return RouteRefinementOps.hasRecoveryTime();
     }
 
+    static void noteDeadline() {
+        RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+    }
+
     static void recordLengthCapDiag(double cap,
                                             double chord, double originalLength,
                                             double pathLength, int prunedNodes, int expanded,
@@ -78,7 +82,7 @@ final class SearchBudgetPolicy {
     static String recordLocalSearchDiag(LocalRouteSearch.Constraints constraints, int expanded, int limit,
             long startedAt, int prunedByLength, Outcome outcome) {
         switch (outcome) {
-            case WALL_TIMEOUT -> RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+            case WALL_TIMEOUT -> noteDeadline();
             case BUDGET_EXHAUSTED -> RouteFailureScope.note(expanded >= limit
                     ? RouteFailureScope.Reason.SEARCH_LIMIT : RouteFailureScope.Reason.DEADLINE);
             case EMPTY_WINDOW, MISSING_ENDPOINT -> RouteFailureScope.note(RouteFailureScope.Reason.MISSING_INPUT);

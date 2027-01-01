@@ -130,10 +130,10 @@ final class RoadSnapshotFiles {
                 LOGGER.warn("【旧道路数据结构不可用，忽略该项】 RoadWeaver ignored structurally unusable legacy road: {}", path);
                 return null;
             }
-            RoadData frozen = RoadSnapshot.freezeForStorage(normalized);
-            long fingerprint = RoadFingerprint.compute(frozen);
+            // 归一入口已验证每站路幅，直接索引解码后的不可变道路。
+            long fingerprint = RoadFingerprint.compute(normalized);
             return fingerprint == 0L ? null : new RoadSnapshot.Entry(
-                    fingerprint, frozen, RoadFootprint.forConstruction(frozen), fileName);
+                    fingerprint, normalized, RoadFootprint.forConstruction(normalized), fileName);
         } catch (RuntimeException malformed) {
             LOGGER.warn("道路聚合数据结构无效，已跳过: {}", path, malformed);
             return null;

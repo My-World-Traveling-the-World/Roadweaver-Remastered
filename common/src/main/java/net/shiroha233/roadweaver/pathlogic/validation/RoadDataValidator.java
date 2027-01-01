@@ -610,24 +610,23 @@ public final class RoadDataValidator {
     public static RoadData normalizeLegacyRoad(RoadData road) {
         if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < RoadConstants.MIN_ROAD_STATIONS) return null;
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        var centers = new RoadSpanStationIndex();
+        var centers = road.spans().isEmpty() ? null : new RoadSpanStationIndex();
         for (int index = 0; index < segments.size(); index++) {
             var segment = segments.get(index);
             if (segment == null || segment.middlePos() == null
                     || segment.positions() == null || segment.positions().isEmpty()) return null;
-            centers.add(segment.middlePos(), index);
+            if (centers != null) centers.add(segment.middlePos(), index);
         }
 
-        List<Integer> normalizedY = new ArrayList<>(segments.size());
-        List<Integer> sourceY = road.targetY();
-        for (int i = 0; i < segments.size(); i++) {
-            Integer height = sourceY != null && i < sourceY.size() ? sourceY.get(i) : null;
-            normalizedY.add(height != null ? height : segments.get(i).middlePos().getY());
+        List<Integer> normalizedY = road.targetY();
+        if (normalizedY.size() != segments.size()) {
+            normalizedY = new ArrayList<>(normalizedY.subList(0, Math.min(normalizedY.size(), segments.size())));
+            for (int i = normalizedY.size(); i < segments.size(); i++) normalizedY.add(segments.get(i).middlePos().getY());
         }
 
         List<RoadSpan> normalizedSpans = new ArrayList<>();
-        Set<StationSpanKey> spanKeys = new HashSet<>();
-        if (road.spans() != null) {
+        if (centers != null) {
+            Set<StationSpanKey> spanKeys = new HashSet<>();
             for (RoadSpan span : road.spans()) {
                 if (span == null || span.type() == null) continue;
                 var start = centers.find(span.start());
@@ -645,6 +644,7 @@ public final class RoadDataValidator {
                 if (spanKeys.add(key)) normalizedSpans.add(span);
             }
         }
+        if (normalizedY == road.targetY() && normalizedSpans.size() == road.spans().size()) return road;
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 segments, normalizedSpans, normalizedY, road.ownerA2dKey(), road.ownerB2dKey());
     }

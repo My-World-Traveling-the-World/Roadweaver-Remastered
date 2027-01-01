@@ -20,7 +20,12 @@ final class StoredInputRetries {
     private static final long DELAY_MILLIS = 5_000L;
 
     /** 恢复次数只在重新排队时增加，退出和重进不能重置额度。 */
-    record InputRetry(int reactivations, long retryAfterMillis) {}
+    record InputRetry(int reactivations, long retryAfterMillis) {
+        // 重排后置零，只有再次暂缺输入才写入下一次截止时间。
+        boolean awaitingRetry() {
+            return reactivations < LIMIT && (reactivations == 0 || retryAfterMillis != 0L);
+        }
+    }
 
     static void update(StateData state, List<StructureConnection> previous, Set<PlannedPathKey> missingInput) {
         if (state.inputRetries.isEmpty() && missingInput.isEmpty()) return;
@@ -34,6 +39,7 @@ final class StoredInputRetries {
     }
 
     static void update(StateData state, StructureConnection previous, StructureConnection next, boolean missingInput) {
+        if (!missingInput && state.inputRetries.isEmpty()) return;
         var key = key(next);
         if (missingInput && next.status() == ConnectionStatus.FAILED) {
             var retry = state.inputRetries.get(key);
@@ -66,7 +72,7 @@ final class StoredInputRetries {
         var reactivated = new ArrayList<StructureConnection>();
         for (var entry : state.inputRetries.entrySet()) {
             var retry = entry.getValue();
-            if (retry.reactivations() >= LIMIT || nowMillis < retry.retryAfterMillis()) continue;
+            if (!retry.awaitingRetry() || nowMillis < retry.retryAfterMillis()) continue;
             var position = index.positions.get(parseKey(entry.getKey()));
             if (position == null) continue;
             var edge = state.connections.get(position);
@@ -83,7 +89,7 @@ final class StoredInputRetries {
     /** 续建在退避期间保留拥有权，耗尽额度的失败不会阻止本轮结束。 */
     static boolean hasPending(StateData state, StoredStructureConnections.Index index, Set<PlannedPathKey> owned) {
         for (var entry : state.inputRetries.entrySet()) {
-            if (entry.getValue().reactivations() >= LIMIT) continue;
+            if (!entry.getValue().awaitingRetry()) continue;
             var key = parseKey(entry.getKey());
             if (!owned.contains(key)) continue;
             var position = index.positions.get(key);

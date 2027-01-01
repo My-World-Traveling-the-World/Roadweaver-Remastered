@@ -46,14 +46,19 @@ import net.shiroha233.roadweaver.route.PlayerRoutePriority;
 public final class RoadTaskExecutor {
     public static void tick(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension()) || RoadLifecycle.isStopping()) return;
-        // 主世界无人时撤销在途票据、保留续跑状态；地图暂停自动规划时仍推进手绘。
+        boolean paused = RoadGenerationService.runtimePausedForDimension
+                || !RoadGenerationService.runtimeGenerationEnabled(level);
+        // 主世界无人或道路总开关关闭时撤销在途票据，保留队列和草稿。
         try {
-            net.shiroha233.roadweaver.route.RouteChunkPreloader.drainPending(level, RoadGenerationService.runtimePausedForDimension);
+            net.shiroha233.roadweaver.route.RouteChunkPreloader.drainPending(level, paused);
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             RoadGenerationService.LOGGER.warn("RoadWeaver 手绘预加载异常（不影响施工调度）", failure);
         }
-        if (RoadGenerationService.runtimePausedForDimension) return;
+        if (paused) {
+            PlayerRoutePriority.setActiveCount(level, 0);
+            return;
+        }
         RoadGenerationService.CURRENT_TICK++;
         if (RoadGenerationService.PLANNED_PATH_PREWARM_STARTED.compareAndSet(false, true)) {
             RoadGenerationService.submitPlannedPathPrewarm(level);
@@ -64,11 +69,7 @@ public final class RoadTaskExecutor {
         if (RuntimeLoadPolicy.pauseScheduling() && !exemptPause) {
             return;
         }
-        RoadQueueOps.refreshQueue(level);
         RoadGenerationService.ALL_RUNNING.removeIf(f -> f == null || f.isDone() || f.isCancelled());
-
-        ConcurrentLinkedQueue<StructureConnection> q = RoadGenerationService.QUEUE;
-        if (q.isEmpty()) return;
 
         // 手绘豁免生效时使用优先预算，其余任务服从运行期资源建议。
         int sharedLimit = exemptPause
@@ -77,6 +78,14 @@ public final class RoadTaskExecutor {
         int limit = exemptPause ? sharedLimit
                 : Math.min(sharedLimit, Math.max(1, RuntimeLoadPolicy.recommendedRoadWorkerThreads()));
         AtomicInteger cnt = RoadGenerationService.RUNNING_COUNT;
+        // 工作槽已满时只处理到期的输入恢复，避免每刻重复遍历整批待建路线。
+        if (cnt.get() >= limit) {
+            RuntimeConnectionUpdates.reactivateMissingInput(level);
+            return;
+        }
+        RoadQueueOps.refreshQueue(level);
+        ConcurrentLinkedQueue<StructureConnection> q = RoadGenerationService.QUEUE;
+        if (q.isEmpty()) return;
 
         List<ServerPlayer> players = RoadGenerationService.getCachedPlayers(level);
         if (players == null) return;
@@ -145,8 +154,12 @@ public final class RoadTaskExecutor {
                 RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
                 return;
             }
-            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.GENERATION,
-                    () -> safeGenerate(level, task, epoch));
+            var settings = ConfigService.captureRouteSettings();
+            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.GENERATION, () -> {
+                try (var ignored = ConfigService.useRouteSettings(settings)) {
+                    safeGenerate(level, task, epoch);
+                }
+            });
             RoadGenerationService.registerRunningTask(taskKey, runningTask, future);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
                 future.cancel(true);
@@ -371,7 +384,7 @@ public final class RoadTaskExecutor {
             }, () -> RoadGenerationService.removeProcessed(level, conn));
         } catch (Throwable t) {
             RoadGenerationService.removeProcessed(level, conn);
-            TaskFailures.rethrowIfCancelledOrFatal(t);
+            var reason = RouteFailureScope.classify(t);
             if (ConnectionDeletionService.shouldAbort(level, conn)) return;
             if (trace) {
                 RoadFlowDiagnostics.log("runtime.generate.exception", scope,
@@ -384,7 +397,7 @@ public final class RoadTaskExecutor {
                     RoadGenerationService.removeProcessed(level, conn);
                     return;
                 }
-                RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.FAILED, ConnectionStatus.GENERATING);
+                RuntimeConnectionUpdates.fail(level, conn, reason);
                 RoadGenerationService.removeProcessed(level, conn);
             });
         }
@@ -418,7 +431,9 @@ public final class RoadTaskExecutor {
             return GenerationOutcome.failed();
         }
         try (var scope = ConfigService.useRouteSettings(modCfg)) {
-            if (ConnectionDeletionService.shouldAbort(level, conn)) return GenerationOutcome.failed();
+            if (!modCfg.roadAppearance().roadsEnabled() || ConnectionDeletionService.shouldAbort(level, conn)) {
+                return GenerationOutcome.failed();
+            }
 
             var reg = level.registryAccess()
                     .registryOrThrow(net.minecraft.core.registries.Registries.CONFIGURED_FEATURE);
@@ -426,11 +441,6 @@ public final class RoadTaskExecutor {
             PathFeatureConfig cfg = (cf != null && cf.config() instanceof PathFeatureConfig rfc) ? rfc : new PathFeatureConfig();
 
             if (ConnectionDeletionService.shouldAbort(level, conn)) return GenerationOutcome.failed();
-            if (!modCfg.roadAppearance().roadsEnabled()) {
-                PlannedPathCache.discard(level, conn);
-                return GenerationOutcome.failed();
-            }
-
             RoadGenerationConfig genCfg = RoadGenerationConfig.from(modCfg);
             if (precisionStep != null) {
                 genCfg.pathfinding().setPathGridStep(precisionStep);

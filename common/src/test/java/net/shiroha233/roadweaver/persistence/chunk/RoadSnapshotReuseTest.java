@@ -6,6 +6,34 @@ import net.shiroha233.roadweaver.core.model.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class RoadSnapshotReuseTest {
+    @Test void sparseAndExtremeRectanglesKeepExactReadOnlyFootprints() {
+        var road = road(new BlockPos(-1_000_000, 70, -1_000_000), new BlockPos(1_000_000, 70, 1_000_000));
+        var footprint = RoadFootprint.from(road);
+        var start = RoadChunkKey.pack(-62_500, -62_500);
+        var end = RoadChunkKey.pack(62_500, 62_500);
+        assertEquals(List.of(start, end), List.copyOf(footprint.chunkKeys()));
+        assertThrows(UnsupportedOperationException.class, () -> footprint.chunkKeys().remove(start));
+        assertThrows(UnsupportedOperationException.class, () -> footprint.chunks().clear());
+        footprint.mask(start).words()[0] = 0;
+        assertTrue(footprint.mask(start).containsLocal(0, 0));
+        assertFalse(footprint.intersectsRect(-999_999, -999_999, 999_999, 999_999));
+        assertTrue(footprint.intersectsRect(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE));
+    }
+
+    @Test void localAndGlobalQueriesPreserveFirstSeenOrderEvenWithALegacyZeroKey() {
+        var east = road(new BlockPos(25, 64, 9), new BlockPos(26, 64, 9));
+        var west = road(new BlockPos(-2, 64, 9), new BlockPos(3, 64, 9));
+        var ordered = new LinkedHashMap<Long, RoadData>();
+        ordered.put(8L, east);
+        ordered.put(0L, west);
+        var snapshot = RoadSnapshot.fromEntries(ordered);
+        assertEquals(List.of(west), snapshot.queryRect(-16, 0, 15, 15));
+        assertEquals(List.of(east, west), snapshot.queryRect(-32, 0, 47, 15));
+        assertEquals(List.of(east, west), snapshot.queryRect(Integer.MIN_VALUE, 0, Integer.MAX_VALUE, 15));
+        assertTrue(snapshot.queryRect(-32, 16, 47, 31).isEmpty());
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.chunkReferences().clear());
+    }
+
     @Test void sparseRectanglesKeepFrozenOrderAndTheWholeSharedChunk() {
         var east = road(new BlockPos(18, 70, 1), new BlockPos(19, 70, 1));
         var west = road(new BlockPos(-16, 64, 1), new BlockPos(-15, 64, 1));

@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
@@ -42,6 +43,42 @@ class SpawnRoadReplayTest {
     private static final BlockPos WEST = JOIN.west(64);
     private static final BlockPos NORTH = JOIN.north(40);
     private static final StructureConnection ORIGINAL = new StructureConnection(VILLAGE, SPAWN);
+
+    @Test void reentryWaitsForPrerequisitesWithoutRestartingTheCompletedNetwork(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            InitialGenerationCheckpointStore.markCompleted(level);
+            InitialGenManager.reserveStartup(level, false);
+            try {
+                assertFalse(InitialGenManager.waitingForInitialGeneration());
+                assertFalse(RoadGenerationService.runtimeGenerationEnabled(level));
+                InitialGenManager.failStartup(level);
+                assertFalse(RoadGenerationService.runtimeGenerationEnabled(level));
+                assertTrue(InitialGenerationCheckpointStore.hasCompleted(level));
+            } finally {
+                InitialGenManager.resetForServerStop();
+            }
+        });
+    }
+
+    @Test void disablingRoadsRetainsQueuedWorkAndTheCurrentCheckpoint(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var config = net.shiroha233.roadweaver.config.ConfigService.get().roadAppearance();
+            boolean enabled = config.roadsEnabled();
+            InitialGenerationCheckpointStore.begin(level);
+            StructureFileStorage.setStructureConnections(level, List.of(ORIGINAL));
+            try {
+                config.setRoadsEnabled(false);
+                assertFalse(InitialGenManager.shouldRunInitialGeneration(level));
+                RoadTaskExecutor.tick(level);
+                assertEquals(List.of(ORIGINAL), StructureFileStorage.getStructureConnections(level));
+                config.setRoadsEnabled(true);
+                assertTrue(InitialGenManager.shouldRunInitialGeneration(level));
+                assertTrue(RoadGenerationService.runtimeGenerationEnabled(level));
+            } finally {
+                config.setRoadsEnabled(enabled);
+            }
+        });
+    }
 
     @Test void failedPrerequisiteRetainsCheckpointWithoutAffectingTheNextSession(@TempDir Path root) throws Exception {
         var old = new java.util.concurrent.atomic.AtomicReference<net.minecraft.server.level.ServerLevel>();
@@ -296,6 +333,52 @@ class SpawnRoadReplayTest {
             var settledBranch = new StructureConnection(SPAWN, JOIN, ConnectionStatus.COMPLETED);
             assertEquals(claimed ? List.of(ORIGINAL, branch, settledMain) : List.of(settledBranch, settledMain),
                     StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void supplementPublicationAndRecoveryAgreeOnTheDeliveredLayer(boolean gap, @TempDir Path root) throws Exception {
+        var lower = new StructureConnection(VILLAGE, WEST);
+        var upper = new StructureConnection(WEST.above(20), VILLAGE.above(20));
+        var supplements = List.of(upper, lower);
+        var direct = road(WEST, VILLAGE);
+        var delivered = gap ? new RoadData(3, 0, List.of(), List.of(), direct.roadSegmentList(),
+                List.of(new RoadSpan(WEST.east(18), WEST.east(24), SpanType.PROTECTED_GAP)), direct.targetY(),
+                direct.ownerA2dKey(), direct.ownerB2dKey()) : direct;
+        var status = gap ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
+        var expected = List.of(new StructureConnection(VILLAGE, WEST, status));
+        inTemporaryWorld(root, level -> {
+            var roads = List.of(delivered);
+            new InitialRoadReceipt(List.of(), supplements, Map.of()).stage(level, roads);
+            var published = InitialRoadBatchPublisher.commit(level, new ArrayList<>(roads));
+            var batch = new InitialRoadGenerationCoordinator.PublishedBatch(List.of(), Map.of(), published, supplements, Map.of());
+            var current = new ArrayList<StructureConnection>();
+            assertEquals(1, InitialPlanLifecycleOps.applyBatch(level, current, batch).size());
+            assertEquals(expected, current);
+            assertTrue(InitialPlanLifecycleOps.applyBatch(level, current, batch).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            assertEquals(expected, StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test void recoveryPreservesHeightsOutsideThePackedPositionRange(@TempDir Path root) throws Exception {
+        var lower = new StructureConnection(WEST, VILLAGE);
+        var upper = new StructureConnection(VILLAGE.above(4096), WEST.above(4096));
+        var direct = road(WEST, VILLAGE);
+        var raised = new RoadData(3, 0, List.of(), List.of(), direct.roadSegmentList(), List.of(),
+                Collections.nCopies(direct.targetY().size(), upper.from().getY()), direct.ownerA2dKey(), direct.ownerB2dKey());
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of(lower, upper));
+            new InitialRoadReceipt(List.of(upper), List.of(), Map.of()).stage(level, List.of(raised));
+            RoadShardStorage.addRoad(level, raised);
+        });
+        inTemporaryWorld(root, level -> {
+            InitialRoadReceipt.recover(level);
+            var completed = new StructureConnection(upper.from(), upper.to(), ConnectionStatus.COMPLETED);
+            assertEquals(List.of(lower, completed), StructureFileStorage.getStructureConnections(level));
         });
     }
 
@@ -664,7 +747,7 @@ class SpawnRoadReplayTest {
                 0, JOIN, 0, 80, donor);
     }
 
-    private static RoadData road(BlockPos from, BlockPos to) {
+    static RoadData road(BlockPos from, BlockPos to) {
         return road(from, to, from, to);
     }
 

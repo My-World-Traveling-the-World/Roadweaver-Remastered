@@ -15,11 +15,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 public final class BackgroundCpuWork {
-    private static final ThreadLocal<Boolean> HOLDING = ThreadLocal.withInitial(() -> false);
+    private static final ThreadLocal<Scope> HOLDING = new ThreadLocal<>();
 
     /** 调用线程已持有粗算许可时，内部 tile 加载必须串行，避免再次排队等待同一许可。 */
     public static boolean isHoldingCoarseUnit() {
-        return HOLDING.get();
+        return HOLDING.get() != null;
     }
     private BackgroundCpuWork() {}
 
@@ -85,26 +85,47 @@ public final class BackgroundCpuWork {
 
     private static <T> T callUnit(Scope scope, Callable<T> action) throws Exception {
         check(scope);
-        boolean acquired = false;
+        boolean owner = !scope.warmup() && !isHoldingCoarseUnit();
+        if (owner) acquire(scope);
         try {
-            // 同线程的嵌套计算仍只占一个实际 worker，重复认领会在上限为 1 时自锁。
-            if (!scope.warmup() && !HOLDING.get()) {
-                long started = System.nanoTime();
-                acquired = RuntimeLoadPolicy.acquireCoarseUnit(false, () -> cancelled(scope), scope.originRole());
-                SamplingWaitTime.recordAdmission(System.nanoTime() - started);
-                if (!acquired) throw new CancellationException("background CPU work cancelled while waiting");
-                HOLDING.set(true);
-            }
             check(scope);
             T result = action.call();
             // 最后一列读取期间换世界，也必须拒绝返回成功产物。
             check(scope);
             return result;
         } finally {
-            if (acquired) {
-                HOLDING.remove();
-                RuntimeLoadPolicy.releaseCoarseUnit(false);
-            }
+            if (owner && isHoldingCoarseUnit()) release();
+        }
+    }
+
+    private static void acquire(Scope scope) {
+        long started = System.nanoTime();
+        boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(false, () -> cancelled(scope), scope.originRole());
+        SamplingWaitTime.recordAdmission(System.nanoTime() - started);
+        if (!acquired) throw new CancellationException("background CPU work cancelled while waiting");
+        HOLDING.set(scope);
+    }
+
+    private static void release() {
+        HOLDING.remove();
+        RuntimeLoadPolicy.releaseCoarseUnit(false);
+    }
+
+    /** 另一条路线已认领的瓦片可能正在等本线程占用的最后一个 CPU 名额。 */
+    public static <T> T awaitShared(Future<T> shared, long timeoutNanos)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        Scope held = HOLDING.get();
+        if (held == null || shared.isDone() || timeoutNanos <= 0) {
+            return shared.get(timeoutNanos, TimeUnit.NANOSECONDS);
+        }
+        release();
+        try {
+            return shared.get(timeoutNanos, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } finally {
+            if (!Thread.currentThread().isInterrupted()) acquire(held);
         }
     }
 

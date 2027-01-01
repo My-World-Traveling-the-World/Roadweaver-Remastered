@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathfinding.terrain.region;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics;
 import net.shiroha233.roadweaver.runtime.ConnectionRecoveryBudget;
 import net.shiroha233.roadweaver.util.RouteFailureScope;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -148,7 +150,7 @@ public final class CoarseTerrainTileCache {
         return new CoarseTerrainRegion(outer, captured.seaLevel(), tiles, current.verticalSampleStep());
     }
 
-    /** 同键请求共享结果，轮询检查取消和世界换代，只有失去执行线程的认领才允许接管。 */
+    /** 同键请求共享结果。原加载者取消或退出时，仍有效的请求可以接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
         return coordinateInFlight(state, key, TileLoadTiming.TOTAL, loader);
@@ -182,27 +184,25 @@ public final class CoarseTerrainTileCache {
         }
 
         OWNED_KEYS.get().add(key);
-        boolean loaderStarted = false;
         try {
             ensureCurrentGeneration(request);
-            if (beginLoader(request, key) > 1) {
-                timing.increment(Metric.DUPLICATE_LOADS);
+            CoarseTerrainTile loaded;
+            int active = beginLoader(request, key);
+            try {
+                if (active > 1) timing.increment(Metric.DUPLICATE_LOADS);
+                loaded = loader.get();
+            } finally {
+                // 先结清本次加载，再唤醒可能接管的等待者。
+                finishLoader(request, key);
             }
-            loaderStarted = true;
-            CoarseTerrainTile loaded = loader.get();
             ensureCurrentGeneration(request);
             future.complete(loaded);
             return loaded;
-        } catch (CancellationException cancelled) {
-            future.completeExceptionally(cancelled);
-            throw cancelled;
         } catch (Throwable t) {
-            future.completeExceptionally(t);
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            SamplerStatics.failOwned(List.of(future), t);
             LOGGER.warn("加载粗采样地形瓦片失败 tile=[{},{}]", key.tileX(), key.tileZ(), t);
             return null;
         } finally {
-            if (loaderStarted) finishLoader(request, key);
             OWNED_KEYS.get().remove(key);
             request.inFlight.remove(key, pending);
         }
@@ -210,6 +210,7 @@ public final class CoarseTerrainTileCache {
 
     private static AwaitResult awaitExisting(CacheState request, CoarseTerrainTileKey key,
                                              PendingLoad existing, TileLoadTiming timing) {
+        var wait = new SamplerStatics.ClaimWait();
         timing.increment(Metric.IN_FLIGHT_WAITS);
         long timeoutMs = inFlightTimeoutMs();
         while (true) {
@@ -217,7 +218,7 @@ public final class CoarseTerrainTileCache {
             long waitNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(timeoutMs),
                     ConnectionRecoveryBudget.tileWaitNanos());
             try {
-                CoarseTerrainTile tile = existing.result().get(waitNanos, TimeUnit.NANOSECONDS);
+                CoarseTerrainTile tile = wait.await(existing.result(), waitNanos);
                 ensureCurrentGeneration(request);
                 return new AwaitResult(AwaitOutcome.COMPLETED, tile);
             } catch (TimeoutException timedOut) {
@@ -235,7 +236,17 @@ public final class CoarseTerrainTileCache {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new CancellationException("等待粗采样瓦片时被中断");
-            } catch (Throwable failed) {
+            } catch (ExecutionException failed) {
+                if (wait.canTakeOver(failed)) {
+                    // 超时只取消原路线。其余路线沿用各自余额，按原认领身份重新竞争。
+                    ensureCurrentGeneration(request);
+                    if (ConnectionRecoveryBudget.tileWaitNanos() <= 0L) {
+                        RouteFailureScope.note(RouteFailureScope.Reason.DEADLINE);
+                        return new AwaitResult(AwaitOutcome.FAILED, null);
+                    }
+                    request.inFlight.remove(key, existing);
+                    return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
+                }
                 net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failed);
                 // 加载异常沿用未命中契约，原加载者退出后允许下一次请求重新认领。
                 return new AwaitResult(AwaitOutcome.FAILED, null);

@@ -254,7 +254,13 @@ public final class EndpointOwnerResolver {
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.box() == null || !nearby.contains(owned.owner())) continue;
             if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
-            merged.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
+            var verified = merged.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
+            // 已确认部分达到整座村庄外包盒的距离下界后，余下构件不会改变距离。其他村庄仍需核对并列归属。
+            if (StructureAvoidanceService.horizontalDistanceSquared(verified, endpoint)
+                    == StructureAvoidanceService.horizontalDistanceSquared(outerBounds.get(owned.owner()), endpoint)) {
+                nearby.remove(owned.owner());
+                if (nearby.isEmpty()) break;
+            }
         }
         StructureOwnerKey nearest = null;
         long nearestDistance = Long.MAX_VALUE;

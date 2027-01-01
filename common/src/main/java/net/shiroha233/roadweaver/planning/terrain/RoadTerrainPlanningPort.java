@@ -12,9 +12,25 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 
 public interface RoadTerrainPlanningPort {
     Result plan(Request request);
+
+    /** 区域规划按取消整轮重试。直连重算可单独识别本次粗搜耗尽时限。 */
+    final class CoarsePathTimeout extends CancellationException {
+        private final Runnable requireCurrent;
+
+        CoarsePathTimeout(long timeoutMs, Runnable requireCurrent) {
+            super("coarse path planning timed out after " + timeoutMs + "ms");
+            this.requireCurrent = requireCurrent;
+        }
+
+        public void recordDirectTimeout() {
+            requireCurrent.run();
+            SearchBudgetPolicy.noteDeadline();
+        }
+    }
 
     /** 开局补线也保留已完成草稿，但不消费首轮寻路缓存。 */
     enum InitialSolvePass { NONE, CAPTURE, REPLAY, SUPPLEMENT }

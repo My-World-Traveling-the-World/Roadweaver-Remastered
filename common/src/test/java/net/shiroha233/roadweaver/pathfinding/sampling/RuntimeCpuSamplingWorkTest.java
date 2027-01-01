@@ -66,6 +66,25 @@ class RuntimeCpuSamplingWorkTest {
         for (Thread worker : workers) assertFalse(worker.isAlive(), "后台夹具必须真正退出");
     }
 
+    @Test void waitingForAnotherSamplerLendsAndReclaimsTheOnlyCpuSlot() {
+        var shared = new CompletableFuture<Integer>();
+        var claims = new ConcurrentHashMap<Long, CompletableFuture<Integer>>();
+        claims.put(12L, shared);
+        var result = new AtomicInteger();
+        CpuSamplingWork.RUNTIME.sequential(1, outer -> {
+            assertEquals(1, activeUnchecked().get());
+            fork(() -> {
+                CpuSamplingWork.RUNTIME.sequential(1, inner -> shared.complete(73));
+                return null;
+            });
+            SamplerStatics.joinWaiting(Map.of(12L, shared), claims, 2000, (key, value) -> result.set(value));
+            assertEquals(73, result.get(), "等待方不应超时后重复采样");
+            assertSame(shared, claims.get(12L));
+            assertEquals(1, activeUnchecked().get(), "恢复搜索前须重新取得许可");
+        });
+        assertEquals(0, activeUnchecked().get());
+    }
+
     @ParameterizedTest @ValueSource(ints = {0, 1, 2, 3, 4})
     void everyDefaultEntryRunsGameplayUnitsOnCallerAndKeepsChannels(int mode) {
         Thread owner = Thread.currentThread();

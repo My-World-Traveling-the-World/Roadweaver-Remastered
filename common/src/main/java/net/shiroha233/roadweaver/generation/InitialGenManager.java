@@ -57,7 +57,7 @@ public final class InitialGenManager {
 
     static volatile boolean active;
     private static volatile InitialCpuHeightCache cpuHeights;
-    private record Startup(ServerLevel level, boolean failed) {}
+    private record Startup(ServerLevel level, boolean initial, boolean failed) {}
     private static final AtomicReference<Startup> STARTUP = new AtomicReference<>();
     private static volatile long warmupStartedNanos;
     static volatile boolean roadGenerationWorkersActive;
@@ -83,8 +83,18 @@ public final class InitialGenManager {
 
     /** 等待期间玩家也可能写入手绘连接，先标记新世界，原有断点保留原阶段和范围。 */
     public static void reserveStartup(ServerLevel level) {
-        if (!InitialGenerationCheckpointStore.isActive(level)) InitialGenerationCheckpointStore.begin(level);
-        STARTUP.set(new Startup(level, false));
+        reserveStartup(level, true);
+    }
+
+    /** 已有道路的世界只约束新增规划，保留原来的完成检查点。 */
+    public static void reserveStartup(ServerLevel level, boolean initial) {
+        if (initial && !InitialGenerationCheckpointStore.isActive(level)) InitialGenerationCheckpointStore.begin(level);
+        STARTUP.set(new Startup(level, initial, false));
+    }
+
+    public static boolean waitingForInitialGeneration() {
+        var startup = STARTUP.get();
+        return startup != null && startup.initial() && !startup.failed();
     }
 
     /** 前置条件完成后还要排队回到服务端线程，期间仍由开局独占第一次规划。 */
@@ -103,7 +113,7 @@ public final class InitialGenManager {
     public static void failStartup(ServerLevel level) {
         var startup = STARTUP.get();
         if (startup != null && startup.level() == level && !startup.failed()) {
-            STARTUP.compareAndSet(startup, new Startup(level, true));
+            STARTUP.compareAndSet(startup, new Startup(level, startup.initial(), true));
         }
     }
 
@@ -275,6 +285,7 @@ public final class InitialGenManager {
 
     public static boolean shouldRunInitialGeneration(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return false;
+        if (!ConfigService.get().roadAppearance().roadsEnabled()) return false;
         if (!InitialGenerationCheckpointStore.isAvailable(level)) return false;
         if (InitialGenerationCheckpointStore.hasCompleted(level)) return false;
         if (InitialGenerationCheckpointStore.isActive(level)) return true;

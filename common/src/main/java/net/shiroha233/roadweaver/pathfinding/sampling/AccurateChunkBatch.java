@@ -128,7 +128,7 @@ final class AccurateChunkBatch {
             }
             if (!waiting.isEmpty()) {
                 SamplerStatics.joinWaiting(waiting, inFlight, timeoutMs.getAsLong(), result::put);
-                // 超时项尚未得到结果，必须留给下一轮接管，不能仅因等待过就宣告完成。
+                // 超时或原采样者取消的区块仍缺少结果，留给下一轮接管。
                 unresolved.removeAll(result.keySet());
                 resolveStoredChunks(unresolved, result);
             }
@@ -165,9 +165,7 @@ final class AccurateChunkBatch {
             publications.publishedTiles(tiles);
             owned.forEach((key, future) -> future.complete(verified.get(key)));
         } catch (Throwable failure) {
-            for (CompletableFuture<AccurateHeightChunk> future : owned.values()) {
-                future.completeExceptionally(failure);
-            }
+            SamplerStatics.failOwned(owned.values(), failure);
             throw failure;
         } finally {
             for (Map.Entry<Long, CompletableFuture<AccurateHeightChunk>> entry : owned.entrySet()) {

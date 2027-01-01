@@ -99,6 +99,21 @@ public final class AccurateTerrainRegionSampler {
     public static ArrayList<BlockPos> maskedPositions(AccurateRegionBounds bounds, BlockPos center,
             int radius, BlockPos routeStart, BlockPos routeGoal) {
         ArrayList<BlockPos> positions = new ArrayList<>();
+        forEachMaskedColumn(bounds, center, radius, (x, z) -> positions.add(new BlockPos(x, 0, z)));
+        // 拼接端点可能落在圆外或网格之间，仍按原坐标补采，供后续精确查询复用。
+        if (routeStart != null) positions.add(new BlockPos(routeStart.getX(), 0, routeStart.getZ()));
+        if (routeGoal != null) positions.add(new BlockPos(routeGoal.getX(), 0, routeGoal.getZ()));
+        return positions;
+    }
+
+    @FunctionalInterface
+    public interface ColumnVisitor {
+        void accept(int x, int z);
+    }
+
+    /** 按世界网格行序访问圆内列，便于跨窗预取先去重再构造坐标。 */
+    public static void forEachMaskedColumn(AccurateRegionBounds bounds, BlockPos center,
+            int radius, ColumnVisitor visitor) {
         long radiusSquared = (long) radius * radius;
         for (int row = 0; row < bounds.height(); row++) {
             if (Thread.currentThread().isInterrupted()) {
@@ -109,13 +124,9 @@ public final class AccurateTerrainRegionSampler {
             for (int column = 0; column < bounds.width(); column++) {
                 int x = bounds.blockXAt(column);
                 long dx = (long) x - center.getX();
-                if (dx * dx + dz * dz <= radiusSquared) positions.add(new BlockPos(x, 0, z));
+                if (dx * dx + dz * dz <= radiusSquared) visitor.accept(x, z);
             }
         }
-        // 拼接端点可能落在圆外或网格之间，仍按原坐标补采，供后续精确查询复用。
-        if (routeStart != null) positions.add(new BlockPos(routeStart.getX(), 0, routeStart.getZ()));
-        if (routeGoal != null) positions.add(new BlockPos(routeGoal.getX(), 0, routeGoal.getZ()));
-        return positions;
     }
 
     /** 地图进度只交给请求方，避免覆盖开局规划的精采计数。 */

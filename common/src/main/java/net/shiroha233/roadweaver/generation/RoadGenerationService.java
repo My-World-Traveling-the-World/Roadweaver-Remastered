@@ -198,6 +198,11 @@ public final class RoadGenerationService {
         return Math.max(1, Math.min(128, ConfigService.get().performance().maxConcurrentGenerations()));
     }
 
+    public static boolean runtimeGenerationEnabled(ServerLevel level) {
+        return ConfigService.get().roadAppearance().roadsEnabled()
+                && !InitialGenManager.waitingForStartup() && !InitialGenManager.startupFailed(level);
+    }
+
     public static void cancelConnection(StructureConnection connection) {
         if (connection == null) return;
         // 同一待建边可能在普通队列排队后被闲时窗口认领。
@@ -307,13 +312,18 @@ public final class RoadGenerationService {
     record GenerationAttempt(StructureConnection connection, GenerationOutcome outcome) {
 
         GenerationResult result() {
-            return new GenerationResult(outcome.success(), connection, outcome.road());
+            return new GenerationResult(outcome.success(), connection, outcome.road(),
+                    outcome.failureReason() == RouteFailureScope.Reason.MISSING_INPUT);
         }
     }
 
     public record GenerationResult(boolean success,
                                    StructureConnection effectiveConnection,
-                                   RoadData road) {
+                                   RoadData road, boolean missingInput) {
+        public GenerationResult(boolean success, StructureConnection effectiveConnection, RoadData road) {
+            this(success, effectiveConnection, road, false);
+        }
+
         public ConnectionStatus finalStatus() {
             if (!success) return ConnectionStatus.FAILED;
             return road != null && road.hasProtectedGap()

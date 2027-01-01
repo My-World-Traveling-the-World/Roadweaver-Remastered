@@ -136,6 +136,7 @@ public final class WorldgenAvoidance {
             StructureAvoidanceCache.IN_FLIGHT_STARTS.clear();
             StructureAvoidanceCache.PREPARED_START_BOXES.clear();
             StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.clear();
+            PreparedStartResolver.resetStartupEmptyStarts();
             StructureAvoidanceCache.PREPARED_START_ORDER.clear();
         }
         pending.forEach(future -> future.cancel(true));

@@ -92,7 +92,8 @@ public final class SnapshotOrchestrator {
     /** 局部改线后增量刷新走廊快照，避免每轮重新构建全域快照。 */
     public static CompletableFuture<Void> ensurePlanningSnapshotForPathAsync(
             ServerLevel level, StructureConnection connection, List<BlockPos> path) {
-        if (connection == null || path == null || path.isEmpty()) {
+        if (connection == null || path == null || path.isEmpty()
+                || StructureAvoidanceService.findCoveredPlanningSnapshot(level, connection, path) != null) {
             return CompletableFuture.completedFuture(null);
         }
         return preparePlanningSnapshotsForPathsAsync(
@@ -143,9 +144,7 @@ public final class SnapshotOrchestrator {
         var probes = circleProbes(center, effectiveRadius);
         StructureAvoidanceService.LOGGER.info("【局部圆形结构快照探测范围】 " + "RoadWeaver local structure circle snapshot: center=({}, {}) radius={} probeChunks={}",
                 center.getX(), center.getZ(), effectiveRadius, probes.size());
-        return preparePlanningSnapshotsForPathsAsync(
-                level, Map.of(connection, probes), false,
-                ThreadPoolManager.TaskRole.SNAPSHOT);
+        return ensurePlanningSnapshotForPathAsync(level, connection, probes);
     }
 
     /** 枚举实际需要的圆窗，已有起点与模板继续由共享快照缓存复用，分批解析不设面积拒收门槛。 */

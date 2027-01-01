@@ -29,6 +29,23 @@ final class TunnelConstructionChunkCoverageTest {
     @TempDir Path temporary;
 
     @Test
+    void rawIndexingPreservesTheFirstVisitOrderOfShellColumns() {
+        for (int shape = 0; shape < 4; shape++) {
+            var stations = straight(shape).roadSegmentList();
+            var road = road(stations, List.of(span(stations, 0, 3, SpanType.TUNNEL),
+                    span(stations, 2, 2, SpanType.PROTECTED_GAP),
+                    span(stations, 5, 7, SpanType.TUNNEL_JUNCTION),
+                    span(stations, 6, 7, SpanType.NETWORK_REUSE)));
+            var original = new java.util.LinkedHashSet<BlockPos>();
+            var indexed = new java.util.LinkedHashSet<BlockPos>();
+            TunnelConstructionFootprint.of(road).visitColumns(column -> original.add(column.atY(0)));
+            TunnelConstructionFootprint.visitIndexedConstructionColumns(road, column -> indexed.add(column.atY(0)));
+            assertFalse(original.isEmpty());
+            assertEquals(List.copyOf(original), List.copyOf(indexed));
+        }
+    }
+
+    @Test
     void positiveAndNegativeBordersKeepShellOnlyChunksThroughStoreAndCompiler() throws Exception {
         for (int shape = 0; shape < 4; shape++) {
             var road = straight(shape);

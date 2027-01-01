@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -57,48 +58,52 @@ public final class CpuAccurateHeightBackend implements AccurateHeightBackend {
         if (positions == null || positions.isEmpty()) {
             return Map.of();
         }
-        LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
+        // 按首次出现顺序占位。直接散列 64 位坐标，避免同一瓦片的列集中到少数 X 异或 Z 的桶。
+        var result = new Long2ObjectLinkedOpenHashMap<AccurateHeightSample>(positions.size());
+        var unique = new ArrayList<BlockPos>(positions.size());
+        var byChunk = new Long2ObjectLinkedOpenHashMap<IntList>();
         for (BlockPos position : positions) {
-            if (position != null) {
-                unique.putIfAbsent(AccurateHeightSample.key(position.getX(), position.getZ()), position);
-            }
+            if (position == null) continue;
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            if (result.containsKey(key)) continue;
+            result.put(key, null);
+            long chunkKey = ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4);
+            byChunk.computeIfAbsent(chunkKey, ignored -> new IntList()).add(unique.size());
+            unique.add(position);
         }
         if (unique.isEmpty()) {
             return Map.of();
         }
 
         long startedAt = System.nanoTime();
-        LinkedHashMap<Long, AccurateHeightSample> result = new LinkedHashMap<>(unique.size());
-        LinkedHashMap<Long, List<Map.Entry<Long, BlockPos>>> byChunk = groupPositionsByChunk(unique);
+        var samples = new AccurateHeightSample[unique.size()];
         if (source.supportsColumns()) {
-            // 每块仍只取请求列；执行端口不参与坐标、列选择或高度计算。
-            ConcurrentHashMap<Long, AccurateHeightSample> parallel = new ConcurrentHashMap<>();
-            var chunks = new ArrayList<>(byChunk.entrySet());
-            work.parallel(chunks.size(), chunkIndex -> {
-                var chunkEntry = chunks.get(chunkIndex);
-                long chunkKey = chunkEntry.getKey();
-                List<Map.Entry<Long, BlockPos>> chunkPositions = chunkEntry.getValue();
-                int[] columns = new int[chunkPositions.size()];
-                for (int index = 0; index < chunkPositions.size(); index++) {
-                    BlockPos position = chunkPositions.get(index).getValue();
+            // 每个索引只属于一个区块，工作线程仅写各自的槽，全部完成后再统一填表。
+            long[] chunkKeys = byChunk.keySet().toLongArray();
+            work.parallel(chunkKeys.length, chunkIndex -> {
+                long chunkKey = chunkKeys[chunkIndex];
+                IntList indexes = byChunk.get(chunkKey);
+                int[] columns = new int[indexes.size()];
+                for (int index = 0; index < indexes.size(); index++) {
+                    BlockPos position = unique.get(indexes.get(index));
                     columns[index] = localIndex(position.getX(), position.getZ());
                 }
                 AccurateHeightChunk chunk = source.sampleColumns(
                         ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey), columns);
-                for (Map.Entry<Long, BlockPos> entry : chunkPositions) {
-                    BlockPos position = entry.getValue();
-                    parallel.put(entry.getKey(), sampleFromChunk(chunk, position.getX(), position.getZ()));
+                for (int index = 0; index < indexes.size(); index++) {
+                    int slot = indexes.get(index);
+                    BlockPos position = unique.get(slot);
+                    samples[slot] = sampleFromChunk(chunk, position.getX(), position.getZ());
                 }
             });
-            result.putAll(parallel);
         } else {
-            var entries = new ArrayList<>(unique.entrySet());
-            work.sequential(entries.size(), index -> {
-                var entry = entries.get(index);
-                BlockPos position = entry.getValue();
-                result.put(entry.getKey(), source.sampleBaseHeights(position.getX(), position.getZ()));
+            work.sequential(unique.size(), index -> {
+                BlockPos position = unique.get(index);
+                samples[index] = source.sampleBaseHeights(position.getX(), position.getZ());
             });
         }
+        var entries = result.long2ObjectEntrySet().fastIterator();
+        for (var sample : samples) entries.next().setValue(sample);
         AccurateSamplingStats.recordCpuBatch(byChunk.size(), System.nanoTime() - startedAt);
         return result;
     }
@@ -161,17 +166,6 @@ public final class CpuAccurateHeightBackend implements AccurateHeightBackend {
 
     private static int localIndex(int blockX, int blockZ) {
         return (blockX & 15) + ((blockZ & 15) << 4);
-    }
-
-    private static LinkedHashMap<Long, List<Map.Entry<Long, BlockPos>>> groupPositionsByChunk(
-            LinkedHashMap<Long, BlockPos> positions) {
-        LinkedHashMap<Long, List<Map.Entry<Long, BlockPos>>> grouped = new LinkedHashMap<>();
-        for (Map.Entry<Long, BlockPos> entry : positions.entrySet()) {
-            BlockPos position = entry.getValue();
-            long chunkKey = ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4);
-            grouped.computeIfAbsent(chunkKey, ignored -> new ArrayList<>()).add(entry);
-        }
-        return grouped;
     }
 
     private static LinkedHashMap<Long, IntList> groupGridIndexesByChunk(AccurateHeightGridRequest request) {

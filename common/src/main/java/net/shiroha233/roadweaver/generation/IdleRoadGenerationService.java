@@ -252,8 +252,12 @@ public final class IdleRoadGenerationService {
                 finishRunningTask(key, runningTask);
                 return false;
             }
-            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.IDLE,
-                    () -> runIdleTask(level, connection, key, duty, epoch, runningTask));
+            var settings = ConfigService.captureRouteSettings();
+            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.IDLE, () -> {
+                try (var ignored = ConfigService.useRouteSettings(settings)) {
+                    runIdleTask(level, connection, key, duty, epoch, runningTask);
+                }
+            });
             runningTask.future = future;
             // 排队任务取消时正文未执行，也必须撤回认领并归还其原额度。
             future.whenComplete((ignored, failure) -> {
@@ -336,7 +340,7 @@ public final class IdleRoadGenerationService {
                     RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
             }, () -> removeOwnership(key, runningTask));
         } catch (Throwable t) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            var reason = net.shiroha233.roadweaver.util.RouteFailureScope.classify(t);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
                 executeOnMain(level, epoch, () -> removeOwnership(key, runningTask));
                 return;
@@ -347,7 +351,7 @@ public final class IdleRoadGenerationService {
                     removeOwnership(key, runningTask);
                     return;
                 }
-                RuntimeConnectionUpdates.status(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING);
+                RuntimeConnectionUpdates.fail(level, task, reason);
                 removeOwnership(key, runningTask);
             });
         } finally {
