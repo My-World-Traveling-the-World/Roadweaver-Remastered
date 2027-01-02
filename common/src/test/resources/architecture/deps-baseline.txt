@@ -1,3 +1,4 @@
+# 2027-01-02：af6d1d2d 在 Fabric 入口注册 CacheManager 内存计数，运行时汇总 RoadFileStorage 快照占用。
 # 2026-12-30：原生结构列经 compat 隔离。跨批共桥复用核心道路模型，预热与扩区使用既有运行策略及取消传播。
 # 公共与Fabric生产源码的实际依赖，根包类型和成员统一归入(root)。
 # 2026-12-30：后端接入可选走廊契约。走廊补接复用现有保护、村庄存储、异步求解和施工队列。
@@ -39,6 +40,7 @@
 (root) -> pathlogic 1
 (root) -> persistence 1
 (root) -> planning 1
+(root) -> runtime 1
 (root) -> structures 1
 apiimpl -> api 13
 apiimpl -> config 1
@@ -174,7 +176,7 @@ runtime -> decoration 1
 runtime -> generation 1
 runtime -> pathfinding 11
 runtime -> pathlogic 2
-runtime -> persistence 5
+runtime -> persistence 6
 runtime -> planning 3
 runtime -> structures 4
 runtime -> worldgen 1
