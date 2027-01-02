@@ -1,24 +1,12 @@
-<div align="center">
+# ![云游四海 · 道路重制版 · ROADWEAVER REMASTERED](docs/plaincraft-cover.png)
 
-# 🛤️ 云游四海 · 道路重制版
-### RoadWeaver Remastered
+**[云游四海](https://github.com/My-World-Traveling-the-World)**　·　Minecraft 1.21.1　·　Fabric　·　Java 21　·　`2.3.1-1.21.1-plaincraft-direct-core.0.9.325`
 
-沿路寻村与遗迹，过桥渡河，穿隧翻山；集成 BAND 测地寻路、OpenCL GPU 粗采样与三维手绘路网编辑。
+按 **H** 查找村庄，切换底图查看桥隧和路口。按 **J** 进入路线编辑器，在三维地形上手绘道路。自动规划会复核村口接点、水面和受保护建筑的边界。
 
-![Version](https://img.shields.io/badge/Version-2.3.1--1.21.1--plaincraft--direct--core.0.9.325-blue?style=flat-square)
-![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-brightgreen?style=flat-square)
-![Fabric](https://img.shields.io/badge/Fabric-%3E%3D0.16.10-beige?style=flat-square)
-![Java](https://img.shields.io/badge/Java-21-orange?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)
-[![GitHub Stars](https://img.shields.io/github/stars/My-World-Traveling-the-World/Roadweaver-Remastered?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/stargazers)
-[![GitHub Issues](https://img.shields.io/github/issues/My-World-Traveling-the-World/Roadweaver-Remastered?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/issues)
-[![Contract Check](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/actions/workflows/contract-check.yml/badge.svg?style=flat-square)](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/actions/workflows/contract-check.yml)
+[文档中心](docs/README.md)　·　[快速开始](docs/guide/quick-start.md)　·　[配置指南](docs/guide/configuration.md)　·　[模组联动](docs/integration/overview.md)　·　[更新记录](CHANGELOG.md)　·　[参与贡献](CONTRIBUTING.md)　·　[安全策略](SECURITY.md)
 
-[文档中心](docs/README.md) · [快速开始](docs/guide/quick-start.md) · [配置指南](docs/guide/configuration.md) · [模组联动](docs/integration/overview.md) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
-
-</div>
-
----
+**村口接驳**　`0.9.325` 从碰撞发生的路段开始修复。村口只在 16 格内接回同村已确认的小路，涉水处先检查桥涵，改线后再复查长城和两座巨构的保护范围。[施工与结构扫描记录](HANDOFF.md)
 
 ## 核心特性与实现状态
 
@@ -109,12 +97,7 @@ flowchart LR
 - 原作基于 [shiroha233 的 RoadWeaver](https://github.com/shiroha-233/RoadWeaver) 进行深度架构重制与算法迭代。
 - 设计灵感亦借鉴自 [Countered's Settlement Roads](https://modrinth.com/mod/countereds-settlement-roads) 与 [RoadArchitect](https://github.com/FranckRJ/RoadArchitect)。
 - 本项目采用 [MIT 许可证](LICENSE) 开源；第三方声明与版权归属请参阅 [NOTICE](NOTICE)。
+
 ---
 
-## 🧩 云游四海生态
-
-本项目属于 **[云游四海（PlainCraft）](https://github.com/My-World-Traveling-the-World)** Minecraft 1.21.1 Fabric 开源模组生态：
-
-- 🌏 **[云游四海组织主页](https://github.com/My-World-Traveling-the-World)** — 全生态 44 个公开模组/组件索引与世界生成架构总览
-- 🔌 **[PlainCraft-Worldgen-API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API)** — 公共世界生成与负载协同前置契约（`roadweaver_api`）
-- 🌊 **[Streams-Reflowing](https://github.com/My-World-Traveling-the-World/Streams-Reflowing)** → 🏯 **[PlainCraft-Great-Wall](https://github.com/My-World-Traveling-the-World/PlainCraft-Great-Wall)** → 🛤️ **[Roadweaver-Remastered](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered)** — 主世界严格串行生成核心三部曲
+[公开项目目录](https://github.com/My-World-Traveling-the-World/.github/blob/main/README.md)　·　[河流](https://github.com/My-World-Traveling-the-World/Streams-Reflowing)　·　[长城](https://github.com/My-World-Traveling-the-World/PlainCraft-Great-Wall)　·　[世界生成 API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API)　·　[契约检查](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered/actions/workflows/contract-check.yml)
