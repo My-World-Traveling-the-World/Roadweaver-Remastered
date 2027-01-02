@@ -12,6 +12,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 注入执行器控制完成相对入表的先后，不靠多跑几次碰竞争窗口。 */
 class StreamsPrewarmCompletionTest {
+    @Test @org.junit.jupiter.api.Timeout(5)
+    void chunkyWaitsForTheActualPlateWithoutBlockingSubmission() throws Exception {
+        var release = new CompletableFuture<Void>();
+        var access = new StreamsPlanAccess() {
+            public Object open(net.minecraft.server.level.ServerLevel level) { throw new AssertionError(); }
+            public StreamsReflowingCompat.RiverColumn column(Object session, int x, int z) { throw new AssertionError(); }
+            public StreamsReflowingCompat.LakeColumn lake(Object session, int x, int z) { throw new AssertionError(); }
+            public List<?> platesNear(Object session, double x, double z, double radius) { return List.of("慢板块"); }
+            public void prewarm(Object session, Object plate) { release.join(); }
+        };
+        var constructor = StreamsReflowingCompat.SamplingSession.class
+                .getDeclaredConstructor(StreamsPlanAccess.class, Object.class, boolean.class);
+        constructor.setAccessible(true);
+        var session = constructor.newInstance(access, new Object(), false);
+        try {
+            var points = List.of(net.minecraft.core.BlockPos.ZERO);
+            var progress = new AtomicInteger();
+            var pending = session.scheduleRequired(points, "chunky-corridor", progress::set);
+            assertFalse(pending.isDone());
+            assertEquals(0, progress.get());
+            var shared = session.scheduleRequired(points, "chunky-village", null);
+            assertFalse(shared.isDone());
+            release.complete(null);
+            CompletableFuture.allOf(pending, shared).get();
+            assertEquals(100, progress.get());
+            assertThrows(CompletionException.class, () ->
+                    StreamsSamplingFixture.failedSession().scheduleRequired(points, "chunky-corridor", null));
+        } finally {
+            release.complete(null);
+            StreamsReflowingCompat.clearPrewarmState();
+        }
+    }
+
     @Test void onlyFailedRequiredSessionsPreventReadiness() {
         var positions = List.of(net.minecraft.core.BlockPos.ZERO);
         var disabled = StreamsReflowingCompat.openSession(null);
@@ -115,18 +148,23 @@ class StreamsPrewarmCompletionTest {
         assertEquals(1, builds.get());
     }
 
+    private static CompletableFuture<Void> scheduleAhead(Object coordinator, List<?> plates, int lanes) throws Exception {
+        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class, int.class);
+        ahead.setAccessible(true);
+        var submitted = (List<?>) ahead.invoke(coordinator, plates, lanes);
+        return CompletableFuture.allOf(submitted.toArray(CompletableFuture[]::new));
+    }
+
     @Test void speculativePlatesLeaveQueryCapacityAndStrictRequestsCanOvertakeThem() throws Exception {
         var tasks = new ArrayList<Runnable>();
         var built = new ArrayList<Object>();
         var coordinator = create(tasks::add, built::add, generation());
-        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class, int.class);
-        ahead.setAccessible(true);
         var workers = StreamsReflowingCompat.class.getDeclaredField("PREWARM_WORKERS");
         workers.setAccessible(true);
         int lanes = workers.getInt(null) / 2;
         var candidates = java.util.stream.IntStream.range(0, 12).boxed().toList();
-        var barrier = (CompletableFuture<?>) ahead.invoke(coordinator, candidates, lanes);
-        var waitingForExisting = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(0), lanes);
+        var barrier = scheduleAhead(coordinator, candidates, lanes);
+        var waitingForExisting = scheduleAhead(coordinator, List.of(0), lanes);
         assertFalse(barrier.isDone());
         assertFalse(waitingForExisting.isDone());
         int initial = tasks.size();
@@ -147,7 +185,7 @@ class StreamsPrewarmCompletionTest {
         assertEquals(candidates.size(), built.size());
         assertTrue(built.containsAll(candidates), "已抢先完成的真实请求必须复用");
         var stale = create(tasks::add, built::add, generation() - 1);
-        ahead.invoke(stale, candidates, lanes);
+        scheduleAhead(stale, candidates, lanes);
         assertTrue(tasks.isEmpty(), "暂停前的提示任务不能跨代提交");
     }
 
@@ -158,10 +196,8 @@ class StreamsPrewarmCompletionTest {
             built.add(plate);
             if (plate.equals(4)) throw new IllegalStateException("模拟建板失败");
         }, generation());
-        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class, int.class);
-        ahead.setAccessible(true);
-        var first = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(1, 2, 3), 1);
-        var second = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(2, 4, 5), 1);
+        var first = scheduleAhead(coordinator, List.of(1, 2, 3), 1);
+        var second = scheduleAhead(coordinator, List.of(2, 4, 5), 1);
         while (!tasks.isEmpty()) {
             assertEquals(1, tasks.size());
             tasks.removeFirst().run();

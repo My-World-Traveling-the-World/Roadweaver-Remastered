@@ -1,10 +1,12 @@
 # ![云游四海 · 道路重制版 · ROADWEAVER REMASTERED](docs/plaincraft-cover.png)
 
-**[云游四海](https://github.com/My-World-Traveling-the-World)**　·　Minecraft 1.21.1　·　Fabric　·　Java 21　·　`2.3.1-1.21.1-plaincraft-direct-core.0.9.325`
+**[云游四海](https://github.com/My-World-Traveling-the-World)**　·　Minecraft 1.21.1　·　Fabric　·　Java 21　·　`2.3.1-1.21.1-plaincraft-direct-core.0.9.326`
 
 按 **H** 查找村庄，切换底图查看桥隧和路口。按 **J** 进入路线编辑器，在三维地形上手绘道路。自动规划会复核村口接点、水面和受保护建筑的边界。
 
 [文档中心](docs/README.md)　·　[快速开始](docs/guide/quick-start.md)　·　[配置指南](docs/guide/configuration.md)　·　[模组联动](docs/integration/overview.md)　·　[更新记录](CHANGELOG.md)　·　[参与贡献](CONTRIBUTING.md)　·　[安全策略](SECURITY.md)
+
+**Chunky 沿线预检**　`0.9.326` 按实际板块完成信号等待河网，单批超过 60 秒也能继续。长城、黄金树和圣名之城共用这条流程。河网就绪后检查道路区域，再复核两侧村庄。搭配 Chunky AutoGen `0.7.59` 可查看阶段进度，日志列出已完成批次。取消后停止追加批次，板块构建异常会传回选区。
 
 **村口接驳**　`0.9.325` 从碰撞发生的路段开始修复。村口只在 16 格内接回同村已确认的小路，涉水处先检查桥涵，改线后再复查长城和两座巨构的保护范围。[施工与结构扫描记录](HANDOFF.md)
 

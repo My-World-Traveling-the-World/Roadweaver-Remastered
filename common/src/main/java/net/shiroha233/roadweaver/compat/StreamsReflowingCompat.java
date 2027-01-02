@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntUnaryOperator;
+import java.util.function.IntConsumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -42,7 +43,7 @@ public final class StreamsReflowingCompat {
     private static final int PREWARM_WORKERS = resolvePrewarmWorkers();
     private static final double PREWARM_RADIUS = 64.0D;
 
-    /** 严格河网预热单次等待上限，超时向调用方回报失败。 */
+    /** 同步调用的等待上限。Chunky 异步预检直接跟踪板块完成信号。 */
     private static final long STREAMS_PREWARM_TIMEOUT_MS = 60_000L;
 
     /** 单列河流查询的等待上限，超时返回未知列，由消费方按未知水域处理。 */
@@ -126,13 +127,19 @@ public final class StreamsReflowingCompat {
     /** 向区块预生成协调器提供异步河流预热完成门，不自行宣布道路完工。 */
     public static CompletableFuture<Void> prewarmRoutesAsync(
             ServerLevel level, List<BlockPos> positions, String scope) {
+        return prewarmRoutesAsync(level, positions, scope, null);
+    }
+
+    public static CompletableFuture<Void> prewarmRoutesAsync(
+            ServerLevel level, List<BlockPos> positions, String scope, IntConsumer progress) {
         if (prewarmPausedForDimension || level == null
                 || !Level.OVERWORLD.equals(level.dimension())
                 || positions == null || positions.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        return net.shiroha233.roadweaver.util.ComputeService.runMapAsync(
-                () -> openSession(level).prewarmStrict(positions, scope == null ? "route" : scope));
+        return net.shiroha233.roadweaver.util.ComputeService.supplyMapAsync(
+                () -> openSession(level).scheduleRequired(positions, scope == null ? "route" : scope, progress))
+                .thenCompose(completion -> completion);
     }
 
     public static synchronized void clearPrewarmState() {
@@ -391,20 +398,26 @@ public final class StreamsReflowingCompat {
         }
 
         public void prewarm(List<BlockPos> positions) {
-            prewarm(positions, "route", true, false);
+            prewarm(positions, "route", true, false, null);
         }
 
         void prewarmStrict(List<BlockPos> positions, String scope) {
-            prewarm(positions, scope, true, true);
+            prewarm(positions, scope, true, true, null);
+        }
+
+        /** 邻板查询与构建仍须全部成功。提交后释放地图线程，慢板块可跨多个服务端刻完成。 */
+        CompletableFuture<Void> scheduleRequired(List<BlockPos> positions, String scope, IntConsumer progress) {
+            return prewarm(positions, scope, false, true, progress);
         }
 
         /** 弦线只用于提前发起河网构建。正式发布前仍要按实际道路严格等待。 */
         public CompletableFuture<Void> schedulePrewarm(List<BlockPos> positions, String scope) {
             if (prewarmPausedForDimension) return CompletableFuture.completedFuture(null);
-            return prewarm(positions, scope, false, false);
+            return prewarm(positions, scope, false, false, null);
         }
 
-        private CompletableFuture<Void> prewarm(List<BlockPos> positions, String scope, boolean await, boolean strict) {
+        private CompletableFuture<Void> prewarm(List<BlockPos> positions, String scope, boolean await, boolean strict,
+                                                IntConsumer progress) {
             if (positions == null || positions.isEmpty()) return CompletableFuture.completedFuture(null);
             if (strict && isFailed()) {
                 throw new CompletionException(new IllegalStateException("河流计划会话不可用，预热范围 " + scope));
@@ -430,18 +443,20 @@ public final class StreamsReflowingCompat {
 
             long started = System.nanoTime();
             int workers = prewarmLimit.applyAsInt(PREWARM_WORKERS);
-            if (!await || workers < PREWARM_WORKERS) {
+            if ((!await && !strict) || workers < PREWARM_WORKERS) {
                 workers = Math.max(1, Math.min(workers, PREWARM_WORKERS / 2));
             } else {
                 workers = PREWARM_WORKERS;
             }
-            CompletableFuture<Void> completion;
-            if (workers == PREWARM_WORKERS) {
-                var futures = prewarmCoordinator.schedule(plates);
-                completion = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
-            } else {
-                completion = prewarmCoordinator.scheduleAhead(plates, workers);
+            var futures = workers == PREWARM_WORKERS ? prewarmCoordinator.schedule(plates)
+                    : prewarmCoordinator.scheduleAhead(plates, workers);
+            if (progress != null) {
+                // 只给本次等待挂回调，保留共享板块 Future 的失败传播与复用语义。
+                var completed = new AtomicInteger();
+                int total = futures.size();
+                futures.replaceAll(future -> future.thenRun(() -> progress.accept(completed.incrementAndGet() * 100 / total)));
             }
+            CompletableFuture<Void> completion = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
             if (await) {
                 awaitPrewarm(completion, strict, STREAMS_PREWARM_TIMEOUT_MS);
                 completion = CompletableFuture.completedFuture(null);
@@ -562,7 +577,7 @@ public final class StreamsReflowingCompat {
         }
 
         /** 只在前一块结束时提交下一块，真实请求可越过尚未提交的候选并共享已提交的任务。 */
-        private synchronized CompletableFuture<Void> scheduleAhead(Iterable<?> plates, int workers) {
+        private synchronized List<CompletableFuture<Void>> scheduleAhead(Iterable<?> plates, int workers) {
             var submitted = new ArrayList<CompletableFuture<Void>>();
             nextLane %= workers;
             for (Object plate : plates) {
@@ -580,7 +595,7 @@ public final class StreamsReflowingCompat {
                 submitted.add(next);
                 nextLane = (nextLane + 1) % workers;
             }
-            return CompletableFuture.allOf(submitted.toArray(CompletableFuture[]::new));
+            return submitted;
         }
 
         private CompletableFuture<Void> submit(Object plate) {

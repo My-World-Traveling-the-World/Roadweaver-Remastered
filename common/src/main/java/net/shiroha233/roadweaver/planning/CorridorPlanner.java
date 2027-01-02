@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import java.util.function.Predicate;
 
 public final class CorridorPlanner {
@@ -58,7 +59,7 @@ public final class CorridorPlanner {
         return StreamsReflowingCompat.openSession(level).schedulePrewarm(List.copyOf(endpoints), "initial-endpoints");
     }
 
-    /** 先按实际清单取邻板。长线分片等待，避免所有远端板块共用一次等待期限。 */
+    /** 按清单分批提交，取消后不再追加下一批。 */
     public static CompletableFuture<Void> prewarm(ServerLevel level, long[] chunks, BooleanSupplier current) {
         if (!StreamsReflowingCompat.requiresPrewarm()) return CompletableFuture.completedFuture(null);
         long epoch = ThreadPoolManager.currentEpoch();
@@ -66,13 +67,20 @@ public final class CorridorPlanner {
             check(epoch, current);
             return CorridorSurvey.riverSamples(chunks);
         }).thenCompose(points -> {
-            RoadPlanningService.LOGGER.info("【走廊河流预检】 chunks={} samples={}", chunks.length, points.size());
+            int batches = Math.ceilDiv(points.size(), RIVER_SLICE);
+            RoadPlanningService.LOGGER.info("【走廊河流预检】 chunks={} samples={} batches={}", chunks.length, points.size(), batches);
             var chain = CompletableFuture.<Void>completedFuture(null);
             for (int i = 0; i < points.size(); i += RIVER_SLICE) {
                 var slice = points.subList(i, Math.min(points.size(), i + RIVER_SLICE));
+                int batch = i / RIVER_SLICE + 1;
                 chain = chain.thenCompose(ignored -> {
                     check(epoch, current);
-                    return StreamsReflowingCompat.prewarmRoutesAsync(level, slice, "chunky-corridor");
+                    return StreamsReflowingCompat.prewarmRoutesAsync(level, slice, "chunky-corridor",
+                            percent -> reportProgress(current, (batch - 1) * 100 + percent, batches * 100));
+                }).thenRun(() -> {
+                    check(epoch, current);
+                    reportProgress(current, batch, batches);
+                    RoadPlanningService.LOGGER.info("【走廊河流预检完成批次】 {}/{}", batch, batches);
                 });
             }
             return chain;
@@ -125,8 +133,10 @@ public final class CorridorPlanner {
         }).thenCompose(links -> {
             var chain = CompletableFuture.<Void>completedFuture(null);
             // 沿线两端可能相距数万格。逐连接解地形，不能把整条走廊当成一个采样矩形。
-            for (var edge : links) {
-                chain = chain.thenCompose(ignored -> planLink(level, epoch, edge, current));
+            for (int i = 0; i < links.size(); i++) {
+                int index = i;
+                chain = chain.thenCompose(ignored -> planLink(level, epoch, links.get(index), current))
+                        .thenRun(() -> reportProgress(current, index + 1, links.size()));
             }
             if (links.isEmpty()) return chain;
             return chain.thenRunAsync(() -> {
@@ -213,6 +223,11 @@ public final class CorridorPlanner {
                         return PlanningBoundsOps.publishIncomingConnectionsAsync(level, epoch, List.of(edge));
                     }, level.getServer());
         });
+    }
+
+    // 保持 CorridorPlanning 1.4 签名。支持进度的调用方同时接收本阶段已完成的百分比。
+    private static void reportProgress(BooleanSupplier current, int done, int total) {
+        if (current instanceof IntConsumer progress) progress.accept((int) (done * 100L / total));
     }
 
     private static void check(long epoch, BooleanSupplier current) {

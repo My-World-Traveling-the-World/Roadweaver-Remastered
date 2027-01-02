@@ -65,6 +65,10 @@ public final class ComputeService {
         return runAsync(ThreadPoolManager.TaskRole.MAP, runnable);
     }
 
+    public static <T> CompletableFuture<T> supplyMapAsync(Supplier<T> supplier) {
+        return supplyAsync(ThreadPoolManager.TaskRole.MAP, supplier);
+    }
+
     public static void shutdownNow() {
         ThreadPoolManager.onServerStopping();
     }
