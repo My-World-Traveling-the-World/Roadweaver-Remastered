@@ -36,6 +36,16 @@ public final class RoadFileStorage {
 
     private RoadFileStorage() {}
 
+    /** 诊断只看已发布的快照，禁止通过 store(level) 打开新存档或读盘。 */
+    public static long estimatedSnapshotBytes() {
+        long bytes = 0;
+        for (var store : STORES.values()) {
+            var snapshot = store.peekSnapshot();
+            if (snapshot != null) bytes += snapshot.estimatedHeapBytes();
+        }
+        return bytes;
+    }
+
     public static void addRoad(ServerLevel level, RoadData road) {
         if (road != null) addRoads(level, List.of(road));
     }

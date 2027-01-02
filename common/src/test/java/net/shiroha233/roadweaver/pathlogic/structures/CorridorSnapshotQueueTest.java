@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CorridorSnapshotQueueTest {
     @Test
-    void cancellingWaitingCorridorsDoesNotConsumeTheTwoActiveSlots() {
+    void cancellingWaitingCorridorsDoesNotConsumeTheTwoActiveSlots() throws ReflectiveOperationException {
         var queue = new CorridorSnapshotQueue();
         var a = new CompletableFuture<Void>();
         var b = new CompletableFuture<Void>();
@@ -21,6 +21,9 @@ class CorridorSnapshotQueueTest {
             calls.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }).cancel(true);
+        var waiting = CorridorSnapshotQueue.class.getDeclaredField("queue");
+        waiting.setAccessible(true);
+        assertTrue(((java.util.Map<?, ?>) waiting.get(queue)).isEmpty(), "在途任务仍暂停时立即释放排队路径");
         var next = queue.submit(() -> {
             calls.incrementAndGet();
             return CompletableFuture.completedFuture(null);

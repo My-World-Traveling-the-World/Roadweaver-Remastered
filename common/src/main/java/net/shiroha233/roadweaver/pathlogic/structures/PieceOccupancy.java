@@ -1,6 +1,7 @@
 /* 文件职责：按结构片落位解析碰撞形状、村道路面和可清理方块。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
+import com.google.common.collect.MapMaker;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import it.unimi.dsi.fastutil.longs.Long2ByteArrayMap;
 import it.unimi.dsi.fastutil.longs.Long2ByteMap;
@@ -64,10 +65,11 @@ final class PieceOccupancy {
     private static final byte COARSE_DIRT = 1 << 4;
     private static final byte SOLID = OTHER_SOLID | VILLAGE_PATH | COARSE_DIRT;
 
-    // 解析次数按落位统计，模板数按实例去重，用于观察同一模板在不同位置的复用程度。
+    // 弱键仍按实例身份去重，值只有 Boolean。模板被回收后累计数保留，诊断不延长模板寿命。
     private static final Object RESOLVE_LOCK = new Object();
     private static final java.util.Set<StructureTemplate> RESOLVED_TEMPLATES =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            java.util.Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
+    private static long resolvedTemplateCount;
     private static long resolveCount;
     private static long resolveNanos;
     private static long resolveBlocks;
@@ -79,6 +81,7 @@ final class PieceOccupancy {
     static void clearResolveDiagnostics() {
         synchronized (RESOLVE_LOCK) {
             RESOLVED_TEMPLATES.clear();
+            resolvedTemplateCount = 0L;
             resolveCount = 0L;
             resolveNanos = 0L;
             resolveBlocks = 0L;
@@ -455,9 +458,9 @@ final class PieceOccupancy {
             if (notPalette) resolveNotPalette++;
             if (overflow) resolveOverflow++;
             if (failed) resolveFailed++;
-            if (source != null) RESOLVED_TEMPLATES.add(source);
+            if (source != null && RESOLVED_TEMPLATES.add(source)) resolvedTemplateCount++;
             count = ++resolveCount;
-            templates = RESOLVED_TEMPLATES.size();
+            templates = resolvedTemplateCount;
             totalNanos = resolveNanos;
             totalBlocks = resolveBlocks;
         }

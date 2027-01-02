@@ -31,17 +31,41 @@ class ConnectionRecoveryBudgetTest {
     private static final StructureConnection EDGE = new StructureConnection(BlockPos.ZERO, new BlockPos(80, 10, 0));
 
     @Test @org.junit.jupiter.api.Timeout(5)
-    void stuckExclusiveSignalCannotHoldASnapshotWorkerBeyondTheWallLimit() {
+    void sixHoursOfExclusiveGenerationKeepTheSamePendingSnapshot() throws Exception {
         boolean previous = RuntimeLoadPolicy.isChunkyExclusiveActive();
         RuntimeLoadPolicy.setChunkyExclusiveActive(true);
         try {
             long frozen = RuntimeLoadPolicy.backgroundTimeNanos();
-            assertThrows(TimeoutException.class, () -> RuntimeLoadPolicy.awaitBackgroundNanos(
-                    new CompletableFuture<>(), 1L, TimeUnit.MILLISECONDS.toNanos(5)));
-            assertEquals(frozen, RuntimeLoadPolicy.backgroundTimeNanos());
+            var paused = new AtomicLong();
+            var pending = new TimeoutException();
+            var snapshot = new CompletableFuture<String>() {
+                @Override public String get(long timeout, TimeUnit unit) throws TimeoutException {
+                    assertEquals(frozen, RuntimeLoadPolicy.backgroundTimeNanos());
+                    if (paused.addAndGet(unit.toNanos(timeout)) < TimeUnit.HOURS.toNanos(6)) throw pending;
+                    RuntimeLoadPolicy.setChunkyExclusiveActive(false);
+                    complete("ready");
+                    return "ready";
+                }
+            };
+            assertEquals("ready", RuntimeLoadPolicy.awaitBackground(snapshot, 90_000));
+            assertFalse(snapshot.isCancelled());
+            assertThrows(TimeoutException.class, () -> RuntimeLoadPolicy.awaitBackground(
+                    new CompletableFuture<>(), 1));
         } finally {
             RuntimeLoadPolicy.setChunkyExclusiveActive(previous);
         }
+    }
+
+    @Test
+    void changedWorldRejectsEvenASnapshotThatCompletesDuringTheWait() {
+        var snapshot = new CompletableFuture<String>() {
+            @Override public String get(long timeout, TimeUnit unit) {
+                ThreadPoolManager.invalidateRuntimeEpoch();
+                complete("old-world");
+                return "old-world";
+            }
+        };
+        assertThrows(CancellationException.class, () -> RuntimeLoadPolicy.awaitBackground(snapshot, 90_000));
     }
 
     @Test void endpointDetoursLeaveTimeForTheFirstProfileAndTheLocalWave() {

@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCac
 import net.shiroha233.roadweaver.persistence.RoadSpatialIndex;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.WorldgenFingerprintService;
+import net.shiroha233.roadweaver.persistence.files.RoadFileStorage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
@@ -37,6 +38,11 @@ public final class CacheManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
     private CacheManager() {}
+
+    /** 预生成期间主要常驻的道路快照与区块施工计划。规划中的结构和搜索工作集另计。 */
+    public static long estimatedHeapBytes() {
+        return RoadFileStorage.estimatedSnapshotBytes() + RoadWorldgenPlanCache.estimatedHeapBytes();
+    }
 
     /** 预热前跨周目清理；预热获得的同周目区块计划要留到施工。 */
     public static void onServerStarting() {

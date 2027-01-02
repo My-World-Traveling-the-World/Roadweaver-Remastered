@@ -54,17 +54,41 @@ class ChunkPlanVersionsTest {
     @Test
     void metadataFollowsBothEmptyAndFailedPlanEviction() {
         var session = new RoadWorldgenPlanCache.Session();
-        for (int i = 0; i < 17000; i++)
+        long emptyBytes = 0;
+        for (int i = 0; i < 17000; i++) {
             session.get(new ChunkPos(i, 0), CONFIG, (chunk, config, revision) -> RoadChunkPlan.empty(chunk, 4, revision), () -> 0);
+            if (i == 0) emptyBytes = session.estimatedHeapBytes();
+        }
+        assertTrue(emptyBytes > 0);
+        assertEquals(16384 * emptyBytes, session.estimatedHeapBytes());
         assertEquals(16384, session.trackedChunks());
         session.invalidate();
         assertEquals(0, session.trackedChunks());
+        assertEquals(0, session.estimatedHeapBytes());
         for (int i = 0; i < 1200; i++)
             session.get(new ChunkPos(i, 0), CONFIG, (chunk, config, revision) ->
                     RoadChunkPlan.unavailable(chunk, 4, revision, RoadChunkPlan.Outcome.RETRYABLE_FAILURE), () -> 0);
         assertEquals(1024, session.trackedChunks());
+        assertEquals(1024 * emptyBytes, session.estimatedHeapBytes());
         session.invalidate();
         assertEquals(0, session.trackedChunks());
+        assertEquals(0, session.estimatedHeapBytes());
+    }
+
+    @Test
+    void heapEstimateCountsPrivateColumnsAndDropsReplacedAndInvalidatedPlans() {
+        var session = new RoadWorldgenPlanCache.Session();
+        session.get(CHUNK, CONFIG, (chunk, config, revision) -> RoadChunkPlan.empty(chunk, 4, revision), () -> 0);
+        long emptyBytes = session.estimatedHeapBytes();
+        var updated = new RoadWorldgenPlanCache.PlanConfig(5, true);
+        var stamp = RoadDensityStamp.compiled(CHUNK, 5, new int[256], new int[256],
+                new float[256], new float[256], new boolean[256]);
+        session.get(CHUNK, updated, (chunk, config, revision) ->
+                RoadChunkPlan.of(chunk, List.of(), stamp, revision), () -> 0);
+        assertEquals(emptyBytes + stamp.estimatedArrayBytes(), session.estimatedHeapBytes());
+        assertTrue(stamp.estimatedArrayBytes() >= 4096);
+        session.invalidate(List.of(CHUNK.toLong()));
+        assertEquals(0, session.estimatedHeapBytes());
     }
 
     @Test

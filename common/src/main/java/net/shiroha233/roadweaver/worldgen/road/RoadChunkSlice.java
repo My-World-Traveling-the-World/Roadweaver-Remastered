@@ -56,6 +56,11 @@ public final class RoadChunkSlice {
         return segmentIndices.length;
     }
 
+    /** 切片、来源凭据和两组局部下标。整条道路由已发布的施工快照统一计量。 */
+    long estimatedHeapBytes() {
+        return 104L + Integer.BYTES * ((long) segmentIndices.length + tunnelJunctionIndices.length);
+    }
+
     public int segmentIndexAt(int offset) {
         return segmentIndices[offset];
     }

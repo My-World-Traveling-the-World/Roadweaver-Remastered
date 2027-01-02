@@ -480,10 +480,18 @@ class CoarsePathTasksTest {
         var failure = new IllegalStateException("快照失败");
         assertSame(failure, assertThrows(IllegalStateException.class, () -> AccurateGradeRepairPlanner
                 .awaitLocalSnapshot(CompletableFuture.failedFuture(failure), null)));
+        var interrupted = new CompletableFuture<Void>();
         Thread.currentThread().interrupt();
         assertThrows(CancellationException.class, () -> AccurateGradeRepairPlanner.awaitLocalSnapshot(
-                new CompletableFuture<>(), null));
+                interrupted, null));
         assertTrue(Thread.interrupted());
+        assertTrue(interrupted.isCancelled());
+    }
+
+    @Test void localCircleReleasesAnAlreadySubmittedSnapshotWhenItsBudgetRunsOut() {
+        var expired = new CompletableFuture<Void>();
+        assertFalse(AccurateGradeRepairPlanner.awaitLocalSnapshot(expired, null, 0L));
+        assertTrue(expired.isCancelled());
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

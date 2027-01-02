@@ -26,6 +26,7 @@ public final class RoadSnapshot {
     private final Map<Long, Entry> entries;
     private final Long2ObjectLinkedOpenHashMap<long[]> chunkReferences;
     private final Map<Long, long[]> readOnlyReferences;
+    private final long estimatedHeapBytes;
 
     private RoadSnapshot(LinkedHashMap<Long, Entry> source) {
         this(source, null, Set.of());
@@ -34,11 +35,13 @@ public final class RoadSnapshot {
     private RoadSnapshot(LinkedHashMap<Long, Entry> source, RoadSnapshot previous, Set<Long> affectedChunks) {
         LinkedHashMap<Long, Entry> copiedEntries = new LinkedHashMap<>(source);
         this.entries = Collections.unmodifiableMap(copiedEntries);
+        long roadBytes = 0;
 
         if (previous != null) {
             var chunks = new Long2ObjectLinkedOpenHashMap<>(previous.chunkReferences);
             var updated = new ArrayList<Entry>();
             for (var entry : copiedEntries.entrySet()) {
+                roadBytes += entry.getValue().estimatedHeapBytes();
                 if (previous.entries.get(entry.getKey()) != entry.getValue()) updated.add(entry.getValue());
             }
             // 未受影响的倒排数组本身不可变，继续共享。更新道路位于新条目顺序的尾部。
@@ -62,11 +65,13 @@ public final class RoadSnapshot {
             }
             this.chunkReferences = chunks;
             this.readOnlyReferences = Collections.unmodifiableMap(chunks);
+            this.estimatedHeapBytes = roadBytes + 64L * chunks.size();
             return;
         }
 
         var mutableChunks = new Long2ObjectLinkedOpenHashMap<LongArrayBuilder>();
         for (Entry entry : copiedEntries.values()) {
+            roadBytes += entry.estimatedHeapBytes();
             for (long chunkKey : entry.footprint().chunkKeys()) {
                 var references = mutableChunks.get(chunkKey);
                 if (references == null) {
@@ -82,6 +87,12 @@ public final class RoadSnapshot {
         }
         this.chunkReferences = frozenChunks;
         this.readOnlyReferences = Collections.unmodifiableMap(frozenChunks);
+        this.estimatedHeapBytes = roadBytes + 64L * frozenChunks.size();
+    }
+
+    /** 随不可变快照一同发布，含每个倒排键的数组头和索引空间。 */
+    public long estimatedHeapBytes() {
+        return estimatedHeapBytes;
     }
 
     public static RoadSnapshot empty() {
@@ -335,6 +346,12 @@ public final class RoadSnapshot {
 
         public Object constructionVersion() {
             return constructionVersion;
+        }
+
+        private long estimatedHeapBytes() {
+            // 只计一次冻结道路。每站包括站位、中心坐标、路幅容器及高度引用。
+            return 320L + 128L * road.roadSegmentList().size() + 64L * road.spans().size()
+                    + footprint.estimatedHeapBytes();
         }
     }
 

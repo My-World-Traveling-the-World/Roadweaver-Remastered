@@ -123,6 +123,13 @@ public final class RoadWorldgenPlanCache {
         SESSIONS.clear();
     }
 
+    /** 诊断线程只读取各主世界的已发布计数，不进缓存锁或触发区块加载。 */
+    public static long estimatedHeapBytes() {
+        long total = 0;
+        for (var session : SESSIONS.values()) total += session.estimatedHeapBytes();
+        return total;
+    }
+
     /** 远景只能读取当前版本缓存，不能因查询触发磁盘加载或区块计划编译。 */
     public static RoadChunkPlan peek(ServerLevel level,ChunkPos pos,ModConfig config) {
         var session=SESSIONS.get(level);
@@ -239,33 +246,29 @@ public final class RoadWorldgenPlanCache {
          * 随机挤出,同一 (chunk,road) 反复全量重编译(日志实证单组合 106 次)。
          * 空计划与有内容计划分表独立预算,热条目只按最久未用顺序驱逐。
          */
-        private final LinkedHashMap<Long, CachedPlan> nonEmptyPlans =
-                new LinkedHashMap<>(256, 0.75F, true) {
-                    @Override
-                    protected boolean removeEldestEntry(Map.Entry<Long, CachedPlan> eldest) {
-                        boolean evict = nonEmptyPlans.size() > MAX_PLANS_PER_LEVEL;
-                        if (evict) versions.evicted(eldest.getKey());
-                        return evict;
-                    }
-                };
-        private final LinkedHashMap<Long, CachedPlan> emptyPlans =
-                new LinkedHashMap<>(256, 0.75F, true) {
-                    @Override
-                    protected boolean removeEldestEntry(Map.Entry<Long, CachedPlan> eldest) {
-                        boolean evict = emptyPlans.size() > MAX_EMPTY_PLANS_PER_LEVEL;
-                        if (evict) versions.evicted(eldest.getKey());
-                        return evict;
-                    }
-                };
+        private final LinkedHashMap<Long, CachedPlan> nonEmptyPlans = plans(256, MAX_PLANS_PER_LEVEL);
+        private final LinkedHashMap<Long, CachedPlan> emptyPlans = plans(256, MAX_EMPTY_PLANS_PER_LEVEL);
         // 故障只在独立的短期表退避，不污染正常空计划；大量坏块也有容量上限。
-        private final LinkedHashMap<Long, CachedPlan> failures =
-                new LinkedHashMap<>(64, 0.75F, true) {
-                    @Override protected boolean removeEldestEntry(Map.Entry<Long, CachedPlan> eldest) {
-                        boolean evict = size() > 1024;
-                        if (evict) versions.evicted(eldest.getKey());
-                        return evict;
-                    }
-                };
+        private final LinkedHashMap<Long, CachedPlan> failures = plans(64, 1024);
+        // 只在 cacheLock 内改动，锁外诊断可以看到更新前或更新后的计数。
+        private volatile long cachedBytes;
+
+        long estimatedHeapBytes() {
+            return cachedBytes;
+        }
+
+        private LinkedHashMap<Long, CachedPlan> plans(int initialCapacity, int capacity) {
+            return new LinkedHashMap<>(initialCapacity, 0.75F, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, CachedPlan> eldest) {
+                    if (size() <= capacity) return false;
+                    cachedBytes -= eldest.getValue().estimatedHeapBytes();
+                    versions.evicted(eldest.getKey());
+                    return true;
+                }
+            };
+        }
+
         RoadChunkPlan get(ServerLevel level, ChunkPos chunkPos, PlanConfig requested) {
             return get(chunkPos, requested, (chunk, config, revision) -> compile(level, chunk, config, revision, geometry),
                     System::nanoTime);
@@ -364,16 +367,13 @@ public final class RoadWorldgenPlanCache {
             synchronized (cacheLock) {
                 removeCached(key);
                 versions.retained(key);
+                cachedBytes += cached.estimatedHeapBytes();
                 if (!compiled.isAvailable()) {
                     failures.put(key, cached);
                     return;
                 }
-                failures.remove(key);
-                boolean empty = compiled.slices().isEmpty();
-                LinkedHashMap<Long, CachedPlan> own = empty ? emptyPlans : nonEmptyPlans;
-                LinkedHashMap<Long, CachedPlan> other = empty ? nonEmptyPlans : emptyPlans;
-                other.remove(key);
-                own.put(key, cached);
+                var plans = compiled.slices().isEmpty() ? emptyPlans : nonEmptyPlans;
+                plans.put(key, cached);
             }
         }
 
@@ -383,6 +383,7 @@ public final class RoadWorldgenPlanCache {
                 nonEmptyPlans.clear();
                 emptyPlans.clear();
                 failures.clear();
+                cachedBytes = 0;
                 versions.invalidateAll();
             }
         }
@@ -401,9 +402,10 @@ public final class RoadWorldgenPlanCache {
         }
 
         private void removeCached(long key) {
-            nonEmptyPlans.remove(key);
-            emptyPlans.remove(key);
-            failures.remove(key);
+            var previous = nonEmptyPlans.remove(key);
+            if (previous == null) previous = emptyPlans.remove(key);
+            if (previous == null) previous = failures.remove(key);
+            if (previous != null) cachedBytes -= previous.estimatedHeapBytes();
             versions.evicted(key);
         }
 
@@ -423,6 +425,13 @@ public final class RoadWorldgenPlanCache {
     }
 
     private record CachedPlan(PlanConfig config, RoadChunkPlan plan, long retryAt) {
+        long estimatedHeapBytes() {
+            // 压缩指针下按区块估算计划、密度对象、版本和 LRU 索引。切片只计独有数据。
+            long bytes = 320L + plan.densityStamp().estimatedArrayBytes();
+            for (var slice : plan.slices()) bytes += slice.estimatedHeapBytes();
+            return bytes;
+        }
+
         boolean matches(PlanConfig requested, long revision, long now) {
             return config.equals(requested) && plan.revision() == revision
                     && (plan.isAvailable() || now - retryAt < 0);

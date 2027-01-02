@@ -25,17 +25,19 @@ import java.util.Set;
 public final class RoadFootprint {
     private static final int WORD_COUNT = 4;
     private static final int MAX_WIDTH_RADIUS = 256;
-    private static final RoadFootprint EMPTY = new RoadFootprint(Map.of(),
+    private static final RoadFootprint EMPTY = new RoadFootprint(Map.of(), 0,
             Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE);
 
     private final Map<Long, ChunkMask> chunks;
+    private final long placementCount;
     private final int minX;
     private final int minZ;
     private final int maxX;
     private final int maxZ;
 
-    private RoadFootprint(Map<Long, ChunkMask> chunks, int minX, int minZ, int maxX, int maxZ) {
+    private RoadFootprint(Map<Long, ChunkMask> chunks, long placementCount, int minX, int minZ, int maxX, int maxZ) {
         this.chunks = Collections.unmodifiableMap(chunks);
+        this.placementCount = placementCount;
         this.minX = minX;
         this.minZ = minZ;
         this.maxX = maxX;
@@ -69,6 +71,7 @@ public final class RoadFootprint {
                 }
                 List<BlockPos> positions = segment.positions();
                 if (positions != null) {
+                    builder.placementCount += positions.size();
                     for (BlockPos position : positions) builder.add(position);
                 }
             }
@@ -113,6 +116,11 @@ public final class RoadFootprint {
 
     public Map<Long, ChunkMask> chunks() {
         return chunks;
+    }
+
+    /** 路幅坐标和引用约 28 字节/个；每区块含 256 位掩码、哈希槽和倒排指纹。 */
+    long estimatedHeapBytes() {
+        return 28L * placementCount + 112L * chunks.size();
     }
 
     public int minX() {
@@ -212,6 +220,7 @@ public final class RoadFootprint {
 
     private static final class Builder {
         private final Long2ObjectLinkedOpenHashMap<ChunkMask> chunks = new Long2ObjectLinkedOpenHashMap<>(4);
+        private long placementCount;
         private int minX = Integer.MAX_VALUE;
         private int minZ = Integer.MAX_VALUE;
         private int maxX = Integer.MIN_VALUE;
@@ -259,7 +268,7 @@ public final class RoadFootprint {
         RoadFootprint build() {
             if (chunks.isEmpty()) return EMPTY;
             // 每个键在首次置位时创建。私有构建器到此结束，按首次命中顺序移交只读视图。
-            return new RoadFootprint(chunks, minX, minZ, maxX, maxZ);
+            return new RoadFootprint(chunks, placementCount, minX, minZ, maxX, maxZ);
         }
     }
 }

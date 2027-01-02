@@ -41,6 +41,7 @@ public final class RuntimeLoadPolicy {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final long REFRESH_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final long PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(25);
+    private static final long EXCLUSIVE_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     private static final long RECOVERY_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final long WORKER_REFRESH_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
@@ -310,34 +311,29 @@ public final class RuntimeLoadPolicy {
         return awaitBackgroundNanos(future, TimeUnit.MILLISECONDS.toNanos(budgetMs));
     }
 
-    /** 快照共用后台时钟。即使独占信号和服务端看门狗同时停滞，单份快照至多等待两小时。 */
+    /** 独占期间快照工作线程也在让路。只按可执行时间计费，失联独占由服务端看门狗复位。 */
     public static <T> T awaitBackgroundNanos(CompletableFuture<T> future, long budgetNanos)
-            throws InterruptedException, ExecutionException, TimeoutException {
-        return awaitBackgroundNanos(future, budgetNanos, TimeUnit.HOURS.toNanos(2));
-    }
-
-    static <T> T awaitBackgroundNanos(CompletableFuture<T> future, long budgetNanos, long wallLimitNanos)
             throws InterruptedException, ExecutionException, TimeoutException {
         long epoch = ThreadPoolManager.currentEpoch();
         long end = backgroundTimeNanos() + budgetNanos;
-        long wallEnd = System.nanoTime() + wallLimitNanos;
-        while (!future.isDone()) {
+        while (true) {
             if (RoadLifecycle.isStopping() || !ThreadPoolManager.isEpoch(epoch)) {
                 future.cancel(true);
                 throw new CancellationException("世界已关闭，取消后台等待");
             }
+            if (future.isDone()) return future.get();
             long active = end - backgroundTimeNanos();
-            long wall = wallEnd - System.nanoTime();
-            if (active <= 0 || wall <= 0) throw new TimeoutException();
+            if (active <= 0) throw new TimeoutException();
             try {
                 // 余额接近零时独占期仍应休眠，避免在被冻结的最后几纳秒循环轮询。
                 long slice = chunkyExclusiveActive ? Math.max(active, TimeUnit.MILLISECONDS.toNanos(10)) : active;
-                return future.get(Math.min(wall, Math.min(slice, TimeUnit.MILLISECONDS.toNanos(250))), TimeUnit.NANOSECONDS);
+                T ready = future.get(Math.min(slice, EXCLUSIVE_POLL_NANOS), TimeUnit.NANOSECONDS);
+                ThreadPoolManager.requireCurrentEpoch(epoch);
+                return ready;
             } catch (TimeoutException pending) {
                 // 只扣除当前世界可用的执行时间。
             }
         }
-        return future.get();
     }
 
     /** 道路/河流预检后由Chunky拥有世界生成预算，道路只遵守协作限制。 */
@@ -666,12 +662,21 @@ public final class RuntimeLoadPolicy {
     }
 
 
+    private static void waitForPermit(PauseReason reason) {
+        // 独占切换已有开始、结束日志。长任务期间低频检查取消，避免各池反复唤醒和刷屏。
+        if (reason == PauseReason.CHUNKY && chunkyExclusiveActive) {
+            LockSupport.parkNanos(EXCLUSIVE_POLL_NANOS);
+            return;
+        }
+        logPause(reason);
+        LockSupport.parkNanos(PAUSE_NANOS);
+    }
+
     private static void awaitCoordinatorPermit(java.util.function.BooleanSupplier cancelled) {
         PauseReason current = coordinatorPauseReason();
         while (current != PauseReason.NONE && !Thread.currentThread().isInterrupted() && !cancelled.getAsBoolean()) {
             cancelIfStopping();
-            logPause(current);
-            LockSupport.parkNanos(PAUSE_NANOS);
+            waitForPermit(current);
             current = coordinatorPauseReason();
         }
         if (!Thread.currentThread().isInterrupted() && !cancelled.getAsBoolean()) {
@@ -697,9 +702,8 @@ public final class RuntimeLoadPolicy {
                 break;
             }
             cancelIfStopping();
-            logPause(current);
             long before = System.nanoTime();
-            LockSupport.parkNanos(PAUSE_NANOS);
+            waitForPermit(current);
             SamplingWaitTime.recordPause(System.nanoTime() - before, current == PauseReason.PLAYER_INTERACTION,
                     current == PauseReason.RECOVERY);
             current = pauseReason();

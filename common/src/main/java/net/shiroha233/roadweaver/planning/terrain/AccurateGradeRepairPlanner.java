@@ -483,9 +483,9 @@ public final class AccurateGradeRepairPlanner {
     }
 
     static boolean awaitLocalSnapshot(CompletableFuture<Void> future, MinecraftServer server, long waitNanos) {
-        if (waitNanos <= 0L) return false;
         long epoch = ThreadPoolManager.currentEpoch();
         try {
+            if (waitNanos <= 0L) return false;
             // 同主走廊，服务端线程须泵送回投任务。后台等待只消耗独占之外的连接余额。
             if (server != null && server.isSameThread() && !future.isDone()) {
                 long deadline = System.nanoTime() + waitNanos;
@@ -500,8 +500,6 @@ public final class AccurateGradeRepairPlanner {
         } catch (java.util.concurrent.TimeoutException timedOut) {
             ThreadPoolManager.requireCurrentEpoch(epoch);
             if (!SearchBudgetPolicy.hasRecoveryTime()) return false;
-            // 圆窗请求有独立的走廊任务，超时只撤销本次请求，交由单路失败处理。
-            future.cancel(true);
             throw new RoadPlanningTimeoutException("局部圆形结构快照等待超时");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -512,6 +510,9 @@ public final class AccurateGradeRepairPlanner {
             Throwable cause = failure.getCause();
             if (cause instanceof RuntimeException runtime) throw runtime;
             throw new IllegalStateException("local structure circle preparation failed", cause);
+        } finally {
+            // 圆窗拥有独立的走廊任务。余额耗尽、中断和超时都须归还名额。
+            if (!future.isDone()) future.cancel(true);
         }
     }
 

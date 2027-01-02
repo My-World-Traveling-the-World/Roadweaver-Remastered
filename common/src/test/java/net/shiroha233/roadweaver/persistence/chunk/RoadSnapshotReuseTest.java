@@ -27,6 +27,8 @@ class RoadSnapshotReuseTest {
         ordered.put(8L, east);
         ordered.put(0L, west);
         var snapshot = RoadSnapshot.fromEntries(ordered);
+        assertEquals(0, RoadSnapshot.empty().estimatedHeapBytes());
+        assertTrue(snapshot.estimatedHeapBytes() > RoadSnapshot.from(List.of(east)).estimatedHeapBytes());
         assertEquals(List.of(west), snapshot.queryRect(-16, 0, 15, 15));
         assertEquals(List.of(east, west), snapshot.queryRect(-32, 0, 47, 15));
         assertEquals(List.of(east, west), snapshot.queryRect(Integer.MIN_VALUE, 0, Integer.MAX_VALUE, 15));
@@ -132,6 +134,7 @@ class RoadSnapshotReuseTest {
             }
             var incremental = RoadSnapshot.fromEntryChanges(previous, entries, affected);
             var rebuilt = RoadSnapshot.fromEntryMap(entries);
+            assertEquals(rebuilt.estimatedHeapBytes(), incremental.estimatedHeapBytes());
             assertEquals(rebuilt.all(), incremental.all());
             assertEquals(rebuilt.chunkReferences().keySet(), incremental.chunkReferences().keySet());
             for (var chunk : rebuilt.chunkReferences().entrySet()) {

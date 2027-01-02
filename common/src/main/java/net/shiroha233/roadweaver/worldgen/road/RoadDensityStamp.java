@@ -89,6 +89,12 @@ public final class RoadDensityStamp {
         return empty;
     }
 
+    /** 只计本区块独有的列数组。空列和按净空高度复用的纵向权重均为全局共享。 */
+    int estimatedArrayBytes() {
+        int columns = fillTargetY == EMPTY_TARGETS ? 0 : 4 * (16 + COLUMN_COUNT * Integer.BYTES);
+        return columns + (occupied == EMPTY_OCCUPIED ? 0 : 16 + COLUMN_COUNT);
+    }
+
     /**
      * 计算当前区块列的道路贡献。调用方保证 x/z 属于此 stamp 的区块。
      */
