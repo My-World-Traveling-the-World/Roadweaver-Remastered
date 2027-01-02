@@ -32,6 +32,7 @@ import java.util.BitSet;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -65,23 +66,30 @@ public final class FinalRoadStructureValidator {
                                             RoadData road,
                                             TerrainSamplingCache cache,
                                             StreamsReflowingCompat.SamplingSession streams) {
-        return validate(level, connection, road, cache, streams, false, false);
+        return validate(level, connection, road, cache, streams, false, false, Set.of());
     }
 
     public static ValidationResult validateForRepair(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
-        return validate(level, connection, road, cache, streams, false, true);
+        return validateForRepair(level, connection, road, cache, streams, Set.of());
+    }
+
+    /** 已试过的建筑只降低局修优先级。它们仍参与本次复核，不能因未找到其他碰撞而放行。 */
+    public static ValidationResult validateForRepair(ServerLevel level, StructureConnection connection,
+            RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
+            Set<BoundingBox> deferred) {
+        return validate(level, connection, road, cache, streams, false, true, deferred);
     }
 
     /** 合路会在提交线程同步复核已改写候选，单独记录各项墙钟耗时。 */
     public static ValidationResult validateForMerge(ServerLevel level, RoadData road,
             TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
-        return validate(level, null, road, cache, streams, true, false);
+        return validate(level, null, road, cache, streams, true, false, Set.of());
     }
 
     private static ValidationResult validate(ServerLevel level, StructureConnection connection,
             RoadData road, TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
-            boolean merging, boolean preferInterior) {
+            boolean merging, boolean preferInterior, Set<BoundingBox> deferred) {
         if (!ConfigService.routeSettings().structureAvoidanceEnabled()
                 && !SanctuaryRoadGuard.forLevel(level).hasBounds()) return ValidationResult.success();
         if (level == null || road == null || cache == null) {
@@ -90,7 +98,7 @@ public final class FinalRoadStructureValidator {
         // 巨树预留只有 X/Z，而且可能随新区块加载变化。先观察结果，不能把空中桥面或深洞当成已证实的撞树。
         var audit = AUDIT_FINAL_FOOTPRINT ? new FootprintAudit((x, z) -> HugeTreeReservation.isReserved(level, x, z)) : null;
         ValidationResult result = checkWorld(level, connection, road, cache, streams, merging ? "merge" : "validate",
-                (snapshot, context) -> validate(snapshot, road, context, audit, preferInterior));
+                (snapshot, context) -> validate(snapshot, road, context, audit, preferInterior, deferred));
         if (audit == null) return result;
         var hit = audit.firstHit();
         LOGGER.info("【最终施工占地与预留保护列交集审计】 " + "[FINAL-FOOTPRINT-AUDIT] roadId={} complete={} reservationOverlap={} segment={} kind={} pos={}",
@@ -139,11 +147,17 @@ public final class FinalRoadStructureValidator {
             return true;
         }, null);
         if (!complete || cuts.isEmpty()) return road;
+        return trimShoulders(road, cuts);
+    }
+
+    private static RoadData trimShoulders(RoadData road, Map<Integer, LongOpenHashSet> cuts) {
         var segments = new ArrayList<>(road.roadSegmentList());
         for (var cut : cuts.entrySet()) {
             var station = segments.get(cut.getKey());
+            var center = station.middlePos();
+            if (cut.getValue().contains(AccurateHeightSample.key(center.getX(), center.getZ()))) continue;
             var kept = connectedShoulder(station, cut.getValue());
-            if (kept.size() < 3) continue;
+            if (kept.size() < 3 || kept.size() == station.positions().size()) continue;
             segments.set(cut.getKey(), new RoadSegmentPlacement(station.middlePos(), kept,
                     station.steepGrade(), station.openTunnelSide()));
         }
@@ -209,12 +223,23 @@ public final class FinalRoadStructureValidator {
         while (true) {
             var hits = new BitSet();
             var sanctuaryHits = new BitSet();
+            // 绕行后仍贴楼的普通路可以把通道偏到另一侧。只删真实冲突列，保持中心和至少三格相连铺面。
+            var sideCuts = new java.util.HashMap<Integer, LongOpenHashSet>();
+            var segments = current.roadSegmentList();
             var visitor = new RoadConstructionVolumePlanner.VolumeVisitor() {
                 @Override public boolean visit(RoadConstructionVolumePlanner.ColumnVolume volume) {
                     int station = volume.segmentIndex();
-                    if (isRoadBodyVolume(volume.kind()) && !hits.get(station) && checks.find(volume) != null) {
+                    if (!isRoadBodyVolume(volume.kind())) return true;
+                    boolean ordinary = volume.kind() == RoadConstructionVolumePlanner.Kind.ROAD;
+                    if ((!hits.get(station) || ordinary) && checks.find(volume) != null) {
                         hits.set(station);
                         if (context.sanctuaries().contains(volume.x(), volume.z())) sanctuaryHits.set(station);
+                        if (ordinary && road.width() >= 5) {
+                            var center = segments.get(station).middlePos();
+                            if (Math.abs(center.getX() - volume.x()) <= 1 && Math.abs(center.getZ() - volume.z()) <= 1)
+                                sideCuts.computeIfAbsent(station, ignored -> new LongOpenHashSet())
+                                        .add(AccurateHeightSample.key(volume.x(), volume.z()));
+                        }
                     }
                     return true;
                 }
@@ -226,6 +251,15 @@ public final class FinalRoadStructureValidator {
             if (!complete || hits.intersects(stopped)) return null;
             if (hits.isEmpty()) return RoadDataValidator.validateFinalRoad(current).valid() ? current : null;
             var spans = ConstructionSpanMasks.of(current, context.config().bridgeRampSegments());
+            if (!sideCuts.isEmpty()) {
+                sideCuts.keySet().removeIf(i -> sanctuaryHits.get(i) || spans.fixedGradeAt(i));
+                var narrowed = trimShoulders(current, sideCuts);
+                if (narrowed != current) {
+                    // 裁切会改变斜向铺面的取高，整稿重新验算后再决定哪些站需要停铺。
+                    current = narrowed;
+                    continue;
+                }
+            }
             if (!hasRemainingConstruction(spans, hits)) return null;
             stopped.or(hits);
             // 停铺后重新展开剩余站的实际路肩、桥体和洞壳。接坡改高时也在同一快照上复查。
@@ -339,6 +373,12 @@ public final class FinalRoadStructureValidator {
 
     static ValidationResult validate(PlanningSnapshot snapshot, RoadData road,
             RoadConstructionVolumePlanner.Context context, FootprintAudit audit, boolean preferInterior) {
+        return validate(snapshot, road, context, audit, preferInterior, Set.of());
+    }
+
+    static ValidationResult validate(PlanningSnapshot snapshot, RoadData road,
+            RoadConstructionVolumePlanner.Context context, FootprintAudit audit, boolean preferInterior,
+            Set<BoundingBox> deferred) {
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 && (context == null || context.config().structureAvoidanceEnabled() || !context.sanctuaries().hasBounds())) {
             throw new PlanningSnapshotUnavailableException(
@@ -362,6 +402,10 @@ public final class FinalRoadStructureValidator {
             // 首站不能搬动。记录整段连续占用，再找后方首个有独立接点的建筑。其余站畅通时仍返回首站碰撞。
             if (preferInterior && hit.segmentIndex() <= blockedPrefix[0] + 1) {
                 blockedPrefix[0] = hit.segmentIndex();
+                collision.compareAndSet(null, hit);
+                return true;
+            }
+            if (hit.componentBox() != null && deferred.contains(hit.componentBox())) {
                 collision.compareAndSet(null, hit);
                 return true;
             }

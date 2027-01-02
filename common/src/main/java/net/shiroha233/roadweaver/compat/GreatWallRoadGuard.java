@@ -97,6 +97,29 @@ public final class GreatWallRoadGuard {
         }
     }
 
+    /** 粗选只在搜索框碰到群系时才逐格查询。旧版没有范围接口时直接走原有路幅查询。 */
+    public static boolean biomeMayIntersect(int minX, int minZ, int maxX, int maxZ) {
+        if (!active()) return false;
+        try {
+            return WallRoadAdapter.biomeExcludesRoadBox(minX, minZ, maxX, maxZ);
+        } catch (NoSuchMethodError olderWall) {
+            return true;
+        } catch (RuntimeException failure) {
+            return coarseOnFailure(failure, "planning_area");
+        }
+    }
+
+    /** 与施工使用同一群系边界，路幅半径不叠加墙脚保护余量。 */
+    public static boolean biomeExcludesRoad(int x, int z, int radius) {
+        if (!active()) return false;
+        try {
+            return WallRoadAdapter.biomeExcludesRoad(x, z, radius);
+        } catch (Throwable failure) {
+            return recoverQuery(failure, "biome_radius " + x + "," + z, () ->
+                    WallRoadAdapter.biomeExcludesRoadBox(x - radius, z - radius, x + radius, z + radius));
+        }
+    }
+
     /** 只有整窗已提交且群系索引存在时，未命中才足以撤销旧停铺。展示矩形不能证明群系就绪。 */
     public static boolean canRefreshBiomeGaps() {
         if (!active() || !GreatWallPrewarmCompat.isStartupCommitted()) return false;

@@ -285,6 +285,53 @@ class ConstructionChunkSafetyTest {
         }
     }
 
+    @Test void shallowEmbankmentCanCarryTwoDeeperShoulderColumns() {
+        var center = new BlockPos(3968, 69, 2792);
+        var station = new RoadSegmentPlacement(center, List.of(center.south(), center, center.south(2),
+                center.north(2), center.north()));
+        var next = new RoadSegmentPlacement(center.east(), List.of(center.east()));
+        var route = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                List.of(station, next), List.of(), List.of(69, 69), 1, 2);
+        var site = new Site(64);
+        site.initialGround.put(columnKey(center.south(2)), 65);
+        site.initialGround.put(columnKey(center.north(2)), 63);
+        site.initialGround.put(columnKey(center.north()), 63);
+        site.current = new ChunkPos(center);
+        var centers = List.of(center, center.east());
+        var profile = new int[]{69, 69};
+        var grade = SegmentPaver.planGrade(site.world(), station, 0, centers, profile, false, false, site.current);
+        var request = new SegmentPaver.PaveRequest(route, station, 0, centers, profile, grade,
+                0, route.materials(), route.slabMaterials(), RandomSource.create(309), new ModConfig(),
+                new HashMap<>(), false, false, site.current);
+        var work = new SegmentPavingWork(site.world(), request, p -> false, (x, z) -> 69);
+        assertTrue(work.pave(station, 0, grade, false, false));
+        for (var column : station.positions()) assertTrue(site.state(column.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(center.below(3)).is(Blocks.DIRT));
+        assertTrue(site.state(center.north(2).below(2)).is(Blocks.STONE_BRICKS));
+    }
+
+    @Test void oneDryStationCanMeetACulvertOrJoinTwoCulvertsWithoutFillingTheChannel() {
+        var route = dryRoute();
+        var center = route.roadSegmentList().get(3).middlePos();
+        var right = new RoadSpan(center.east(), center.east(3), SpanType.CULVERT);
+        var left = new RoadSpan(center.west(2), center.west(), SpanType.CULVERT);
+        var gap = new RoadSpan(center, center, SpanType.PROTECTED_GAP, "wall-biome");
+        for (var spans : List.of(List.of(right), List.of(left, right), List.of(left, right, gap))) {
+            var road = new RoadData(3, 0, route.materials(), route.slabMaterials(),
+                    route.roadSegmentList(), spans, route.targetY(), 1, 2);
+            var site = new Site(64);
+            for (var pos : road.roadSegmentList().get(3).positions()) site.initialGround.put(columnKey(pos), 53);
+            site.initialGround.put(columnKey(center.east()), 51);
+            if (spans.contains(left)) site.initialGround.put(columnKey(center.west()), 51);
+            assertEquals(!spans.contains(gap), paveDry(site, road, 3, new ModConfig(), p -> false));
+            if (spans.contains(gap)) assertTrue(site.writes.isEmpty());
+            else {
+                assertTrue(site.state(center.below(2)).is(Blocks.STONE_BRICKS));
+                assertTrue(site.state(center.below(3)).isAir());
+            }
+        }
+    }
+
     private static RoadData dryRoute() {
         var stations = java.util.stream.IntStream.range(0, 12).mapToObj(i -> {
             var point = new BlockPos(11 + i, 64, 4);

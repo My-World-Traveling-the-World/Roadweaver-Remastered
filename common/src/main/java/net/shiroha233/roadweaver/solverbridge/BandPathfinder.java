@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.shouldAvoidPlanning;
 import com.google.common.base.Suppliers;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -44,8 +45,14 @@ public final class BandPathfinder implements Pathfinder {
         HugeTreeReservation.PlanningMask snapshot(ServerLevel level, int minX, int minZ, int maxX, int maxZ, int radius);
     }
 
+    @FunctionalInterface
+    interface WallMaskSource {
+        ObstacleJudge.WallMask forArea(int minX, int minZ, int maxX, int maxZ, int radius);
+    }
+
     private final TreeMaskSource treeMasks;
     private final Supplier<PlanningSnapshot> routingSnapshot;
+    private final WallMaskSource wallMasks;
 
     public BandPathfinder() {
         this(HugeTreeReservation::planningMask);
@@ -57,8 +64,13 @@ public final class BandPathfinder implements Pathfinder {
 
     // 保持两阶段走真实 BAND；离线只替换世界提供的保护快照。
     BandPathfinder(TreeMaskSource treeMasks, Supplier<PlanningSnapshot> routingSnapshot) {
+        this(treeMasks, routingSnapshot, ObstacleJudge::planningWallMask);
+    }
+
+    BandPathfinder(TreeMaskSource treeMasks, Supplier<PlanningSnapshot> routingSnapshot, WallMaskSource wallMasks) {
         this.treeMasks = treeMasks;
         this.routingSnapshot = routingSnapshot;
+        this.wallMasks = wallMasks;
     }
 
     /** 包围盒在起终点外侧额外留的余量（格）—— 给绕行留空间。 */
@@ -152,9 +164,10 @@ public final class BandPathfinder implements Pathfinder {
         // findRawPath 传 1。建筑和巨树共用一次向上取整的半径，地形按实际铺面半宽取列。
         var footprint = new Footprint(Math.max(width, ConfigService.routeSettings().roadAppearance().roadWidth()));
         var trees = treeMasks.snapshot(level, minX, minZ, maxX, maxZ, footprint.clearance());
+        var wall = wallMasks.forArea(minX, minZ, maxX, maxZ, footprint.width() / 2);
         var waterCost = WaterCost.from(config);
         var search = new Search(start, end, terrain, config,
-                new Grid(minX, minZ, columns, rows, step), footprint, trees, waterCost);
+                new Grid(minX, minZ, columns, rows, step), footprint, trees, wall, waterCost);
         // 两趟只共享同一走廊的列高、水域和路肩。端点直接被挡或命中整稿缓存时，无需铺采样网格。
         var samples = Suppliers.memoize(search::sampleTerrain);
         Supplier<PathResult> solve = () -> search.solve(samples);
@@ -191,11 +204,12 @@ public final class BandPathfinder implements Pathfinder {
 
     /** 同一份列高及标记传入障碍补样和度量，避免阶段之间重复采地形。 */
     private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface,
-                                  int[] shoulderFloor, boolean hasWater) {}
+                                  int[] shoulderFloor, boolean hasWater, BitSet wallCells) {}
 
     /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
     private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
-                          Grid grid, Footprint footprint, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
+                          Grid grid, Footprint footprint, HugeTreeReservation.PlanningMask trees,
+                          ObstacleJudge.WallMask wall, WaterCost waterCost) {
         private static final byte DRY = 0, WATER = 1, EXCESS_EARTHWORK = 2;
         private static final int SHALLOW_CUT = 2;
 
@@ -210,6 +224,12 @@ public final class BandPathfinder implements Pathfinder {
             var ban = config.corridorBan();
             boolean hasBan = ban != null && !ban.isEmpty();
             boolean hasTrees = !trees.isEmpty();
+            boolean penaltyMode = ObstacleJudge.buildingObstacleMode() == BuildingObstacleMode.PENALTY;
+            // 优先在群系外绕行。固定端点在群系内或两岸无法连通时，沿用外层已有的软避让重试。
+            boolean avoidWall = wall != null && !penaltyMode;
+            if (avoidWall && (wall.blocked(start.getX(), start.getZ()) || wall.blocked(end.getX(), end.getZ()))) {
+                return PathResult.failure();
+            }
             // 精确接边必经真实端点。已确认端点被挡时跳过这一趟铺网，外层仍可按原规则换口或软避让。
             var blockedEnd = blockedEndpoint(start, clearance) ? start : blockedEndpoint(end, clearance) ? end : null;
             if (blockedEnd != null) {
@@ -227,7 +247,6 @@ public final class BandPathfinder implements Pathfinder {
             // 建筑硬禁行服从降级模式，软势始终读取真实占用。树木与改道禁行保持硬约束。
             boolean[] blocked = new boolean[columns * rows];
             boolean[] penalized = new boolean[columns * rows];
-            boolean penaltyMode = ObstacleJudge.buildingObstacleMode() == BuildingObstacleMode.PENALTY;
             EdgeProbe hardProbe = (x, y, z) -> ObstacleJudge.blocksPlanningObstacle(new BlockPos(x, y, z), clearance);
             EdgeProbe occupied = (x, y, z) -> shouldAvoidPlanning(new BlockPos(x, y, z), clearance);
             for (int iz = 0; iz < rows; iz++) {
@@ -242,8 +261,9 @@ public final class BandPathfinder implements Pathfinder {
                     boolean hard = ObstacleJudge.blocksPlanningObstacle(pos, clearance);
                     // 改道禁行与建筑硬转软无关；只将建筑放进软势，避免把禁行带再膨胀一层。
                     // 巨树是硬禁列，不受建筑 PENALTY 模式的降级影响。
-                    blocked[index] = hard || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
-                    penalized[index] = hard || (penaltyMode && shouldAvoidPlanning(pos, clearance));
+                    boolean inWall = wall != null && samples.wallCells().get(index);
+                    blocked[index] = hard || (avoidWall && inWall) || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
+                    penalized[index] = hard || inWall || (penaltyMode && shouldAvoidPlanning(pos, clearance));
                 }
             }
 
@@ -267,6 +287,7 @@ public final class BandPathfinder implements Pathfinder {
             };
             var costScale = terrainCost(samples, terrainField);
             ElasticBandSolver.BlockedCheck exactBlock = (x, z) -> !terrain.contains(x, z)
+                    || avoidWall && wall.blocked(x, z)
                     || hardProbe.hit(x, terrain.height(x, z), z)
                     || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
             var from = new RoadNode("start", start.getX(), start.getZ());
@@ -276,6 +297,7 @@ public final class BandPathfinder implements Pathfinder {
             var metric = metric(terrainField, obstacles, costScale, edgeBlock, crossingCost);
             // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
+                    || wall != null && wall.blocked(x, z)
                     || terrain.isRoutingWater(x, z) || occupied.hit(x, start.getY(), z)
                     || shoulderRisk(x, z, start.getY(), null, 0) != DRY;
             ElasticBandSolver.BlockedCheck wet = samples.hasWater() && waterCost.wet() > waterCost.dry()
@@ -385,6 +407,7 @@ public final class BandPathfinder implements Pathfinder {
             int minZ = grid.minZ();
             int[] heights = new int[columns * rows];
             boolean[] outOfTerrain = new boolean[columns * rows];
+            BitSet wallCells = wall == null ? null : new BitSet(heights.length);
             byte[] surface = null;
             boolean hasWater = false;
             boolean coarse = terrain.verticalSampleStep() > 1;
@@ -398,6 +421,7 @@ public final class BandPathfinder implements Pathfinder {
                     int z = minZ + iz * step;
                     int index = ix + iz * columns;
                     if (terrain.contains(x, z)) {
+                        if (wall != null && wall.blocked(x, z)) wallCells.set(index);
                         heights[index] = terrain.height(x, z);
                         if (floors != null) floors[index] = heights[index];
                         boolean water = waterCost.active() && terrain.isRoutingWater(x, z);
@@ -413,7 +437,7 @@ public final class BandPathfinder implements Pathfinder {
                     }
                 }
             }
-            return new TerrainSamples(heights, outOfTerrain, surface, floors, hasWater);
+            return new TerrainSamples(heights, outOfTerrain, surface, floors, hasWater, wallCells);
         }
 
         /** 复用精采路肩提示绕行，超过明挖上限的走廊仍可交给隧道规划。 */

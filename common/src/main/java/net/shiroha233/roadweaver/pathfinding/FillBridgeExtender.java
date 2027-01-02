@@ -336,7 +336,8 @@ public final class FillBridgeExtender {
             if (a == null || b == null) continue;
             int start = Math.min(a, b), end = Math.max(a, b);
             if (start > station + 1 || end < station - 1) continue;
-            if (span.type() != SpanType.ROAD_CROSSING) return false;
+            // 涵洞和短跨同用定稿铺面，两者之间的一站也能接成同高短跨。
+            if (span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT) return false;
             left |= end == station - 1;
             right |= start == station + 1;
         }

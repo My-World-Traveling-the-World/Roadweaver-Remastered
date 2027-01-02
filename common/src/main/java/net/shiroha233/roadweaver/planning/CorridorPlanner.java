@@ -18,7 +18,9 @@ import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
 
 import java.util.ArrayList;
+import java.util.stream.Collectors;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -87,63 +89,87 @@ public final class CorridorPlanner {
         });
     }
 
-    /** 只对本次走廊中最近的孤村补接，已就绪区域也参与复查。 */
+    /** 复查每个窗口两侧的孤村。候选以村庄为圆心查询，不受第一个命中窗口的边界限制。 */
     public static CompletableFuture<Void> connect(ServerLevel level, long[] chunks, boolean wall, BooleanSupplier current) {
         long epoch = ThreadPoolManager.currentEpoch();
         var guard = SanctuaryRoadGuard.forLevel(level);
-        var snapshot = WorldDataProvider.getInstance().connectionSnapshot(level).all();
+        var attempted = new ConnectionTopologyReconciler.CorridorAttempts();
         return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.COORDINATOR, () -> {
-            var edges = new ArrayList<>(snapshot);
-            var attached = connectedEndpoints(snapshot);
+            var attached = connectedEndpoints(WorldDataProvider.getInstance().connectionSnapshot(level).all());
             var sections = CorridorSurvey.sections(chunks);
-            var examined = new HashSet<Long>();
-            int isolated = 0;
+            var targets = new LinkedHashMap<BlockPos, List<CorridorSurvey.Section>>();
             for (var section : sections) {
                 check(epoch, current);
-                int x = section.x(), z = section.z();
-                var villages = new LinkedHashSet<BlockPos>();
-                for (var info : StructureFileStorage.queryRect(level, x - LOOKUP_RADIUS, z - LOOKUP_RADIUS,
-                        x + LOOKUP_RADIUS, z + LOOKUP_RADIUS)) {
-                    if (info.pos() == null || !StructureInfo.isVillageId(info.structureId())) continue;
-                    var point = info.pos().atY(0);
-                    if (!guard.contains(point.getX(), point.getZ())
-                            && !GreatWallRoadGuard.biomeExcludesRoad(point.getX(), point.getZ())) villages.add(point);
-                }
-                var sites = List.copyOf(villages);
-                for (int side = 0; side < 2; side++) {
-                    var village = section.nearest(sites, side == 0);
-                    if (village == null) continue;
-                    long key = PlanningUtils.pos2dKey(village);
-                    if (attached.contains(key) || !examined.add(key)) continue;
-                    isolated++;
-                    var link = chooseLink(section, village, sites, edges, attached, wall,
-                            edge -> !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to())
-                                    && clearOfWall(edge));
-                    if (link != null) {
-                        edges.add(link);
-                        attached.add(PlanningUtils.pos2dKey(link.from()));
-                        attached.add(PlanningUtils.pos2dKey(link.to()));
-                    }
+                for (var village : villages(level, guard, section.x(), section.z(), LOOKUP_RADIUS)) {
+                    if (attached.contains(PlanningUtils.pos2dKey(village)) || !section.covers(village)) continue;
+                    targets.computeIfAbsent(village, ignored -> new ArrayList<>()).add(section);
                 }
             }
-            var links = List.copyOf(edges.subList(snapshot.size(), edges.size()));
-            RoadPlanningService.LOGGER.info("【走廊两侧村庄复核】 wall={} sections={} isolated={} candidates={}",
-                    wall, sections.size(), isolated, links.size());
-            return links;
-        }).thenCompose(links -> {
-            var chain = CompletableFuture.<Void>completedFuture(null);
-            // 沿线两端可能相距数万格。逐连接解地形，不能把整条走廊当成一个采样矩形。
-            for (int i = 0; i < links.size(); i++) {
-                int index = i;
-                chain = chain.thenCompose(ignored -> planLink(level, epoch, links.get(index), current))
-                        .thenRun(() -> reportProgress(current, index + 1, links.size()));
+            RoadPlanningService.LOGGER.info("【走廊两侧村庄复核】 wall={} sections={} isolated={}",
+                    wall, sections.size(), targets.size());
+            return targets;
+        }).thenCompose(targets -> {
+            var chain = CompletableFuture.completedFuture(0);
+            int index = 0;
+            // 逐村求解，前一条真正发布后才占用接入点。求解失败的候选不会使另一端被误判为已接入。
+            for (var entry : targets.entrySet()) {
+                int done = ++index;
+                chain = chain.thenCompose(count -> connectVillage(level, guard, wall, entry.getKey(), entry.getValue(),
+                        attempted, epoch, current).thenApply(accepted -> {
+                    reportProgress(current, done, targets.size());
+                    return accepted ? count + 1 : count;
+                }));
             }
-            if (links.isEmpty()) return chain;
-            return chain.thenRunAsync(() -> {
+            return chain.thenAcceptAsync(accepted -> {
                 check(epoch, current);
-                RoadQueueOps.refreshQueue(level);
+                RoadPlanningService.LOGGER.info("【走廊村庄补接结果】 isolated={} candidates={} accepted={}",
+                        targets.size(), attempted.size(), accepted);
+                if (accepted > 0) RoadQueueOps.refreshQueue(level);
             }, level.getServer());
         });
+    }
+
+    private static CompletableFuture<Boolean> connectVillage(ServerLevel level, SanctuaryRoadGuard guard, boolean wall,
+            BlockPos village, List<CorridorSurvey.Section> windows, ConnectionTopologyReconciler.CorridorAttempts attempted,
+            long epoch, BooleanSupplier current) {
+        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.COORDINATOR, () -> {
+            check(epoch, current);
+            var edges = WorldDataProvider.getInstance().connectionSnapshot(level).all();
+            var attached = connectedEndpoints(edges);
+            if (attached.contains(PlanningUtils.pos2dKey(village))) return null;
+            int radius = ConfigService.routeSettings().planning().bridgeJoinLenBlocks();
+            var sites = villages(level, guard, village.getX(), village.getZ(), radius);
+            var submitted = StructureFileStorage.submittedPlayerEdgeFilter(level);
+            Predicate<StructureConnection> allowed = edge -> attempted.allowed(level, edge)
+                    && !submitted.test(edge);
+            var candidate = chooseLink(windows, village, sites, edges, attached, wall, allowed);
+            if (candidate == null) {
+                RoadPlanningService.LOGGER.info("【走廊孤村无可用连接】 village={} nearby={} windows={} radius={} reason={}",
+                        village, sites.size() - 1, windows.size(), radius, sites.size() < 2 ? "no_neighbor" : "topology_or_protection");
+            }
+            return candidate;
+        }).thenCompose(candidate -> {
+            if (candidate == null) return CompletableFuture.completedFuture(false);
+            attempted.record(candidate);
+            return planLink(level, epoch, candidate, current).thenApply(accepted -> {
+                RoadPlanningService.LOGGER.info("【走廊村庄补接】 from={} to={} repair={} accepted={}",
+                        candidate.from(), candidate.to(), candidate.status() == ConnectionStatus.PROTECTED_GAP, accepted);
+                return accepted;
+            }).thenCompose(accepted -> accepted ? CompletableFuture.completedFuture(true)
+                    : connectVillage(level, guard, wall, village, windows, attempted, epoch, current));
+        });
+    }
+
+    private static List<BlockPos> villages(ServerLevel level, SanctuaryRoadGuard guard, int x, int z, int radius) {
+        var villages = new LinkedHashSet<BlockPos>();
+        for (var info : StructureFileStorage.queryRect(level, x - radius, z - radius, x + radius, z + radius,
+                StructureFileStorage.SOURCE_PREDICTED)) {
+            if (info.pos() == null || !StructureInfo.isVillageId(info.structureId())) continue;
+            var point = info.pos().atY(0);
+            if (!guard.contains(point.getX(), point.getZ())
+                    && !GreatWallRoadGuard.biomeExcludesRoad(point.getX(), point.getZ())) villages.add(point);
+        }
+        return List.copyOf(villages);
     }
 
     static Set<Long> connectedEndpoints(List<StructureConnection> edges) {
@@ -157,15 +183,16 @@ public final class CorridorPlanner {
         return result;
     }
 
-    /** 先找通向现有路网的连接，再考虑相邻孤村。角度、度数、距离、同边占用沿用生产补边规则。 */
-    static StructureConnection chooseLink(CorridorSurvey.Section section, BlockPos village, List<BlockPos> sites,
+    /** 新边优先。没有新端点时只将原有保护缺口交给专用修复，不重复发布为 PLANNED。 */
+    static StructureConnection chooseLink(List<CorridorSurvey.Section> sections, BlockPos village, List<BlockPos> sites,
             List<StructureConnection> edges, Set<Long> attached, boolean wall, Predicate<StructureConnection> allowed) {
         var config = ConfigService.routeSettings().planning();
+        long maxDistance = config.bridgeJoinLenBlocks();
         var points = new ArrayList<BlockPos>();
         points.add(village);
         for (var other : sites) {
-            if (village.equals(other)) continue;
-            if (wall && (section.side(other) >= 0) != (section.side(village) >= 0)) continue;
+            if (village.equals(other) || village.distSqr(other) > maxDistance * maxDistance) continue;
+            if (wall && sections.stream().noneMatch(section -> (section.side(other) >= 0) == (section.side(village) >= 0))) continue;
             points.add(other);
         }
         if (points.size() < 2) return null;
@@ -174,20 +201,27 @@ public final class CorridorPlanner {
         var local = edges.stream().filter(edge -> siteKeys.contains(PlanningUtils.pos2dKey(edge.from()))
                 || siteKeys.contains(PlanningUtils.pos2dKey(edge.to()))).toList();
         var all = PlanningBoundsOps.collectComponentPoints(points, local, List.of());
-        for (int pass = 0; pass < 2; pass++) {
-            boolean linked = pass == 0;
-            var candidates = ComponentConnector.connectComponents(all, local, config.bridgeJoinLenBlocks(),
-                    config.componentMinAngleDeg(), config.componentDegreeCap(),
-                    edge -> edge.from().equals(village) && siteKeys.contains(PlanningUtils.pos2dKey(edge.to()))
-                            && attached.contains(PlanningUtils.pos2dKey(edge.to())) == linked, allowed);
-            if (!candidates.isEmpty()) return candidates.getFirst();
+        var repairs = local.stream().filter(edge -> edge.status() == ConnectionStatus.PROTECTED_GAP)
+                .collect(Collectors.toMap(PlanningUtils::topologyKey, edge -> edge, (first, ignored) -> first));
+        for (boolean repair : List.of(false, true)) {
+            if (repair && repairs.isEmpty()) break;
+            var base = repair ? local.stream().filter(edge -> edge.status() != ConnectionStatus.PROTECTED_GAP).toList() : local;
+            for (boolean linked : List.of(true, false)) {
+                var candidates = ComponentConnector.connectComponents(all, base, config.bridgeJoinLenBlocks(),
+                        config.componentMinAngleDeg(), config.componentDegreeCap(),
+                        edge -> edge.from().equals(village) && siteKeys.contains(PlanningUtils.pos2dKey(edge.to()))
+                                && attached.contains(PlanningUtils.pos2dKey(edge.to())) == linked
+                                && (!repair || repairs.containsKey(PlanningUtils.topologyKey(edge))), allowed);
+                if (!candidates.isEmpty()) {
+                    var first = candidates.getFirst();
+                    return repair ? repairs.get(PlanningUtils.topologyKey(first)) : first;
+                }
+            }
         }
         return null;
     }
 
-    private static boolean clearOfWall(StructureConnection edge) {
-        var a = edge.from();
-        var b = edge.to();
+    private static boolean clearOfWall(BlockPos a, BlockPos b) {
         int steps = Math.max(1, (int) Math.ceil(Math.sqrt(a.distSqr(b)) / 8));
         for (int i = 0; i <= steps; i++) {
             int x = a.getX() + (b.getX() - a.getX()) * i / steps;
@@ -197,7 +231,7 @@ public final class CorridorPlanner {
         return true;
     }
 
-    private static CompletableFuture<Void> planLink(ServerLevel level, long epoch, StructureConnection edge,
+    private static CompletableFuture<Boolean> planLink(ServerLevel level, long epoch, StructureConnection edge,
                                                     BooleanSupplier current) {
         check(epoch, current);
         var a = edge.from();
@@ -206,22 +240,33 @@ public final class CorridorPlanner {
         var area = AdaptiveCandidateBounds.boundsWithMargin(bounds, 512);
         var session = new AdaptivePlanningSession(level, epoch, area.toArray(), ThreadPoolManager.TaskRole.COORDINATOR,
                 true, List.of());
-        var region = new AdaptivePlanningSession.PlannedRegionResult(List.of(edge));
+        boolean repair = edge.status() == ConnectionStatus.PROTECTED_GAP;
+        var request = new StructureConnection(a, b);
+        var region = new AdaptivePlanningSession.PlannedRegionResult(List.of(request));
         return session.planTerrain(region).thenCompose(planned -> {
             check(epoch, current);
-            var path = planned.terrain() == null ? null : planned.terrain().paths().get(edge);
+            var path = planned.terrain() == null ? null : planned.terrain().paths().get(request);
             if (path == null || path.size() < 2) {
                 RoadPlanningService.LOGGER.info("【走廊孤村补接未取得草稿】 from={} to={}", a, b);
-                return CompletableFuture.completedFuture(null);
+                return CompletableFuture.completedFuture(false);
+            }
+            // 两端同侧时直线仍可能擦过弯墙。只按实际草稿拒绝穿墙路径，再尝试其它端点。
+            for (int i = 1; i < path.size(); i++) {
+                if (!clearOfWall(path.get(i - 1), path.get(i))) return CompletableFuture.completedFuture(false);
             }
             return session.prepareCorridor(planned)
                     .thenCompose(ignored -> {
                         check(epoch, current);
                         return StreamsReflowingCompat.prewarmRoutesAsync(level, path, "chunky-village");
-                    }).thenComposeAsync(ignored -> {
+                    }).thenCompose(ignored -> {
                         check(epoch, current);
-                        return PlanningBoundsOps.publishIncomingConnectionsAsync(level, epoch, List.of(edge));
-                    }, level.getServer());
+                        if (repair) return RoadQueueOps.repairCorridorGap(level, edge, epoch, current);
+                        return PlanningBoundsOps.publishIncomingConnectionsAsync(level, epoch, List.of(edge))
+                                .thenApply(done -> WorldDataProvider.getInstance().connectionSnapshot(level).all().stream()
+                                        .anyMatch(actual -> PlanningUtils.sameEdge(edge, actual)
+                                                && (actual.status() == ConnectionStatus.COMPLETED
+                                                || actual.status().requiresPlannedPath())));
+                    });
         });
     }
 

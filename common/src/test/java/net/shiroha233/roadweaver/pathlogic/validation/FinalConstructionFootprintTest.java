@@ -199,6 +199,40 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void unrepairableBuildingCannotHideAnIndependentCollisionOrAuthorizeConstruction() {
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 1),
+                List.of(), Collections.nCopies(12, 64), 1, 2);
+        var buildings = FootprintStructureFixture.buildings(List.of(centers.get(3), centers.get(8)));
+        var first = FinalRoadStructureValidator.validate(buildings, road, FLAT, null, true).collision();
+        assertEquals(3, first.segmentIndex());
+        var second = FinalRoadStructureValidator.validate(buildings, road, FLAT, null, true,
+                java.util.Set.of(first.componentBox())).collision();
+        assertEquals(8, second.segmentIndex());
+        var remaining = FinalRoadStructureValidator.validate(buildings, road, FLAT, null, true,
+                java.util.Set.of(first.componentBox(), second.componentBox()));
+        assertFalse(remaining.safe());
+        assertEquals(first, remaining.collision());
+    }
+
+    @Test
+    void failedDetourCanShiftOrdinaryPavementWithoutExposingTheBuilding() {
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var stations = centers.stream().map(c -> new RoadSegmentPlacement(c,
+                java.util.stream.IntStream.rangeClosed(-2, 2).mapToObj(c::south).toList())).toList();
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(), Collections.nCopies(12, 64), 1, 2);
+        var center = centers.get(4);
+        var building = FootprintStructureFixture.snapshot(center.south());
+        var result = FinalRoadStructureValidator.retainConstructionGaps(building, road, FLAT);
+        assertFalse(result.hasProtectedGap());
+        assertEquals(List.of(center.north(2), center.north(), center), result.roadSegmentList().get(4).positions());
+        assertTrue(FinalRoadStructureValidator.validate(building, result, FLAT).safe());
+        var blocked = FinalRoadStructureValidator.retainConstructionGaps(
+                FootprintStructureFixture.buildings(List.of(center.south(), center)), road, FLAT);
+        assertTrue(blocked.hasProtectedGap());
+    }
+
+    @Test
     void aSevenWideShoulderCannotLeaveAnIsolatedColumnBeyondTheWall() {
         var middle = new BlockPos(4, 64, 0);
         var snapshot = FootprintStructureFixture.snapshot(middle.south(2));

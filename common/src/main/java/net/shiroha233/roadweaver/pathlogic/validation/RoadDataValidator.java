@@ -57,6 +57,10 @@ public final class RoadDataValidator {
     }
     private record FullFootprint(FootprintSettings settings, FootprintClash clash) {}
 
+    static ConstructionSpanMasks.Masks validationMasks(List<BlockPos> centers, List<RoadSpan> spans) {
+        return ConstructionSpanMasks.forSpans(centers, spans, ConfigService.routeSettings().bridgeRampSegments());
+    }
+
     private RoadDataValidator() {
     }
 

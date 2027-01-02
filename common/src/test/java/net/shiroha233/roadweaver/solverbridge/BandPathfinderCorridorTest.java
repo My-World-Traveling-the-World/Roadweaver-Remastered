@@ -2,6 +2,7 @@ package net.shiroha233.roadweaver.solverbridge;
 
 import com.google.gson.JsonParser;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservationTest;
+import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -46,6 +47,25 @@ final class BandPathfinderCorridorTest {
     static void bootstrap() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    @Test
+    void wallBoundaryUsesRoadWidthAndAnUnavoidableCrossingStillGetsADraft() {
+        var solver = new BandPathfinder(HugeTreeReservation::planningMask, ObstacleJudge::activeRoutingSnapshot,
+                (minX, minZ, maxX, maxZ, radius) -> (x, z) -> Math.abs(x) <= 12 + radius && Math.abs(z) <= 8 + radius);
+        var narrow = BandPathfinder.prepareRawSearch(solver, START, END, null, null, new FlatTerrain(0), config());
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
+            var detour = solver.findPath(START, END, 7, null, null, new FlatTerrain(40), config());
+            assertTrue(detour.success());
+            assertTrue(detour.rawPath().stream().anyMatch(p -> Math.abs(p.getZ()) > 11));
+            assertFalse(narrow.findRawPath().success());
+        }
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.PENALTY)) {
+            var fallback = narrow.findRawPath();
+            assertTrue(fallback.success());
+            assertEquals(START, fallback.rawPath().getFirst());
+            assertEquals(END, fallback.rawPath().getLast());
+        }
     }
 
     @Test

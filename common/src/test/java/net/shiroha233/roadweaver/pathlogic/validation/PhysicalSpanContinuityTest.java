@@ -687,6 +687,31 @@ class PhysicalSpanContinuityTest {
         assertEquals(76, reverted.targetY().get(9));
     }
 
+    @Test
+    void singleDryApproachBetweenCulvertsReceivesSupportAtThePlannedGrade() {
+        var culverts = List.of(span(1, 3, SpanType.CULVERT), span(5, 8, SpanType.CULVERT));
+        var terrain = new int[]{64, 64, 64, 64, 54, 64, 64, 64, 64, 64};
+        var result = FillBridgeExtender.refineFinalFillBridgeSpans(culverts, centers,
+                Collections.nCopies(10, 64), terrain);
+        assertTrue(result.containsAll(culverts));
+        assertTrue(ConstructionSpanMasks.forSpans(centers, result, 0).directCrossingAt(4));
+    }
+
+    @Test
+    void approvedWholeStepsReopenOnlyAfterFootprintAndTerrainChecks() {
+        var point = centers.get(4);
+        var gap = new RoadSpan(point, point, SpanType.PROTECTED_GAP, "profile-conflict");
+        var heights = List.of(68, 67, 66, 65, 64, 63, 62, 61, 60, 59);
+        for (boolean permitted : List.of(false, true)) {
+            var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p), permitted)).toList();
+            var input = new RoadData(3, 0, List.of(), List.of(), stations, List.of(gap), heights, 1, 2);
+            var result = RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> true);
+            assertEquals(permitted, result.spans().isEmpty());
+            assertEquals(heights, result.targetY());
+            assertSame(input, RoadPlanConsistencyService.restoreConnectedProfiles(input, RoadData::spans, candidate -> false));
+        }
+    }
+
     private RoadSpan span(int from, int to, SpanType type) {
         return new RoadSpan(centers.get(from), centers.get(to), type);
     }

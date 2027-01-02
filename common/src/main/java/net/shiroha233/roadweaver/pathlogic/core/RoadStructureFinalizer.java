@@ -9,6 +9,7 @@ import java.util.function.UnaryOperator;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -85,6 +86,7 @@ final class RoadStructureFinalizer {
 
     /** 一条道路的结构重试共享原稿、采样输入及当前规划快照。 */
     private static final class StructureRepair {
+        private static final int MAX_DETOURS = 3;
         private final Road owner;
         private final RoadData beforeStructureDetour;
         private final TerrainSamplingCache cache;
@@ -98,7 +100,9 @@ final class RoadStructureFinalizer {
         private final BlockPos rawEnd;
         private final long finalValidationStartedAt;
         private final Set<StructureOwnerKey> attemptedOwners = new HashSet<>();
+        private final Set<BoundingBox> deferred = new HashSet<>();
         private RoadData rd;
+        private RoadData shouldersChecked;
         private FinalRoadStructureValidator.ValidationResult structureValidation;
 
         private StructureRepair(Road owner, RoadData rd, TerrainSamplingCache cache, PathTerrainField terrain,
@@ -121,11 +125,11 @@ final class RoadStructureFinalizer {
         private RoadData run() {
             // 防进水断面恢复独立于建筑避让开关，先用完整施工候选再进入结构重试。
             recoverWetHalfOpen();
-            for (int attempt = 0; attempt <= 3; attempt++) {
-                structureValidation = FinalRoadStructureValidator.validateForRepair(level, connection, rd, cache, streams);
+            for (int attempt = 0; attempt <= MAX_DETOURS; attempt++) {
+                structureValidation = FinalRoadStructureValidator.validateForRepair(level, connection, rd, cache, streams, deferred);
                 SamplingTelemetry.advanceCurrentRoadTask(940, "road_structure_validation");
                 if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-                if (!structureValidation.safe() && owner.automatic) fitShoulders();
+                if (!structureValidation.safe() && owner.automatic && rd != shouldersChecked) fitShoulders();
                 if (structureValidation.safe()) break;
                 var collision = structureValidation.collision();
                 logCollision(attempt, collision);
@@ -147,7 +151,12 @@ final class RoadStructureFinalizer {
                             rawStart, rawEnd, collision.segmentIndex());
                     break;
                 }
-                if (rebuilt == null) break;
+                if (rebuilt == null) {
+                    // 一个村庄可能有多栋楼。只暂缓本栋，用剩下的原有次数处理其他独立碰撞。
+                    if (collision.componentBox() == null || attempt + 1 == MAX_DETOURS) break;
+                    deferred.add(collision.componentBox());
+                    continue;
+                }
                 rd = rebuilt;
                 LOGGER.info("【最终体积碰撞后的局部结构绕行已接受】 " + "RoadWeaver accepted local structure detour after final volume collision "
                                 + "attempt={} connection={}->{}",
@@ -163,12 +172,14 @@ final class RoadStructureFinalizer {
             var collision = structureValidation.collision();
             if (collision == null || collision.owner() == null
                     || collision.kind() != RoadConstructionVolumePlanner.Kind.ROAD) return;
+            shouldersChecked = rd;
             var candidate = FinalRoadStructureValidator.fitOrdinaryShoulders(level, connection, rd, cache, streams);
             if (candidate == rd || !RoadDataValidator.validateForPublication(candidate).valid()
                     || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
                     || !FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()) return;
             rd = candidate;
-            structureValidation = FinalRoadStructureValidator.validateForRepair(level, connection, candidate, cache, streams);
+            shouldersChecked = candidate;
+            structureValidation = FinalRoadStructureValidator.validateForRepair(level, connection, candidate, cache, streams, deferred);
             LOGGER.info("【收窄触楼路肩并复验实际路幅】 connection={}->{} safe={}", rawStart, rawEnd, structureValidation.safe());
         }
 
@@ -199,7 +210,8 @@ final class RoadStructureFinalizer {
         }
 
         private boolean canRetry(int attempt, FinalRoadStructureValidator.Collision collision) {
-            if (collision != null && collision.owner() != null && attempt < 3
+            if (collision != null && deferred.contains(collision.componentBox())) return false;
+            if (collision != null && collision.owner() != null && attempt < MAX_DETOURS
                     && PathMetricsOps.canDetour(collision.segmentIndex(), rd.roadSegmentList().size())) return true;
             LOGGER.warn("【不再具备局部修复条件，结束结构修复循环】 " + "RoadWeaver structure repair loop exiting: no further local attempt possible "
                             + "reason={} attempt={} hasCollision={} hasOwner={} connection={}->{}",
@@ -226,7 +238,7 @@ final class RoadStructureFinalizer {
                     centreProfile, level, cache, detourCfg, connection, 50,
                     collision.segmentIndex(), collision.componentBox());
             if (repaired == null || repaired.size() < 2 || repaired.equals(centreProfile)) {
-                LOGGER.warn("【局部绕行不可用，结束结构修复】 " + "RoadWeaver structure repair loop exiting: local detour unavailable "
+                LOGGER.warn("【当前建筑局部绕行不可用】 " + "RoadWeaver local detour unavailable "
                                 + "reason={} attempt={} nodes={}->{} connection={}->{}",
                         repaired == null ? "null_repair" : repaired.size() < 2 ? "path_too_short" : "unchanged_path",
                         attempt + 1, centreProfile.size(),
@@ -235,14 +247,14 @@ final class RoadStructureFinalizer {
             }
             RoadData rebuilt = RoadPathCalculator.rebuildRoadDataFromProfile(rd, repaired, level, cache, connection);
             if (rebuilt == null) {
-                LOGGER.warn("【绕行纵断面重建失败，结束结构修复】 " + "RoadWeaver structure repair loop exiting: rebuild from detour profile failed "
+                LOGGER.warn("【当前绕行纵断面重建失败】 " + "RoadWeaver rebuild from detour profile failed "
                                 + "attempt={} nodes={}->{} connection={}->{}",
                         attempt + 1, centreProfile.size(), repaired.size(), rawStart, rawEnd);
                 return null;
             }
             rebuilt = RoadPathCalculator.repairFinalHeightConflict(rebuilt, level, cache, connection);
             if (rebuilt == null) {
-                LOGGER.warn("【绕行后的高度修复失败，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour height repair failed "
+                LOGGER.warn("【当前绕行高度修复失败】 " + "RoadWeaver post-detour height repair failed "
                                 + "attempt={} connection={}->{}", attempt + 1, rawStart, rawEnd);
                 return null;
             }
@@ -286,7 +298,7 @@ final class RoadStructureFinalizer {
             if (rebuiltWater.safe()) return rebuilt;
             FinalRoadWaterValidator.Collision collision = rebuiltWater.collision();
             if (collision == null || collision.segmentIndex() < 0) {
-                LOGGER.warn("【绕行后水域校验失败且无碰撞详情，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water check failed without collision "
+                LOGGER.warn("【绕行后水域校验失败且无碰撞详情】 " + "RoadWeaver post-detour water check failed without collision "
                                 + "reason={} attempt={} connection={}->{}",
                         rebuiltWater.reason(), attempt + 1, rawStart, rawEnd);
                 return null;
@@ -296,7 +308,7 @@ final class RoadStructureFinalizer {
                     ? FinalRoadWaterValidator.retainProtectedGaps(level, rebuilt, cache, streams)
                     : null;
             if (gappedWater == null) {
-                LOGGER.warn("【绕行后无法保留水域保护缺口，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water gap retention failed "
+                LOGGER.warn("【绕行后无法保留水域保护缺口】 " + "RoadWeaver post-detour water gap retention failed "
                                 + "reason={} attempt={} segment={} pos={} connection={}->{}",
                         rebuiltWater.reason(), attempt + 1,
                         collision.segmentIndex(), collision.position(), rawStart, rawEnd);

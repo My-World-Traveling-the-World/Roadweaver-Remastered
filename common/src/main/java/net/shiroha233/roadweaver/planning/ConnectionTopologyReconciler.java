@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.server.level.ServerLevel;
@@ -56,6 +57,20 @@ public final class ConnectionTopologyReconciler {
         return reconcile(existing, incoming, edge -> RouteBuildRegistry.isPlayerRoute(level, edge)
                 || submitted.test(edge), edge -> pavement.get().connects(edge.from(), edge.to()),
                 () -> pavement.get().planningView(existing));
+    }
+
+    /** 一轮走廊复核共用同一份候选集，端点反向或高度不同也只试一次。 */
+    static final class CorridorAttempts {
+        private final Set<PlannedPathKey> attempted = new HashSet<>();
+
+        boolean allowed(ServerLevel level, StructureConnection edge) {
+            return !attempted.contains(PlanningUtils.topologyKey(edge))
+                    && !StructureFileStorage.isConnectionSuppressed(level, edge.from(), edge.to())
+                    && !RouteBuildRegistry.isPlayerRoute(level, edge);
+        }
+
+        void record(StructureConnection edge) { attempted.add(PlanningUtils.topologyKey(edge)); }
+        int size() { return attempted.size(); }
     }
 
     private static Result reconcile(List<StructureConnection> existing, List<StructureConnection> incoming,

@@ -13,12 +13,20 @@ import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import java.util.HashSet;
+import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.*;
 
 /** 按玩家距离和负载选择运行期任务，协调已处理占位及规划就绪范围。 */
 public final class RoadQueueOps {
+    /** 在队列交接和最终写入前，确认旧缺口仍属于当前连接表。 */
+    public static CompletableFuture<Boolean> repairCorridorGap(ServerLevel level, StructureConnection gap,
+            long epoch, BooleanSupplier current) {
+        return RoadTaskExecutor.repairCorridorGap(level, gap, epoch, () -> current.getAsBoolean()
+                && WorldDataProvider.getInstance().connectionSnapshot(level).all().contains(gap));
+    }
+
     public static void refreshQueue(ServerLevel level) {
         RuntimeConnectionUpdates.reactivateMissingInput(level);
         WorldDataProvider provider = WorldDataProvider.getInstance();

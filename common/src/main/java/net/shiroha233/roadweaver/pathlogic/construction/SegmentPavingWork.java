@@ -342,21 +342,23 @@ final class SegmentPavingWork {
             return false;
         }
 
-        /** 复核全幅和两岸。临时缺列仍交回事务等待，已定桥隧、借道和保护缺口都不能充当岸。 */
+        /** 干沟仅复用相邻涵洞、短跨的端面。桥梁、借道、洞身及保护站不能充当岸。 */
         private boolean canSpanDryNotch() {
             if (spans == null || unsafeShoulders != null || spans.unmatchedCount() != 0
-                    || spans.fixedGradeAt(segmentIndex) || targetY == null || targetY.length != centers.size()
-                    || spans.size() != centers.size()) return false;
+                    || targetY == null || targetY.length != centers.size() || spans.size() != centers.size()
+                    || segmentIndex <= 0 || segmentIndex + 1 >= centers.size()) return false;
+            boolean joinsDeck = spans.directCrossingAt(segmentIndex - 1) || spans.directCrossingAt(segmentIndex + 1);
+            if (spans.fixedGradeAt(segmentIndex) && (!joinsDeck || reserved(segmentIndex))) return false;
             int depth = 0;
             for (int i = 0; i < positions.size(); i++) {
-                if (grade.terrain()[i] > heights[i]) return false;
+                if (grade.terrain()[i] > heights[i] && !(joinsDeck && sharedDeckSlab(i))) return false;
                 depth = Math.max(depth, heights[i] - grade.terrain()[i]);
             }
             if (depth < cfg.planning().dryDepressionBridgeDepth()) return false;
             int width = cfg.planning().shortCrossingMaxWidthBlocks();
-            int left = dryBank(-1, width);
+            int left = dryBank(-1, joinsDeck ? 1 : width, joinsDeck);
             if (left < 0) return false;
-            int right = dryBank(1, width - (segmentIndex - left - 1));
+            int right = dryBank(1, joinsDeck ? 1 : width - (segmentIndex - left - 1), joinsDeck);
             int limit = RoadPlanConsistencyService.dryNotchDepthLimit(centers, targetY, left, right, width);
             if (depth > limit) return false;
             // 两侧找岸时已逐站核实区块可读，复查中间每站，避免只靠当前断面判断整条沟。
@@ -366,10 +368,26 @@ final class SegmentPavingWork {
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos surface = positions.get(i).atY(heights[i]);
                 if (wallProtection.test(surface) || wallProtection.test(surface.below()) || wallProtection.test(surface.below(2))
-                        || !RoadConstructionSafety.canLayDryDeck(world, road, surface, grade.terrain()[i])
+                        || !RoadConstructionSafety.canLayDryDeck(world, road, surface, Math.min(heights[i], grade.terrain()[i]))
                         || materials.at(world, surface).base().isEmpty()) return false;
             }
             return true;
+        }
+
+        private boolean sharedDeckSlab(int i) {
+            var surface = positions.get(i).atY(heights[i]);
+            if (grade.terrain()[i] != heights[i] + 1 || !(world.getBlockState(surface).getBlock() instanceof SlabBlock))
+                return false;
+            for (int station : SharedPavementStations.at(road, surface)) {
+                if (Math.abs(station - segmentIndex) == 1 && spans.directCrossingAt(station)
+                        && targetY[station] == heights[i]) return true;
+            }
+            return false;
+        }
+
+        private boolean reserved(int station) {
+            return spans.protectedGapAt(station) || spans.tunnelAt(station)
+                    || spans.networkReuseAt(station) || spans.junctionAt(station);
         }
 
         /** 横坡一侧需要明挖时，只有临沟的短肩采用双层铺面，其余列仍须通过整坡预检。 */
@@ -380,14 +398,18 @@ final class SegmentPavingWork {
             var center = segment.middlePos();
             int middle = RoadConstructionSafety.nearestColumnIndex(positions, center);
             if (middle < 0 || !positions.get(middle).atY(center.getY()).equals(center)
-                    || heights[middle] - grade.terrain()[middle] > RoadConstructionSafety.MAX_FILL_DEPTH
+                    || heights[middle] - grade.terrain()[middle] > RoadConstructionSafety.crossSectionFillLimit(0, 0)
                     || wallProtection.test(center.atY(heights[middle]))) return false;
             int width = cfg.planning().shortCrossingMaxWidthBlocks();
-            int left = dryBank(-1, width);
-            if (left < 0) return false;
-            int right = dryBank(1, width - (segmentIndex - left - 1));
-            int depthLimit = Math.min(RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH,
-                    RoadPlanConsistencyService.dryNotchDepthLimit(centers, targetY, left, right, width));
+            int depthLimit = RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH;
+            // 中心路堤会按普通填方逐层落地。路肩最多悬出两格，沿线不需要再跨过整段路堤找岸。
+            if (heights[middle] - grade.terrain()[middle] <= RoadConstructionSafety.MAX_FILL_DEPTH) {
+                int left = dryBank(-1, width, false);
+                if (left < 0) return false;
+                int right = dryBank(1, width - (segmentIndex - left - 1), false);
+                depthLimit = Math.min(depthLimit,
+                        RoadPlanConsistencyService.dryNotchDepthLimit(centers, targetY, left, right, width));
+            }
             int sideLimit = RoadConstructionSafety.crossSectionFillLimit(0, 0);
             var deck = new BitSet(positions.size());
             var ordinary = new ArrayList<BlockPos>();
@@ -421,11 +443,11 @@ final class SegmentPavingWork {
         }
 
         /** 铺面和单层承托不能自证为岸，继续检查承托下方是否仍有实地。 */
-        private int dryBank(int direction, int limit) {
+        private int dryBank(int direction, int limit, boolean joinsDeck) {
             int previous = segmentIndex;
             for (int step = 1; step <= limit; step++) {
                 int index = previous + direction;
-                if (index < 0 || index >= centers.size() || spans.fixedGradeAt(index)
+                if (index < 0 || index >= centers.size() || (joinsDeck ? reserved(index) : spans.fixedGradeAt(index))
                         || Math.abs(targetY[index] - targetY[previous]) > 1) return -1;
                 var bank = centers.get(index).atY(targetY[index]);
                 var prior = centers.get(previous);
@@ -435,6 +457,7 @@ final class SegmentPavingWork {
                 if (RoadConstructionSafety.isProtectedPreparedBlock(world, bank, road)
                         || RoadConstructionSafety.isProtectedPreparedBlock(world, bank.below(), road)
                         || !world.getFluidState(bank).isEmpty() || !world.getFluidState(bank.below()).isEmpty()) return -1;
+                if (joinsDeck && spans.directCrossingAt(index)) return index;
                 if (ConstructionGround.isGround(world.getBlockState(bank.below(2)))
                         && ConstructionGround.isGround(world.getBlockState(bank.below(3)))) return index;
                 previous = index;

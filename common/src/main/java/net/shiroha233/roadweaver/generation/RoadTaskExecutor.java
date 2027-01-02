@@ -4,6 +4,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.BlockPos;
@@ -249,6 +250,32 @@ public final class RoadTaskExecutor {
                     connection.from(), connection.to(), configuredStep);
             return new GenerationAttempt(connection, primary);
         }
+    }
+
+    /** 同端点重算直接验收成路，旧缺口不退回待建态。验收通过才允许存储层替换自动路。 */
+    static CompletableFuture<Boolean> repairCorridorGap(ServerLevel level, StructureConnection gap,
+            long epoch, BooleanSupplier current) {
+        var request = new StructureConnection(gap.from(), gap.to());
+        BooleanSupplier eligible = () -> ThreadPoolManager.isEpoch(epoch) && current.getAsBoolean()
+                && InitialNetworkAttachment.allowsAutomaticReplacement(level, gap);
+        return ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.COORDINATOR, () -> {
+            try (var ignored = ConnectionDeletionService.beginTask(level, request)) {
+                if (gap.status() != ConnectionStatus.PROTECTED_GAP || !eligible.getAsBoolean())
+                    return GenerationOutcome.failed();
+                int step = ConfigService.routeSettings().pathfindingCost().effectivePathGridStep();
+                return generateTaskInternal(level, request, true, step, road -> !road.hasProtectedGap()
+                        && reachesOriginalEndpoints(level, request, road, List.of()) && eligible.getAsBoolean());
+            } finally {
+                if (ThreadPoolManager.isEpoch(epoch)) RoadGenerationService.discardPlannedPath(level, request);
+            }
+        }).thenApplyAsync(result -> {
+            if (!result.success() || result.road() == null || !ThreadPoolManager.isEpoch(epoch)) return false;
+            RoadShardStorage.acceptJunction(level, result.road());
+            if (!RuntimeConnectionUpdates.status(level, gap, ConnectionStatus.COMPLETED, ConnectionStatus.PROTECTED_GAP))
+                return false;
+            RoadGenerationService.reconcileSavedRoadsAndBackfill(level, new GenerationAttempt(request, result), epoch);
+            return true;
+        }, level.getServer());
     }
 
     /** 端点复用与失败挂接都须兑现原请求；尚未落盘的相邻草稿不能替代被换掉的一端。 */

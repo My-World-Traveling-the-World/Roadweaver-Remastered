@@ -77,21 +77,10 @@ final class CorridorSurvey {
             return (point.getZ() - z) * dx - (point.getX() - x) * dz;
         }
 
-        /** 每段选两侧各自最近的村庄，沿线窗口交叠以覆盖斜向穿越和边界。 */
-        BlockPos nearest(List<BlockPos> villages, boolean left) {
-            BlockPos best = null;
-            double distance = Double.POSITIVE_INFINITY;
-            for (var point : villages) {
-                double across = side(point);
-                double along = (point.getX() - x) * dx + (point.getZ() - z) * dz;
-                if ((across >= 0) != left || Math.abs(along) > 384 || Math.abs(across) > 1024) continue;
-                double score = across * across + along * along;
-                if (score < distance || score == distance && point.compareTo(best) < 0) {
-                    best = point;
-                    distance = score;
-                }
-            }
-            return best;
+        /** 沿线窗口交叠以覆盖斜向穿越和边界，最近的村庄已联网时仍检查同侧其他村庄。 */
+        boolean covers(BlockPos point) {
+            double along = (point.getX() - x) * dx + (point.getZ() - z) * dz;
+            return Math.abs(along) <= 384 && Math.abs(side(point)) <= 1024;
         }
     }
 

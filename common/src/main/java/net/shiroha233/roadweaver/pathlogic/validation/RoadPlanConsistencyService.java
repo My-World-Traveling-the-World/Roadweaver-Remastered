@@ -21,6 +21,7 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
@@ -129,13 +130,16 @@ public final class RoadPlanConsistencyService {
             var index = RoadSpanStationIndex.firstMatch(centers);
             var checks = new ProfileChecks(supports, verify);
             road = restoreCrossingApproaches(road, centers, index, checks);
+            // 暂时撤去待验的纵断面缺口，保留桥涵、保护与借道对整格施工许可的限制。
+            var roles = RoadDataValidator.validationMasks(centers,
+                    road.spans().stream().filter(span -> !profileGap(span)).toList());
             var retained = new ArrayList<RoadSpan>();
             var withWindows = new ArrayList<RoadSpan>();
             var singles = new BitSet();
             for (var span : road.spans()) {
                 if (profileGap(span)) {
                     Integer a = index.findExact(span.start()), b = index.findExact(span.end());
-                    if (a != null && b != null && continuousGrade(road.targetY(), Math.min(a, b), Math.max(a, b))) {
+                    if (a != null && b != null && continuousGrade(road, Math.min(a, b), Math.max(a, b), roles)) {
                         if (a.equals(b)) singles.set(a);
                         else withWindows.add(span);
                         continue;
@@ -174,7 +178,7 @@ public final class RoadPlanConsistencyService {
         for (var span : road.spans()) {
             if (!profileGap(span) || !span.start().equals(span.end())) continue;
             Integer station = index.findExact(span.start());
-            if (station != null && !continuousGrade(road.targetY(), station, station)) broken.set(station);
+            if (station != null && !continuousGrade(road, station, station, null)) broken.set(station);
         }
         if (broken.isEmpty()) return road;
         var crossings = new ArrayList<CrossingTrial>();
@@ -365,12 +369,19 @@ public final class RoadPlanConsistencyService {
         return span.type() == SpanType.PROTECTED_GAP && "profile-conflict".equals(span.reason());
     }
 
-    private static boolean continuousGrade(List<Integer> heights, int first, int last) {
+    private static boolean continuousGrade(RoadData road, int first, int last,
+            ConstructionSpanMasks.Masks roles) {
+        var heights = road.targetY();
         for (int i = Math.max(1, first); i <= Math.min(last + 1, heights.size() - 1); i++) {
             if (Math.abs(heights.get(i) - heights.get(i - 1)) > 1) return false;
         }
         for (int i = Math.max(2, first); i <= Math.min(last + 2, heights.size() - 1); i++) {
-            if (Math.abs(heights.get(i) - heights.get(i - 2)) > 1) return false;
+            int rise = Math.abs(heights.get(i) - heights.get(i - 2));
+            if (rise <= 1) continue;
+            // 施工已经逐边批准整格踏步的山坡也要经过路幅终验，不能先按普通半格坡判死。
+            if (rise != 2 || roles == null || roles.unmatchedCount() != 0
+                    || !SegmentPaver.wholeStepEdge(road.roadSegmentList(), roles, i - 2, i - 1)
+                    || !SegmentPaver.wholeStepEdge(road.roadSegmentList(), roles, i - 1, i)) return false;
         }
         return true;
     }

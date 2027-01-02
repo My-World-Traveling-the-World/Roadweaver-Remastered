@@ -19,6 +19,13 @@ import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 
 /** 合并建筑快照与长城群系保护，保留缺口站序并区分需要修复的建筑断口。 */
 public final class ProtectedGapEvaluator {
+    static ObstacleJudge.WallMask planningWallMask(int minX, int minZ, int maxX, int maxZ, int radius) {
+        if (!GreatWallRoadGuard.biomeMayIntersect(minX - radius, minZ - radius, maxX + radius, maxZ + radius)) {
+            return null;
+        }
+        return (x, z) -> GreatWallRoadGuard.biomeExcludesRoad(x, z, radius);
+    }
+
     private static final String WALL_BIOME = "wall-biome";
     private static final String BUILDING = "building-protection";
 

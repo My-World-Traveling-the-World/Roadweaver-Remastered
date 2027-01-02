@@ -176,6 +176,16 @@ public final class ObstacleJudge {
         return Math.max(0, (int) Math.ceil(width / 2.0D));
     }
 
+    @FunctionalInterface
+    public interface WallMask {
+        boolean blocked(int x, int z);
+    }
+
+    /** 只为覆盖长城群系的走廊启用路幅查询。 */
+    public static WallMask planningWallMask(int minX, int minZ, int maxX, int maxZ, int radius) {
+        return ProtectedGapEvaluator.planningWallMask(minX, minZ, maxX, maxZ, radius);
+    }
+
     /** 与 BAND 同源；绕坡候选也须在展开前取一次巨树的只读保护快照。 */
     public static net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation.PlanningMask planningTreeMask(
             ServerLevel level, int minX, int minZ, int maxX, int maxZ, int radius) {

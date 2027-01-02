@@ -57,15 +57,17 @@ class CorridorPlannerTest {
         assertEquals(1, Math.abs(south.dz()), 1e-6);
         var a = new BlockPos(west.x(), 0, 200);
         var b = new BlockPos(west.x(), 0, -90);
-        var sites = List.of(a.south(10), b, a, a.east(600), b.north(1000));
-        assertEquals(a, west.nearest(sites, true));
-        assertEquals(b, west.nearest(sites, false));
-        assertNull(south.nearest(sites, true));
+        assertTrue(west.covers(a.south(10)));
+        assertTrue(west.covers(a));
+        assertTrue(west.covers(b));
+        assertFalse(west.covers(a.east(600)));
+        assertFalse(west.covers(b.north(1000)));
+        assertFalse(south.covers(a));
     }
 
     @Test
     void prioritizesRealConnectionsAndNeverUsesBlockedOrOppositeWallLinks() {
-        var section = new CorridorSurvey.Section(0, 0, 1, 0);
+        var section = List.of(new CorridorSurvey.Section(0, 0, 1, 0));
         var isolated = new BlockPos(0, 0, 128);
         var neighbor = isolated.east(80);
         var connected = isolated.east(210);
@@ -86,15 +88,35 @@ class CorridorPlannerTest {
     }
 
     @Test
-    void protectedFailedAndFilteredEdgesCannotStandInForAConnectionOrBeReissued() {
+    void failedAndFilteredEdgesCannotStandInForAConnectionOrBeReissued() {
         var a = BlockPos.ZERO;
         var b = a.east(96);
-        var section = new CorridorSurvey.Section(0, 0, 1, 0);
-        for (var status : List.of(ConnectionStatus.PROTECTED_GAP, ConnectionStatus.FAILED, ConnectionStatus.FILTERED)) {
+        var section = List.of(new CorridorSurvey.Section(0, 0, 1, 0));
+        for (var status : List.of(ConnectionStatus.FAILED, ConnectionStatus.FILTERED)) {
             var edges = List.of(new StructureConnection(a, b, status));
             var attached = CorridorPlanner.connectedEndpoints(edges);
             assertTrue(attached.isEmpty());
             assertNull(CorridorPlanner.chooseLink(section, a, List.of(a, b), edges, attached, false, edge -> true));
         }
+    }
+
+    @Test
+    void overlappingWindowsCanFindSameSideAlternativeBeforeRetryingAGap() {
+        var horizontal = new CorridorSurvey.Section(0, 0, 1, 0);
+        var vertical = new CorridorSurvey.Section(0, 0, 0, 1);
+        var village = new BlockPos(144, 0, 160);
+        var neighbor = village.east(96);
+        var alternative = village.north(320);
+        var gap = new StructureConnection(neighbor.atY(75), village.atY(65), ConnectionStatus.PROTECTED_GAP);
+        var edges = List.of(gap);
+        var attached = CorridorPlanner.connectedEndpoints(edges);
+        assertTrue(attached.isEmpty());
+        var sites = List.of(village, neighbor, alternative);
+        var repair = CorridorPlanner.chooseLink(List.of(horizontal), village, sites, edges, attached, true, edge -> true);
+        assertSame(gap, repair);
+        var windows = List.of(horizontal, vertical);
+        var candidate = CorridorPlanner.chooseLink(windows, village, sites, edges, attached, true, edge -> true);
+        assertEquals(new StructureConnection(village, alternative), candidate);
+        assertNull(CorridorPlanner.chooseLink(windows, village, sites, edges, attached, true, edge -> false));
     }
 }
