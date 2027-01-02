@@ -529,8 +529,8 @@ public final class RuntimeLoadPolicy {
      */
     public static int recommendedRoadWorkerThreads() {
         if (InitialGenManager.isActive() || (chunkyPreflightActive && !chunkyExclusiveActive)) {
-            int available = InitialGenManager.isActive() ? ThreadPoolManager.maxRuntimeRoadThreads()
-                    : Math.min(8, ThreadPoolManager.maxRuntimeRoadThreads());
+            int available = ThreadPoolManager.maxRuntimeRoadThreads();
+            if (!InitialGenManager.isActive()) available = Math.min(available, ThreadPoolManager.initialGenerationThreadCapacity());
             return Math.min(available, heapPressureLaneCap());
         }
         int maximum = ThreadPoolManager.maxRuntimeRoadThreads();
@@ -769,8 +769,8 @@ public final class RuntimeLoadPolicy {
             int currentLanes) {
         if (pendingRegions <= 0) return 0;
         if (chunkyPreflightActive) {
-            // 预检独立采用至多八通道，堆压力可继续收缩，已有供给不阻挡剩余区域。
-            int lanes = Math.max(1, Math.min(heapPressureLaneCap(), 8));
+            // 走廊选区与开局共用硬件上限，按回收后堆压力收缩。
+            int lanes = recommendedRoadWorkerThreads();
             logPreflightLanesOnce(pendingRegions, lanes);
             return lanes;
         }

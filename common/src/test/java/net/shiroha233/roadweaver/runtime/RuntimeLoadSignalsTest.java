@@ -96,7 +96,10 @@ class RuntimeLoadSignalsTest {
                 int pressure = step % 4;
                 System.setProperty(heap, Integer.toString(pressure));
                 assertEquals(expected[step], profile.nativeLimit(pressure));
-                assertEquals(expected[step], RuntimeLoadPolicy.recommendedCoordinatorLanes(12, 0, 4));
+                int capacity = Math.min(ThreadPoolManager.maxRuntimeRoadThreads(), ThreadPoolManager.initialGenerationThreadCapacity());
+                int target = pressure == 0 ? capacity : Math.min(capacity, expected[step]);
+                assertEquals(target, RuntimeLoadPolicy.recommendedCoordinatorLanes(12, 0, 4));
+                assertEquals(target, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
             }
         } finally {
             if (oldHeap == null) System.clearProperty(heap); else System.setProperty(heap, oldHeap);
@@ -257,9 +260,11 @@ class RuntimeLoadSignalsTest {
         ConfigService.get().performance().setGameplayThreadCap(1);
         // 此夹具验证外部压力豁免，先确认没有落入另一条独立的堆保护分档。
         assertTrue(RuntimeLoadPolicy.currentHeapUsageRatio() < 0.70D, "测试需要正常堆余量");
-        assertEquals(Math.min(8, RuntimeLoadPolicy.maximumRoadWorkerThreads()),
-                RuntimeLoadPolicy.recommendedRoadWorkerThreads());
-        assertEquals(8, RuntimeLoadPolicy.recommendedCoordinatorLanes(12, 0, 4));
+        int capacity = Math.min(ThreadPoolManager.initialGenerationThreadCapacity(), RuntimeLoadPolicy.maximumRoadWorkerThreads());
+        assertEquals(capacity, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
+        assertEquals(capacity, RuntimeLoadPolicy.recommendedCoordinatorLanes(12, 0, 4));
+        assertEquals(12, StartupHardwareProfile.resolve(16, 10L << 30, 24).roadWorkers());
+        assertEquals(8, StartupHardwareProfile.resolve(16, 8L << 30, 24).roadWorkers());
         assertFalse(RuntimeLoadPolicy.pauseScheduling());
     }
 
