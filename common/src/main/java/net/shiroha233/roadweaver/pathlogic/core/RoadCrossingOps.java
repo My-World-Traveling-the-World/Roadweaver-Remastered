@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 /** 根据实测水域重建交叉跨度，并保留固定施工元数据。 */
 public final class RoadCrossingOps {
@@ -20,35 +21,16 @@ public final class RoadCrossingOps {
         int size = road.roadSegmentList().size();
         int start = Math.max(0, collisionIndex - 1);
         int end = Math.min(size - 1, collisionIndex + 1);
-        if (end <= start) {
-            start = Math.max(0, Math.min(collisionIndex, size - 2));
-            end = start + 1;
+        var masks = ConstructionSpanMasks.of(road, 0);
+        for (int station = start; station <= end; station++) {
+            if (masks.fixedGradeAt(station)) return road;
         }
-        List<RoadSpan> spans = new ArrayList<>();
-        for (RoadSpan span : road.spans()) {
-            if (span == null || span.start() == null || span.end() == null) continue;
-            int a = indexOfCenter(road.roadSegmentList(), span.start());
-            int b = indexOfCenter(road.roadSegmentList(), span.end());
-            int lo = a < 0 || b < 0 ? Integer.MAX_VALUE : Math.min(a, b);
-            int hi = a < 0 || b < 0 ? Integer.MIN_VALUE : Math.max(a, b);
-            if (span.type() == SpanType.TUNNEL || span.type() == SpanType.TUNNEL_JUNCTION
-                    || span.type() == SpanType.NETWORK_REUSE || span.type() == SpanType.PROTECTED_GAP) {
-                spans.add(span);
-                continue;
-            }
-            if (span.type() == SpanType.ROAD_CROSSING && hi >= start && lo <= end) {
-                continue;
-            }
-            spans.add(span);
-        }
+        List<RoadSpan> spans = new ArrayList<>(road.spans());
         RoadSegmentPlacement first = road.roadSegmentList().get(start);
         RoadSegmentPlacement last = road.roadSegmentList().get(end);
         if (first == null || last == null || first.middlePos() == null || last.middlePos() == null) return road;
-        boolean exists = spans.stream().anyMatch(span -> span.type() == SpanType.BRIDGE
-                && ((span.start().equals(first.middlePos()) && span.end().equals(last.middlePos()))
-                || (span.start().equals(last.middlePos()) && span.end().equals(first.middlePos()))));
         SpanType crossingType = crossingTypeAtDistance(first.middlePos(), last.middlePos());
-        if (!exists) spans.add(new RoadSpan(first.middlePos(), last.middlePos(), crossingType));
+        spans.add(new RoadSpan(first.middlePos(), last.middlePos(), crossingType));
         RoadData candidate = new RoadData(road.width(), road.roadType(), road.materials(),
                 road.slabMaterials(), road.roadSegmentList(), List.copyOf(spans), road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());

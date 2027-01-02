@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.world.level.ChunkPos;
@@ -69,18 +70,20 @@ public final class PathCorridorBuilder {
     static boolean coversPath(PlanningSnapshot snapshot, List<BlockPos> path) {
         return snapshot != null && snapshot != PlanningSnapshot.EMPTY
                 && !snapshot.coveredCandidateChunks().isEmpty()
-                && expandPathChunks(pathChunks(path), snapshot.coveredCandidateChunks()).isEmpty();
+                && checkCoverage(pathChunks(path), snapshot.coveredCandidateChunks(), null);
     }
 
     private static Set<Long> pathChunks(List<BlockPos> path) {
-        Set<Long> chunks = new LinkedHashSet<>();
+        LongSet chunks = new LongLinkedOpenHashSet();
         BlockPos previous = null;
         for (BlockPos point : path) {
             if (point == null) continue;
             int chunkX = point.getX() >> 4;
             int chunkZ = point.getZ() >> 4;
             if (previous == null) chunks.add(ChunkPos.asLong(chunkX, chunkZ));
-            else addChunkLine(chunks, previous.getX() >> 4, previous.getZ() >> 4, chunkX, chunkZ);
+            else if (chunkX != previous.getX() >> 4 || chunkZ != previous.getZ() >> 4) {
+                addChunkLine(chunks, previous.getX() >> 4, previous.getZ() >> 4, chunkX, chunkZ);
+            }
             previous = point;
         }
         return chunks;
@@ -112,6 +115,12 @@ public final class PathCorridorBuilder {
     /** 每个圆盘都已完整检查过，跳过交集仍保留首次插入顺序。路径折返去重后若跳过了相邻块则重扫整圆。 */
     static LongSet expandPathChunks(Set<Long> pathChunks, LongSet coveredChunks) {
         LongSet candidates = new LongOpenHashSet();
+        checkCoverage(pathChunks, coveredChunks, candidates);
+        return candidates;
+    }
+
+    /** 只问是否覆盖时首个缺块即可返回，实际补扫才收集完整差集。 */
+    private static boolean checkCoverage(Set<Long> pathChunks, LongSet coveredChunks, LongSet missing) {
         ChunkPos previous = null;
         for (long key : pathChunks) {
             ChunkPos current = new ChunkPos(key);
@@ -123,11 +132,13 @@ public final class PathCorridorBuilder {
             }
             for (ChunkPos offset : CORRIDOR_OFFSETS.get(index)) {
                 long chunk = ChunkPos.asLong(current.x + offset.x, current.z + offset.z);
-                if (!coveredChunks.contains(chunk)) candidates.add(chunk);
+                if (coveredChunks.contains(chunk)) continue;
+                if (missing == null) return false;
+                missing.add(chunk);
             }
             previous = current;
         }
-        return candidates;
+        return missing == null || missing.isEmpty();
     }
 
     /**
@@ -285,19 +296,44 @@ public final class PathCorridorBuilder {
             List<AvoidanceStructureCandidate> obstacleCandidates) {
         Set<PreparedStartKey> starts = new LinkedHashSet<>();
         List<StructureInfo> known = storageSnapshot.locations().structureInfos();
-        if (known != null) {
+        if (known != null && !known.isEmpty()) {
+            var bounds = corridorBounds(corridorPath);
             for (StructureInfo info : known) {
                 if (info == null || info.pos() == null) continue;
                 long chunkKey = ChunkPos.asLong(info.pos().getX() >> 4, info.pos().getZ() >> 4);
                 // 绕行时村庄锚点可能落在区块圆盘外，按实际折线距离补入沿途村庄。
                 boolean reachable = candidateChunks.contains(chunkKey)
-                        || withinCorridorPath(info.pos(), corridorPath);
+                        || bounds.contains(info.pos()) && withinCorridorPath(info.pos(), corridorPath);
                 if (!reachable) continue;
                 collectCandidateStartKey(level, info, storageSnapshot.sourceAt(info.pos()), starts);
             }
         }
         collectPredictedStarts(level, obstacleCandidates, starts);
         return Set.copyOf(starts);
+    }
+
+    /** 折线之外的锚点按其坐标复查。包围框之外的结构与每条线段都相距至少一个走廊半径。 */
+    record CorridorBounds(long minX, long maxX, long minZ, long maxZ) {
+        boolean contains(BlockPos position) {
+            return position.getX() >= minX && position.getX() <= maxX
+                    && position.getZ() >= minZ && position.getZ() <= maxZ;
+        }
+    }
+
+    static CorridorBounds corridorBounds(List<BlockPos> path) {
+        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        if (path != null) {
+            for (BlockPos point : path) {
+                if (point == null) continue;
+                minX = Math.min(minX, point.getX());
+                maxX = Math.max(maxX, point.getX());
+                minZ = Math.min(minZ, point.getZ());
+                maxZ = Math.max(maxZ, point.getZ());
+            }
+        }
+        long reach = StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        return new CorridorBounds(minX - reach, maxX + reach, minZ - reach, maxZ + reach);
     }
 
     /** 按走廊折线段距离判定覆盖，避免仅查离散节点漏掉边中区域。 */

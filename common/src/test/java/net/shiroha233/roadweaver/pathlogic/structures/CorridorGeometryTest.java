@@ -25,6 +25,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 以整圆枚举核对增量覆盖。传送石范围可共享读取，保护盒必须按每条路线的走廊分发。
  */
 class CorridorGeometryTest {
+    @Test
+    void broadPhaseIncludesBoundaryAndAllSegmentsOfADetour() {
+        List<BlockPos> path = java.util.Arrays.asList(new BlockPos(-1400, 64, 660),
+                new BlockPos(-800, 96, -960), null, new BlockPos(-320, 60, -960),
+                new BlockPos(40, 71, 130), new BlockPos(40, 75, 130));
+        var bounds = PathCorridorBuilder.corridorBounds(path);
+        int radius = StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        assertTrue(bounds.contains(new BlockPos(-500, 20, -960 - radius)));
+        assertFalse(bounds.contains(new BlockPos(-500, 20, -961 - radius)));
+        for (int x = -2000; x < 500; x += 19) {
+            for (int z = -1400; z < 1300; z += 23) {
+                BlockPos anchor = new BlockPos(x, 50, z);
+                if (PathCorridorBuilder.withinCorridorPath(anchor, path)) assertTrue(bounds.contains(anchor));
+            }
+        }
+    }
 
     @Test
     void detourWaystonesUseTheActualNewChunksAndKeepLiveEmptyEvidence() {

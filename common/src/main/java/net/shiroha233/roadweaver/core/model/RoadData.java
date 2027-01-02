@@ -4,11 +4,15 @@ package net.shiroha233.roadweaver.core.model;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Arrays;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 
 /**
  * 道路完整数据（宽度、类型、材料、分段、跨度、目标高度）
@@ -72,6 +76,50 @@ public record RoadData(
 
     public boolean hasProtectedGap() {
         return spans.stream().anyMatch(span -> span != null && span.type() == SpanType.PROTECTED_GAP);
+    }
+
+    /** 按施工站序归并已交付的缺口；同一原因重叠的站只计一次。 */
+    public Map<String, BitSet> protectedStationsByReason() {
+        var indices = RoadSpanStationIndex.constructionMatch(
+                roadSegmentList.stream().map(RoadSegmentPlacement::middlePos).toList());
+        var hits = new LinkedHashMap<String, BitSet>();
+        for (var span : spans) {
+            if (span.type() != SpanType.PROTECTED_GAP) continue;
+            var from = indices.find(span.start());
+            var to = indices.find(span.end());
+            if (from == null || to == null) continue;
+            var reason = span.reason().isBlank() ? "unspecified" : span.reason();
+            hits.computeIfAbsent(reason, ignored -> new BitSet()).set(Math.min(from, to), Math.max(from, to) + 1);
+        }
+        return hits;
+    }
+
+    /** 取端点试接所需的保留段。只能裁掉指定原因的单个末端缺口，重叠工程和其他保护跨度必须保留。 */
+    public RoadData withoutTerminalGap(boolean start, String reason, int maxStations) {
+        if (!hasProtectedGap() || targetY.size() != roadSegmentList.size()) return this;
+        int size = roadSegmentList.size();
+        var centers = roadSegmentList.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var indices = RoadSpanStationIndex.constructionMatch(centers);
+        for (var gap : spans) {
+            if (gap.type() != SpanType.PROTECTED_GAP || !reason.equals(gap.reason())) continue;
+            var a = indices.find(gap.start());
+            var b = indices.find(gap.end());
+            if (a == null || b == null) continue;
+            if (start ? Math.min(a, b) != 0 : Math.max(a, b) != size - 1) continue;
+            int from = start ? Math.max(a, b) + 1 : 0;
+            int to = start ? size : Math.min(a, b);
+            if (to - from < RoadConstants.MIN_ROAD_STATIONS || size - (to - from) > maxStations) return this;
+            var remaining = new ArrayList<>(spans);
+            remaining.remove(gap);
+            for (var span : remaining) {
+                var first = indices.find(span.start());
+                var last = indices.find(span.end());
+                if (first == null || last == null || Math.min(first, last) < from || Math.max(first, last) >= to) return this;
+            }
+            return new RoadData(width, roadType, materials, slabMaterials, roadSegmentList.subList(from, to),
+                    remaining, targetY.subList(from, to), ownerA2dKey, ownerB2dKey);
+        }
+        return this;
     }
 
     public boolean hasNetworkReuse() {

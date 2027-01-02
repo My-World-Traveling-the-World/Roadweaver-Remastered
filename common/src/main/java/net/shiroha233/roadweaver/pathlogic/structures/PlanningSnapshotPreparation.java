@@ -196,10 +196,10 @@ final class PlanningSnapshotPreparation {
                         predicted, directStarts, directFallbacks, manual, cacheHits, empty, boxes, impossibleBiomes, tileBatch.shared);
             }
             StructureAvoidanceService.LOGGER.info("【结构快照解析及总耗时】 RoadWeaver structure snapshot timing: "
-                            + "dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",
+                            + "dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={} {}",
                     level.dimension().location(), preparation.routePlans().size(), preparation.uniqueStarts().size(),
                     StructureAvoidanceService.elapsedMillis(resolutionStartedAt),
-                    StructureAvoidanceService.elapsedMillis(snapshotStartedAt));
+                    StructureAvoidanceService.elapsedMillis(snapshotStartedAt), timing == null ? "" : timing.terrainReads());
             if (PreparedStartResolver.probeEnabled()) {
                 StructureAvoidanceService.LOGGER.info("【群系预筛探针进程累计】 RoadWeaver structure biome-prefilter probe: "
                                 + "probed={} wouldReject={} wouldRejectNonEmpty={}",

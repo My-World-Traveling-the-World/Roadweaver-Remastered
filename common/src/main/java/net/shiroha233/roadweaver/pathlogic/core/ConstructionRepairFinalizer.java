@@ -55,7 +55,7 @@ final class ConstructionRepairFinalizer {
         if (segments.equals(repaired.roadSegmentList())) return result;
         // 换口后补齐新引道的结构证据，保留原路段上的缺口与共用关系。
         PathFinalizeOps.refreshPlanningSnapshot(level, connection, segments.stream().map(RoadSegmentPlacement::middlePos).toList());
-        var gaps = protectedGapSpans(level, connection, segments);
+        var gaps = protectedGapSpans(level, connection, segments, automatic);
         LOGGER.info("【施工改线后村口重新接平】 connection={}->{} 入口={} 出口={}",
                 connection.from(), connection.to(), segments.getFirst().middlePos(), segments.getLast().middlePos());
         if (gaps.isEmpty()) return result;

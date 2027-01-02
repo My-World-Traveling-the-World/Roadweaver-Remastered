@@ -221,6 +221,16 @@ public final class RuntimeLoadPolicy {
         return currentPhase() == RuntimePhase.GAMEPLAY_IDLE;
     }
 
+    /** 运行期建板和限时断面查询共用执行器。游玩时给断面和玩家视野留出余量。 */
+    public static int streamsPrewarmLimit(int workers) {
+        return switch (currentPhase()) {
+            case STARTUP, CHUNKY_PREFLIGHT, CHUNKY_RUNNING -> workers;
+            case GAMEPLAY_ACTIVE -> 1;
+            case GAMEPLAY_IDLE -> Math.max(1, Math.min(workers / 2,
+                    Math.min(clampGameplayThreadCap(2), heapPressureLaneCap())));
+        };
+    }
+
     private static final AtomicLong LAST_ROAD_COMPLETION = new AtomicLong();
 
     /** RoadGenerationService 在一条运行时道路完成(持久化+回填)后调用。 */
@@ -523,9 +533,9 @@ public final class RuntimeLoadPolicy {
      */
     public static int recommendedRoadWorkerThreads() {
         if (InitialGenManager.isActive() || (chunkyPreflightActive && !chunkyExclusiveActive)) {
-            if (currentHeapUsageRatio() >= 0.88D) return 2;
-            return InitialGenManager.isActive() ? ThreadPoolManager.maxRuntimeRoadThreads()
+            int available = InitialGenManager.isActive() ? ThreadPoolManager.maxRuntimeRoadThreads()
                     : Math.min(8, ThreadPoolManager.maxRuntimeRoadThreads());
+            return Math.min(available, heapPressureLaneCap());
         }
         int maximum = ThreadPoolManager.maxRuntimeRoadThreads();
         var performance = ConfigService.get().performance();
@@ -575,6 +585,12 @@ public final class RuntimeLoadPolicy {
      */
     private static int heapPressureLaneCap() {
         try {
+            // 优先按回收后占用判断，减少新生代反复填满带来的调度抖动。
+            int pressure = Integer.getInteger("plaincraft.autotune.heapPressure", -1);
+            if (pressure == 3) return 1;
+            if (pressure == 2) return 2;
+            if (pressure == 1) return 4;
+            if (pressure == 0) return Integer.MAX_VALUE;
             Runtime runtime = Runtime.getRuntime();
             long max = runtime.maxMemory();
             if (max <= 0L) {

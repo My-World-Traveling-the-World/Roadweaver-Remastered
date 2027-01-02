@@ -62,6 +62,28 @@ class StructureRepairCandidateTest {
     }
 
     @Test
+    void blockedVillageEntranceDoesNotDivertTheSearchFromAnInteriorWall() throws Exception {
+        var points = java.util.stream.IntStream.rangeClosed(-64, 24)
+                .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var blocks = wall(-2, 2, 62);
+        blocks.put(points.getFirst(), Blocks.STONE_BRICKS.defaultBlockState());
+        try (var scene = new RepairScene(blocks, (x, z) -> 64, points,
+                new BoundingBox(-64, 62, -2, 0, 80, 2))) {
+            var targeted = StructureRepair.repairAtStation(points, scene.level, scene.sampler,
+                    new PathfindingCostConfig(), scene.connection, 32, 64, new BoundingBox(0, 62, -2, 0, 80, 2));
+            assertNull(targeted.lastRejectedCenter());
+            assertEquals(points.subList(0, 30), targeted.path().subList(0, 30));
+            assertNotEquals(points, targeted.path());
+            scene.assertClear(targeted.path().subList(30, targeted.path().size()));
+            var initial = scene.repair();
+            assertEquals("occupied_fixed_endpoint", initial.lastRejectionReason());
+            assertEquals(points.getFirst(), initial.path().getFirst());
+            assertNotEquals(points, initial.path(), "固定村口不能阻止内部建筑的绕行");
+            scene.assertClear(initial.path().subList(30, initial.path().size()));
+        }
+    }
+
+    @Test
     void verticalSearchObstacleDoesNotExtendTheActualConstructionHeight() {
         var owner = new StructureOwnerKey(0L, "test:overhead-tower");
         var column = new BlockPos(0, 64, 0);

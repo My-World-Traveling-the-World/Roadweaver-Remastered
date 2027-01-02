@@ -44,6 +44,30 @@ class SpawnRoadReplayTest {
     private static final BlockPos NORTH = JOIN.north(40);
     private static final StructureConnection ORIGINAL = new StructureConnection(VILLAGE, SPAWN);
 
+    @Test void failedStartupLeavesLoadedAndUnloadedBackfillForReentry(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var thread = net.minecraft.server.MinecraftServer.class.getDeclaredField("serverThread");
+            thread.setAccessible(true);
+            thread.set(level.getServer(), Thread.currentThread());
+            assertTrue(level.getServer().isSameThread());
+            var queue = DeferredInitialRoadConstructionService.queue(level);
+            for (long key = 0; key < 2053; key++) queue.add(key);
+            InitialGenManager.reserveStartup(level, false);
+            try {
+                InitialGenManager.failStartup(level);
+                DeferredInitialRoadConstructionService.onChunkLoaded(level, 2052L);
+                for (int tick = 0; tick < 4200; tick++) {
+                    assertEquals(0, DeferredInitialRoadConstructionService.tick(level));
+                }
+                assertTrue(queue.takeLoadSignal(), "前置失败时保留唤醒提示，禁止逐刻消费待办");
+                assertEquals(2053, queue.size());
+                assertFalse(InitialGenManager.releaseStartup(level));
+            } finally {
+                InitialGenManager.resetForServerStop();
+            }
+        });
+    }
+
     @Test void reentryWaitsForPrerequisitesWithoutRestartingTheCompletedNetwork(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             InitialGenerationCheckpointStore.markCompleted(level);

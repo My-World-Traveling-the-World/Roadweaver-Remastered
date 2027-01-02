@@ -26,6 +26,7 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -328,6 +329,13 @@ public final class RoadPathCalculator {
         // 结构先绕开再重建横断面。两个步骤在道路几何这一层共用同一精采缓存。
         return StructureRepair.repairStructureIntersectionsAtExactClearance(
                 profile, level, cache.getAccurateSampler(level), config, connection, margin);
+    }
+
+    public static List<BlockPos> repairStructureAtExactClearance(List<BlockPos> profile, ServerLevel level,
+            TerrainSamplingCache cache, PathfindingCostConfig config, StructureConnection connection, int margin,
+            int station, BoundingBox componentBox) {
+        return StructureRepair.repairAtStation(profile, level, cache.getAccurateSampler(level), config,
+                connection, margin, station, componentBox).path();
     }
 
     public static RoadData rebuildRoadDataFromProfile(RoadData road,

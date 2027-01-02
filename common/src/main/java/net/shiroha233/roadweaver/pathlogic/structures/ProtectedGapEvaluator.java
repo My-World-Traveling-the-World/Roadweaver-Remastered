@@ -55,11 +55,18 @@ public final class ProtectedGapEvaluator {
     public static List<RoadSpan> protectedGapSpans(ServerLevel level,
                                                     StructureConnection connection,
                                                     List<RoadSegmentPlacement> segments) {
+        return protectedGapSpans(level, connection, segments, false);
+    }
+
+    /** 自动施工的建筑占地由求坡后的三维终验处理，预先停铺会让终验跳过这一站。 */
+    public static List<RoadSpan> protectedGapSpans(ServerLevel level, StructureConnection connection,
+            List<RoadSegmentPlacement> segments, boolean deferBuildingFootprints) {
         if (level == null || connection == null || segments == null || segments.size() < 2) return List.of();
         boolean buildings = ConfigService.routeSettings().structureAvoidanceEnabled();
         PlanningSnapshot snapshot = buildings
                 ? StructureAvoidanceService.requirePlanningSnapshot(level, connection) : PlanningSnapshot.EMPTY;
-        var existing = protectedGapSpans(segments, snapshot, buildings, GreatWallRoadGuard::biomeExcludesRoad);
+        var existing = protectedGapSpans(segments, snapshot, buildings, GreatWallRoadGuard::biomeExcludesRoad,
+                deferBuildingFootprints);
         var sanctuary = SanctuaryPlanningMask.forLevel(level);
         if (sanctuary == null) return existing;
         boolean[] hits = new boolean[segments.size()];
@@ -78,6 +85,11 @@ public final class ProtectedGapEvaluator {
     /** 保护查询只读取已发布索引；路肩进入群系时整站停铺，避免留下半幅路面。 */
     static List<RoadSpan> protectedGapSpans(List<RoadSegmentPlacement> segments,
             PlanningSnapshot snapshot, boolean buildings, BiPredicate<Integer, Integer> wallBiome) {
+        return protectedGapSpans(segments, snapshot, buildings, wallBiome, false);
+    }
+
+    static List<RoadSpan> protectedGapSpans(List<RoadSegmentPlacement> segments, PlanningSnapshot snapshot,
+            boolean buildings, BiPredicate<Integer, Integer> wallBiome, boolean deferBuildingFootprints) {
         if (segments.size() < 2) return List.of();
         var centers = segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList();
         boolean[] buildingMask = buildings ? snapshot.passThroughVillageGapMask(centers) : null;
@@ -88,17 +100,23 @@ public final class ProtectedGapEvaluator {
             if (segment == null) continue;
             wallMask[i] = wallBiomeHits(segment, wallBiome);
             wallHit |= wallMask[i];
-            if (buildings) buildingMask[i] |= snapshot.blocksSegmentFootprint(segment);
+            if (buildings && !deferBuildingFootprints) buildingMask[i] |= snapshot.blocksSegmentFootprint(segment);
         }
         // 同站可能既有建筑又有长城。两种依据分别保留，换路肩撤掉墙标记时仍保护建筑。
-        if (!wallHit) return buildings ? protectedGapSpans(centers, buildingMask) : List.of();
+        String buildingReason = deferBuildingFootprints ? "village-passage" : BUILDING;
+        if (!wallHit) return buildings ? protectedGapSpans(centers, buildingMask, buildingReason, false) : List.of();
         var wallGaps = protectedGapSpans(centers, wallMask, WALL_BIOME, true);
         if (!buildings) return wallGaps;
-        var buildingGaps = protectedGapSpans(centers, buildingMask, BUILDING, true);
+        var buildingGaps = protectedGapSpans(centers, buildingMask, buildingReason, true);
         if (buildingGaps.isEmpty()) return wallGaps;
         var gaps = new ArrayList<>(buildingGaps);
         gaps.addAll(wallGaps);
         return List.copyOf(gaps);
+    }
+
+    static boolean approachHitsWall(List<RoadSegmentPlacement> approach, BlockPos path) {
+        if (GreatWallRoadGuard.biomeExcludesRoad(path.getX(), path.getZ())) return true;
+        return approach.stream().anyMatch(segment -> wallBiomeHits(segment, GreatWallRoadGuard::biomeExcludesRoad));
     }
 
     private static boolean wallBiomeHits(RoadSegmentPlacement segment, BiPredicate<Integer, Integer> wallBiome) {
@@ -111,6 +129,16 @@ public final class ProtectedGapEvaluator {
         }
         BlockPos center = segment.middlePos();
         return center != null && wallBiome.test(center.getX(), center.getZ());
+    }
+
+    /** 绕河或绕楼后重新检查新路幅途经的村庄、长城和巨构，已确认的工程跨度仍按原站序保留。 */
+    public static RoadData protectDetour(ServerLevel level, StructureConnection connection, RoadData road) {
+        var gaps = protectedGapSpans(level, connection, road.roadSegmentList(), true);
+        if (gaps.isEmpty() || road.spans().containsAll(gaps)) return road;
+        var spans = new ArrayList<>(road.spans());
+        for (var gap : gaps) if (!spans.contains(gap)) spans.add(gap);
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /** 合路、换口和修坡可能改变路幅，发布前以当前路肩精确刷新长城缺口。 */

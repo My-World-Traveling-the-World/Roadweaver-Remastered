@@ -150,7 +150,7 @@ tasks.named('check') {
 }
 
 shadowJar {
-	manifest.attributes('RoadWeaver-Build': '20270101-road-cpu2')
+	manifest.attributes('RoadWeaver-Build': '20270102-road-protected-gaps')
 	exclude "architectury.common.json"
 	configurations = [project.configurations.shadowCommon, project.configurations.shadowLwjglNatives]
 	archiveClassifier.set("dev-shadow")

@@ -27,6 +27,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -62,11 +63,17 @@ public final class StreamsReflowingCompat {
     private static final ConcurrentHashMap<Object, PrewarmCoordinator> PREWARM_COORDINATORS =
             new ConcurrentHashMap<>();
     private static volatile boolean prewarmPausedForDimension;
+    private static volatile IntUnaryOperator prewarmLimit = IntUnaryOperator.identity();
     private static volatile StreamsPlanAccess access;
     private static volatile boolean initialized;
     private static volatile boolean accessFailure;
 
     private StreamsReflowingCompat() {
+    }
+
+    /** 服务端入口提供当前阶段的建板预算，独立调用时仍按物理线程数调度。 */
+    public static void installPrewarmLimit(IntUnaryOperator limit) {
+        prewarmLimit = java.util.Objects.requireNonNull(limit);
     }
 
     private static int resolvePrewarmWorkers() {
@@ -422,17 +429,25 @@ public final class StreamsReflowingCompat {
             if (plates.isEmpty()) return CompletableFuture.completedFuture(null);
 
             long started = System.nanoTime();
-            CompletableFuture<Void> completion;
-            if (await) {
-                var futures = prewarmCoordinator.schedule(plates);
-                awaitPrewarm(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)),
-                        strict, STREAMS_PREWARM_TIMEOUT_MS);
-                completion = CompletableFuture.completedFuture(null);
+            int workers = prewarmLimit.applyAsInt(PREWARM_WORKERS);
+            if (!await || workers < PREWARM_WORKERS) {
+                workers = Math.max(1, Math.min(workers, PREWARM_WORKERS / 2));
             } else {
-                completion = prewarmCoordinator.scheduleAhead(plates);
+                workers = PREWARM_WORKERS;
+            }
+            CompletableFuture<Void> completion;
+            if (workers == PREWARM_WORKERS) {
+                var futures = prewarmCoordinator.schedule(plates);
+                completion = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+            } else {
+                completion = prewarmCoordinator.scheduleAhead(plates, workers);
+            }
+            if (await) {
+                awaitPrewarm(completion, strict, STREAMS_PREWARM_TIMEOUT_MS);
+                completion = CompletableFuture.completedFuture(null);
             }
             LOGGER.info("【河流板块预热范围与耗时】 " + "RoadWeaver Streams plate prewarm: scope={} positions={} requiredPlates={} workers={} await={} elapsedMs={}",
-                    scope, positions.size(), plates.size(), PREWARM_WORKERS, await,
+                    scope, positions.size(), plates.size(), workers, await,
                     Math.round((System.nanoTime() - started) / 1_000_000.0D));
             return completion;
         }
@@ -547,8 +562,9 @@ public final class StreamsReflowingCompat {
         }
 
         /** 只在前一块结束时提交下一块，真实请求可越过尚未提交的候选并共享已提交的任务。 */
-        private synchronized CompletableFuture<Void> scheduleAhead(Iterable<?> plates) {
+        private synchronized CompletableFuture<Void> scheduleAhead(Iterable<?> plates, int workers) {
             var submitted = new ArrayList<CompletableFuture<Void>>();
+            nextLane %= workers;
             for (Object plate : plates) {
                 var existing = plateFutures.get(plate);
                 if (existing != null) {
@@ -562,7 +578,7 @@ public final class StreamsReflowingCompat {
                 });
                 ahead.set(nextLane, next);
                 submitted.add(next);
-                nextLane = (nextLane + 1) % ahead.size();
+                nextLane = (nextLane + 1) % workers;
             }
             return CompletableFuture.allOf(submitted.toArray(CompletableFuture[]::new));
         }

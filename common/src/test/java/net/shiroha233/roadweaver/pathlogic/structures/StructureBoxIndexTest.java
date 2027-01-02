@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -35,6 +36,29 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  * </ol>
  */
 class StructureBoxIndexTest {
+    @Test
+    void primitiveChunkLookupKeepsTheFirstHitAndImmutablePublicBuckets() {
+        var wall = new BlockPos(-18, 65, 31);
+        var pieces = new ArrayList<OwnedStructureBox>();
+        for (int i = 0; i < 2; i++) {
+            pieces.add(new OwnedStructureBox(new StructureOwnerKey(i, "test:wall"),
+                    BoundingBox.fromCorners(wall, wall), java.util.Map.of(wall, Blocks.OAK_PLANKS.defaultBlockState())));
+        }
+        var snapshot = PlanningSnapshot.forRoute(null, pieces);
+        var buckets = snapshot.boxesByChunk();
+        var first = buckets.get(ChunkPos.asLong(wall)).getFirst();
+        assertThrows(UnsupportedOperationException.class, () -> buckets.entrySet().iterator().next().setValue(List.of()));
+        assertThrows(UnsupportedOperationException.class, () -> buckets.get(ChunkPos.asLong(wall)).clear());
+        var standard = new PlanningSnapshot(snapshot.boxes(), java.util.Map.copyOf(buckets),
+                snapshot.endpointOwners(), snapshot.forcedVerticalOwners(), snapshot.resolvedStarts(),
+                snapshot.coveredCandidateChunks(), snapshot.roadRadius());
+        for (var current : List.of(snapshot, standard)) {
+            assertSame(first, current.findBuildingCollision(-16, 33, 62, 70, 2));
+            assertNull(current.findBuildingCollision(-16, 33, 62, 70, 1));
+            assertSame(first, current.findConstructionCollision(-18, 31, 65, 65, 65));
+        }
+    }
+
     @Test
     void nearbyQueryAvoidsTraversingUnrelatedChunkBuckets() {
         var piece = new OwnedStructureBox(new StructureOwnerKey(1L, "test:house"),

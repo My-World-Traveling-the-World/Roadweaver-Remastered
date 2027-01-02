@@ -43,6 +43,33 @@ class VillagePathConnectorTest {
     }
 
     @Test
+    void onlyAVerifiedReplacementPathCanConsumeATerminalBuildingGap() {
+        for (boolean reverse : List.of(false, true)) {
+            var road = road(5, reverse);
+            for (String reason : List.of("building-protection", "wall-biome", "village-passage", "fluid", "sanctuary")) {
+                var gap = new RoadSpan(ENTRY, ENTRY.south(), SpanType.PROTECTED_GAP, reason);
+                var gapped = new RoadData(road.width(), 1, List.of(), List.of(), road.roadSegmentList(),
+                        List.of(gap), road.targetY(), 11, 22);
+                var connected = VillagePathConnector.connect(gapped, ROUTE, false, CLEAR,
+                        (x, z) -> 68, (x, z) -> Water.dry(), r -> RoadDataValidator.validateForPublication(r).valid());
+                if (!"building-protection".equals(reason)) {
+                    assertSame(gapped, connected);
+                    continue;
+                }
+                assertFalse(connected.hasProtectedGap());
+                var end = reverse ? connected.roadSegmentList().getLast() : connected.roadSegmentList().getFirst();
+                assertEquals(PATH.above().south(), end.middlePos());
+                assertSame(gapped, VillagePathConnector.connect(gapped, ROUTE, false, CLEAR,
+                        (x, z) -> 68, (x, z) -> Water.dry(), r -> false));
+                assertSame(gapped, VillagePathConnector.connect(gapped, ROUTE, false, CLEAR,
+                        (x, z) -> 68, (x, z) -> Water.wet(68, 67), r -> true));
+                if (reverse) assertSame(gapped, VillagePathConnector.connect(gapped, ROUTE, true, CLEAR,
+                        (x, z) -> 68, (x, z) -> Water.dry(), r -> true));
+            }
+        }
+    }
+
+    @Test
     void bothDirectionsPaveAllSevenRowsOnceAndStopBesideTheOriginalPath() {
         for (int width : List.of(3, 5, 7)) {
             for (boolean reverse : List.of(false, true)) {

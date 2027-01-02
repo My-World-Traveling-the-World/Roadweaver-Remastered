@@ -86,6 +86,7 @@ public final class InitialPlanLifecycleOps {
         var savedStations = new HashMap<PlannedPathKey, Integer>();
         for (var road : persisted.roads()) {
             savedStations.put(ownerKey(road), InitialGenManager.roadStationCount(road));
+            if (road.hasProtectedGap()) logPublishedGaps(road);
         }
         var automatic = InitialGenManager.active ? null : InitialNetworkAttachment.automaticEdges(level);
         var filtered = new HashSet<PlannedPathKey>();
@@ -128,6 +129,19 @@ public final class InitialPlanLifecycleOps {
             }
         }
         return changes;
+    }
+
+    /** 只统计合路后确实交付的缺口。按原因分别去重，避免候选重试和同站重复覆盖干扰定位。 */
+    private static void logPublishedGaps(RoadData road) {
+        road.protectedStationsByReason().forEach((reason, indices) -> {
+            int runs = 0;
+            for (int start = indices.nextSetBit(0); start >= 0; start = indices.nextSetBit(indices.nextClearBit(start))) {
+                runs++;
+            }
+            InitialGenManager.LOGGER.info("【已交付道路保护范围】 [ROAD-PUBLISHED-GAPS] connection={}->{} reason={} runs={} stations={}",
+                    PlanningUtils.posFrom2dKey(road.ownerA2dKey()), PlanningUtils.posFrom2dKey(road.ownerB2dKey()),
+                    reason, runs, indices.cardinality());
+        });
     }
 
     private static boolean needsInputRetry(GenResult result, InitialRoadGenerationCoordinator.PublishedBatch batch) {

@@ -304,7 +304,11 @@ public final class ThreadPoolManager {
     }
 
     public static int startupNativeStructureThreadCapacity() {
-        return startupHardwareProfile().nativeStructureWorkers();
+        return startupHardwareProfile().nativeCeiling();
+    }
+
+    public static int startupNativeStructureLimit() {
+        return startupHardwareProfile().nativeLimit(Integer.getInteger("plaincraft.autotune.heapPressure", -1));
     }
 
     /** 普通工作预算预留服务端及系统余量；只约束该池，不保证全部池合计始终留出两核。 */

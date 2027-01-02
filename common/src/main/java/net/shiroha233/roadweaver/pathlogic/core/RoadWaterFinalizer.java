@@ -112,9 +112,11 @@ final class RoadWaterFinalizer {
             SamplingTelemetry.advanceCurrentRoadTask(900, "road_water_validation");
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (!waterValidation.safe()) {
-                promoteStreamCrossing();
-                tryRiverRepair();
                 tryWaterSpans();
+                promoteStreamCrossing();
+                var beforeDetour = rd;
+                tryRiverRepair();
+                if (rd != beforeDetour) tryWaterSpans();
             }
             // 搜索超时仍可一次收集剩余水站并复验干路。只有继续寻找绕行才消耗搜索额度。
             for (int pass = 0; !waterValidation.safe() && pass < rd.roadSegmentList().size(); pass++) {
@@ -132,6 +134,7 @@ final class RoadWaterFinalizer {
         private void promoteStreamCrossing() {
             if (!"ordinary_construction_in_water".equals(waterValidation.reason())
                     || waterCollision == null || waterCollision.source() == null
+                    || waterCollision.activeSpan() != null
                     || !waterCollision.source().startsWith("streams_channel")) return;
             RoadData crossed = tryStreamCrossing(rd, waterCollision.segmentIndex(), candidate -> {
                 var settled = owner.settleProfile(candidate.roadSegmentList(), candidate.spans(), level, cache,
@@ -213,10 +216,11 @@ final class RoadWaterFinalizer {
                 return;
             }
             var checked = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
-            if (checked.safe()) {
+            // 同一路线可有多处水带。已复验的跨越不能因为后方另一处仍需处理而整批丢弃。
+            if (checked.safe() || crossingAdvanced(waterCollision, checked)) {
                 rd = candidate;
                 waterValidation = checked;
-                waterCollision = null;
+                waterCollision = checked.collision();
             }
             LOGGER.info("【地表水跨越复验】 [ROAD-SURFACE-WATER] connection={}->{} source={} runs={} stations={} safe={} reason={}",
                     rawStart, rawEnd, observed ? "loaded" : "sampled", crossing.runs(), crossing.stations(),
@@ -289,5 +293,12 @@ final class RoadWaterFinalizer {
                     level, connection, rd, owner.localRetryStep());
             return null;
         }
+    }
+
+    static boolean crossingAdvanced(FinalRoadWaterValidator.Collision before,
+            FinalRoadWaterValidator.ValidationResult checked) {
+        var next = checked.collision();
+        return next != null && "ordinary_construction_in_water".equals(checked.reason())
+                && next.segmentIndex() > before.segmentIndex();
     }
 }

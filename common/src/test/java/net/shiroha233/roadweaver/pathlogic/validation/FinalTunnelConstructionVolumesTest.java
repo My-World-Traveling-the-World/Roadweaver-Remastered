@@ -26,6 +26,33 @@ final class FinalTunnelConstructionVolumesTest {
     private static final BlockPos SEAL = new BlockPos(9, 65, 3);
 
     @Test
+    void mandatoryTunnelHitStopsOnlyThatStationBeforeFetchingWetShellColumns() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 8).mapToObj(z -> new BlockPos(9, 64, z)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var tunnel = new RoadSpan(centers.get(4), centers.get(4), SpanType.TUNNEL);
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(tunnel),
+                java.util.Collections.nCopies(stations.size(), 64), 309_601, 309_602);
+        var snapshot = FootprintStructureFixture.snapshot(WATER);
+        var noRead = context(position -> { throw new AssertionError("已命中必建净空，不应再读取观景水体"); }, true);
+        var hit = FinalRoadStructureValidator.validate(snapshot, road, noRead);
+        assertEquals(4, hit.collision().segmentIndex());
+        var retained = FinalRoadStructureValidator.retainConstructionGaps(snapshot, road, noRead);
+        assertNotNull(retained);
+        assertEquals(List.of(tunnel, new RoadSpan(centers.get(4), centers.get(4),
+                SpanType.PROTECTED_GAP, "building-protection")), retained.spans());
+        assertEquals(road.targetY(), retained.targetY());
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, retained, noRead).safe());
+    }
+
+    @Test
+    void highSolidOverTunnelJunctionDoesNotRequireConditionalWaterReads() {
+        var noRead = context(position -> { throw new AssertionError("只有落块扫描触及此高度"); }, true);
+        var highBuilding = FootprintStructureFixture.snapshot(new BlockPos(9, 134, 4));
+        assertTrue(FinalRoadStructureValidator.validate(
+                highBuilding, road(SpanType.TUNNEL_JUNCTION, 0, null), noRead).safe());
+    }
+
+    @Test
     void sealedBodySkipsThePortalFallingRangeBeforeReadingConditionalBlocks() {
         var reads = new java.util.concurrent.atomic.AtomicInteger();
         var context = context(position -> {

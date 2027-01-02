@@ -17,6 +17,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WallBiomeProtectedGapTest {
     @Test
+    void automaticRoadsLeaveBuildingsVisibleToFinalVolumeChecksButStillStopAtWallBiomes() {
+        var segments = stations(0, 16, 64);
+        var building = FootprintStructureFixture.snapshot(segments.get(6).middlePos());
+        var gaps = ProtectedGapEvaluator.protectedGapSpans(segments, building, true, (x, z) -> x == 9, true);
+        assertEquals(List.of("wall-biome"), gaps.stream().map(RoadSpan::reason).toList());
+        var masks = ConstructionSpanMasks.of(road(segments, gaps), 0);
+        assertTrue(masks.protectedGapAt(9));
+        assertFalse(masks.protectedGapAt(6));
+    }
+
+    @Test
     void legacySpanWithoutReasonStillLoads() {
         var legacy = new CompoundTag();
         legacy.put("start", BlockPos.CODEC.encodeStart(NbtOps.INSTANCE, new BlockPos(1, 64, 2)).getOrThrow());

@@ -119,11 +119,14 @@ class StreamsPrewarmCompletionTest {
         var tasks = new ArrayList<Runnable>();
         var built = new ArrayList<Object>();
         var coordinator = create(tasks::add, built::add, generation());
-        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class);
+        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class, int.class);
         ahead.setAccessible(true);
+        var workers = StreamsReflowingCompat.class.getDeclaredField("PREWARM_WORKERS");
+        workers.setAccessible(true);
+        int lanes = workers.getInt(null) / 2;
         var candidates = java.util.stream.IntStream.range(0, 12).boxed().toList();
-        var barrier = (CompletableFuture<?>) ahead.invoke(coordinator, candidates);
-        var waitingForExisting = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(0));
+        var barrier = (CompletableFuture<?>) ahead.invoke(coordinator, candidates, lanes);
+        var waitingForExisting = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(0), lanes);
         assertFalse(barrier.isDone());
         assertFalse(waitingForExisting.isDone());
         int initial = tasks.size();
@@ -144,8 +147,29 @@ class StreamsPrewarmCompletionTest {
         assertEquals(candidates.size(), built.size());
         assertTrue(built.containsAll(candidates), "已抢先完成的真实请求必须复用");
         var stale = create(tasks::add, built::add, generation() - 1);
-        ahead.invoke(stale, candidates);
+        ahead.invoke(stale, candidates, lanes);
         assertTrue(tasks.isEmpty(), "暂停前的提示任务不能跨代提交");
+    }
+
+    @Test void gameplayPrewarmSharesOneLaneAcrossBatchesAndReportsQueuedFailures() throws Exception {
+        var tasks = new ArrayList<Runnable>();
+        var built = new ArrayList<Object>();
+        var coordinator = create(tasks::add, plate -> {
+            built.add(plate);
+            if (plate.equals(4)) throw new IllegalStateException("模拟建板失败");
+        }, generation());
+        var ahead = coordinator.getClass().getDeclaredMethod("scheduleAhead", Iterable.class, int.class);
+        ahead.setAccessible(true);
+        var first = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(1, 2, 3), 1);
+        var second = (CompletableFuture<?>) ahead.invoke(coordinator, List.of(2, 4, 5), 1);
+        while (!tasks.isEmpty()) {
+            assertEquals(1, tasks.size());
+            tasks.removeFirst().run();
+        }
+        assertEquals(List.of(1, 2, 3, 4, 5), built);
+        assertTrue(first.isDone());
+        assertTrue(second.isCompletedExceptionally());
+        assertThrows(CompletionException.class, () -> StreamsReflowingCompat.awaitPrewarm(second, true, 100));
     }
 
     @Test void cancellationAndObsoleteGenerationDoNotBuildOrRemoveFreshEntry() throws Exception {

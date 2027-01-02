@@ -53,12 +53,20 @@ public final class StructureRepair {
             PathfindingCostConfig config,
             StructureConnection connection,
             int localDetourBlocks) {
+        return repairAtStation(accuratePath, level, sampler, config, connection, localDetourBlocks, -1, null);
+    }
+
+    /** 终验给出的站号只对当前剖面有效。局修一次后由终验按新站序重新定位。 */
+    public static ExactStructureRepairOutcome repairAtStation(List<BlockPos> accuratePath, ServerLevel level,
+            AccurateHeightSampler sampler, PathfindingCostConfig config, StructureConnection connection,
+            int localDetourBlocks, int station, BoundingBox componentBox) {
         PathfindingCostConfig exact = config == null ? null : config.withPathGridStep(1);
         if (accuratePath == null || accuratePath.size() < 3 || level == null
-                || sampler == null || exact == null || connection == null) {
+                || sampler == null || exact == null || connection == null || station >= accuratePath.size()) {
             return new ExactStructureRepairOutcome(accuratePath, null, -1, null);
         }
-        return new RepairSession(accuratePath, level, sampler, exact, connection, localDetourBlocks).repair();
+        return new RepairSession(accuratePath, level, sampler, exact, connection, localDetourBlocks)
+                .repair(station, componentBox);
     }
 
     /** 一次修复共用输入与当前路径，失败位置直接随结果返回。 */
@@ -81,29 +89,34 @@ public final class StructureRepair {
             this.localDetourBlocks = localDetourBlocks;
         }
 
-        ExactStructureRepairOutcome repair() {
-            for (int repaired = 0; repaired < AccurateGradeRepairPlanner.MAX_STRUCTURE_REPAIRS; repaired++) {
-                Violation conflict = findConflict(false);
-                if (conflict == null) break;
+        ExactStructureRepairOutcome repair(int station, BoundingBox componentBox) {
+            int attempts = station >= 0 ? 1 : AccurateGradeRepairPlanner.MAX_STRUCTURE_REPAIRS;
+            for (int repaired = 0; repaired < attempts; repaired++) {
+                Violation conflict = station >= 0 ? new Violation(station, station, 0, 0.0D) : findConflict(false);
+                if (conflict == null) {
+                    var endpoint = fixedEndpointOutcome();
+                    if (endpoint != null) return endpoint;
+                    break;
+                }
                 if (!SearchBudgetPolicy.hasRecoveryTime()) return exhausted();
-                var fixedEndpoint = blockedFixedEndpoint(conflict);
-                if (fixedEndpoint != null) return fixedEndpoint;
                 BlockPos localCenter = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
                 // 补齐整个搜索圆的结构证据，再合并触及当前路幅的邻近冲突。
                 if (localCenter != null && localDetourBlocks > 0) {
                     if (!AccurateGradeRepairPlanner.awaitLocalStructureCircle(
                             level, connection, localCenter, localDetourBlocks)) return exhausted();
                 }
-                conflict = findConflict(true);
+                if (station < 0) conflict = findConflict(true);
                 if (conflict == null) break;
                 int context = Math.max(1, Math.min(AccurateGradeRepairPlanner.STRUCTURE_CONTEXT_BLOCKS, localDetourBlocks));
-                var slices = ConflictDetector.structureRepairSlices(working, conflict, localCenter, context);
-                if (slices.isEmpty()) break;
-
                 RepairWindow window;
                 AcceptedRepair accepted;
                 try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                    window = new RepairWindow(conflict, slices);
+                    var slices = ConflictDetector.structureRepairSlices(working, conflict, localCenter, context);
+                    if (slices.isEmpty()) {
+                        return new ExactStructureRepairOutcome(List.copyOf(working), localCenter,
+                                conflict.start(), "no_clear_anchors");
+                    }
+                    window = new RepairWindow(conflict, slices, componentBox);
                     accepted = window.findCandidate();
                 }
                 if (accepted == null) {
@@ -129,16 +142,18 @@ public final class StructureRepair {
         }
 
         /** 固定三维端点的通行体积已被实物占据时，换搜索半径无法改变端点，交回上层保留局部缺口。 */
-        private ExactStructureRepairOutcome blockedFixedEndpoint(Violation conflict) {
+        private ExactStructureRepairOutcome fixedEndpointOutcome() {
             try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 var snapshot = ObstacleJudge.activeRoutingSnapshot();
                 if (snapshot == null) return null;
                 for (int index : new int[]{0, working.size() - 1}) {
-                    if (index < conflict.start() || index > conflict.end()) continue;
                     var point = working.get(index);
+                    if (!StructureAvoidanceService.shouldAvoidPlanning(point, bodyRadius)) continue;
                     var collision = snapshot.findConstructionCollision(point.getX(), point.getZ(),
                             point.getY(), point.getY() + 2, point.getY());
-                    if (collision == null) continue;
+                    if (collision == null) {
+                        return new ExactStructureRepairOutcome(List.copyOf(working), point, index, "endpoint_clearance");
+                    }
                     AccurateGradeRepairPlanner.LOGGER.info(
                             "【固定端点实物占用，保留可用稿交回缺口恢复】 [ROAD-LOCAL-ENDPOINT] reason=occupied_fixed_endpoint station={} pos={} owner={}",
                             index, point, collision.owner());
@@ -151,7 +166,7 @@ public final class StructureRepair {
         private Violation findConflict(boolean expandCluster) {
             // 快照已包含清障半径。显式列检查继续传本体半径，不能再把它附加到快照上。
             try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                Violation conflict = ConflictDetector.findFirstStructureConflict(working, bodyRadius);
+                Violation conflict = ConflictDetector.findInteriorStructureConflict(working, bodyRadius);
                 return conflict != null && expandCluster
                         ? ConflictDetector.expandNearbyStructureCluster(working, conflict, bodyRadius, localDetourBlocks)
                         : conflict;
@@ -176,7 +191,7 @@ public final class StructureRepair {
             private final String detail;
             private boolean tunnelSearchUsed;
 
-            RepairWindow(Violation conflict, List<RepairSlice> slices) {
+            RepairWindow(Violation conflict, List<RepairSlice> slices, BoundingBox componentBox) {
                 this.conflict = conflict;
                 this.slices = slices;
                 BlockPos first = conflict.start() >= 0 && conflict.start() < working.size()
@@ -186,7 +201,7 @@ public final class StructureRepair {
                 center = first == null || last == null ? first : new BlockPos(
                         (first.getX() + last.getX()) / 2, (first.getY() + last.getY()) / 2,
                         (first.getZ() + last.getZ()) / 2);
-                box = ObstacleJudge.planningCollisionBox(first, bodyRadius);
+                box = componentBox != null ? componentBox : ObstacleJudge.planningCollisionBox(first, bodyRadius);
                 detail = ObstacleJudge.describePlanningCollision(first, last);
             }
 

@@ -116,7 +116,7 @@ public final class DeferredInitialRoadConstructionService {
     /** 加载事件只提示已待施工的键，避免在事件栈里读台账或落块。 */
     public static void onChunkLoaded(ServerLevel level, long chunkKey) {
         State state = STATES.get(level);
-        if (state != null && state.pending.onLoaded(chunkKey)) {
+        if (state != null && state.pending.onLoaded(chunkKey) && RoadGenerationService.runtimeGenerationEnabled(level)) {
             RoadWorldgenPlanCache.prewarm(level, List.of(chunkKey), ConfigService.get().snapshot());
         }
     }
@@ -147,7 +147,8 @@ public final class DeferredInitialRoadConstructionService {
         if (!isOverworld(level) || !level.getServer().isSameThread()) return 0;
         State state = STATES.get(level);
         if (state == null) return 0;
-        if (!RoadConstructionLedger.isAvailable(level)) {
+        // 旧档恢复可以先登记待办，但自动补建也须等本世界的河流和长城放行。
+        if (!RoadGenerationService.runtimeGenerationEnabled(level) || !RoadConstructionLedger.isAvailable(level)) {
             state.budget.cancel();
             return 0;
         }
@@ -214,7 +215,8 @@ public final class DeferredInitialRoadConstructionService {
             return DeferredChunkQueue.Probe.BUILDABLE;
         }, budget::expired);
         var sample = selection.build();
-        state.waitingForLoad = sample.isEmpty() && waitingProbes[0] > 0;
+        boolean idleSweep = selection.hintSteps() == 0 && selection.sweepSteps() == 0;
+        state.waitingForLoad = sample.isEmpty() && (waitingProbes[0] > 0 || idleSweep);
         state.waitingProbes += waitingProbes[0];
         state.loadedSelections += sample.size();
         int settled = selection.settled();
@@ -226,7 +228,7 @@ public final class DeferredInitialRoadConstructionService {
         state.completed += settled;
         if (sample.isEmpty()) {
             state.cooldownTicks = DRAIN_INTERVAL_TICKS - 1;
-            String reason = waitingProbes[0] > 0 ? "waiting-loaded-chunks" : "no-buildable-chunk";
+            String reason = state.waitingForLoad ? "waiting-loaded-chunks" : "no-buildable-chunk";
             state.cooldownTiming.begin(reason, state.cooldownTicks, state.pending.size(), waitingProbes[0]);
             logDrainedIfIdle(level, state, 0, settled);
             return resumed;

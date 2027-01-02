@@ -65,6 +65,18 @@ final class ConflictDetector {
         return null;
     }
 
+    /** 固定端若已在保护范围内，局修从第一处可接回的站开始。终验仍检查原路两端。 */
+    static Violation findInteriorStructureConflict(List<BlockPos> path, int clearance) {
+        int start = 0;
+        int end = path.size() - 1;
+        while (start < end && StructureAvoidanceService.shouldAvoidPlanning(path.get(start), clearance)) start++;
+        while (end > start && StructureAvoidanceService.shouldAvoidPlanning(path.get(end), clearance)) end--;
+        if (end <= start) return null;
+        var conflict = findFirstStructureConflict(path.subList(start, end + 1), clearance);
+        if (conflict == null || start == 0) return conflict;
+        return new Violation(conflict.start() + start, conflict.end() + start, conflict.rise(), conflict.length());
+    }
+
     /** 仅合并触及当前路体的邻近结构碰撞，保持搜索范围有界。 */
     static Violation expandNearbyStructureCluster(List<BlockPos> path,
                                                            Violation first,
@@ -142,7 +154,23 @@ final class ConflictDetector {
                 addRepairSlice(unique, path, entry, exit, 0, center);
             }
         }
-        return List.copyOf(unique.values());
+        // 局部搜索锁死两个切片端点。缩回受占用的锚点，不能让另一座建筑封住整次搜索。
+        int clearance = StructureRepair.roadBodyRadius();
+        var usable = new LinkedHashMap<Long, RepairSlice>();
+        for (var slice : unique.values()) {
+            int start = slice.startIndex();
+            int end = slice.endIndex();
+            while (start < conflict.start() && StructureAvoidanceService.shouldAvoidPlanning(path.get(start), clearance)) start++;
+            while (end > conflict.end() && StructureAvoidanceService.shouldAvoidPlanning(path.get(end), clearance)) end--;
+            if (StructureAvoidanceService.shouldAvoidPlanning(path.get(start), clearance)
+                    || StructureAvoidanceService.shouldAvoidPlanning(path.get(end), clearance)) continue;
+            if (start == slice.startIndex() && end == slice.endIndex()) {
+                usable.putIfAbsent(key(start, end), slice);
+            } else {
+                addRepairSlice(usable, path, start, end, 0, center);
+            }
+        }
+        return List.copyOf(usable.values());
     }
 
     static void addRepairSlice(Map<Long, RepairSlice> unique,

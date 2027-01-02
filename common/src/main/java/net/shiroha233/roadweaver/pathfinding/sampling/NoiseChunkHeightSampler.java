@@ -1,8 +1,11 @@
 /* 文件职责：按原版 NoiseChunk 语义在 CPU 烘焙单个区块的三类高度图。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
+import it.unimi.dsi.fastutil.HashCommon;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Predicate;
+import net.minecraft.core.QuartPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -22,12 +25,18 @@ import net.minecraft.world.level.levelgen.RandomState;
 /** 共享世界噪声设置，整块与稀疏列请求各自维护插值状态。 */
 final class NoiseChunkHeightSampler {
     private static final ZeroBeardifier ZERO_BEARDIFIER = ZeroBeardifier.INSTANCE;
+    private static final int SURFACE_SLOTS = 65_536;
 
     private final RandomState randomState;
     private final NoiseGeneratorSettings generatorSettings;
     private final NoiseSettings noiseSettings;
     private final Aquifer.FluidPicker fluidPicker;
     private final BlockState defaultBlock;
+    // 每个世界的采样器固定随机状态、噪声设置和维度上下界。只共享原版含水层查询的完整结果。
+    private volatile AtomicReferenceArray<AquiferSurface> aquiferSurfaces = new AtomicReferenceArray<>(SURFACE_SLOTS);
+
+    private record AquiferSurface(long key, int height) {}
+
     private NoiseChunkHeightSampler(RandomState randomState,
                                     NoiseGeneratorSettings generatorSettings,
                                     NoiseSettings noiseSettings,
@@ -51,8 +60,9 @@ final class NoiseChunkHeightSampler {
         return new NoiseChunkHeightSampler(randomState, settings, noiseSettings, createFluidPicker(settings));
     }
 
-    /** 统一后端的清理入口，采样器自身没有跨区块缓存。 */
+    /** 在途扫描持有自己的表引用，结束后不能把旧世界的结果写回新表。 */
     void clear() {
+        aquiferSurfaces = null;
     }
 
     AccurateHeightChunk sampleChunk(int chunkX, int chunkZ) {
@@ -93,16 +103,33 @@ final class NoiseChunkHeightSampler {
 
         /** 原版插值器按横向切片推进。即使提前采齐所有列或异常退出，也要结束插值。 */
         private void interpolate(int minBlockX, int minBlockZ) {
-            var noise = new AccessibleNoiseChunk(cellCountXZ, randomState, minBlockX, minBlockZ,
-                    noiseSettings, ZERO_BEARDIFIER, generatorSettings, fluidPicker);
+            // NoiseChunk 每推进一次 X 都会计算整张 Z/Y 切片。稀疏补列只构造覆盖请求单元的最小正方形，
+            // 起点仍在原区块内，含水层区块坐标、单元边界和每个采样点的插值分数均保持一致。
+            int firstX = cellCountXZ, firstZ = cellCountXZ, lastX = 0, lastZ = 0;
+            for (int cell = 0; cell < columnsPerCell.length; cell++) {
+                if (columnsPerCell[cell] == 0) continue;
+                int x = cell / cellCountXZ;
+                int z = cell % cellCountXZ;
+                firstX = Math.min(firstX, x);
+                firstZ = Math.min(firstZ, z);
+                lastX = Math.max(lastX, x);
+                lastZ = Math.max(lastZ, z);
+            }
+            int side = Math.max(lastX - firstX, lastZ - firstZ) + 1;
+            firstX = Math.min(firstX, cellCountXZ - side);
+            firstZ = Math.min(firstZ, cellCountXZ - side);
+            var noise = new AccessibleNoiseChunk(side, randomState, minBlockX + firstX * cellWidth,
+                    minBlockZ + firstZ * cellWidth, noiseSettings, ZERO_BEARDIFIER, generatorSettings, fluidPicker,
+                    aquiferSurfaces);
             noise.initializeForFirstCellX();
             try {
-                for (int cellX = 0; cellX < cellCountXZ; cellX++) {
-                    noise.advanceCellX(cellX);
-                    for (int cellZ = 0; cellZ < cellCountXZ; cellZ++) {
+                for (int cellX = firstX; cellX <= lastX; cellX++) {
+                    noise.advanceCellX(cellX - firstX);
+                    for (int cellZ = firstZ; cellZ <= lastZ; cellZ++) {
                         int requested = columnsPerCell[cellX * cellCountXZ + cellZ];
                         if (requested == 0) continue;
-                        scanCell(noise, minBlockX + cellX * cellWidth, minBlockZ + cellZ * cellWidth, cellZ, requested);
+                        scanCell(noise, minBlockX + cellX * cellWidth, minBlockZ + cellZ * cellWidth,
+                                cellZ - firstZ, requested);
                         if (unresolvedColumns == 0) return;
                     }
                     noise.swapSlices();
@@ -229,6 +256,8 @@ final class NoiseChunkHeightSampler {
     }
 
     private static final class AccessibleNoiseChunk extends NoiseChunk {
+        private final AtomicReferenceArray<AquiferSurface> surfaces;
+
         private AccessibleNoiseChunk(int cellCountXZ,
                                      RandomState randomState,
                                      int minBlockX,
@@ -236,8 +265,23 @@ final class NoiseChunkHeightSampler {
                                      NoiseSettings noiseSettings,
                                      DensityFunctions.BeardifierOrMarker beardifier,
                                      NoiseGeneratorSettings generatorSettings,
-                                     Aquifer.FluidPicker fluidPicker) {
+                                     Aquifer.FluidPicker fluidPicker,
+                                     AtomicReferenceArray<AquiferSurface> surfaces) {
             super(cellCountXZ, randomState, minBlockX, minBlockZ, noiseSettings, beardifier, generatorSettings, fluidPicker, Blender.empty());
+            this.surfaces = surfaces;
+        }
+
+        /** 含水层要反复探测邻块的四格网点。冲突只会覆盖槽位，命中须核对完整坐标。 */
+        @Override public int preliminarySurfaceLevel(int x, int z) {
+            if (surfaces == null) return super.preliminarySurfaceLevel(x, z);
+            long key = AccurateHeightSample.key(QuartPos.fromBlock(x), QuartPos.fromBlock(z));
+            int slot = (int) HashCommon.murmurHash3(key) & (SURFACE_SLOTS - 1);
+            var cached = surfaces.get(slot);
+            if (cached != null && cached.key() == key) return cached.height();
+            // 保留原版从顶向下的探测和未命中值。上面的起扫高度估算不能作为含水层证据。
+            int height = super.preliminarySurfaceLevel(x, z);
+            surfaces.set(slot, new AquiferSurface(key, height));
+            return height;
         }
 
         private BlockState sampleInterpolatedState() {

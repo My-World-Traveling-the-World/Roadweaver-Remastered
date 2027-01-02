@@ -30,9 +30,16 @@ final class DeferredChunkQueue {
     private long sequence;
     private boolean sweepFirst;
     private boolean loadedSinceProbe;
+    private int unloadedSteps;
+    private int idlePasses;
+
+    // 已完整轮询且全未加载时，每十秒兜底重查一轮。正常调度间隔为十刻。
+    private static final int IDLE_RECHECK_PASSES = 20;
 
     synchronized boolean add(long key) {
         emptyPlans.remove(key);
+        unloadedSteps = 0;
+        idlePasses = 0;
         return pending.put(key, ++sequence) == 0;
     }
 
@@ -107,6 +114,26 @@ final class DeferredChunkQueue {
         return pending.isEmpty();
     }
 
+    /** 只跳过上次整圈均未加载的候选。加载、玩家提示、预算让步和换路都能提前唤醒。 */
+    private synchronized boolean skipIdleSweep() {
+        if (!hinted.isEmpty()) idlePasses = 0;
+        if (idlePasses == 0) return false;
+        idlePasses--;
+        return true;
+    }
+
+    private synchronized void recordSweep(long revision, int steps, boolean allUnloaded) {
+        if (!allUnloaded || sequence != revision || pending.isEmpty()) {
+            unloadedSteps = 0;
+            return;
+        }
+        unloadedSteps += steps;
+        if (unloadedSteps >= pending.size()) {
+            unloadedSteps = 0;
+            idlePasses = IDLE_RECHECK_PASSES - 1;
+        }
+    }
+
     /** 施工次数不能代替结案结果；未完成的键继续轮转，预算未触达的键优先补回。 */
     int settle(Collection<Long> selected, Set<Long> attempted, LongPredicate settled, long revision) {
         int completed = 0;
@@ -136,6 +163,7 @@ final class DeferredChunkQueue {
     Selection select(LongFunction<Probe> probe, BooleanSupplier expired) {
         // 整批只保存一个入队序号上界，选中后收到的换路通知留到下一批。
         long revision = revision();
+        if (skipIdleSweep()) return new Selection(List.of(), 0, 0, 0, revision);
         List<Long> build = new ArrayList<>(BUILD_LIMIT);
         LongOpenHashSet visited = new LongOpenHashSet();
         int settled = 0;
@@ -176,6 +204,7 @@ final class DeferredChunkQueue {
             }
         }
         sweepFirst = !sweepFirst && hintSteps > 0;
+        recordSweep(revision, sweepSteps, build.isEmpty() && settled == 0);
         return new Selection(build, settled, hintSteps, sweepSteps, revision);
     }
 

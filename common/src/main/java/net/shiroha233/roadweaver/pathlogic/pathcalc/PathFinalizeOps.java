@@ -366,6 +366,8 @@ public final class PathFinalizeOps {
                     working = List.copyOf(exact);
                 }
                 if (outcome.budgetExhausted()) break;
+                if ("occupied_fixed_endpoint".equals(outcome.lastRejectionReason())
+                        || "endpoint_clearance".equals(outcome.lastRejectionReason())) return working;
                 if (!access.intersects(working)) {
                     RoadPathCalculator.LOGGER.info("【建筑局部修复后保留已确认的保护缺口】 " + "RoadWeaver accepted verified structure protection gap after building radius={} connection={}->{}",
                             localRepairRadius, connection.from(), connection.to());
@@ -475,6 +477,9 @@ public final class PathFinalizeOps {
             PathfindingCostConfig pathCfg,
             StructureConnection connection) {
         if (path == null || path.isEmpty() || connection == null || pathCfg == null) return path;
+        // 粗线与加密线此时都尚未提取桥跨。允许架桥时等定稿水验，再对无法过水的走廊绕行一次。
+        var settings = ConfigService.routeSettings();
+        if (settings.bridgeEnabled() && !settings.bridgeUseBuoysInstead()) return path;
         StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
         if ((!streams.isAvailable() && !streams.isFailed())
                 || !AccurateGradeRepairPlanner.intersectsRiver(path, width, streams)) return path;
@@ -493,7 +498,7 @@ public final class PathFinalizeOps {
         }
         // 保留原走廊，由最终水域检查只标记实际失败站点的保护缺口。
 
-        RoadPathCalculator.LOGGER.warn("【河流局部修复不可用，保留路线供水域保护缺口处理】 " + "RoadWeaver river local repair unavailable; retaining route for water protection gap "
+        RoadPathCalculator.LOGGER.info("【局部绕河未改线，交由桥涵与最终水验处理】 RoadWeaver river route pending water validation "
                         + "connection={}->{}", connection.from(), connection.to());
         return path;
     }

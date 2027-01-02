@@ -221,7 +221,7 @@ public final class PreparedStartResolver {
             private void reportWorkers() {
                 if (!trackInitialProgress) return;
                 int capacity = resolutionRole == ThreadPoolManager.TaskRole.INITIAL
-                        ? ThreadPoolManager.startupNativeStructureThreadCapacity()
+                        ? ThreadPoolManager.startupNativeStructureLimit()
                         : ThreadPoolManager.maxRuntimeStructureThreads();
                 SamplingTelemetry.setPlanningActiveWorkers(Math.min(starts.size(), Math.min(active * batchSize, capacity)));
             }
@@ -442,9 +442,9 @@ public final class PreparedStartResolver {
         if (!placementChecked && !structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
         List<StructureSet.StructureSelectionEntry> entries = structureSet.structures();
         if (entries.isEmpty()) return List.of();
-        try (var reads = entries.size() > 1
-                ? new StructureTerrainReads(chunks.getGenerator(), generatorState.randomState(), level,
-                        timing == null ? null : timing::recordNativeReuse) : null) {
+        // 单条目也会反复投影子件、验地基，复用范围限于本次起点的原生生成调用。
+        try (var reads = new StructureTerrainReads(chunks.getGenerator(), generatorState.randomState(), level,
+                timing == null ? null : timing::recordNativeReuse)) {
             return resolveCandidates(level, pos, structureSetHolder, timing, entries);
         }
     }
@@ -527,7 +527,7 @@ public final class PreparedStartResolver {
     public static void acquireNativeDirectLane() {
         while (!Thread.currentThread().isInterrupted()) {
             RuntimeLoadPolicy.beforeBackgroundUnit(false);
-            int limit = InitialGenManager.isActive() ? ThreadPoolManager.startupNativeStructureThreadCapacity()
+            int limit = InitialGenManager.isActive() ? ThreadPoolManager.startupNativeStructureLimit()
                     : Math.min(ThreadPoolManager.maxRuntimeStructureThreads(), RuntimeLoadPolicy.recommendedRoadWorkerThreads());
             synchronized (NATIVE_LANES) {
                 if (Thread.currentThread().isInterrupted()) break;

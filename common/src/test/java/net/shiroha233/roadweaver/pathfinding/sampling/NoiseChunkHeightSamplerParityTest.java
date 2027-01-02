@@ -66,6 +66,19 @@ class NoiseChunkHeightSamplerParityTest {
         }
     }
 
+    @Test
+    void shiftedSparseWindowsMatchVanillaAcrossNegativeChunksAndSharedAquiferQueries() {
+        // 四角、负坐标相邻区块、单列以及贴着边界的窄矩形会走不同的插值切片起点。
+        int[][] windows = {{0}, {255}, {51, 52, 53}, {136, 171, 171}, {252, 220, 239}, {11, 15, 31}, {11, 59, 139}};
+        for (int x = -38; x <= -36; x++) {
+            for (var selected : windows) {
+                var actual = sampler.sampleChunkColumns(x, -65, selected);
+                for (int column : selected) compareColumn(actual, column);
+                for (int height : heights(actual, 127)) assertEquals(HEIGHT.getMinBuildHeight(), height);
+            }
+        }
+    }
+
     private static void compareColumn(AccurateHeightChunk actual, int index) {
         int x = (actual.chunkX() << 4) + (index & 15);
         int z = (actual.chunkZ() << 4) + (index >> 4);

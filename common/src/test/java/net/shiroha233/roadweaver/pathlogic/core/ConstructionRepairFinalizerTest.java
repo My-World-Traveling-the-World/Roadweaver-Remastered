@@ -12,10 +12,35 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.ValidationResult;
+import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.Collision;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConstructionRepairFinalizerTest {
+    @Test
+    void aStreamCrossingCannotOverlapAnExistingTunnelReuseOrProtectedStation() {
+        var source = road();
+        var left = source.roadSegmentList().get(0).middlePos();
+        var right = source.roadSegmentList().get(1).middlePos();
+        for (var kind : List.of(SpanType.TUNNEL, SpanType.NETWORK_REUSE, SpanType.PROTECTED_GAP, SpanType.BRIDGE)) {
+            var road = new RoadData(1, 0, List.of(), List.of(), source.roadSegmentList(),
+                    List.of(new RoadSpan(left, right, kind)), source.targetY(), 1, 2);
+            assertSame(road, RoadCrossingOps.forceCrossingAtWaterCollision(road, 2));
+        }
+    }
+
+    @Test
+    void crossingProgressRequiresALaterOrdinaryWaterHit() {
+        var first = new Collision(2, BlockPos.ZERO, 64, 63, 62, null, "streams_channel");
+        var later = new Collision(9, BlockPos.ZERO.east(7), 64, 63, 62, null, "streams_channel");
+        assertTrue(RoadWaterFinalizer.crossingAdvanced(first,
+                new ValidationResult(false, "ordinary_construction_in_water", later)));
+        assertFalse(RoadWaterFinalizer.crossingAdvanced(first,
+                new ValidationResult(false, "ordinary_construction_in_water", first)));
+        assertFalse(RoadWaterFinalizer.crossingAdvanced(first,
+                new ValidationResult(false, "sample_unavailable", later)));
+    }
+
     @Test
     void aProtectedFixedEndpointGoesStraightToVolumeRecovery() {
         var route = List.of(new BlockPos(-1888, 79, 1160), new BlockPos(-1895, 78, 1154), new BlockPos(-1923, 74, 1124));

@@ -92,6 +92,9 @@ public final class RoadConstructionVolumePlanner {
     public interface VolumeVisitor {
         /** 访问者返回false立即停止，避免已找到冲突后仍遍历全路。 */
         boolean visit(ColumnVolume volume);
+
+        /** 留缺口时，本站首个命中已经决定停铺和原因。其他访问者仍枚举完整断面。 */
+        default boolean needsConditionalVolumes(int segmentIndex) { return true; }
     }
 
     @FunctionalInterface
@@ -575,7 +578,9 @@ public final class RoadConstructionVolumePlanner {
             int highest = highestColumn + roof + 2;
             if (envelopeColumns.stream().noneMatch(pos -> context.mayIntersect(snapshot, pos, bottom, highest))) return true;
         }
-        boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
+        // 湿挂壁会使整稿无效，必须先查。其余断面的开挖、路面与必建墙体都不依赖观景角色。
+        boolean checkWaterFirst = halfOpen || snapshot == null;
+        boolean scenic = checkWaterFirst && TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
         if (halfOpen && scenic) return false;
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
@@ -610,10 +615,28 @@ public final class RoadConstructionVolumePlanner {
                         wall.getY(), wall.getY() + roof))) return false;
             }
         }
+        if (!checkWaterFirst) {
+            // 湿底、观景壳与四邻封水只会写入该高度带。高处落块已独立检查，不能再触发整列判水。
+            if (!visitor.needsConditionalVolumes(index)
+                    || !conditionalTunnelConflict(context, snapshot, envelopeColumns, bottom, highestColumn + roof + 2)) {
+                return true;
+            }
+            scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), true, roof);
+        }
         var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), false,
                 road, portal, junction, scenic, false, false, halfOpen, null, settings);
         return TunnelConstructionVolumes.visit(plan, context.blockAt(), position -> visitor.visit(new ColumnVolume(
                 index, kind, position.getX(), position.getZ(), position.getY(), position.getY())));
+    }
+
+    /** 条件写入逐格保护。只有包络内所有列都无实际占用时才省略水体和旧玻璃读取。 */
+    private static boolean conditionalTunnelConflict(Context context, PlanningSnapshot snapshot,
+            List<BlockPos> columns, int minY, int maxY) {
+        for (var column : columns) {
+            int x = column.getX(), z = column.getZ();
+            if (context.sanctuaries().contains(x, z) || snapshot.findCollision(x, z, minY, maxY) != null) return true;
+        }
+        return false;
     }
 
     /** 路口角色沿用定稿跨度标签，施工与体积规划不能一个按 junction 一个按普通洞身处理。 */

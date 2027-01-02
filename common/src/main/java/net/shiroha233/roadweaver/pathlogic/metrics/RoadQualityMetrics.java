@@ -78,9 +78,9 @@ public final class RoadQualityMetrics {
             int toStation = stationIndexOf(stations, span.end());
             int deckY = span.start() == null ? 0 : span.start().getY();
             LOGGER.info("【道路跨度质量明细】 " + "RoadWeaver {} connection={}->{} span={} type={} stations={}..{} "
-                            + "start={} end={} width={} deckY={}",
+                            + "start={} end={} width={} deckY={} reason={}",
                     tag, from, to, index, type, fromStation, toStation,
-                    pos(span.start()), pos(span.end()), road.width(), deckY);
+                    pos(span.start()), pos(span.end()), road.width(), deckY, span.reason().isBlank() ? "-" : span.reason());
             index++;
         }
     }

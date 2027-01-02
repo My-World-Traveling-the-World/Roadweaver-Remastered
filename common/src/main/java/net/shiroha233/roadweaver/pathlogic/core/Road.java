@@ -76,7 +76,7 @@ public final class Road {
     final RoadGenerationConfig genConfig;
 
     private final java.util.function.UnaryOperator<RoadData> buildIntent;
-    private final boolean automatic;
+    final boolean automatic;
     private final List<BlockPos> submittedPath;
     private final PathSpanExtractor.ReuseCache spanExtractionCache = new PathSpanExtractor.ReuseCache();
 
@@ -654,12 +654,12 @@ public final class Road {
         SamplingTelemetry.advanceCurrentRoadTask(680, "road_target_height_ready");
         if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
         List<RoadSpan> spans = preparation.spans();
-        List<RoadSpan> protectedGaps = ProtectedGapEvaluator.protectedGapSpans(level, connection, segments);
+        List<RoadSpan> protectedGaps = ProtectedGapEvaluator.protectedGapSpans(level, connection, segments, automatic);
         if (!protectedGaps.isEmpty()) {
             ArrayList<RoadSpan> withGaps = new ArrayList<>(spans);
             withGaps.addAll(protectedGaps);
             spans = List.copyOf(withGaps);
-            LOGGER.warn("【道路保护缺口已持久化】 " + "RoadWeaver persisted protected building gaps connection={}->{} count={}",
+            LOGGER.info("【道路候选预留保护范围】 RoadWeaver reserved protected spans connection={}->{} count={}",
                     connection.from(), connection.to(), protectedGaps.size());
         }
         List<RoadSpan> plannedReuse = PlannedPathCache.plannedReuseSpans(level, connection, segments);
@@ -774,6 +774,7 @@ public final class Road {
             RoadData candidate = new RoadData(road.width(), road.roadType(), road.materials(),
                     road.slabMaterials(), rebuilt, newSpans, newTargetY,
                     road.ownerA2dKey(), road.ownerB2dKey());
+            candidate = ProtectedGapEvaluator.protectDetour(level, connection, candidate);
             candidate = RoadDataValidator.repairFinalHeightSteps(
                     candidate, level, cache);
             return RoadDataValidator.validateFinalRoad(candidate).valid()

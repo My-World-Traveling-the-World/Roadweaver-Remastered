@@ -52,16 +52,28 @@ public final class VillagePathConnector {
                                    Predicate<RoadData> acceptable) {
         if (snapshot.endpointOwners().isEmpty()) return road;
         var terrain = new Approach(snapshot, surface, water);
-        RoadData result = terrain.extend(road, connection, true, acceptable);
-        return fixedEnd ? result : terrain.extend(result, connection, false, acceptable);
+        RoadData result = terrain.connectEnd(road, connection, true, acceptable);
+        return fixedEnd ? result : terrain.connectEnd(result, connection, false, acceptable);
     }
 
     private record Approach(PlanningSnapshot snapshot, IntBinaryOperator surface, CulvertPlanner.Probe water) {
-        RoadData extend(RoadData road, StructureConnection connection, boolean start, Predicate<RoadData> acceptable) {
+        RoadData connectEnd(RoadData road, StructureConnection connection, boolean start, Predicate<RoadData> acceptable) {
+            // 短路两村可能相邻。先用原端点确定村庄归属，再从安全边界测距，不能在退站时换村。
+            int index = start ? 0 : road.roadSegmentList().size() - 1;
+            var original = road.roadSegmentList().get(index).middlePos().atY(road.targetY().get(index));
+            var village = snapshot.approachVillage(connection, original, start);
+            if (village.isEmpty()) return road;
+            var base = road.withoutTerminalGap(start, "building-protection", SEARCH_DISTANCE);
+            var candidate = extend(base, village, start, base != road, acceptable);
+            // 缩短的试接底稿不能单独交付。必须实际接上模板土径并通过整路验收。
+            return candidate == base ? road : candidate;
+        }
+
+        RoadData extend(RoadData road, List<OwnedStructureBox> village, boolean start,
+                boolean replacingGap, Predicate<RoadData> acceptable) {
             int index = start ? 0 : road.roadSegmentList().size() - 1;
             var entry = road.roadSegmentList().get(index).middlePos().atY(road.targetY().get(index));
-            var village = snapshot.approachVillage(connection, entry, start);
-            var bounds = snapshot.villageApproachBox(connection, entry, start);
+            var bounds = PlanningSnapshot.villageApproachBox(village, entry);
             if (bounds == null) return road;
             int dx = Math.clamp(entry.getX(), bounds.minX(), bounds.maxX()) - entry.getX();
             int dz = Math.clamp(entry.getZ(), bounds.minZ(), bounds.maxZ()) - entry.getZ();
@@ -102,6 +114,7 @@ public final class VillagePathConnector {
                 strips.add(new RoadSegmentPlacement(center, cells));
                 terrainHeights.add(terrainY);
             }
+            if (replacingGap && ProtectedGapEvaluator.approachHitsWall(strips, path.floor())) return road;
             // 村道可偏在路幅一侧。只有最后一排确实铺到了相邻列，才算接通。
             for (var cell : strips.getLast().positions()) {
                 var target = cell.atY(path.targetY()).offset(dx, 0, dz);

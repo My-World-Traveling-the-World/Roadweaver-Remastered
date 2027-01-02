@@ -1,7 +1,6 @@
 /* 文件职责：结构避让的规划快照 —— 哪些结构盒会挡路、哪些端点归属者要豁免。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
@@ -20,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static net.shiroha233.roadweaver.pathlogic.structures.PlanningBoxBuckets.indexBoxes;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_ABOVE;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_BELOW;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
@@ -128,48 +128,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 immutableStarts, immutableCoveredChunks, roadRadius);
     }
 
-    private static boolean sameBoxOrder(Set<OwnedStructureBox> a, Set<OwnedStructureBox> b) {
-        if (a == b) return true;
-        if (a.size() != b.size()) return false;
-        var previous = b.iterator();
-        for (OwnedStructureBox box : a) if (box != previous.next()) return false;
-        return true;
-    }
-
-    private static int indexedRadius(int roadRadius) {
-        // 结构局修会查询十格前方净空，范围内扩宽道路只需改变精查半径。
-        return Math.max(10, roadRadius);
-    }
-
-    private static Map<Long, List<OwnedStructureBox>> indexBoxes(Set<OwnedStructureBox> boxes, int roadRadius,
-                                                                 PlanningSnapshot reuse) {
-        int indexedRadius = indexedRadius(roadRadius);
-        // 端点归属不参与建桶。首个碰撞有含义，复用时须保留桶内顺序。
-        if (reuse != null && indexedRadius == indexedRadius(reuse.roadRadius())
-                && sameBoxOrder(boxes, reuse.boxes())) return reuse.boxesByChunk();
-        // 区块坐标的高低位沿斜路高度相关，按完整的 64 位键散列。桶内仍保留首次碰撞顺序。
-        var mutable = new Long2ObjectOpenHashMap<List<OwnedStructureBox>>();
-        for (OwnedStructureBox owned : boxes) {
-            if (owned == null || owned.box() == null) continue;
-            BoundingBox box = owned.box();
-            for (int cx = (box.minX() - indexedRadius) >> 4;
-                 cx <= (box.maxX() + indexedRadius) >> 4; cx++) {
-                for (int cz = (box.minZ() - indexedRadius) >> 4;
-                     cz <= (box.maxZ() + indexedRadius) >> 4; cz++) {
-                    long key = ChunkPos.asLong(cx, cz);
-                    var bucket = mutable.get(key);
-                    if (bucket == null) {
-                        bucket = new ArrayList<>();
-                        mutable.put(key, bucket);
-                    }
-                    bucket.add(owned);
-                }
-            }
-        }
-        for (var entry : mutable.long2ObjectEntrySet()) {
-            entry.setValue(List.copyOf(entry.getValue()));
-        }
-        return java.util.Collections.unmodifiableMap(mutable);
+    private List<OwnedStructureBox> candidates(long key) {
+        return PlanningBoxBuckets.candidates(boxesByChunk, key);
     }
 
     static PlanningSnapshot merge(StructureConnection connection,
@@ -325,7 +285,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     public OwnedStructureBox findFallingCapCollision(int x, int z, int minY, int maxY) {
         if (boxesByChunk.isEmpty() || minY > maxY) return null;
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
+        List<OwnedStructureBox> candidates = candidates(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
         // 只扫与本列相交的结构高度。端点的实心块也会停止清理，因此仍算进区间。
         int first = 0, last = 0;
@@ -375,9 +335,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                                             boolean construction, int villageMinY) {
         RoutingObstacleArea.include(x, z, horizontalRadius);
         if (boxesByChunk.isEmpty()) return null;
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
+        List<OwnedStructureBox> candidates = candidates(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
-        for (OwnedStructureBox owned : candidates) {
+        for (int i = 0; i < candidates.size(); i++) {
+            OwnedStructureBox owned = candidates.get(i);
             if (owned == null) continue;
             if (ownsEndpoint(owned.owner())) {
                 int top = construction ? maxY : Math.min(maxY, villageClearanceTop(villageMinY));
@@ -403,10 +364,15 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                                                      int horizontalRadius) {
         RoutingObstacleArea.include(x, z, horizontalRadius);
         if (boxesByChunk.isEmpty()) return null;
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
+        List<OwnedStructureBox> candidates = candidates(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
-        for (OwnedStructureBox owned : candidates) {
-            if (owned == null) continue;
+        int radius = Math.max(0, horizontalRadius);
+        for (int i = 0; i < candidates.size(); i++) {
+            OwnedStructureBox owned = candidates.get(i);
+            // 桶包含十格局修余量。按这次的真实路幅排除邻列后，再核对归属、投影和村口净空。
+            BoundingBox bounds = owned == null ? null : owned.box();
+            if (bounds == null || x < bounds.minX() - radius || x > bounds.maxX() + radius
+                    || z < bounds.minZ() - radius || z > bounds.maxZ() + radius) continue;
             if (ownsEndpoint(owned.owner())) {
                 // 端点归属允许平接门前地板，墙、围栏和檐口仍按整幅避让。
                 int surfaceY = minY + CONSTRUCTION_BELOW;
@@ -432,7 +398,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     private boolean endpointBlocked(int x, int z, int surfaceY) {
         RoutingObstacleArea.include(x, z, 0);
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
+        List<OwnedStructureBox> candidates = candidates(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null) return false;
         for (OwnedStructureBox owned : candidates) {
             if (ownsEndpoint(owned.owner()) && owned.intersectsSolid(x, z, surfaceY, villageClearanceTop(surfaceY))) {
@@ -473,7 +439,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         if (boxesByChunk.isEmpty()) return false;
         for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
             for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
-                var candidates = boxesByChunk.get(ChunkPos.asLong(cx, cz));
+                var candidates = candidates(ChunkPos.asLong(cx, cz));
                 if (candidates == null) continue;
                 for (var owned : candidates) {
                     if (owned == null || owned.occupancy() == null || owned.box() == null) continue;
@@ -493,7 +459,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     public boolean insideAnyStructureBox(int x, int z, int minY, int maxY) {
         RoutingObstacleArea.include(x, z, 0);
         if (boxesByChunk.isEmpty()) return false;
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
+        List<OwnedStructureBox> candidates = candidates(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return false;
         for (OwnedStructureBox owned : candidates) {
             if (owned == null || owned.box() == null) continue;
@@ -627,7 +593,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             .thenComparingInt(BoundingBox::minY).thenComparingInt(BoundingBox::maxY);
 
     BoundingBox villageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
-        var village = approachVillage(connection, position, fromStart);
+        return villageApproachBox(approachVillage(connection, position, fromStart), position);
+    }
+
+    static BoundingBox villageApproachBox(List<OwnedStructureBox> village, BlockPos position) {
         var aggregate = aggregateStructureBox(village);
         // 村界外仍沿整体边界法线接入，避免旁侧一间屋檐改变原有村道方向。
         if (position == null || !insideXZ(aggregate, position.getX(), position.getZ())) return aggregate;

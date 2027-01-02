@@ -12,6 +12,21 @@ public record StartupHardwareProfile(
 
     private static final long MIB = 1024L * 1024L;
 
+    /** 创建精确结构线程池时确定上限，后续按回收后的堆余量调整准入。 */
+    int nativeCeiling() {
+        if (maxHeapMiB < 8192) return nativeStructureWorkers;
+        return Math.max(nativeStructureWorkers, Math.min(roadWorkers, 8));
+    }
+
+    int nativeLimit(int heapPressure) {
+        return switch (heapPressure) {
+            case 0 -> nativeCeiling();
+            case 2 -> Math.max(1, nativeStructureWorkers / 2);
+            case 3 -> 1;
+            default -> nativeStructureWorkers;
+        };
+    }
+
     public static StartupHardwareProfile current(int configuredRoadLimit) {
         return resolve(
                 Runtime.getRuntime().availableProcessors(),

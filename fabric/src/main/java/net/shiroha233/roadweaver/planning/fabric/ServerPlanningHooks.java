@@ -67,6 +67,7 @@ public final class ServerPlanningHooks {
     private static boolean chunkyCacheReleased;
 
     public static void register() {
+        StreamsReflowingCompat.installPrewarmLimit(RuntimeLoadPolicy::streamsPrewarmLimit);
         // 只有手绘路线走这个主动加载端口，延迟施工保持只消费已加载区块。
         RouteChunkPreloader.installChunkRequester(ServerPlanningHooks::requestHandDrawnChunk);
         // 玩家和预生成均可唤醒待施工区块；实际施工仍交给服务端 Tick 的预算。

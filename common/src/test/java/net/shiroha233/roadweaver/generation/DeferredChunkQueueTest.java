@@ -24,6 +24,41 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
     @Test
+    void idleSweepSleepsOnlyAfterTheWholeQueueAndStillFindsAMissedLoad() {
+        var queue = pending(2053);
+        var probes = new ArrayList<Long>();
+        var loaded = new HashSet<Long>();
+        for (int pass = 0; pass < 17; pass++) queue.select(recording(probes, loaded));
+        assertEquals(2053, new HashSet<>(probes).size());
+        loaded.add(754L);
+        probes.clear();
+        for (int pass = 0; pass < 19; pass++) queue.select(recording(probes, loaded));
+        assertTrue(probes.isEmpty());
+        var built = new ArrayList<Long>();
+        for (int pass = 0; pass < 17 && built.isEmpty(); pass++) {
+            built.addAll(queue.select(recording(probes, loaded)).build());
+        }
+        assertEquals(List.of(754L), built);
+        assertEquals(2053, queue.size());
+    }
+
+    @Test
+    void sleepingQueueRechecksLoadsNearbyHintsAndNewRoadsImmediately() {
+        var queue = pending(3);
+        queue.select(key -> WAITING);
+        assertTrue(queue.onLoaded(2));
+        assertEquals(List.of(2L), queue.select(key -> key == 2L ? BUILDABLE : WAITING).build());
+        queue.select(key -> WAITING);
+        queue.hintNear(new net.minecraft.world.level.ChunkPos(1, 0), 0);
+        assertEquals(List.of(1L), queue.select(key -> key == 1L ? BUILDABLE : WAITING).build());
+        queue.select(key -> WAITING);
+        queue.add(3L);
+        assertEquals(List.of(3L), queue.select(key -> key == 3L ? BUILDABLE : WAITING).build());
+        // 施工依赖尚在准备，不能套用空队轮询的退避。
+        assertEquals(List.of(3L), queue.select(key -> key == 3L ? BUILDABLE : WAITING).build());
+    }
+
+    @Test
     void savedChunksWaitForLoadsThenRejoinTheBudgetedQueue() {
         var queue = pending(632);
         var loaded = new HashSet<Long>();

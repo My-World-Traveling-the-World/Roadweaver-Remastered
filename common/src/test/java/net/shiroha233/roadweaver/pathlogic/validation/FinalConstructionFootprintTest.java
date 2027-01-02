@@ -177,8 +177,41 @@ final class FinalConstructionFootprintTest {
             if (width == 5) {
                 assertEquals(0, result.collision().segmentIndex());
                 assertEquals(405, result.collision().position().getZ());
+                var fitted = FinalRoadStructureValidator.fitOrdinaryShoulders(snapshot, road, terrain);
+                assertTrue(FinalRoadStructureValidator.validate(snapshot, fitted, terrain).safe());
+                assertFalse(fitted.hasProtectedGap());
+                assertEquals(centers, fitted.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                assertEquals(road.targetY(), fitted.targetY());
             }
         }
+    }
+
+    @Test
+    void aFixedEntranceRemainsProtectedWhileTheNextIndependentWallGetsARetry() {
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 1),
+                List.of(), Collections.nCopies(12, 64), 1, 2);
+        var buildings = FootprintStructureFixture.buildings(List.of(centers.get(0), centers.get(1), centers.get(7)));
+        assertEquals(0, FinalRoadStructureValidator.validate(buildings, road, FLAT).collision().segmentIndex());
+        assertEquals(7, FinalRoadStructureValidator.validate(buildings, road, FLAT, null, true).collision().segmentIndex());
+        var prefix = FootprintStructureFixture.buildings(List.of(centers.get(0), centers.get(1)));
+        assertEquals(0, FinalRoadStructureValidator.validate(prefix, road, FLAT, null, true).collision().segmentIndex());
+    }
+
+    @Test
+    void aSevenWideShoulderCannotLeaveAnIsolatedColumnBeyondTheWall() {
+        var middle = new BlockPos(4, 64, 0);
+        var snapshot = FootprintStructureFixture.snapshot(middle.south(2));
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var segments = centers.stream().map(c -> new RoadSegmentPlacement(c,
+                java.util.stream.IntStream.rangeClosed(-3, 3).mapToObj(c::south).toList())).toList();
+        var road = new RoadData(7, 0, List.of(), List.of(), segments, List.of(), Collections.nCopies(12, 64), 1, 2);
+        var fitted = FinalRoadStructureValidator.fitOrdinaryShoulders(snapshot, road, FLAT);
+        assertEquals(List.of(middle.north(3), middle.north(2), middle.north(), middle, middle.south()),
+                fitted.roadSegmentList().get(4).positions());
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, fitted, FLAT).safe());
+        assertSame(road, FinalRoadStructureValidator.fitOrdinaryShoulders(
+                FootprintStructureFixture.snapshot(middle.south()), road, FLAT));
     }
 
     @Test

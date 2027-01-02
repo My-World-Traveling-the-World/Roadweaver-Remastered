@@ -395,7 +395,8 @@ public final class LoadedChunkRoadBackfill {
     }
 
     public static int placeLoadedPlayerChunks(ServerPlayer player, int radiusChunks) {
-        if (player == null || !Level.OVERWORLD.equals(player.serverLevel().dimension())) return 0;
+        if (player == null || !Level.OVERWORLD.equals(player.serverLevel().dimension())
+                || !RoadGenerationService.runtimeGenerationEnabled(player.serverLevel())) return 0;
         ChunkPos center = player.chunkPosition();
         long currentChunk = center.toLong();
         long now = System.nanoTime();

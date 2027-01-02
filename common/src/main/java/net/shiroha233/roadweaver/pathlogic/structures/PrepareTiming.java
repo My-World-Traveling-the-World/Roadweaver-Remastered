@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
@@ -33,14 +34,29 @@ public final class PrepareTiming {
     private volatile int resolvedBoxes;
     private volatile int columns;
     private volatile int obstacleTiles;
-    private final java.util.concurrent.atomic.LongAdder generationNanos = new java.util.concurrent.atomic.LongAdder();
-    private final java.util.concurrent.atomic.LongAdder occupancyNanos = new java.util.concurrent.atomic.LongAdder();
-    private final java.util.concurrent.atomic.LongAdder heightHits = new java.util.concurrent.atomic.LongAdder();
-    private final java.util.concurrent.atomic.LongAdder columnHits = new java.util.concurrent.atomic.LongAdder();
+    private final LongAdder generationNanos = new LongAdder();
+    private final LongAdder occupancyNanos = new LongAdder();
+    private final LongAdder heightQueries = new LongAdder();
+    private final LongAdder heightHits = new LongAdder();
+    private final LongAdder columnQueries = new LongAdder();
+    private final LongAdder columnHits = new LongAdder();
+    private final LongAdder cellBuilds = new LongAdder();
+    private final LongAdder cellHits = new LongAdder();
 
-    void recordNativeReuse(int heights, int columns) {
-        heightHits.add(heights);
-        columnHits.add(columns);
+    void recordNativeReuse(int heightQueries, int heightHits, int columnQueries, int columnHits,
+                           int cellBuilds, int cellHits) {
+        this.heightQueries.add(heightQueries);
+        this.heightHits.add(heightHits);
+        this.columnQueries.add(columnQueries);
+        this.columnHits.add(columnHits);
+        this.cellBuilds.add(cellBuilds);
+        this.cellHits.add(cellHits);
+    }
+
+    String terrainReads() {
+        return "nativeHeightQueries=" + heightQueries.sum() + " nativeHeightHits=" + heightHits.sum()
+                + " nativeColumnQueries=" + columnQueries.sum() + " nativeColumnHits=" + columnHits.sum()
+                + " nativeCellBuilds=" + cellBuilds.sum() + " nativeCellHits=" + cellHits.sum();
     }
 
     /** 原生生成和实物占地提取属于解析窗口内部，并行累计耗时另列，不能再加进串行总和。 */
@@ -48,7 +64,7 @@ public final class PrepareTiming {
         generationNanos.add(Math.max(0L, nanos));
         if (sets != null) sets.computeIfAbsent(set, ignored -> new SetCost()).recordGeneration(nanos);
     }
-    private final java.util.concurrent.atomic.LongAdder excludedFossils = new java.util.concurrent.atomic.LongAdder();
+    private final LongAdder excludedFossils = new LongAdder();
     void recordFossilExcluded() { excludedFossils.increment(); }
 
     void recordOccupancy(long nanos) { occupancyNanos.add(Math.max(0L, nanos)); }
@@ -235,7 +251,7 @@ public final class PrepareTiming {
                 + " obstacleTiles=" + obstacleTiles
                 + " excludedFossilColumns=" + excludedFossils.sum()
                 + " nativeGenerationWorkMs=" + generationNanos.sum() / 1_000_000L
-                + " nativeHeightHits=" + heightHits.sum() + " nativeColumnHits=" + columnHits.sum()
+                + " " + terrainReads()
                 + " occupancyExtractionWorkMs=" + occupancyNanos.sum() / 1_000_000L
                 + " corridorNote=corridor-snapshot-not-on-this-path";
     }

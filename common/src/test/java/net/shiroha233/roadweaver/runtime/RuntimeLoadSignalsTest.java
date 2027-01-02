@@ -63,6 +63,47 @@ class RuntimeLoadSignalsTest {
         expirePauseCache();
     }
 
+    @Test
+    void gameplayPlateBuildsLeaveLanesForQueriesAndHonorPressure() {
+        String heap = "plaincraft.autotune.heapPressure";
+        String oldHeap = System.setProperty(heap, "0");
+        try {
+            assertEquals(2, RuntimeLoadPolicy.streamsPrewarmLimit(8));
+            assertEquals(1, RuntimeLoadPolicy.streamsPrewarmLimit(2));
+            System.setProperty(heap, "3");
+            assertEquals(1, RuntimeLoadPolicy.streamsPrewarmLimit(8));
+            RuntimeLoadPolicy.setChunkyPreflightActive(true);
+            assertEquals(8, RuntimeLoadPolicy.streamsPrewarmLimit(8));
+        } finally {
+            if (oldHeap == null) System.clearProperty(heap); else System.setProperty(heap, oldHeap);
+        }
+    }
+
+    @Test
+    void startupAndPreflightUseHeapBudgetIndependentlyOfFramePressure() {
+        var profile = StartupHardwareProfile.resolve(16, 8L << 30, 0);
+        assertEquals(8, profile.nativeCeiling());
+        assertEquals(4, profile.nativeLimit(-1));
+        assertEquals(2, StartupHardwareProfile.resolve(16, 4L << 30, 0).nativeCeiling());
+        String heap = "plaincraft.autotune.heapPressure";
+        String frame = "plaincraft.autotune.framePressure";
+        String oldHeap = System.getProperty(heap);
+        String oldFrame = System.setProperty(frame, "3");
+        try {
+            RuntimeLoadPolicy.setChunkyPreflightActive(true);
+            int[] expected = {8, 4, 2, 1, 8};
+            for (int step = 0; step < expected.length; step++) {
+                int pressure = step % 4;
+                System.setProperty(heap, Integer.toString(pressure));
+                assertEquals(expected[step], profile.nativeLimit(pressure));
+                assertEquals(expected[step], RuntimeLoadPolicy.recommendedCoordinatorLanes(12, 0, 4));
+            }
+        } finally {
+            if (oldHeap == null) System.clearProperty(heap); else System.setProperty(heap, oldHeap);
+            if (oldFrame == null) System.clearProperty(frame); else System.setProperty(frame, oldFrame);
+        }
+    }
+
     /** 来源名称不能决定预算是否生效，且必须走道路消费者的上下文重载。 */
     @Test
     void nonLegacyWorkerVotesReachProductionWithRoadContext() {

@@ -93,13 +93,14 @@ public final class LoadingGenerationOverlayRenderer {
         drawFitted(graphics, font, stage, stageX, y,
                 Math.max(0, right - CARD_PADDING - font.width(pct) - 6 - stageX), ROAD_LIT);
 
-        y += LINE;
-        drawBand(graphics, x, y, innerWidth, bandHeight, snapshot);
-
-        y += bandHeight + 6;
-        drawStepper(graphics, x, y, innerWidth, snapshot);
-
-        drawDetails(graphics, font, x, y + LINE + 4, innerWidth, snapshot);
+        int bandY = y + LINE;
+        int stepperY = bandY + bandHeight + 6;
+        // 两层路旁像素、车道和进度节点共用 GUI 渲染类型，按绘制顺序一次提交。
+        graphics.drawManaged(() -> {
+            drawBand(graphics, x, bandY, innerWidth, bandHeight, snapshot);
+            drawStepper(graphics, x, stepperY, innerWidth, snapshot);
+        });
+        drawDetails(graphics, font, x, stepperY + LINE + 4, innerWidth, snapshot);
         graphics.pose().popPose();
     }
 
